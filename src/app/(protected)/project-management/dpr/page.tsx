@@ -439,8 +439,12 @@ export default function DailyProgressDashboardPage() {
             </DprDashboardCard>
 
             <DprDashboardCard
-              title="Daily sheets filed"
-              info="One mark per scope per day: submitted; a draft; missing — a past recording day with nothing submitted (a gap); due today; upcoming — a recording day ahead; or not expected — a non-working day, a day off the scope's recording schedule, or outside the project's dates. Select a mark to open that day's sheet."
+              title={filing.daily ? "Daily sheets filed" : "Sheets filed"}
+              info={
+                filing.daily
+                  ? "One mark per scope per day: submitted; a draft; missing — a past recording day with nothing submitted (a gap); due today; upcoming — a recording day ahead; or not expected — a non-working day, a day off the scope's recording schedule, or outside the project's dates. Select a mark to open that day's sheet."
+                  : "Week by week, one mark per sheet each scope owes on its recording schedule (Daily Progress › Settings) — a scope recorded weekly shows one sheet a week, covering the days since its last one. A mark is submitted; a draft; missing — a past recording day with nothing submitted (a gap); due today; or upcoming. A sheet filed off the schedule shows too. A dash means no sheet was expected that week. Select a mark to open the sheet."
+              }
               icon={CalendarRange}
             >
               <DprFilingCalendarView calendar={filing} mappingId={mappingId} />

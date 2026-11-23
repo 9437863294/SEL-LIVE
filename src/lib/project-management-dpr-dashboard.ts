@@ -36,7 +36,13 @@ import {
   type DprPlan,
   type DprSettings,
 } from "./project-management-dpr-plan.ts";
-import { dprIsRecordingDay, dprScopeScheduleOf } from "./project-management-dpr-schedule.ts";
+import {
+  describeDprScheduleShort,
+  dprIsRecordingDay,
+  dprScheduleIsDaily,
+  dprScopeScheduleOf,
+  dprSheetCover,
+} from "./project-management-dpr-schedule.ts";
 import { dprScopeFirstUse } from "./project-management-dpr-due.ts";
 
 const tidy = (value: number): number => Math.round(value * 1e6) / 1e6;
@@ -198,13 +204,43 @@ export interface DprFilingDay {
   states: Partial<Record<DprScope, DprFilingState>>;
 }
 
+/** One sheet a scope is expected to (or did) file: a mark in the week-by-week view. */
+export interface DprFilingMark {
+  date: string;
+  state: DprFilingState;
+  isToday: boolean;
+  /** The days the sheet covers — the week for a weekly scope, its own day for a daily one. */
+  cover: DprDateRange;
+}
+
+/** One Monday-first week of the shown days, with each scope's sheets in it (none for "off" days). */
+export interface DprFilingWeek {
+  /** The week's first and last shown day (a partial week at either end of the period). */
+  startDate: string;
+  endDate: string;
+  isCurrent: boolean;
+  marks: Partial<Record<DprScope, DprFilingMark[]>>;
+}
+
 export interface DprFilingCalendar {
   /** The days actually shown — the whole period, or its most recent `maxDays` when longer. */
   range: DprDateRange;
   truncated: boolean;
   scopes: DprScope[];
+  /**
+   * Every scope shown records every working day. When one records weekly or on chosen days, the
+   * dashboard shows `weekRows` — a sheet per recording day — rather than a cell for every day.
+   */
+  daily: boolean;
+  /** Each scope's schedule in words: "every working day", "weekly on Sat", "on Mon, Thu". */
+  scheduleText: Partial<Record<DprScope, string>>;
   /** Monday-first weeks; null pads the days before the first and after the last. */
   weeks: Array<Array<DprFilingDay | null>>;
+  /**
+   * The same weeks, each scope's sheets only: recording days, and any day a sheet was filed on. A
+   * part week at either end with no sheet for any scope is left out.
+   */
+  weekRows: DprFilingWeek[];
   /** Per scope, how many shown days are in each state. */
   counts: Partial<Record<DprScope, Record<DprFilingState, number>>>;
 }
@@ -249,8 +285,13 @@ export function buildDprFilingCalendar(input: {
   const counts: DprFilingCalendar["counts"] = Object.fromEntries(
     scopes.map((scope) => [scope, emptyCounts()]),
   );
+  const scheduleFor = (scope: DprScope) => dprScopeScheduleOf(settings.recordingSchedule, scope);
+  const daily = scopes.every((scope) => dprScheduleIsDaily(scheduleFor(scope)));
+  const scheduleText: DprFilingCalendar["scheduleText"] = Object.fromEntries(
+    scopes.map((scope) => [scope, describeDprScheduleShort(scheduleFor(scope))]),
+  );
   if (!isValidRange(range) || scopes.length === 0) {
-    return { range, truncated: false, scopes, weeks: [], counts };
+    return { range, truncated: false, scopes, daily, scheduleText, weeks: [], weekRows: [], counts };
   }
   const shown = filingWindow(range, today, input.maxDays ?? 91);
   const calendar = dprCalendar(settings);
@@ -321,7 +362,45 @@ export function buildDprFilingCalendar(input: {
     weeks.push(week);
   }
 
-  return { range: shown, truncated: shown.startDate !== range.startDate || shown.endDate !== range.endDate, scopes, weeks, counts };
+  // Week by week, a scope's sheets only: "off" days (not expected, nothing filed) drop out, so a
+  // scope recorded weekly shows one sheet a week instead of six days it owes nothing on. A part
+  // week at either end of the period with no sheet for any scope (a month starting on a Sunday
+  // off, say) is left out; a whole week with none stays, as a week nothing was expected in.
+  const weekRows: DprFilingWeek[] = [];
+  for (const row of weeks) {
+    const shownDays = row.filter((day): day is DprFilingDay => day !== null);
+    const marks: DprFilingWeek["marks"] = {};
+    for (const scope of scopes) {
+      marks[scope] = shownDays
+        .filter((day) => (day.states[scope] ?? "off") !== "off")
+        .map((day) => ({
+          date: day.date,
+          state: day.states[scope]!,
+          isToday: day.isToday,
+          cover: dprSheetCover(scheduleFor(scope), calendar, day.date),
+        }));
+    }
+    const isCurrent = shownDays.some((day) => day.isToday);
+    const empty = scopes.every((scope) => marks[scope]!.length === 0);
+    if (empty && shownDays.length < 7 && !isCurrent) continue;
+    weekRows.push({
+      startDate: shownDays[0]!.date,
+      endDate: shownDays[shownDays.length - 1]!.date,
+      isCurrent,
+      marks,
+    });
+  }
+
+  return {
+    range: shown,
+    truncated: shown.startDate !== range.startDate || shown.endDate !== range.endDate,
+    scopes,
+    daily,
+    scheduleText,
+    weeks,
+    weekRows,
+    counts,
+  };
 }
 
 /* ── Scope by scope (Civil, Erection, Supply) ─────────────────────────────────────────────────────────────────── */

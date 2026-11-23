@@ -211,6 +211,65 @@ test('the filing calendar marks days off a scope’s schedule as not expected', 
   assert.equal(civil['2026-11-18'], 'missing', 'a daily scope still owes every working day');
 });
 
+test('with a scope recorded weekly, the filing calendar reads week by week: one sheet a week', () => {
+  const settings = {
+    weeklyOff: [0],
+    holidays: [],
+    recordingSchedule: { Civil: saturdays, Erection: saturdays, Supply: saturdays },
+  };
+  const calendar = buildDprFilingCalendar({
+    entries: [entry('Civil', '2026-11-14'), entry('Supply', '2026-11-11')],
+    settings,
+    range: { startDate: '2026-11-09', endDate: '2026-11-29' },
+    scopes: ['Civil', 'Erection', 'Supply'],
+    today: '2026-11-23',
+  });
+  assert.equal(calendar.daily, false);
+  assert.equal(calendar.scheduleText.Civil, 'weekly on Sat');
+  assert.deepEqual(
+    calendar.weekRows.map((week) => [week.startDate, week.endDate, week.isCurrent]),
+    [
+      ['2026-11-09', '2026-11-15', false],
+      ['2026-11-16', '2026-11-22', false],
+      ['2026-11-23', '2026-11-29', true],
+    ],
+  );
+  const marks = (scope) => calendar.weekRows.map((week) => week.marks[scope].map((mark) => `${mark.date} ${mark.state}`));
+  // One sheet a week, on Saturday: filed, a gap, and this week's still ahead.
+  assert.deepEqual(marks('Civil'), [['2026-11-14 submitted'], ['2026-11-21 missing'], ['2026-11-28 future']]);
+  // A sheet filed off the schedule still shows, beside the Saturday it did not replace.
+  assert.deepEqual(marks('Supply'), [['2026-11-11 submitted', '2026-11-14 missing'], ['2026-11-21 missing'], ['2026-11-28 future']]);
+  // A weekly sheet covers the week since the last one; an off-schedule one, its own day.
+  const civil = calendar.weekRows[2].marks.Civil[0];
+  assert.deepEqual(civil.cover, { startDate: '2026-11-22', endDate: '2026-11-28' });
+  assert.deepEqual(calendar.weekRows[0].marks.Supply[0].cover, { startDate: '2026-11-11', endDate: '2026-11-11' });
+
+  // The whole month: Sunday the 1st and Monday the 30th are part weeks with no Saturday in them —
+  // left out, rather than rows of nothing.
+  const november = buildDprFilingCalendar({
+    entries: [],
+    settings,
+    range: { startDate: '2026-11-01', endDate: '2026-11-30' },
+    scopes: ['Civil'],
+    today: '2026-11-23',
+  });
+  assert.deepEqual(
+    november.weekRows.map((week) => week.startDate),
+    ['2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23'],
+  );
+
+  // Every scope daily: the day grid as before.
+  const everyDay = buildDprFilingCalendar({
+    entries: [],
+    settings: { weeklyOff: [0], holidays: [] },
+    range: { startDate: '2026-11-16', endDate: '2026-11-21' },
+    scopes: ['Civil'],
+    today: '2026-11-21',
+  });
+  assert.equal(everyDay.daily, true);
+  assert.equal(everyDay.weekRows[0].marks.Civil.length, 6, 'Mon–Sat, Sunday off');
+});
+
 test('the board counts recording days for its days-reported figure', () => {
   const board = buildDprBoard({
     items: [{ ...item, rate: 0 }],
