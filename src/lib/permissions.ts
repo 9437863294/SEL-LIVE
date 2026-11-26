@@ -803,6 +803,14 @@ export const permissionModules = {
     // "Reopen" is the DPR approver: it reopens a submitted (locked) sheet and may record a date
     // past the backdating limit. "Edit Settings" changes the calendar, limits and lists.
     DPR: ["View", "Add", "Edit", "Delete", "Export", "Reopen", "Edit Settings"],
+    // Site progress, inside Daily Progress: site staff log work every day against a site-level
+    // breakdown of the month's targets, and Head Office pushes it into the DPR sheets on each
+    // scope's recording schedule (see src/lib/project-management-dpr-site.ts). Its own resource so
+    // site staff can be given the field screens without the rest of the DPR. "Record" is the site
+    // employee's daily entry; "Break Down" splits a month's targets into sub-items (planners and
+    // site leads); "Review" approves, returns and pushes a window's entries (Head Office); "Reopen"
+    // sends an entry already pushed back to the site for correction.
+    "Site Progress": ["View", "Record", "Break Down", "Review", "Reopen"],
     // Tower-wise execution hosted inside Erection: the seven construction activities per tower, their
     // photographic evidence, and the reporting engine over both (see
     // src/lib/project-management-tower-progress.ts). "Verify Progress" is deliberately separate from

@@ -46,6 +46,7 @@ export function DprBoqLinePickerDialog({
   candidates,
   decimalsFor,
   balanceOf,
+  balanceTitle = "BOQ quantity less what is done",
   planned,
   onAdd,
 }: {
@@ -60,8 +61,10 @@ export function DprBoqLinePickerDialog({
   decimalsFor: (unit: string) => number;
   /** BOQ quantity less what is done, or null when the line has no BOQ quantity. */
   balanceOf: (item: DprBoqItem) => number | null;
+  /** What the Balance column means, for its tooltip, where it is not the BOQ balance. */
+  balanceTitle?: string;
   /** An extra "Planned" column — what is already planned in the period in view — and its tooltip. */
-  planned?: { of: (item: DprBoqItem) => number | null; title: string };
+  planned?: { of: (item: DprBoqItem) => number | null; title: string; /** The column heading; "Planned" by default. */ label?: string };
   onAdd: (ids: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
@@ -154,12 +157,12 @@ export function DprBoqLinePickerDialog({
                   <TableHead className="truncate">SL No</TableHead>
                   <TableHead className="truncate">BOQ line</TableHead>
                   <TableHead className="truncate">Unit</TableHead>
-                  <TableHead className="truncate text-right" title="BOQ quantity less what is done">
+                  <TableHead className="truncate text-right" title={balanceTitle}>
                     Balance
                   </TableHead>
                   {planned ? (
                     <TableHead className="truncate text-right" title={planned.title}>
-                      Planned
+                      {planned.label ?? "Planned"}
                     </TableHead>
                   ) : null}
                 </TableRow>

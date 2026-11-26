@@ -18,7 +18,9 @@ import { useAuthorization } from "@/hooks/useAuthorization";
 import { DPR_PERMISSION_RESOURCE, DPR_SCOPES } from "@/lib/project-management-dpr";
 import { dprCalendar } from "@/lib/project-management-dpr-plan";
 import { dprIsRecordingDay, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
+import { DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import { DprDataProvider, useDprData } from "@/components/project-management/dpr/use-dpr-data";
+import { DprSiteDataProvider } from "@/components/project-management/dpr/use-dpr-site-data";
 import { DPR_TABS, dprHref, todayIso, type DprTabKey } from "@/components/project-management/dpr/dpr-shell";
 import {
   ModuleShell,
@@ -27,26 +29,35 @@ import {
   type ModuleNavTab,
 } from "@/components/shared/module-shell";
 
-const GROUPS: Array<{ id: string; label?: string; keys: DprTabKey[] }> = [
+/**
+ * `site`: Site progress (`project-management-dpr-site.ts`) — shown to whoever holds its View, with
+ * or without the rest of Daily Progress, so site staff see only their screens.
+ */
+const GROUPS: Array<{ id: string; label?: string; keys: DprTabKey[]; site?: boolean }> = [
   { id: "home", keys: ["dashboard"] },
   { id: "work", label: "Daily work", keys: ["record", "projections", "breakdown"] },
   { id: "review", label: "Review", keys: ["log", "reports"] },
+  { id: "site", label: "Site progress", keys: ["siteEntry", "siteTargets", "siteReview"], site: true },
   { id: "setup", keys: ["settings"] },
 ];
 
 function DprModuleFrame({
   mappingId,
   canView,
+  canViewSite,
   isAuthLoading,
   children,
 }: {
   mappingId: string;
+  /** DPR › View: the main Daily Progress screens. */
   canView: boolean;
+  /** Site Progress › View: the site screens. */
+  canViewSite: boolean;
   isAuthLoading: boolean;
   children: ReactNode;
 }) {
   // The shared register (the provider above), so these figures cost no read of their own.
-  const { projectName, boqItems, entries, settings } = useDprData(mappingId, canView);
+  const { globalProjectId, projectName, boqItems, entries, settings } = useDprData(mappingId, canView || canViewSite);
 
   /**
    * Scopes this project progresses that owe a sheet today — today is one of their recording days
@@ -76,28 +87,38 @@ function DprModuleFrame({
             href: dprHref(tab.path, mappingId),
             icon: tab.icon,
             tone: tab.tone,
+            // Daily entry's prefix (`/dpr/site`) also covers Site targets and Review & push; the
+            // shell lets the most specific match win, so each still lights up on its own.
             match: key === "dashboard" ? "exact" : "prefix",
             badge: key === "record" && unrecordedToday > 0 ? unrecordedToday : null,
+            visible: group.site ? canViewSite : canView,
           };
         }),
       })),
-    [mappingId, unrecordedToday],
+    [mappingId, unrecordedToday, canView, canViewSite],
   );
 
   const tab = (key: DprTabKey, label: string, extra: Partial<ModuleNavTab> = {}): ModuleNavTab => {
     const source = DPR_TABS.find((candidate) => candidate.key === key)!;
     return { href: dprHref(source.path, mappingId), label, icon: source.icon, ...extra };
   };
-  const mobileTabs: ModuleNavTab[] = [
-    tab("dashboard", "Home", { icon: LayoutDashboard, exact: true }),
-    tab("projections", "Plan"),
-    tab("record", "Record", {
-      emphasized: true,
-      ariaLabel: "Record today's progress",
-      badge: unrecordedToday > 0 ? unrecordedToday : undefined,
-    }),
-    tab("log", "Log"),
-  ];
+  // Site staff without the rest of Daily Progress get their own three screens on the phone bar.
+  const mobileTabs: ModuleNavTab[] = canView
+    ? [
+        tab("dashboard", "Home", { icon: LayoutDashboard, exact: true }),
+        tab("projections", "Plan"),
+        tab("record", "Record", {
+          emphasized: true,
+          ariaLabel: "Record today's progress",
+          badge: unrecordedToday > 0 ? unrecordedToday : undefined,
+        }),
+        tab("log", "Log"),
+      ]
+    : [
+        tab("siteEntry", "Today", { emphasized: true, exact: true, ariaLabel: "Enter today's site progress" }),
+        tab("siteTargets", "Targets"),
+        tab("siteReview", "Review"),
+      ];
 
   return (
     <ModuleShell
@@ -108,7 +129,7 @@ function DprModuleFrame({
       mobileTabs={mobileTabs}
       gate={{
         loading: isAuthLoading,
-        allowed: canView,
+        allowed: canView || canViewSite,
         deniedMessage: "You do not have permission to view daily progress.",
       }}
       footer={
@@ -121,7 +142,8 @@ function DprModuleFrame({
         </Link>
       }
     >
-      {children}
+      {/* Site progress's own records, loaded once a site screen asks for them. */}
+      <DprSiteDataProvider globalProjectId={globalProjectId}>{children}</DprSiteDataProvider>
     </ModuleShell>
   );
 }
@@ -131,10 +153,11 @@ export default function DprModuleLayoutShell({ children }: { children: ReactNode
   const mappingId = searchParams?.get("project") ?? "";
   const { can, isLoading } = useAuthorization();
   const canView = !isLoading && can("View", DPR_PERMISSION_RESOURCE);
+  const canViewSite = !isLoading && can("View", DPR_SITE_PERMISSION_RESOURCE);
 
   return (
-    <DprDataProvider mappingId={mappingId} canRead={canView}>
-      <DprModuleFrame mappingId={mappingId} canView={canView} isAuthLoading={isLoading}>
+    <DprDataProvider mappingId={mappingId} canRead={canView || canViewSite}>
+      <DprModuleFrame mappingId={mappingId} canView={canView} canViewSite={canViewSite} isAuthLoading={isLoading}>
         {children}
       </DprModuleFrame>
     </DprDataProvider>

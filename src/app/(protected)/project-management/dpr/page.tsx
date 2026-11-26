@@ -19,9 +19,10 @@
  * not the period: a gap is a gap whatever period is being read.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import {
   Activity,
   BarChart3,
@@ -121,6 +122,12 @@ export default function DailyProgressDashboardPage() {
   const mappingId = searchParams?.get("project") ?? "";
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const canView = !isAuthLoading && can("View", DPR_PERMISSION_RESOURCE);
+  // Site staff given only Site progress land on their daily entry instead of a refusal.
+  const router = useRouter();
+  const siteOnly = !isAuthLoading && !canView && can("View", DPR_SITE_PERMISSION_RESOURCE);
+  useEffect(() => {
+    if (siteOnly && mappingId) router.replace(dprHref(DPR_SITE_BASE_PATH, mappingId));
+  }, [siteOnly, mappingId, router]);
 
   const {
     projectName,
@@ -243,7 +250,7 @@ export default function DailyProgressDashboardPage() {
     ? "working day"
     : "recording day";
 
-  if (isAuthLoading || isResolving) return <DprLoadingState blocks={2} />;
+  if (isAuthLoading || isResolving || (siteOnly && mappingId)) return <DprLoadingState blocks={2} />;
   if (!canView) {
     return <DprAccessDenied description="You do not have permission to view daily progress." />;
   }

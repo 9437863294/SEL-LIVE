@@ -52,6 +52,7 @@ import {
 } from "@/lib/project-management-dashboard";
 import { useControlTowerSummary } from "@/components/project-management/use-control-tower-summary";
 import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
+import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import {
   Card,
   CardContent,
@@ -266,6 +267,8 @@ export default function ProjectManagementPage() {
   const canViewCivil = can("View", `${MODULE_NAME}.Civil`);
   const canViewErection = can("View", `${MODULE_NAME}.Erection`);
   const canViewDpr = can("View", DPR_PERMISSION_RESOURCE);
+  // Site staff with only Site progress still reach Daily Progress: their daily entry.
+  const canViewSiteProgress = can("View", DPR_SITE_PERMISSION_RESOURCE);
   const canViewDocuments = can("View", `${MODULE_NAME}.Documents`);
   const canViewReports = can("View", `${MODULE_NAME}.Reports`);
   const canViewPurchaseOrders = can("View", `${MODULE_NAME}.Purchase Orders`);
@@ -358,8 +361,8 @@ export default function ProjectManagementPage() {
         : [],
     },
     {
-      show: canViewDpr,
-      href: `${DPR_BASE_PATH}?project=${encodeURIComponent(selectedProject?.id ?? "")}`,
+      show: canViewDpr || canViewSiteProgress,
+      href: `${canViewDpr ? DPR_BASE_PATH : DPR_SITE_BASE_PATH}?project=${encodeURIComponent(selectedProject?.id ?? "")}`,
       title: "Daily Progress",
       description: "Projected against actual work, day by day, on Civil and Erection BOQ lines.",
       icon: Activity,

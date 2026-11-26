@@ -1902,6 +1902,12 @@ export const SOD_RULES: Array<{
     approve: { resource: 'Project Management.Tower Progress', action: 'Verify Progress' },
   },
   {
+    id: 'site-progress-record-review',
+    label: 'Can enter site progress and review and push the same entries',
+    create: { resource: 'Project Management.Site Progress', action: 'Record' },
+    approve: { resource: 'Project Management.Site Progress', action: 'Review' },
+  },
+  {
     id: 'user-create-grant',
     label: 'Can create a user account and grant it access',
     create: { resource: 'Settings.User Management', action: 'Add' },

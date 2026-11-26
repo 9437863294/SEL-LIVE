@@ -850,6 +850,10 @@ export function checkDprSheet(input: {
   const windowText = coverWindow
     ? `${dprShortDate(coverWindow.startDate)} – ${dprShortDate(coverWindow.endDate)}`
     : "";
+  // Plant hours and time lost are per day: a sheet covering several days (a weekly one, or one a
+  // site push filled with the week's figures added up) allows them for every day it covers.
+  const coverDays = coverWindow ? Math.max(1, daysInRange(coverWindow.startDate, coverWindow.endDate)) : 1;
+  const coverDaysText = `the ${coverDays} days this sheet covers`;
 
   if (!parseIsoDate(sheet.date)) {
     errors.push("Pick the date this progress was recorded on.");
@@ -980,17 +984,23 @@ export function checkDprSheet(input: {
       return;
     }
     const units = Math.max(1, deployed ?? 1);
-    if (running + idle > 24 * units) {
+    if (running + idle > 24 * units * coverDays) {
       errors.push(
-        `Equipment row ${index + 1}: running and idle hours cannot add up to more than 24 a day for each unit deployed.`,
+        coverDays > 1
+          ? `Equipment row ${index + 1}: running and idle hours cannot add up to more than 24 a day for each unit deployed — ${fmtQty(24 * units * coverDays)} over ${coverDaysText}.`
+          : `Equipment row ${index + 1}: running and idle hours cannot add up to more than 24 a day for each unit deployed.`,
       );
     }
   });
 
   const lost = readTyped(sheet.lostTimeHours);
   if (lost !== null) {
-    if (Number.isNaN(lost) || lost < 0 || lost > settings.shiftHours) {
-      errors.push(`Time lost must be between 0 and the ${settings.shiftHours}-hour shift.`);
+    if (Number.isNaN(lost) || lost < 0 || lost > settings.shiftHours * coverDays) {
+      errors.push(
+        coverDays > 1
+          ? `Time lost must be between 0 and ${fmtQty(settings.shiftHours * coverDays)} hours — the ${settings.shiftHours}-hour shift over ${coverDaysText}.`
+          : `Time lost must be between 0 and the ${settings.shiftHours}-hour shift.`,
+      );
     } else if (lost > 0 && !String(sheet.lostTimeReason ?? "").trim()) {
       errors.push("Give the reason for the time lost.");
     }

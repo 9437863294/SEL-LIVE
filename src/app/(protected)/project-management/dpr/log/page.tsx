@@ -18,6 +18,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE, type DprEntry, type DprScope } from "@/lib/project-management-dpr";
+import { DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import { dprRecordEditAction, type DprRecordAccess } from "@/lib/project-management-dpr-progress-records";
 import { useDprData } from "@/components/project-management/dpr/use-dpr-data";
 import { useDprSheetActions } from "@/components/project-management/dpr/use-dpr-sheet-actions";
@@ -49,6 +50,8 @@ export default function DprLogPage() {
   const canRecord = !isAuthLoading && can("Add", DPR_PERMISSION_RESOURCE);
   const canReopen = !isAuthLoading && can("Reopen", DPR_PERMISSION_RESOURCE);
   const canDelete = !isAuthLoading && can("Delete", DPR_PERMISSION_RESOURCE);
+  // A sheet pushed from Site progress links back to Review & push, for those who can open it.
+  const canViewSite = !isAuthLoading && can("View", DPR_SITE_PERMISSION_RESOURCE);
   const access: DprRecordAccess = useMemo(
     () => ({ canRecord, canReopen, canDelete }),
     [canRecord, canReopen, canDelete],
@@ -195,6 +198,7 @@ export default function DprLogPage() {
           onEdit={requestEdit}
           onDelete={handleDelete}
           today={today}
+          mappingId={canViewSite ? mappingId : undefined}
         />
         {reopenDialog}
       </DprPageShell>

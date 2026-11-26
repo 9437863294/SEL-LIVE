@@ -20,12 +20,15 @@ import {
   ChevronsUpDown,
   ClipboardList,
   FileBarChart2,
+  HardHat,
   History,
   Layers,
   ListTree,
   RefreshCw,
+  SendHorizontal,
   Settings2,
   ShieldAlert,
+  Split,
   Target,
   type LucideIcon,
 } from "lucide-react";
@@ -513,7 +516,10 @@ export type DprTabKey =
   | "breakdown"
   | "log"
   | "reports"
-  | "settings";
+  | "settings"
+  | "siteEntry"
+  | "siteTargets"
+  | "siteReview";
 
 export const DPR_TABS: ReadonlyArray<{
   key: DprTabKey;
@@ -585,6 +591,36 @@ export const DPR_TABS: ReadonlyArray<{
     path: `${DPR_BASE_PATH}/settings`,
     icon: Settings2,
     description: "Working calendar, limits and lists used by the checks.",
+  },
+  // Site progress (`project-management-dpr-site.ts`): its own permission, its own sidebar group.
+  {
+    key: "siteEntry",
+    tone: "orange",
+    label: "Site daily entry",
+    navLabel: "Daily entry",
+    path: `${DPR_BASE_PATH}/site`,
+    icon: HardHat,
+    description:
+      "The site's work, entered every day against the month's breakdown. Head Office reviews it and pushes it onto the DPR sheet.",
+  },
+  {
+    key: "siteTargets",
+    tone: "lime",
+    label: "Site targets",
+    navLabel: "Targets & breakdown",
+    path: `${DPR_BASE_PATH}/site/targets`,
+    icon: Split,
+    description:
+      "Each month's targets from Projections, broken down into sub-items — and sub-items of those — for the site to record against.",
+  },
+  {
+    key: "siteReview",
+    tone: "fuchsia",
+    label: "Review & push",
+    path: `${DPR_BASE_PATH}/site/review`,
+    icon: SendHorizontal,
+    description:
+      "Head Office checks the site's daily entries for each recording window and pushes the totals onto the DPR sheet.",
   },
 ];
 

@@ -110,6 +110,90 @@ export interface DprEntry {
   updatedAt?: unknown;
   updatedBy?: string;
   updatedByName?: string;
+  /**
+   * Set when Head Office pushed this sheet's figures from Site progress
+   * (`project-management-dpr-site.ts`): which site entries made them up, day by day, and any
+   * figure HO changed. Absent on a sheet recorded by hand.
+   */
+  sitePush?: DprSitePushTrace;
+}
+
+/** One BOQ line's part in a push from Site progress. */
+export interface DprSitePushLine {
+  boqItemId: string;
+  /** What the site entries in the window add up to. */
+  siteQty: number;
+  /** What was put on the sheet: the site total, or Head Office's figure in its place. */
+  pushedQty: number;
+  /** Why Head Office changed the site total. Blank when it went on as the site entered it. */
+  note: string;
+  /** The site total day by day, oldest first — the way back to the daily site logs. */
+  days: Array<{ date: string; qty: number }>;
+  /** The site remarks the push wrote on the line, so a later push knows it may replace them. */
+  remarks: string;
+}
+
+/** One trade's part in a push from Site progress. */
+export interface DprSitePushManpower {
+  trade: string;
+  /** The site's headcount day by day, oldest first. */
+  days: Array<{ date: string; count: number }>;
+  /**
+   * What went on the sheet: the day's headcount on a one-day sheet; on a sheet covering several
+   * days, the man-days (the daily headcounts added up), so man-days in the reports stay right.
+   */
+  pushed: number;
+}
+
+/** One piece of plant's part in a push from Site progress. */
+export interface DprSitePushEquipment {
+  name: string;
+  /** The site's figures day by day, oldest first. */
+  days: Array<{ date: string; deployed: number; runningHours: number; idleHours: number }>;
+  /** What went on the sheet: the most units out on any day, and the hours added up over the window. */
+  deployed: number;
+  runningHours: number;
+  idleHours: number;
+}
+
+/**
+ * The site diary's part in a push: what the push wrote on the sheet for each field, so a later
+ * push can tell its own figure (replaced) from one Head Office typed (kept).
+ */
+export interface DprSitePushDiary {
+  weather: string;
+  /** The site's time lost, added up over the window. */
+  lostTimeHours: number;
+  lostTimeReason: string;
+  hindrances: string;
+  /** The fields where Head Office's own entry was kept instead of the site's. */
+  kept: Array<"weather" | "lostTime" | "hindrances">;
+}
+
+/** Where a sheet's figures came from when Head Office pushed them from Site progress. */
+export interface DprSitePushTrace {
+  /** The recording window the push summed: the sheet's own day, or the days it covers. */
+  window: DprDateRange;
+  /** The site entries (`dprSiteEntries` ids) whose quantities made up the totals. */
+  siteEntryIds: string[];
+  lines: DprSitePushLine[];
+  /** The site's manpower per trade. Absent on a push made before manpower was entered on site. */
+  manpower?: DprSitePushManpower[];
+  /** The sheet kept manpower Head Office had typed, instead of the site's. */
+  manpowerKept?: boolean;
+  /** The site's plant per machine. Absent on a push made before plant was entered on site. */
+  equipment?: DprSitePushEquipment[];
+  /** The sheet kept plant Head Office had typed, instead of the site's. */
+  equipmentKept?: boolean;
+  /** Weather, time lost and hindrances as the push wrote them. Absent before the site kept a diary. */
+  diary?: DprSitePushDiary;
+  /** The site's day remarks the push wrote into the sheet's remarks. */
+  remarks: string;
+  /** How many times this window has been pushed. */
+  pushCount: number;
+  pushedAt?: unknown;
+  pushedBy?: string;
+  pushedByName?: string;
 }
 
 export interface DprTarget {

@@ -38,6 +38,7 @@ import {
   type DprRecordAccess,
 } from "@/lib/project-management-dpr-progress-records";
 import { dprCalendar } from "@/lib/project-management-dpr-plan";
+import { DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import { dprLatestRecordingDay, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
 import { useDprData } from "@/components/project-management/dpr/use-dpr-data";
 import { useDprSheetActions } from "@/components/project-management/dpr/use-dpr-sheet-actions";
@@ -70,6 +71,8 @@ export default function RecordDailyProgressPage() {
   const canRecord = !isAuthLoading && can("Add", DPR_PERMISSION_RESOURCE);
   const canReopen = !isAuthLoading && can("Reopen", DPR_PERMISSION_RESOURCE);
   const canDelete = !isAuthLoading && can("Delete", DPR_PERMISSION_RESOURCE);
+  // A sheet pushed from Site progress links back to Review & push, for those who can open it.
+  const canViewSite = !isAuthLoading && can("View", DPR_SITE_PERMISSION_RESOURCE);
   const access: DprRecordAccess = useMemo(
     () => ({ canRecord, canReopen, canDelete }),
     [canRecord, canReopen, canDelete],
@@ -276,6 +279,7 @@ export default function RecordDailyProgressPage() {
             onEdit={requestEdit}
             onDelete={handleDelete}
             today={today}
+            mappingId={canViewSite ? mappingId : undefined}
           />
         ) : (
           <ProgressRecordList

@@ -37,49 +37,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
-  AlertCircle,
   AlertTriangle,
-  Anchor,
   ArrowLeft,
-  BrickWall,
   CalendarDays,
   CheckCircle2,
   ClipboardList,
-  Clock,
-  Cloud,
-  CloudRain,
-  CloudSun,
-  Construction,
-  Flame,
-  Hammer,
-  HardHat,
   Layers,
   Loader2,
   Lock,
   LockOpen,
-  MessageSquare,
-  Minus,
-  PaintRoller,
-  Plus,
   RotateCcw,
   Send,
-  Sun,
-  ThermometerSun,
-  Tractor,
-  Trash2,
-  Truck,
   Unlock,
-  User,
-  Users,
-  Wrench,
-  Zap,
-  type LucideIcon,
 } from "lucide-react";
 import { nanoid } from "nanoid";
 import {
   DPR_BASE_PATH,
   DPR_PERMISSION_RESOURCE,
   DPR_SCOPES,
+  daysInRange,
   dprNumber,
   parseIsoDate,
   validateDprEntry,
@@ -125,11 +101,9 @@ import { DprCompletedLines } from "@/components/project-management/dpr/entry-com
 import {
   DPR_TABS,
   DprBoqPicker,
-  DprFieldLabel,
   DprMessages,
   DprPageShell,
   dprHref,
-  formatQty,
   formatQtyAt,
   formatRangeCompact,
   todayIso,
@@ -140,16 +114,23 @@ import {
   DprGradientChip,
   DprReportCallout,
   DprReportPill,
-  DprReportZero,
   DprSlNoPill,
   dprSlNoColumnWidth,
-  type DprGradient,
 } from "@/components/project-management/dpr/reports-parts";
+import {
+  DprAddButton as AddButton,
+  DprDiaryCard,
+  DprManpowerCard,
+  DprPlantCard,
+  DprRemoveButton as RemoveButton,
+  DprSheetCard as SheetCard,
+  DprSheetTile as SheetTile,
+  DprWeatherTile,
+} from "@/components/project-management/dpr/sheet-parts";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -157,7 +138,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -283,316 +263,12 @@ interface Messages {
   warnings: string[];
 }
 
-/* ── Colour ─────────────────────────────────────────────────────────────────────────────────── */
-
-interface TradeColour {
-  /** The palette slot: the share bar and legend. */
-  light: string;
-  /** Darker steps of the same hue for the avatar chip, so its white icon stays readable. */
-  card: DprGradient;
-}
-
-/**
- * The Reports screen's trade palette (the dataviz reference categorical order), so a trade wears
- * the same colour here as in the manpower report. Slots follow `dprTradeOrder`.
- */
-const TRADE_SLOTS: readonly TradeColour[] = [
-  { light: "#2a78d6", card: ["#2a78d6", "#1c5cab"] },
-  { light: "#eb6834", card: ["#d9572a", "#a8401b"] },
-  { light: "#1baf7a", card: ["#15936a", "#0d6b4c"] },
-  { light: "#eda100", card: ["#b97d00", "#8a5c00"] },
-  { light: "#e87ba4", card: ["#c95a85", "#9c3a62"] },
-  { light: "#008300", card: ["#0a8a0a", "#006100"] },
-  { light: "#6250d6", card: ["#6250d6", "#4535a8"] },
-  { light: "#e34948", card: ["#d63c3b", "#a82a29"] },
-];
-const TRADE_OTHER: TradeColour = { light: "#94a3b8", card: ["#64748b", "#475569"] };
-
-/** A trade's icon, by what it is called (as the manpower report draws it). */
-const TRADE_ICONS: Array<[RegExp, LucideIcon]> = [
-  [/mason|brick/i, BrickWall],
-  [/helper|labou?r|khalasi/i, User],
-  [/carpent|shutter/i, Hammer],
-  [/bar ?bend|steel|rebar/i, Construction],
-  [/fitter|plumb|mechanic/i, Wrench],
-  [/rigger/i, Anchor],
-  [/weld/i, Flame],
-  [/electric/i, Zap],
-  [/paint/i, PaintRoller],
-  [/operator|driver/i, Tractor],
-  [/supervis|foreman|engineer/i, HardHat],
-];
-const tradeIcon = (trade: string): LucideIcon =>
-  TRADE_ICONS.find(([pattern]) => pattern.test(trade))?.[1] ?? Users;
-
-/** Plant takes the amber end of the same palette, offset so it never matches the trade beside it. */
-const PLANT_COLOURS: readonly DprGradient[] = [
-  ["#fcd34d", "#d97706"],
-  ["#fdba74", "#ea580c"],
-  ["#67e8f9", "#0891b2"],
-  ["#c4b5fd", "#7c3aed"],
-];
-
-/** A weather option's icon and colours, by what it is called; a generic cloud otherwise. */
-const weatherLook = (option: string): { icon: LucideIcon; colours: DprGradient } => {
-  if (/clear|sun|fair|bright/i.test(option)) return { icon: Sun, colours: ["#fcd34d", "#d97706"] };
-  if (/rain|drizzle|shower|storm|thunder/i.test(option)) return { icon: CloudRain, colours: ["#93c5fd", "#2563eb"] };
-  if (/hot|heat/i.test(option)) return { icon: ThermometerSun, colours: ["#fdba74", "#ea580c"] };
-  if (/cloud|overcast/i.test(option)) return { icon: Cloud, colours: ["#cbd5e1", "#64748b"] };
-  return { icon: Cloud, colours: ["#7dd3fc", "#0284c7"] };
-};
+/* The sheet's cards, tiles, picks and steppers, and the trade and plant colours, are in
+   `sheet-parts.tsx`, shared with Site daily entry. */
 
 /** dd-mm-yyyy, as the lock pill shows the sheet's day. */
 const displayDate = (isoDate: string): string =>
   parseIsoDate(isoDate) ? isoDate.split("-").reverse().join("-") : "";
-
-/* ── Small parts ────────────────────────────────────────────────────────────────────────────── */
-
-/**
- * A dropdown over one of the project's configured lists (Daily Progress › Settings › Lists).
- *
- * A value already on a filed sheet stays selectable even after it leaves the list, so an old
- * sheet still reads as it was filed. A project that emptied the list types the value instead.
- */
-function ConfiguredListPick({
-  value,
-  options,
-  onChange,
-  disabled,
-  placeholder,
-  ariaLabel,
-  fallbackListId,
-  className = "h-8",
-}: {
-  value: string;
-  options: readonly string[];
-  onChange: (next: string) => void;
-  disabled: boolean;
-  placeholder: string;
-  ariaLabel: string;
-  /** A <datalist> of earlier values, suggested while the configured list is still empty. */
-  fallbackListId?: string;
-  /** The box's height (and anything else) — a table row's h-8 unless a card row wants more. */
-  className?: string;
-}) {
-  const choices = value && !options.includes(value) ? [value, ...options] : [...options];
-  if (options.length === 0) {
-    return (
-      <Input
-        className={cn("w-full min-w-0", className)}
-        list={fallbackListId}
-        placeholder={placeholder}
-        aria-label={ariaLabel}
-        disabled={disabled}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    );
-  }
-  return (
-    // "" keeps the Select controlled and shows the placeholder (Radix 2.x).
-    <Select value={value} disabled={disabled} onValueChange={onChange}>
-      <SelectTrigger className={cn("w-full min-w-0 text-left", className)} aria-label={ariaLabel}>
-        <span className="min-w-0 flex-1 truncate">
-          <SelectValue placeholder={placeholder} />
-        </span>
-      </SelectTrigger>
-      <SelectContent>
-        {choices.map((option) => (
-          <SelectItem key={option} value={option}>
-            {option}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-/** One of the four tiles over the sheet: a gradient edge, a labelled icon chip, then its control. */
-function SheetTile({
-  icon,
-  colours,
-  label,
-  labelId,
-  htmlFor,
-  info,
-  children,
-}: {
-  icon: LucideIcon;
-  colours: DprGradient;
-  label: ReactNode;
-  labelId?: string;
-  htmlFor?: string;
-  info?: ReactNode;
-  children: ReactNode;
-}) {
-  const labelClass = "min-w-0 truncate text-[11.5px] font-extrabold text-muted-foreground";
-  return (
-    <div className="relative min-w-0 overflow-hidden rounded-[18px] border border-border/60 bg-card py-3 pl-4 pr-3.5 shadow-sm">
-      <span
-        className="pointer-events-none absolute inset-y-0 left-0 w-1"
-        style={{ backgroundImage: `linear-gradient(${colours[0]}, ${colours[1]})` }}
-        aria-hidden="true"
-      />
-      <div className="mb-[7px] flex h-6 min-w-0 items-center gap-[7px]">
-        <DprGradientChip icon={icon} colours={colours} className="h-[22px] w-[22px] rounded-[7px]" iconClassName="h-3 w-3" />
-        {htmlFor ? (
-          <Label htmlFor={htmlFor} id={labelId} className={labelClass}>
-            {label}
-          </Label>
-        ) : (
-          <span id={labelId} className={labelClass}>
-            {label}
-          </span>
-        )}
-        {info}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-const CARD_TINTS = {
-  emerald: "from-emerald-50",
-  blue: "from-blue-50",
-  amber: "from-amber-50",
-  rose: "from-rose-50",
-} as const;
-
-/**
- * A card of the sheet: the reports' card, its header tinted in the card's own colour (the mock-up's
- * emerald work, blue manpower, amber plant, rose diary), with an optional InfoTip beside the title.
- */
-function SheetCard({
-  tint,
-  icon,
-  colours,
-  title,
-  subtitle,
-  info,
-  aside,
-  children,
-}: {
-  tint: keyof typeof CARD_TINTS;
-  icon: LucideIcon;
-  colours: DprGradient;
-  title: string;
-  subtitle?: string;
-  info?: ReactNode;
-  aside?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
-      <div
-        className={cn(
-          "flex flex-wrap items-center gap-2.5 border-b border-border/60 bg-gradient-to-r to-transparent px-4 py-3 sm:px-[18px]",
-          CARD_TINTS[tint],
-        )}
-      >
-        <DprGradientChip icon={icon} colours={colours} className="h-8 w-8 rounded-[10px]" iconClassName="h-4 w-4" />
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <b className="truncate text-[14.5px] leading-tight">{title}</b>
-            {info}
-          </div>
-          {subtitle ? (
-            <small className="block truncate text-[11.5px] font-semibold text-muted-foreground" title={subtitle}>
-              {subtitle}
-            </small>
-          ) : null}
-        </div>
-        {aside ? <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">{aside}</div> : null}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-const ADD_TONES = {
-  emerald: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  blue: "border-blue-200 bg-blue-50 text-blue-700",
-  amber: "border-amber-200 bg-amber-50 text-amber-800",
-} as const;
-
-/** The dashed "Add …" button at the foot of a card. */
-function AddButton({
-  tone,
-  onClick,
-  children,
-}: {
-  tone: keyof typeof ADD_TONES;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "inline-flex h-[38px] items-center gap-1.5 rounded-[11px] border border-dashed px-3.5 text-sm font-extrabold transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        ADD_TONES[tone],
-      )}
-    >
-      <Plus className="h-4 w-4" aria-hidden="true" />
-      {children}
-    </button>
-  );
-}
-
-/** A number with − and + either side. Typed as text, so the checks still see exactly what was typed. */
-function Stepper({
-  value,
-  onChange,
-  ariaLabel,
-  colour,
-  step = 1,
-  placeholder = "0",
-  inputMode = "numeric",
-}: {
-  value: string;
-  onChange: (next: string) => void;
-  ariaLabel: string;
-  /** The − and + glyphs' colour: the row's trade or plant colour. */
-  colour: string;
-  step?: number;
-  placeholder?: string;
-  inputMode?: "numeric" | "decimal";
-}) {
-  const bump = (delta: number) => {
-    const next = Math.max(0, Math.round((dprNumber(value) + delta) * 100) / 100);
-    onChange(String(next));
-  };
-  const side =
-    "flex h-full w-8 shrink-0 items-center justify-center bg-muted/60 transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
-  return (
-    <div className="flex h-9 min-w-0 items-center overflow-hidden rounded-xl border border-border/60 bg-background">
-      <button type="button" className={side} style={{ color: colour }} aria-label={`Less — ${ariaLabel}`} onClick={() => bump(-step)}>
-        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <input
-        type="text"
-        inputMode={inputMode}
-        placeholder={placeholder}
-        aria-label={ariaLabel}
-        className="h-full w-full min-w-0 border-0 bg-transparent px-1 text-center text-[15px] font-extrabold tabular-nums outline-none placeholder:font-semibold placeholder:text-muted-foreground focus-visible:bg-muted/30 disabled:cursor-not-allowed disabled:opacity-70"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      <button type="button" className={side} style={{ color: colour }} aria-label={`More — ${ariaLabel}`} onClick={() => bump(step)}>
-        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
-
-function RemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={label} title={label} onClick={onClick}>
-      <Trash2 className="h-4 w-4 text-destructive" />
-    </Button>
-  );
-}
 
 const STATUS_LOOK = {
   new: { label: "Not filed yet", chip: "bg-muted text-muted-foreground" },
@@ -698,6 +374,8 @@ export function DprEntryView({
   const cover = useMemo(() => dprSheetCover(schedule, calendar, date), [schedule, calendar, date]);
   const coverWindow = dprCoverIsWindow(cover);
   const coverText = coverWindow ? formatRangeCompact(cover.startDate, cover.endDate) : "";
+  /** The days the sheet covers: time lost is allowed for each (one on a daily sheet). */
+  const coverDays = coverWindow ? Math.max(1, daysInRange(cover.startDate, cover.endDate)) : 1;
   const isRecordingDay = dprIsRecordingDay(schedule, calendar, date);
   const scheduleWords = describeDprScheduleShort(schedule);
   /**
@@ -809,71 +487,18 @@ export function DprEntryView({
       equipment: previous.equipment.map((row) => (row.id === id ? { ...row, ...patch } : row)),
     }));
 
-  const weatherOptions = useMemo(() => {
-    const options = [...settings.weatherOptions];
-    // A sheet filed before the list changed keeps its own value selectable.
-    if (sheet.weather && !options.some((option) => option.toLowerCase() === sheet.weather.toLowerCase())) {
-      options.push(sheet.weather);
-    }
-    return options;
-  }, [settings.weatherOptions, sheet.weather]);
-
   const enteredCount = sheet.rows.filter((row) => row.actual.trim() !== "").length;
   /** Planned for the day, already finished, and not on the sheet: listed, collapsed, under it. */
   const completedOffSheet = plannedItems.filter(
     (item) => completed.has(item.id) && !sheet.rows.some((row) => row.boqItemId === item.id),
   );
   const openPlannedCount = plannedItems.filter((item) => !completed.has(item.id)).length;
-  const headcount = sheet.manpower.reduce((sum, row) => sum + dprNumber(row.count), 0);
-  const lostHours = dprNumber(sheet.lostTimeHours);
 
   /** Today's work per BOQ line across its rows, for the Done / BOQ bar and the BOQ limit. */
   const lineQty = useMemo(() => dprSheetLineQty(sheet.rows), [sheet.rows]);
 
-  /* ── Trade colours ─────────────────────────────────────────────────────────────────────── */
-
-  /**
-   * The register's trade order (`dprTradeOrder`, as Reports colours them), then any trade new on
-   * this sheet, so a trade keeps its colour while the sheet is typed.
-   */
-  const tradeOrder = useMemo(() => {
-    const order = dprTradeOrder(entries, settings.trades);
-    const known = new Set(order.map((trade) => trade.toLowerCase()));
-    for (const row of sheet.manpower) {
-      const trade = row.trade.trim();
-      if (trade && !known.has(trade.toLowerCase())) {
-        known.add(trade.toLowerCase());
-        order.push(trade);
-      }
-    }
-    return order;
-  }, [entries, settings.trades, sheet.manpower]);
-  const colourOf = useMemo(() => {
-    const slot = new Map(tradeOrder.map((trade, index) => [trade.toLowerCase(), index]));
-    return (trade: string): TradeColour => {
-      const index = slot.get(trade.trim().toLowerCase());
-      return index === undefined ? TRADE_OTHER : (TRADE_SLOTS[index] ?? TRADE_OTHER);
-    };
-  }, [tradeOrder]);
-
-  /** Headcount by trade for the share bar: named trades with someone on site, in colour order. */
-  const share = useMemo(() => {
-    const byTrade = new Map<string, { trade: string; count: number }>();
-    for (const row of sheet.manpower) {
-      const trade = row.trade.trim();
-      const count = dprNumber(row.count);
-      if (!trade || count <= 0) continue;
-      const key = trade.toLowerCase();
-      const current = byTrade.get(key);
-      if (current) current.count += count;
-      else byTrade.set(key, { trade, count });
-    }
-    const position = new Map(tradeOrder.map((trade, index) => [trade.toLowerCase(), index]));
-    return [...byTrade.values()].sort(
-      (a, b) => (position.get(a.trade.toLowerCase()) ?? 0) - (position.get(b.trade.toLowerCase()) ?? 0),
-    );
-  }, [sheet.manpower, tradeOrder]);
-  const shareTotal = share.reduce((sum, part) => sum + part.count, 0);
+  /** The register's trade order (`dprTradeOrder`, as Reports colours them), so a trade keeps its colour. */
+  const tradeOrder = useMemo(() => dprTradeOrder(entries, settings.trades), [entries, settings.trades]);
 
   /* ── Worth checking ────────────────────────────────────────────────────────────────────── */
 
@@ -1111,6 +736,27 @@ export function DprEntryView({
         </DprReportCallout>
       ) : null}
 
+      {existing?.sitePush ? (
+        // Pushed from Site progress: the figures came from the site's daily entries. The sheet is
+        // still checked here as any other — manpower, explanations for planned lines left at zero.
+        <DprReportCallout
+          tone="info"
+          title={`Figures pushed from site progress${existing.sitePush.pushedByName ? ` by ${existing.sitePush.pushedByName}` : ""}`}
+        >
+          {existing.sitePush.lines.length} BOQ line{existing.sitePush.lines.length === 1 ? "" : "s"} carry the
+          site&apos;s total for{" "}
+          {existing.sitePush.window.startDate === existing.sitePush.window.endDate
+            ? dprShortDate(existing.sitePush.window.startDate)
+            : `${dprShortDate(existing.sitePush.window.startDate)} – ${dprShortDate(existing.sitePush.window.endDate)}`}
+          {existing.sitePush.manpower && existing.sitePush.manpower.length > 0 && !existing.sitePush.manpowerKept
+            ? existing.sitePush.window.startDate === existing.sitePush.window.endDate
+              ? ", and the manpower is the site's headcount for the day"
+              : ", and the manpower is the site's man-days for those days"
+            : ""}
+          .{locked ? "" : " Check the sheet and anything else the day needs, then submit."}
+        </DprReportCallout>
+      ) : null}
+
       {/* ── The four tiles ───────────────────────────────────────────────────────────────── */}
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,.8fr)_minmax(0,.9fr)_minmax(0,1.3fr)_minmax(0,1.3fr)]">
         <SheetTile icon={Layers} colours={["#c4b5fd", "#7c3aed"]} label="Scope" htmlFor="dpr-scope">
@@ -1187,64 +833,14 @@ export function DprEntryView({
           ) : null}
         </SheetTile>
 
-        <SheetTile
-          icon={CloudSun}
-          colours={["#7dd3fc", "#0284c7"]}
+        <DprWeatherTile
+          value={sheet.weather}
+          options={settings.weatherOptions}
+          editable={editable}
           labelId="dpr-weather-label"
-          label={
-            <>
-              Weather <span className="font-semibold text-muted-foreground/80">(optional)</span>
-            </>
-          }
-          info={
-            <InfoTip label="About “Weather”">
-              Optional. Chosen from a fixed list, set under Daily Progress › Settings. Worth recording
-              on a day with time lost: it backs a delay or hindrance later. Press the chosen one again
-              to clear it.
-            </InfoTip>
-          }
-        >
-          {weatherOptions.length === 0 ? (
-            <p className="flex h-[var(--control-h,2.5rem)] items-center text-xs text-muted-foreground">
-              No weather options are set up in Daily Progress › Settings.
-            </p>
-          ) : (
-            // Four across; a longer list wraps onto further rows of four.
-            <div
-              role="group"
-              aria-labelledby="dpr-weather-label"
-              className="grid gap-[5px]"
-              style={{ gridTemplateColumns: `repeat(${Math.min(4, weatherOptions.length)}, minmax(0, 1fr))` }}
-            >
-              {weatherOptions.map((option) => {
-                const look = weatherLook(option);
-                const on = sheet.weather.toLowerCase() === option.toLowerCase();
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    aria-pressed={on}
-                    disabled={!editable}
-                    title={on && editable ? `${option} — press again to clear` : option}
-                    onClick={() => edit((previous) => ({ ...previous, weather: on ? "" : option }))}
-                    className={cn(
-                      "flex h-[var(--control-h,2.5rem)] min-w-0 items-center justify-center gap-[5px] rounded-[11px] border px-1 text-xs font-extrabold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed",
-                      on
-                        ? "keep-light border-transparent text-white shadow-sm"
-                        : "border-border/60 bg-background text-muted-foreground hover:text-foreground disabled:opacity-60",
-                    )}
-                    style={
-                      on ? { backgroundImage: `linear-gradient(135deg, ${look.colours[0]}, ${look.colours[1]})` } : undefined
-                    }
-                  >
-                    <look.icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{option}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </SheetTile>
+          onChange={(weather) => edit((previous) => ({ ...previous, weather }))}
+          info="Optional. Chosen from a fixed list, set under Daily Progress › Settings. Worth recording on a day with time lost: it backs a delay or hindrance later. Press the chosen one again to clear it."
+        />
 
         <SheetTile icon={CheckCircle2} colours={["#6ee7b7", "#059669"]} label="Status">
           <div
@@ -1576,373 +1172,49 @@ export function DprEntryView({
 
       {/* ── Manpower and plant ─────────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-        <SheetCard
-          tint="blue"
-          icon={Users}
-          colours={["#93c5fd", "#2563eb"]}
-          title="Manpower"
-          subtitle="Headcount by trade"
-          info={
-            <InfoTip label="About “Manpower”">
-              Headcount by trade. Required when any work is recorded; each headcount is a whole number
-              above zero. A trade keeps the colour it has on the Reports screen.
-            </InfoTip>
+        <DprManpowerCard
+          rows={sheet.manpower}
+          editable={editable}
+          trades={settings.trades}
+          tradeOrder={tradeOrder}
+          emptyText="None was recorded on this sheet."
+          info="Headcount by trade. Required when any work is recorded; each headcount is a whole number above zero. A trade keeps the colour it has on the Reports screen."
+          onEdit={editManpower}
+          onAdd={() =>
+            edit((previous) => ({ ...previous, manpower: [...previous.manpower, { id: nanoid(), trade: "", count: "" }] }))
           }
-          aside={
-            <span className="whitespace-nowrap rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-blue-700">
-              {formatQty(headcount)} on site
-            </span>
+          onRemove={(id) =>
+            edit((previous) => ({ ...previous, manpower: previous.manpower.filter((candidate) => candidate.id !== id) }))
           }
-        >
-          {shareTotal > 0 ? (
-            <div className="px-4 pt-3.5 sm:px-[18px]">
-              <div
-                className="flex h-3 overflow-hidden rounded-full bg-muted"
-                role="img"
-                aria-label={`Headcount by trade: ${share
-                  .map((part) => `${part.trade} ${formatQty(part.count)}`)
-                  .join(", ")}`}
-              >
-                {share.map((part) => (
-                  <i
-                    key={part.trade}
-                    className="block h-full"
-                    style={{ width: `${(part.count / shareTotal) * 100}%`, backgroundColor: colourOf(part.trade).light }}
-                    title={`${part.trade}: ${formatQty(part.count)}`}
-                  />
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-x-3.5 gap-y-1 pb-3 pt-1.5 text-xs font-bold text-muted-foreground">
-                {share.map((part) => (
-                  <span key={part.trade} className="flex min-w-0 items-center gap-1.5">
-                    <i
-                      className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                      style={{ backgroundColor: colourOf(part.trade).light }}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {part.trade} {formatQty(part.count)} · {Math.round((part.count / shareTotal) * 100)}%
-                    </span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          <fieldset disabled={!editable} className="min-w-0">
-            {sheet.manpower.length === 0 ? (
-              <DprReportZero
-                icon={Users}
-                colours={["#93c5fd", "#2563eb"]}
-                glow={["rgba(147, 197, 253, 0.55)", "rgba(196, 181, 253, 0.45)"]}
-                title="No manpower recorded"
-                text={editable ? "Add the trades on site today." : "None was recorded on this sheet."}
-              />
-            ) : (
-              <div className={cn("max-h-[40vh] overflow-y-auto", shareTotal > 0 && "border-t border-border/40")}>
-                {sheet.manpower.map((row, index) => {
-                  const colour = colourOf(row.trade);
-                  const TradeIcon = tradeIcon(row.trade);
-                  return (
-                    <div
-                      key={row.id}
-                      className="grid grid-cols-[minmax(0,1fr)_7.5rem_2rem] items-center gap-2.5 border-b border-border/40 px-4 py-2.5 last:border-b-0 sm:px-[18px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className="keep-light flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-white"
-                          style={{ backgroundImage: `linear-gradient(135deg, ${colour.card[0]}, ${colour.card[1]})` }}
-                          aria-hidden="true"
-                        >
-                          <TradeIcon className="h-[17px] w-[17px]" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <ConfiguredListPick
-                            className="h-9 font-semibold"
-                            value={row.trade}
-                            options={settings.trades}
-                            disabled={!editable}
-                            placeholder="Choose a trade"
-                            ariaLabel={`Trade, row ${index + 1}`}
-                            onChange={(trade) => editManpower(row.id, { trade })}
-                          />
-                        </div>
-                      </div>
-                      <Stepper
-                        value={row.count}
-                        colour={colour.light}
-                        ariaLabel={`Headcount, row ${index + 1}`}
-                        onChange={(count) => editManpower(row.id, { count })}
-                      />
-                      {editable ? (
-                        <RemoveButton
-                          label={`Remove trade, row ${index + 1}`}
-                          onClick={() =>
-                            edit((previous) => ({
-                              ...previous,
-                              manpower: previous.manpower.filter((candidate) => candidate.id !== row.id),
-                            }))
-                          }
-                        />
-                      ) : (
-                        <span aria-hidden="true" />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {editable ? (
-              <div className="border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-[18px]">
-                <AddButton
-                  tone="blue"
-                  onClick={() =>
-                    edit((previous) => ({
-                      ...previous,
-                      manpower: [...previous.manpower, { id: nanoid(), trade: "", count: "" }],
-                    }))
-                  }
-                >
-                  Add trade
-                </AddButton>
-              </div>
-            ) : null}
-          </fieldset>
-        </SheetCard>
-
-        <SheetCard
-          tint="amber"
-          icon={Truck}
-          colours={["#fcd34d", "#d97706"]}
-          title="Plant and equipment"
-          subtitle="Machines on site and the hours they worked"
-          info={
-            <InfoTip label="About “Plant and equipment”">
-              What was on site and how long it worked. Running and idle hours together cannot exceed
-              24 a day for each unit deployed. A blank number deployed counts as one.
-            </InfoTip>
+        />
+        <DprPlantCard
+          rows={sheet.equipment}
+          editable={editable}
+          equipmentTypes={settings.equipmentTypes}
+          emptyText="None was recorded on this sheet."
+          info="What was on site and how long it worked. Running and idle hours together cannot exceed 24 a day for each unit deployed. A blank number deployed counts as one."
+          onEdit={editEquipment}
+          onAdd={() =>
+            edit((previous) => ({
+              ...previous,
+              equipment: [...previous.equipment, { id: nanoid(), name: "", deployed: "1", runningHours: "", idleHours: "" }],
+            }))
           }
-          aside={<DprReportPill tone="warning">{sheet.equipment.length} recorded</DprReportPill>}
-        >
-          <fieldset disabled={!editable} className="min-w-0">
-            {sheet.equipment.length === 0 ? (
-              <DprReportZero
-                icon={Truck}
-                colours={["#fcd34d", "#d97706"]}
-                glow={["rgba(253, 230, 138, 0.6)", "rgba(254, 215, 170, 0.5)"]}
-                title="No plant recorded"
-                text={editable ? "Equipment used today appears here." : "None was recorded on this sheet."}
-              />
-            ) : (
-              <>
-                {/* Column names from sm up; a phone labels each figure under the equipment instead. */}
-                <div className="hidden grid-cols-[minmax(0,1fr)_6.5rem_4.75rem_4.75rem_2rem] gap-2 border-b border-border/40 bg-muted/30 px-4 py-2 text-[10.5px] font-extrabold uppercase tracking-wide text-muted-foreground sm:grid sm:px-[18px]">
-                  <span className="truncate">Equipment</span>
-                  <span className="truncate text-center">Nos</span>
-                  <span className="truncate text-right">Running hrs</span>
-                  <span className="truncate text-right">Idle hrs</span>
-                  <span />
-                </div>
-                <div className="max-h-[40vh] overflow-y-auto">
-                  {sheet.equipment.map((row, index) => {
-                    const colours = PLANT_COLOURS[index % PLANT_COLOURS.length];
-                    return (
-                      <div
-                        key={row.id}
-                        className="grid grid-cols-[minmax(0,1fr)_2rem] items-center gap-2 border-b border-border/40 px-4 py-2.5 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_6.5rem_4.75rem_4.75rem_2rem] sm:px-[18px]"
-                      >
-                        <div className="order-1 flex min-w-0 items-center gap-2.5 sm:order-none">
-                          <span
-                            className="keep-light flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-white"
-                            style={{ backgroundImage: `linear-gradient(135deg, ${colours[0]}, ${colours[1]})` }}
-                            aria-hidden="true"
-                          >
-                            <Truck className="h-[17px] w-[17px]" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <ConfiguredListPick
-                              className="h-9 font-semibold"
-                              value={row.name}
-                              options={settings.equipmentTypes}
-                              disabled={!editable}
-                              placeholder="Choose equipment"
-                              ariaLabel={`Equipment, row ${index + 1}`}
-                              onChange={(name) => editEquipment(row.id, { name })}
-                            />
-                          </div>
-                        </div>
-                        <div className="order-3 col-span-2 grid grid-cols-[6.5rem_minmax(0,1fr)_minmax(0,1fr)] gap-2 sm:contents">
-                          <div className="min-w-0">
-                            <span className="mb-1 block text-[10.5px] font-bold text-muted-foreground sm:hidden">Nos</span>
-                            <Stepper
-                              value={row.deployed}
-                              colour={colours[1]}
-                              placeholder="1"
-                              ariaLabel={`Number deployed, row ${index + 1}`}
-                              onChange={(deployed) => editEquipment(row.id, { deployed })}
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <span className="mb-1 block text-[10.5px] font-bold text-muted-foreground sm:hidden">Running hrs</span>
-                            <Input
-                              type="number"
-                              min={0}
-                              step="0.5"
-                              inputMode="decimal"
-                              placeholder="0"
-                              aria-label={`Running hours, row ${index + 1}`}
-                              className="h-9 w-full min-w-0 rounded-xl text-right font-bold tabular-nums"
-                              value={row.runningHours}
-                              onChange={(event) => editEquipment(row.id, { runningHours: event.target.value })}
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <span className="mb-1 block text-[10.5px] font-bold text-muted-foreground sm:hidden">Idle hrs</span>
-                            <Input
-                              type="number"
-                              min={0}
-                              step="0.5"
-                              inputMode="decimal"
-                              placeholder="0"
-                              aria-label={`Idle hours, row ${index + 1}`}
-                              className="h-9 w-full min-w-0 rounded-xl text-right font-bold tabular-nums"
-                              value={row.idleHours}
-                              onChange={(event) => editEquipment(row.id, { idleHours: event.target.value })}
-                            />
-                          </div>
-                        </div>
-                        <div className="order-2 sm:order-none">
-                          {editable ? (
-                            <RemoveButton
-                              label={`Remove equipment, row ${index + 1}`}
-                              onClick={() =>
-                                edit((previous) => ({
-                                  ...previous,
-                                  equipment: previous.equipment.filter((candidate) => candidate.id !== row.id),
-                                }))
-                              }
-                            />
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-            {editable ? (
-              <div className="border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-[18px]">
-                <AddButton
-                  tone="amber"
-                  onClick={() =>
-                    edit((previous) => ({
-                      ...previous,
-                      equipment: [
-                        ...previous.equipment,
-                        { id: nanoid(), name: "", deployed: "1", runningHours: "", idleHours: "" },
-                      ],
-                    }))
-                  }
-                >
-                  Add equipment
-                </AddButton>
-              </div>
-            ) : null}
-          </fieldset>
-        </SheetCard>
+          onRemove={(id) =>
+            edit((previous) => ({ ...previous, equipment: previous.equipment.filter((candidate) => candidate.id !== id) }))
+          }
+        />
       </div>
 
       {/* ── Lost time, hindrances and remarks ──────────────────────────────────────────────── */}
-      <SheetCard
-        tint="rose"
-        icon={Clock}
-        colours={["#fda4af", "#e11d48"]}
-        title="Lost time, hindrances and remarks"
-        subtitle="The site diary for the day"
-        info={
-          <InfoTip label="About “Lost time, hindrances and remarks”">
-            The basis for any delay the day caused. Time lost above zero needs a reason; a planned line
-            left at zero needs a row remark or a hindrance.
-          </InfoTip>
-        }
-        aside={<DprReportPill tone="danger">{formatQty(lostHours)} hrs lost</DprReportPill>}
-      >
-        <fieldset disabled={!editable} className="min-w-0">
-          {/* Time lost and its reason, then hindrances and remarks: one row on a wide screen. */}
-          <div className="grid grid-cols-1 gap-3.5 p-4 sm:px-[18px] md:grid-cols-2 xl:grid-cols-[12.5rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
-            <div className="min-w-0 space-y-1.5">
-              <DprFieldLabel htmlFor="dpr-lost-hours" accent={{ colour: "#e11d48", icon: Clock }}>
-                Time lost <span className="font-semibold text-muted-foreground/80">(hrs, max {settings.shiftHours})</span>
-              </DprFieldLabel>
-              <Input
-                id="dpr-lost-hours"
-                type="number"
-                min={0}
-                max={settings.shiftHours}
-                step="0.5"
-                inputMode="decimal"
-                placeholder="0"
-                className="rounded-xl font-bold"
-                value={sheet.lostTimeHours}
-                onChange={(event) => edit((previous) => ({ ...previous, lostTimeHours: event.target.value }))}
-              />
-              {/* One segment per shift hour, filled up to the time lost. */}
-              <div className="flex gap-1 pt-0.5" aria-hidden="true">
-                {Array.from({ length: Math.min(24, Math.max(1, Math.ceil(settings.shiftHours))) }, (_, hour) => (
-                  <i
-                    key={hour}
-                    className={cn("h-2 flex-1 rounded-[3px]", hour < lostHours ? "" : "bg-muted")}
-                    style={hour < lostHours ? { backgroundImage: "linear-gradient(90deg, #fb7185, #e11d48)" } : undefined}
-                  />
-                ))}
-              </div>
-            </div>
-            <div className="min-w-0 space-y-1.5">
-              <DprFieldLabel htmlFor="dpr-lost-reason" accent={{ colour: "#d97706", icon: AlertCircle }}>
-                Reason
-              </DprFieldLabel>
-              <Input
-                id="dpr-lost-reason"
-                placeholder="Rain, power failure, material shortage…"
-                className="rounded-xl font-semibold"
-                value={sheet.lostTimeReason}
-                onChange={(event) => edit((previous) => ({ ...previous, lostTimeReason: event.target.value }))}
-              />
-            </div>
-            <div className="min-w-0 space-y-1.5">
-              <DprFieldLabel htmlFor="dpr-hindrances" accent={{ colour: "#ea580c", icon: AlertTriangle }}>
-                Hindrances
-              </DprFieldLabel>
-              <Textarea
-                id="dpr-hindrances"
-                rows={3}
-                placeholder="Blockers raised today and who they sit with."
-                className="rounded-xl font-semibold"
-                value={sheet.hindrances}
-                onChange={(event) => edit((previous) => ({ ...previous, hindrances: event.target.value }))}
-              />
-              <p className="text-right text-[11px] font-bold tabular-nums text-muted-foreground">
-                {sheet.hindrances.length} char{sheet.hindrances.length === 1 ? "" : "s"}
-              </p>
-            </div>
-            <div className="min-w-0 space-y-1.5">
-              <DprFieldLabel htmlFor="dpr-remarks" accent={{ colour: "#7c3aed", icon: MessageSquare }}>
-                Remarks
-              </DprFieldLabel>
-              <Textarea
-                id="dpr-remarks"
-                rows={3}
-                placeholder="Anything else the day should be remembered by."
-                className="rounded-xl font-semibold"
-                value={sheet.remarks}
-                onChange={(event) => edit((previous) => ({ ...previous, remarks: event.target.value }))}
-              />
-              <p className="text-right text-[11px] font-bold tabular-nums text-muted-foreground">
-                {sheet.remarks.length} char{sheet.remarks.length === 1 ? "" : "s"}
-              </p>
-            </div>
-          </div>
-        </fieldset>
-      </SheetCard>
+      <DprDiaryCard
+        value={sheet}
+        editable={editable}
+        maxLostHours={settings.shiftHours * coverDays}
+        idPrefix="dpr"
+        info="The basis for any delay the day caused. Time lost above zero needs a reason; a planned line left at zero needs a row remark or a hindrance."
+        onChange={(patch) => edit((previous) => ({ ...previous, ...patch }))}
+      />
 
       {/* ── Worth checking ─────────────────────────────────────────────────────────────────── */}
       <SheetCard

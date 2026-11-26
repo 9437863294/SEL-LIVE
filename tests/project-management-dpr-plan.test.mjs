@@ -554,6 +554,22 @@ test('D10: equipment hours and lost time stay within the day and the shift', () 
   assert.deepEqual(sheetCheck({ lostTimeHours: '2', lostTimeReason: 'Rain' }).errors, []);
 });
 
+test('D10 on a sheet covering several days: plant hours and time lost allow every day it covers', () => {
+  // A weekly sheet dated the 12th covering the 7th–12th: six days, so 6 × 24 h per unit and 6 × 8 h lost.
+  const cover = { startDate: '2026-11-07', endDate: '2026-11-12' };
+  const week = sheetCheck(
+    { equipment: [{ name: 'JCB', deployed: 1, runningHours: 60, idleHours: 12 }], lostTimeHours: '12', lostTimeReason: 'Rain on two days' },
+    { cover },
+  );
+  assert.doesNotMatch(week.errors.join(), /24 a day|Time lost/);
+  const over = sheetCheck(
+    { equipment: [{ name: 'JCB', deployed: 1, runningHours: 140, idleHours: 10 }], lostTimeHours: '50', lostTimeReason: 'Rain' },
+    { cover },
+  );
+  assert.match(over.errors.join(), /more than 24 a day for each unit deployed — 144 over the 6 days this sheet covers/);
+  assert.match(over.errors.join(), /between 0 and 48 hours — the 8-hour shift over the 6 days this sheet covers/);
+});
+
 /* ── Board ──────────────────────────────────────────────────────────────────────────────────── */
 
 const boardInput = (over = {}) => ({

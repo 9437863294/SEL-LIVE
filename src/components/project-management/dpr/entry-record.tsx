@@ -18,9 +18,11 @@
  */
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   ArrowLeft,
   CheckCircle2,
+  HardHat,
   History,
   IndianRupee,
   ListChecks,
@@ -54,7 +56,15 @@ import {
   formatDprValueCompact,
 } from "@/lib/project-management-dpr-values";
 import type { DprDataState } from "@/components/project-management/dpr/use-dpr-data";
-import { dprScopeTone, formatDisplayDate, formatQty, formatQtyAt, todayIso } from "@/components/project-management/dpr/dpr-shell";
+import {
+  dprHref,
+  dprScopeTone,
+  formatDisplayDate,
+  formatQty,
+  formatQtyAt,
+  todayIso,
+} from "@/components/project-management/dpr/dpr-shell";
+import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import {
   DprFigureRow,
@@ -137,6 +147,8 @@ export interface ProgressRecordViewProps {
   onDelete: (entry: DprEntry) => Promise<boolean>;
   /** Defaults to the real today; fixed for a test. */
   today?: string;
+  /** The project, for the link from a pushed sheet back to Site progress › Review & push. */
+  mappingId?: string;
 }
 
 export function ProgressRecordView({
@@ -148,6 +160,7 @@ export function ProgressRecordView({
   onEdit,
   onDelete,
   today,
+  mappingId,
 }: ProgressRecordViewProps) {
   if (!entry && data.isLoading) {
     return (
@@ -187,6 +200,7 @@ export function ProgressRecordView({
       onEdit={onEdit}
       onDelete={onDelete}
       today={today ?? todayIso()}
+      mappingId={mappingId}
     />
   );
 }
@@ -240,6 +254,7 @@ function RecordBody({
   onEdit,
   onDelete,
   today,
+  mappingId,
 }: Omit<ProgressRecordViewProps, "entry" | "today" | "backLabel"> & {
   entry: DprEntry;
   today: string;
@@ -655,6 +670,17 @@ function RecordBody({
         </DprReportCard>
       </div>
 
+      {entry.sitePush ? (
+        <SitePushCard
+          entry={entry}
+          itemById={itemById}
+          decimalsFor={data.decimalsFor}
+          reviewHref={
+            mappingId ? dprHref(DPR_SITE_PATHS.review, mappingId, { scope: entry.scope, day: entry.date }) : null
+          }
+        />
+      ) : null}
+
       <DprReportCard icon={NotebookPen} colours={DIARY_COLOURS} title="Site diary">
         <Table className="table-fixed">
           <colgroup>
@@ -721,6 +747,262 @@ function VsPlan({ figures, decimals }: { figures: ReturnType<typeof dprRecordLin
     default:
       return <span className="font-extrabold text-muted-foreground/50">—</span>;
   }
+}
+
+const SITE_COLOURS: DprGradient = ["#fdba74", "#ea580c"];
+
+/** A Firestore timestamp (or anything with `toDate`) as a date, else null. */
+const stampDate = (value: unknown): Date | null => {
+  const candidate = value as { toDate?: () => Date } | null | undefined;
+  if (!candidate || typeof candidate.toDate !== "function") return null;
+  const date = candidate.toDate();
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+/**
+ * Where a pushed sheet's figures came from (Site progress, `project-management-dpr-site.ts`): the
+ * site's total per BOQ line, day by day, what Head Office put on the sheet — its own figure where it
+ * changed the site's, with the reason — and what the line holds now, if it was edited since.
+ */
+function SitePushCard({
+  entry,
+  itemById,
+  decimalsFor,
+  reviewHref,
+}: {
+  entry: DprEntry;
+  itemById: ReadonlyMap<string, DprDataState["boqItems"][number]>;
+  decimalsFor: (unit: string) => number;
+  reviewHref: string | null;
+}) {
+  const trace = entry.sitePush!;
+  const pushedAt = stampDate(trace.pushedAt);
+  const windowText =
+    trace.window.startDate === trace.window.endDate
+      ? formatDisplayDate(trace.window.startDate)
+      : `${formatDisplayDate(trace.window.startDate)} – ${formatDisplayDate(trace.window.endDate)}`;
+  const subtitle = [
+    trace.pushedByName ? `Pushed by ${trace.pushedByName}` : "Pushed",
+    pushedAt ? pushedAt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "",
+    `${plural(trace.siteEntryIds.length, "site entry", "site entries")} · ${windowText}`,
+    trace.pushCount > 1 ? `pushed ${trace.pushCount} times` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const slWidth = dprSlNoColumnWidth(trace.lines.map((line) => itemById.get(line.boqItemId)?.boqSlNo));
+
+  return (
+    <DprReportCard
+      icon={HardHat}
+      colours={SITE_COLOURS}
+      title="From site progress"
+      subtitle={subtitle}
+      aside={
+        <span className="flex items-center gap-2">
+          <InfoTip label="About figures pushed from site progress">
+            Head Office pushed these figures from the site&apos;s daily entries for the days this sheet covers. Each line
+            shows the site&apos;s total, day by day, and the figure put on the sheet — Head Office&apos;s own where it
+            changed the site&apos;s, with the reason. &quot;Now&quot; is what the line holds today, if the sheet was edited
+            after the push.
+          </InfoTip>
+          {reviewHref ? (
+            <Button asChild variant="outline" size="sm" className="h-8 rounded-[10px] font-bold">
+              <Link href={reviewHref}>Open in Review &amp; push</Link>
+            </Button>
+          ) : null}
+        </span>
+      }
+    >
+      <div className="min-w-0 overflow-x-auto">
+        <Table className="min-w-[760px] table-fixed">
+          <colgroup>
+            <col style={{ width: slWidth }} />
+            <col />
+            <col className="w-[96px]" />
+            <col className="w-[96px]" />
+            <col className="w-[96px]" />
+            <col className="w-[220px]" />
+          </colgroup>
+          <TableHeader>
+            <TableRow>
+              <TableHead>SL No</TableHead>
+              <TableHead>BOQ line</TableHead>
+              <TableHead className="text-right">Site total</TableHead>
+              <TableHead className="text-right">Pushed</TableHead>
+              <TableHead className="text-right">Now</TableHead>
+              <TableHead>Day by day</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {trace.lines.map((line) => {
+              const item = itemById.get(line.boqItemId);
+              const sheetLine = (entry.lines ?? []).find((candidate) => candidate?.boqItemId === line.boqItemId);
+              const decimals = decimalsFor(item?.unit ?? sheetLine?.unit ?? "");
+              const now = sheetLine ? (sheetLine.actualEntered === false ? null : dprNumber(sheetLine.actualQty)) : null;
+              const changedSince = now !== null && Math.abs(now - line.pushedQty) > 1e-9;
+              const adjusted = Math.abs(line.pushedQty - line.siteQty) > 1e-9;
+              return (
+                <TableRow key={line.boqItemId} className="align-top">
+                  <TableCell>
+                    <DprSlNoPill
+                      slNo={item?.boqSlNo || sheetLine?.boqSlNo || "—"}
+                      seed={line.boqItemId}
+                    />
+                  </TableCell>
+                  <TableCell className="min-w-0">
+                    <span className="block truncate text-sm font-semibold" title={item?.description || sheetLine?.description}>
+                      {item?.description || sheetLine?.description || "BOQ line"}
+                    </span>
+                    {adjusted && line.note ? (
+                      <span className="mt-0.5 block whitespace-normal break-words text-xs text-amber-700 dark:text-amber-300">
+                        Changed by Head Office: {line.note}
+                      </span>
+                    ) : null}
+                    {line.remarks ? (
+                      <span className="mt-0.5 block whitespace-normal break-words text-xs text-muted-foreground">{line.remarks}</span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="text-right text-sm tabular-nums">{formatQtyAt(line.siteQty, decimals)}</TableCell>
+                  <TableCell className={cn("text-right text-sm font-extrabold tabular-nums", adjusted && "text-amber-700 dark:text-amber-300")}>
+                    {formatQtyAt(line.pushedQty, decimals)}
+                  </TableCell>
+                  <TableCell className={cn("text-right text-sm tabular-nums", changedSince && "font-extrabold text-violet-700 dark:text-violet-300")}>
+                    {now === null ? "—" : formatQtyAt(now, decimals)}
+                    {changedSince ? <span className="block text-[10.5px] font-semibold">edited since</span> : null}
+                  </TableCell>
+                  <TableCell>
+                    <span className="flex flex-wrap gap-1">
+                      {line.days.length === 0 ? (
+                        <span className="text-xs text-muted-foreground">No site figure</span>
+                      ) : (
+                        line.days.map((day) => (
+                          <span
+                            key={day.date}
+                            className="whitespace-nowrap rounded-md border border-border/60 bg-muted/40 px-1.5 py-0.5 text-[11px] tabular-nums"
+                          >
+                            {formatDisplayDate(day.date).slice(0, 6)} · <b>{formatQtyAt(day.qty, decimals)}</b>
+                          </span>
+                        ))
+                      )}
+                    </span>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
+      {trace.manpower && trace.manpower.length > 0 ? (
+        // The site's manpower behind the sheet's: the day's headcount on a one-day sheet, the
+        // man-days (daily headcounts added up) on a sheet covering several days.
+        <div className="border-t border-border/60 px-4 py-3 sm:px-5">
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+            Manpower from the site
+            {trace.manpowerKept ? (
+              <span className="normal-case tracking-normal text-amber-700 dark:text-amber-300">
+                · the sheet kept the manpower Head Office typed
+              </span>
+            ) : null}
+          </div>
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {trace.manpower.map((row) => (
+              <li key={row.trade} className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">
+                <b className="mr-1 truncate">{row.trade}</b>
+                <span className="font-extrabold tabular-nums">{formatQty(row.pushed)}</span>
+                <span className="text-xs text-muted-foreground">
+                  {trace.window.startDate === trace.window.endDate ? "on site" : "man-days"}
+                </span>
+                {trace.window.startDate !== trace.window.endDate
+                  ? row.days.map((day) => (
+                      <span
+                        key={day.date}
+                        className="whitespace-nowrap rounded-md border border-border/60 bg-muted/40 px-1.5 py-0.5 text-[11px] tabular-nums"
+                      >
+                        {formatDisplayDate(day.date).slice(0, 6)} · <b>{formatQty(day.count)}</b>
+                      </span>
+                    ))
+                  : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {trace.equipment && trace.equipment.length > 0 ? (
+        // The site's plant behind the sheet's: the most units out on any day, the hours added up.
+        <div className="border-t border-border/60 px-4 py-3 sm:px-5">
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+            Plant from the site
+            {trace.equipmentKept ? (
+              <span className="normal-case tracking-normal text-amber-700 dark:text-amber-300">
+                · the sheet kept the plant Head Office typed
+              </span>
+            ) : null}
+          </div>
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {trace.equipment.map((row) => (
+              <li
+                key={row.name}
+                className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm"
+                title={row.days
+                  .map((day) => `${formatDisplayDate(day.date).slice(0, 6)}: ${day.deployed} no., ${formatQty(day.runningHours)} h running, ${formatQty(day.idleHours)} h idle`)
+                  .join("\n")}
+              >
+                <b className="mr-1 truncate">{row.name}</b>
+                <span className="text-xs text-muted-foreground">{row.deployed} no. ·</span>
+                <span className="font-extrabold tabular-nums">{formatQty(row.runningHours)}</span>
+                <span className="text-xs text-muted-foreground">h running</span>
+                {row.idleHours > 0 ? (
+                  <span className="text-xs text-muted-foreground">· {formatQty(row.idleHours)} h idle</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {trace.diary &&
+      (trace.diary.weather || trace.diary.lostTimeHours > 0 || trace.diary.lostTimeReason || trace.diary.hindrances) ? (
+        // Weather, time lost and hindrances as the site gave them; where Head Office's own stayed on the sheet.
+        <div className="border-t border-border/60 px-4 py-3 text-sm sm:px-5">
+          <div className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">Diary from the site</div>
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[7rem_minmax(0,1fr)]">
+            {trace.diary.weather ? (
+              <>
+                <dt className="text-xs font-bold text-muted-foreground">Weather</dt>
+                <dd>
+                  {trace.diary.weather}
+                  {trace.diary.kept.includes("weather") ? <KeptNote /> : null}
+                </dd>
+              </>
+            ) : null}
+            {trace.diary.lostTimeHours > 0 || trace.diary.lostTimeReason ? (
+              <>
+                <dt className="text-xs font-bold text-muted-foreground">Time lost</dt>
+                <dd>
+                  <b className="tabular-nums">{formatQty(trace.diary.lostTimeHours)} h</b>
+                  {trace.diary.lostTimeReason ? ` — ${trace.diary.lostTimeReason}` : ""}
+                  {trace.diary.kept.includes("lostTime") ? <KeptNote /> : null}
+                </dd>
+              </>
+            ) : null}
+            {trace.diary.hindrances ? (
+              <>
+                <dt className="text-xs font-bold text-muted-foreground">Hindrances</dt>
+                <dd className="whitespace-pre-line">
+                  {trace.diary.hindrances}
+                  {trace.diary.kept.includes("hindrances") ? <KeptNote /> : null}
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        </div>
+      ) : null}
+    </DprReportCard>
+  );
+}
+
+/** Beside a site figure the sheet did not take: Head Office's own stayed. */
+function KeptNote() {
+  return <span className="text-amber-700 dark:text-amber-300"> · the sheet kept Head Office&apos;s own</span>;
 }
 
 /** One diary line: label, then the value — prose, so it wraps rather than hiding behind a tooltip. */

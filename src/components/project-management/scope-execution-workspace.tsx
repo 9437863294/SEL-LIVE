@@ -53,6 +53,7 @@ import { isBoqSectionHeader } from "@/lib/project-management-boq-columns";
 // Single source of truth for where the JMC screens live, so this link cannot drift from the routes.
 import { PM_JMC_BASE_PATH } from "@/lib/jmc-module";
 import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
+import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import {
   TOWER_PROGRESS_PERMISSION_RESOURCE,
   towerProgressHref,
@@ -212,6 +213,8 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
   const canExport = can("Export", resource);
   const canViewJmc = can("View", "Project Management.JMC");
   const canViewDpr = can("View", DPR_PERMISSION_RESOURCE);
+  // Site staff with only Site progress open their daily entry instead.
+  const canViewSiteProgress = can("View", DPR_SITE_PERMISSION_RESOURCE);
   const canViewTowerProgress = can("View", TOWER_PROGRESS_PERMISSION_RESOURCE);
 
   const [mapping, setMapping] = useState<ProjectMapping | null>(null);
@@ -847,10 +850,10 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
           {/* Daily progress against this scope's BOQ lines — projected versus actual, day by day
               (see src/lib/project-management-dpr.ts). Both lanes run one, so the link carries the
               scope through and the DPR opens already filtered to it. */}
-          {canViewDpr && (
+          {(canViewDpr || canViewSiteProgress) && (
             <Button variant="outline" className="flex-1 px-3 sm:flex-none sm:px-4" asChild>
               <Link
-                href={`${DPR_BASE_PATH}?project=${encodeURIComponent(mappingId)}&scope=${scope}`}
+                href={`${canViewDpr ? DPR_BASE_PATH : DPR_SITE_BASE_PATH}?project=${encodeURIComponent(mappingId)}&scope=${scope}`}
               >
                 <Activity className="mr-2 h-4 w-4" />Daily Progress
               </Link>
