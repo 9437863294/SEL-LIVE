@@ -1,120 +1,49 @@
 "use client";
 
 /**
- * The DPR sheet's parts, shared by Record progress (`entry-view.tsx`) and Site daily entry
- * (`site-entry-view.tsx`), so the site keeps its diary exactly as the sheet does (the user,
- * 2026-11-26, of the sheet's Manpower, Plant and equipment, Lost time and Weather: "keep all of
- * this things over here").
+ * The day sheet's shared layout. Site daily entry (`site-entry-view.tsx`) and Record progress
+ * (`entry-view.tsx`) read alike — the user built the site page from an HTML mock-up (2026-11-26),
+ * then asked for Record progress to take the same layout (2026-11-27: "take this layout and make it
+ * in [Record progress]"):
  *
- * The small parts — tinted cards and tiles, configured-list picks, − / + steppers, the trade and
- * plant colours — and the whole Weather tile, Manpower card, Plant and equipment card, and Lost
- * time, hindrances and remarks card. Props only: each screen keeps its own state as typed text and
- * takes the edits back.
+ *  - a compact command header — back, the project and the day's standing, scope pills, a day
+ *    stepper, the schedule's badges — with the last 14 days under it (`DprDayHeader`, `DprDayStrip`);
+ *  - four figures (`DprKpiCard`);
+ *  - the work card, its filter and actions in the header (`DprWorkCard`, `DprRowFilter`,
+ *    `DprFoldAllButton`), the table's BOQ tag and the tinted day column (`DPR_TABLE_HEAD`…);
+ *  - three compact cards: manpower, plant & equipment, weather & site diary;
+ *  - a slim status bar pinned to the bottom (`DprStatusBar`).
+ *
+ * Change the look here, once. Also the configured-list pick and the weather icons both screens use.
+ * Props only: each screen keeps its own state as typed text and takes the edits back.
  */
 
-import { useMemo, type ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import {
-  AlertCircle,
-  AlertTriangle,
-  Anchor,
-  BrickWall,
-  Clock,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Cloud,
   CloudRain,
-  CloudSun,
-  Construction,
-  Flame,
-  Hammer,
-  HardHat,
-  MessageSquare,
-  Minus,
-  PaintRoller,
-  Plus,
+  Search,
   Sun,
   ThermometerSun,
-  Tractor,
-  Trash2,
-  Truck,
-  User,
-  Users,
-  Wrench,
-  Zap,
+  X,
   type LucideIcon,
 } from "lucide-react";
-import { dprNumber } from "@/lib/project-management-dpr";
-import { DprFieldLabel, formatQty } from "@/components/project-management/dpr/dpr-shell";
-import {
-  DprGradientChip,
-  DprReportPill,
-  DprReportZero,
-  type DprGradient,
-} from "@/components/project-management/dpr/reports-parts";
+import { DPR_SCOPES, parseIsoDate, type DprScope } from "@/lib/project-management-dpr";
+import { dprShortDate } from "@/lib/project-management-dpr-plan";
+import { formatDisplayDate, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
+import type { DprGradient } from "@/components/project-management/dpr/reports-parts";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-/* ── Colour ─────────────────────────────────────────────────────────────────────────────────── */
-
-export interface DprTradeColour {
-  /** The palette slot: the share bar and legend. */
-  light: string;
-  /** Darker steps of the same hue for the avatar chip, so its white icon stays readable. */
-  card: DprGradient;
-}
-
-/**
- * The Reports screen's trade palette (the dataviz reference categorical order), so a trade wears
- * the same colour here as in the manpower report. Slots follow `dprTradeOrder`.
- */
-const TRADE_SLOTS: readonly DprTradeColour[] = [
-  { light: "#2a78d6", card: ["#2a78d6", "#1c5cab"] },
-  { light: "#eb6834", card: ["#d9572a", "#a8401b"] },
-  { light: "#1baf7a", card: ["#15936a", "#0d6b4c"] },
-  { light: "#eda100", card: ["#b97d00", "#8a5c00"] },
-  { light: "#e87ba4", card: ["#c95a85", "#9c3a62"] },
-  { light: "#008300", card: ["#0a8a0a", "#006100"] },
-  { light: "#6250d6", card: ["#6250d6", "#4535a8"] },
-  { light: "#e34948", card: ["#d63c3b", "#a82a29"] },
-];
-const TRADE_OTHER: DprTradeColour = { light: "#94a3b8", card: ["#64748b", "#475569"] };
-
-/** A colour per trade, by its place in `order` (the register's trade order, then any new trade). */
-export function dprTradeColourOf(order: readonly string[]): (trade: string) => DprTradeColour {
-  const slot = new Map(order.map((trade, index) => [trade.toLowerCase(), index]));
-  return (trade: string) => {
-    const index = slot.get(trade.trim().toLowerCase());
-    return index === undefined ? TRADE_OTHER : (TRADE_SLOTS[index] ?? TRADE_OTHER);
-  };
-}
-
-/** A trade's icon, by what it is called (as the manpower report draws it). */
-const TRADE_ICONS: Array<[RegExp, LucideIcon]> = [
-  [/mason|brick/i, BrickWall],
-  [/helper|labou?r|khalasi/i, User],
-  [/carpent|shutter/i, Hammer],
-  [/bar ?bend|steel|rebar/i, Construction],
-  [/fitter|plumb|mechanic/i, Wrench],
-  [/rigger/i, Anchor],
-  [/weld/i, Flame],
-  [/electric/i, Zap],
-  [/paint/i, PaintRoller],
-  [/operator|driver/i, Tractor],
-  [/supervis|foreman|engineer/i, HardHat],
-];
-export const dprTradeIcon = (trade: string): LucideIcon =>
-  TRADE_ICONS.find(([pattern]) => pattern.test(trade))?.[1] ?? Users;
-
-/** Plant takes the amber end of the same palette, offset so it never matches the trade beside it. */
-export const DPR_PLANT_COLOURS: readonly DprGradient[] = [
-  ["#fcd34d", "#d97706"],
-  ["#fdba74", "#ea580c"],
-  ["#67e8f9", "#0891b2"],
-  ["#c4b5fd", "#7c3aed"],
-];
+/* ── Weather and configured lists ───────────────────────────────────────────────────────────── */
 
 /** A weather option's icon and colours, by what it is called; a generic cloud otherwise. */
 export const dprWeatherLook = (option: string): { icon: LucideIcon; colours: DprGradient } => {
@@ -124,8 +53,6 @@ export const dprWeatherLook = (option: string): { icon: LucideIcon; colours: Dpr
   if (/cloud|overcast/i.test(option)) return { icon: Cloud, colours: ["#cbd5e1", "#64748b"] };
   return { icon: Cloud, colours: ["#7dd3fc", "#0284c7"] };
 };
-
-/* ── Small parts ────────────────────────────────────────────────────────────────────────────── */
 
 /**
  * A dropdown over one of the project's configured lists (Daily Progress › Settings › Lists).
@@ -187,744 +114,860 @@ export function DprConfiguredListPick({
   );
 }
 
-/** A tile: a gradient edge, a labelled icon chip, then its control. */
-export function DprSheetTile({
-  icon,
-  colours,
+/* ── Small helpers ──────────────────────────────────────────────────────────────────────────── */
+
+export const DPR_WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/** "Thu, 26 Nov". */
+export const dprWeekdayDate = (iso: string): string => {
+  const parsed = parseIsoDate(iso);
+  return parsed ? `${DPR_WEEKDAY_SHORT[parsed.getDay()]}, ${dprShortDate(iso)}` : iso;
+};
+
+/** A typed figure as a number; blank or not a number reads as 0. */
+const typedNumber = (text: string | undefined): number => {
+  const value = Number(String(text ?? "").replace(/,/g, "").trim());
+  return Number.isFinite(value) ? value : 0;
+};
+
+/** A headcount as typed, when it is a whole number above zero; else null. */
+export const dprWholeHeadcount = (text: string): number | null => {
+  const value = Number(String(text ?? "").trim());
+  return String(text ?? "").trim() !== "" && Number.isInteger(value) && value > 0 ? value : null;
+};
+
+/**
+ * True for a click on a row itself — the same test Bill Tracking's and Daily Requisition's tables
+ * use. React bubbles clicks from portals through the row, so only clicks inside its own DOM count;
+ * never ones on its controls (an arrow, ✕, a link, a box), nor a drag that selected text.
+ */
+export function dprIsRowOwnClick(event: MouseEvent<HTMLElement>): boolean {
+  const target = event.target as HTMLElement;
+  if (!event.currentTarget.contains(target)) return false;
+  if (target.closest('a, button, input, label, select, textarea, [role="checkbox"], [role="menuitem"]')) return false;
+  return !window.getSelection()?.toString();
+}
+
+/* ── The command header and the last 14 days ────────────────────────────────────────────────── */
+
+/** The header's pill: where the day stands. */
+export interface DprDayPill {
+  text: string;
+  className: string;
+  title?: string;
+}
+
+/**
+ * A compact command header: back, the project and the day's standing, the title; scope pills and a
+ * day stepper; badges and actions on the right — the last 14 days under it. Sticky under the app's
+ * bar from lg up; on a phone it scrolls away.
+ */
+export function DprDayHeader({
+  onBack,
+  backLabel,
+  projectName,
+  pill,
+  title,
+  scope,
+  onScope,
+  date,
+  onDate,
+  max,
+  dateId,
+  previous,
+  next,
+  previousLabel = "Previous day",
+  nextLabel = "Next day",
+  jump,
+  badges,
+  children,
+}: {
+  onBack?: () => void;
+  backLabel?: string;
+  projectName: string;
+  pill: DprDayPill;
+  title: string;
+  scope: DprScope;
+  onScope: (next: DprScope) => void;
+  date: string;
+  onDate: (next: string) => void;
+  /** The latest day the date box offers. */
+  max: string;
+  dateId: string;
+  /** The day the ‹ arrow opens, or null to leave it off. */
+  previous: string | null;
+  /** The day the › arrow opens, or null to leave it off. */
+  next: string | null;
+  previousLabel?: string;
+  nextLabel?: string;
+  /** A quick way to the day that matters ("Today", "Latest"), shown while another day is open. */
+  jump?: { label: string; date: string; title?: string } | null;
+  /** Right of the stepper: the schedule's badges and the page's own link. */
+  badges?: ReactNode;
+  /** Under the header's row: the last 14 days. */
+  children?: ReactNode;
+}) {
+  return (
+    <header className="z-20 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm lg:sticky lg:top-[calc(var(--app-header-offset,4rem)+0.5rem)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          {onBack ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium"
+                onClick={onBack}
+              >
+                <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                {backLabel}
+              </Button>
+              <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+            </>
+          ) : null}
+          <div className="min-w-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
+                {projectName}
+              </span>
+              <span
+                className={cn("whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold", pill.className)}
+                title={pill.title}
+              >
+                {pill.text}
+              </span>
+            </div>
+            <h1 className="text-sm font-bold">{title}</h1>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded-lg border border-border/60 bg-muted p-0.5 text-xs font-medium"
+            role="group"
+            aria-label="Scope"
+          >
+            {DPR_SCOPES.map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={option === scope}
+                onClick={() => onScope(option)}
+                className={cn(
+                  "rounded-md px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  option === scope ? "bg-card font-semibold text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+          <div className="inline-flex items-center rounded-lg border border-border/60 bg-card text-xs">
+            <button
+              type="button"
+              className="rounded-l-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+              aria-label={previousLabel}
+              title={previous ? `${previousLabel}: ${formatDisplayDate(previous)}` : previousLabel}
+              disabled={!previous}
+              onClick={() => previous && onDate(previous)}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <input
+              id={dateId}
+              type="date"
+              aria-label="Day"
+              className="h-7 border-x border-border/60 bg-transparent px-2 font-semibold tabular-nums outline-none"
+              value={date}
+              max={max}
+              onChange={(event) => onDate(event.target.value)}
+            />
+            <button
+              type="button"
+              className="rounded-r-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+              aria-label={nextLabel}
+              title={next ? `${nextLabel}: ${formatDisplayDate(next)}` : nextLabel}
+              disabled={!next}
+              onClick={() => next && onDate(next)}
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          {jump && jump.date !== date ? (
+            <button
+              type="button"
+              className="rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={jump.title}
+              onClick={() => onDate(jump.date)}
+            >
+              {jump.label}
+            </button>
+          ) : null}
+        </div>
+
+        {badges ? <div className="flex flex-wrap items-center gap-2">{badges}</div> : null}
+      </div>
+      {children}
+    </header>
+  );
+}
+
+/** A badge in the header: the schedule, the days a sheet covers, whether the day is a recording day. */
+export function DprHeaderBadge({
+  tone = "sky",
+  title,
+  children,
+}: {
+  tone?: "sky" | "slate" | "amber" | "emerald";
+  title?: string;
+  children: ReactNode;
+}) {
+  const tones = {
+    sky: "border-sky-200 bg-sky-50 text-sky-800",
+    slate: "border-slate-200 bg-slate-50 text-slate-700",
+    amber: "border-amber-200 bg-amber-50 text-amber-800",
+    emerald: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  } as const;
+  return (
+    <span
+      className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium", tones[tone])}
+      title={title}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** One day on the strip: its date, its dot's colour, and its standing in words. */
+export interface DprStripDay {
+  day: string;
+  dot: string;
+  statusText: string;
+}
+
+/** The last 14 days at a glance: each day's dot says where it stands; select one to open it. */
+export function DprDayStrip({
+  days,
+  selected,
+  onSelect,
+  legend,
+}: {
+  days: readonly DprStripDay[];
+  selected: string;
+  onSelect: (day: string) => void;
+  legend: ReadonlyArray<{ dot: string; label: string }>;
+}) {
+  return (
+    <div className="border-t border-border/60 bg-muted/30 px-3 py-1.5 sm:px-4">
+      <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+        <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">Last 14 days:</span>
+        <div className="flex items-center gap-1">
+          {days.map(({ day, dot, statusText }) => {
+            const parsed = parseIsoDate(day);
+            const isSelected = day === selected;
+            return (
+              <button
+                key={day}
+                type="button"
+                aria-pressed={isSelected}
+                aria-label={`${formatDisplayDate(day)}: ${statusText}`}
+                title={`${formatDisplayDate(day)} · ${statusText}`}
+                onClick={() => onSelect(day)}
+                className={cn(
+                  "flex min-w-[44px] shrink-0 flex-col items-center rounded-lg border px-2 py-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  isSelected
+                    ? "keep-light border-indigo-600 bg-indigo-600 font-bold text-white shadow-sm"
+                    : "border-border/60 bg-card hover:border-foreground/30",
+                )}
+              >
+                <span className="uppercase opacity-75">{parsed ? DPR_WEEKDAY_SHORT[parsed.getDay()] : ""}</span>
+                <span className="text-xs font-bold tabular-nums">{parsed ? parsed.getDate() : ""}</span>
+                <span className={cn("mt-0.5 h-1.5 w-1.5 rounded-full", isSelected ? "bg-white" : dot)} aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+        <div className="ml-auto hidden shrink-0 items-center gap-3 pl-2 text-[11px] text-muted-foreground md:flex">
+          {legend.map(({ dot, label }) => (
+            <span key={label} className="flex items-center gap-1">
+              <i className={cn("h-2 w-2 rounded-full", dot)} aria-hidden="true" />
+              {label}
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── The figures, the work card, the status bar ─────────────────────────────────────────────── */
+
+/** One of the four figures over the day. */
+export function DprKpiCard({
   label,
-  labelId,
-  htmlFor,
+  value,
+  detail,
+  valueClassName,
   info,
   children,
 }: {
-  icon: LucideIcon;
-  colours: DprGradient;
-  label: ReactNode;
-  labelId?: string;
-  htmlFor?: string;
-  info?: ReactNode;
-  children: ReactNode;
+  label: string;
+  value: string;
+  detail?: string;
+  valueClassName?: string;
+  info?: string;
+  children?: ReactNode;
 }) {
-  const labelClass = "min-w-0 truncate text-[11.5px] font-extrabold text-muted-foreground";
   return (
-    <div className="relative min-w-0 overflow-hidden rounded-[18px] border border-border/60 bg-card py-3 pl-4 pr-3.5 shadow-sm">
-      <span
-        className="pointer-events-none absolute inset-y-0 left-0 w-1"
-        style={{ backgroundImage: `linear-gradient(${colours[0]}, ${colours[1]})` }}
-        aria-hidden="true"
-      />
-      <div className="mb-[7px] flex h-6 min-w-0 items-center gap-[7px]">
-        <DprGradientChip icon={icon} colours={colours} className="h-[22px] w-[22px] rounded-[7px]" iconClassName="h-3 w-3" />
-        {htmlFor ? (
-          <Label htmlFor={htmlFor} id={labelId} className={labelClass}>
-            {label}
-          </Label>
-        ) : (
-          <span id={labelId} className={labelClass}>
-            {label}
-          </span>
-        )}
-        {info}
+    <div className="min-w-0 rounded-xl border border-border/60 bg-card p-3 shadow-sm">
+      <div className="flex min-w-0 items-center gap-1">
+        <span className="truncate text-[11px] font-medium text-muted-foreground" title={label}>
+          {label}
+        </span>
+        {info ? <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip> : null}
       </div>
+      <div className={cn("mt-0.5 truncate text-lg font-bold tabular-nums", valueClassName)}>{value}</div>
+      {detail ? (
+        <div className="truncate text-[11px] text-muted-foreground" title={detail}>
+          {detail}
+        </div>
+      ) : null}
       {children}
     </div>
   );
 }
 
-const CARD_TINTS = {
-  emerald: "from-emerald-50",
-  blue: "from-blue-50",
-  amber: "from-amber-50",
-  rose: "from-rose-50",
-} as const;
+/** A thin bar under a figure: how much of it is done (0–100). */
+export function DprKpiBar({ pct }: { pct: number }) {
+  return (
+    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+      <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
+    </div>
+  );
+}
 
-/**
- * A card of the sheet: the reports' card, its header tinted in the card's own colour (the mock-up's
- * emerald work, blue manpower, amber plant, rose diary), with an optional InfoTip beside the title.
- */
-export function DprSheetCard({
-  tint,
-  icon,
-  colours,
+/** The work card: its title with help and a line under it, the filter and actions on the right. */
+export function DprWorkCard({
   title,
-  subtitle,
   info,
-  aside,
+  subtitle,
+  toolbar,
   children,
 }: {
-  tint: keyof typeof CARD_TINTS;
-  icon: LucideIcon;
-  colours: DprGradient;
   title: string;
-  subtitle?: string;
-  info?: ReactNode;
-  aside?: ReactNode;
+  info: ReactNode;
+  subtitle?: ReactNode;
+  toolbar?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
-      <div
-        className={cn(
-          "flex flex-wrap items-center gap-2.5 border-b border-border/60 bg-gradient-to-r to-transparent px-4 py-3 sm:px-[18px]",
-          CARD_TINTS[tint],
-        )}
-      >
-        <DprGradientChip icon={icon} colours={colours} className="h-8 w-8 rounded-[10px]" iconClassName="h-4 w-4" />
-        <div className="min-w-0 flex-1">
+    <section className="min-w-0 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-4 py-2.5">
+        <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
-            <b className="truncate text-[14.5px] leading-tight">{title}</b>
+            <h2 className="truncate text-sm font-bold">{title}</h2>
             {info}
           </div>
-          {subtitle ? (
-            <small className="block truncate text-[11.5px] font-semibold text-muted-foreground" title={subtitle}>
-              {subtitle}
-            </small>
-          ) : null}
+          {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
         </div>
-        {aside ? <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">{aside}</div> : null}
+        {toolbar ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{toolbar}</div> : null}
       </div>
       {children}
     </section>
   );
 }
 
-const ADD_TONES = {
-  emerald: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  blue: "border-blue-200 bg-blue-50 text-blue-700",
-  amber: "border-amber-200 bg-amber-50 text-amber-800",
-} as const;
-
-/** The dashed "Add …" button at the foot of a card. */
-export function DprAddButton({
-  tone,
-  onClick,
-  children,
-}: {
-  tone: keyof typeof ADD_TONES;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "inline-flex h-[38px] items-center gap-1.5 rounded-[11px] border border-dashed px-3.5 text-sm font-extrabold transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        ADD_TONES[tone],
-      )}
-    >
-      <Plus className="h-4 w-4" aria-hidden="true" />
-      {children}
-    </button>
-  );
-}
-
-/** A number with − and + either side. Typed as text, so the checks still see exactly what was typed. */
-export function DprStepper({
+/** The work card's filter box. */
+export function DprRowFilter({
   value,
   onChange,
   ariaLabel,
-  colour,
-  step = 1,
-  placeholder = "0",
-  inputMode = "numeric",
+  placeholder,
 }: {
   value: string;
   onChange: (next: string) => void;
   ariaLabel: string;
-  /** The − and + glyphs' colour: the row's trade or plant colour. */
-  colour: string;
-  step?: number;
-  placeholder?: string;
-  inputMode?: "numeric" | "decimal";
+  placeholder: string;
 }) {
-  const bump = (delta: number) => {
-    const next = Math.max(0, Math.round((dprNumber(value) + delta) * 100) / 100);
-    onChange(String(next));
-  };
-  const side =
-    "flex h-full w-8 shrink-0 items-center justify-center bg-muted/60 transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
   return (
-    <div className="flex h-9 min-w-0 items-center overflow-hidden rounded-xl border border-border/60 bg-background">
-      <button type="button" className={side} style={{ color: colour }} aria-label={`Less — ${ariaLabel}`} onClick={() => bump(-step)}>
-        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <input
-        type="text"
-        inputMode={inputMode}
-        placeholder={placeholder}
+    <div className="relative w-full sm:w-48">
+      <Search
+        className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <Input
         aria-label={ariaLabel}
-        className="h-full w-full min-w-0 border-0 bg-transparent px-1 text-center text-[15px] font-extrabold tabular-nums outline-none placeholder:font-semibold placeholder:text-muted-foreground focus-visible:bg-muted/30 disabled:cursor-not-allowed disabled:opacity-70"
+        placeholder={placeholder}
+        className="h-8 rounded-lg pl-7 text-xs"
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
-      <button type="button" className={side} style={{ color: colour }} aria-label={`More — ${ariaLabel}`} onClick={() => bump(step)}>
-        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
     </div>
   );
 }
 
-export function DprRemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
+/** Expand all / Collapse all, over every row that folds. */
+export function DprFoldAllButton({
+  anyFolded,
+  onClick,
+  noun = "item",
+}: {
+  anyFolded: boolean;
+  onClick: () => void;
+  /** What folds: "item", "BOQ line". */
+  noun?: string;
+}) {
   return (
-    <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={label} title={label} onClick={onClick}>
-      <Trash2 className="h-4 w-4 text-destructive" />
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="h-8 rounded-lg px-2.5 text-xs font-semibold"
+      onClick={onClick}
+      title={anyFolded ? `Open every ${noun}'s sub-items` : `Fold every ${noun} down to its own row`}
+    >
+      {anyFolded ? (
+        <ChevronsUpDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+      ) : (
+        <ChevronsDownUp className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+      )}
+      {anyFolded ? "Expand all" : "Collapse all"}
     </Button>
   );
 }
 
-/* ── Weather ────────────────────────────────────────────────────────────────────────────────── */
+/** The work table's header cells, and its day column — tinted, as the mock-up marks it. */
+export const DPR_TABLE_HEAD = "text-[11px] uppercase tracking-wider";
+export const DPR_TODAY_HEAD = "bg-indigo-50/60 text-indigo-900";
+export const DPR_TODAY_CELL = "bg-indigo-50/40";
 
-/**
- * The day's weather, chosen from the fixed list (Daily Progress › Settings): four across, a longer
- * list wrapping onto more rows of four. Pressing the chosen one again clears it. A value no longer
- * in the list (on an older record) stays selectable.
- */
-export function DprWeatherTile({
-  value,
-  options,
-  editable,
-  onChange,
-  labelId,
-  info,
+/** The tag on a BOQ line's own row. */
+export function DprBoqTag() {
+  return <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">BOQ</span>;
+}
+
+/** The day's standing and its actions, pinned to the bottom. The phone tab bar steps aside for it. */
+export function DprStatusBar({
+  status,
+  dirty,
+  children,
 }: {
-  value: string;
-  options: readonly string[];
-  editable: boolean;
-  onChange: (next: string) => void;
-  /** Unique on the page: names the group of buttons. */
-  labelId: string;
-  /** The InfoTip's text. */
-  info: ReactNode;
+  status: ReactNode;
+  /** Changes typed and not saved yet. */
+  dirty: boolean;
+  children?: ReactNode;
 }) {
-  const weatherOptions = useMemo(() => {
-    const list = [...options];
-    if (value && !list.some((option) => option.toLowerCase() === value.toLowerCase())) list.push(value);
-    return list;
-  }, [options, value]);
   return (
-    <DprSheetTile
-      icon={CloudSun}
-      colours={["#7dd3fc", "#0284c7"]}
-      labelId={labelId}
-      label={
-        <>
-          Weather <span className="font-semibold text-muted-foreground/80">(optional)</span>
-        </>
-      }
-      info={<InfoTip label="About “Weather”">{info}</InfoTip>}
+    <div
+      data-floating-nav="hide"
+      className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur"
     >
-      {weatherOptions.length === 0 ? (
-        <p className="flex h-[var(--control-h,2.5rem)] items-center text-xs text-muted-foreground">
-          No weather options are set up in Daily Progress › Settings.
-        </p>
-      ) : (
-        <div
-          role="group"
-          aria-labelledby={labelId}
-          className="grid gap-[5px]"
-          style={{ gridTemplateColumns: `repeat(${Math.min(4, weatherOptions.length)}, minmax(0, 1fr))` }}
-        >
-          {weatherOptions.map((option) => {
-            const look = dprWeatherLook(option);
-            const on = value.toLowerCase() === option.toLowerCase();
-            return (
-              <button
-                key={option}
-                type="button"
-                aria-pressed={on}
-                disabled={!editable}
-                title={on && editable ? `${option} — press again to clear` : option}
-                onClick={() => onChange(on ? "" : option)}
-                className={cn(
-                  "flex h-[var(--control-h,2.5rem)] min-w-0 items-center justify-center gap-[5px] rounded-[11px] border px-1 text-xs font-extrabold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed",
-                  on
-                    ? "keep-light border-transparent text-white shadow-sm"
-                    : "border-border/60 bg-background text-muted-foreground hover:text-foreground disabled:opacity-60",
-                )}
-                style={on ? { backgroundImage: `linear-gradient(135deg, ${look.colours[0]}, ${look.colours[1]})` } : undefined}
-              >
-                <look.icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{option}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </DprSheetTile>
+      <div className="min-w-0 flex-1 basis-[16rem] text-xs text-muted-foreground">
+        <span className="font-semibold text-foreground">Status:</span> {status}
+        {dirty ? (
+          <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+            Unsaved changes
+          </span>
+        ) : null}
+      </div>
+      {children ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{children}</div> : null}
+    </div>
   );
 }
 
-/* ── Manpower ───────────────────────────────────────────────────────────────────────────────── */
+/* ── The compact cards: manpower, plant & equipment, weather & site diary ───────────────────── */
 
-export interface DprManpowerRowState {
+/** A compact card: a small title with its help, a line under it, its actions on the right. */
+export function DprCompactCard({
+  title,
+  subtitle,
+  info,
+  action,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  info: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="min-w-0 rounded-xl border border-border/60 bg-card p-3.5 shadow-sm">
+      <div className="mb-2.5 flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-1">
+            <h3 className="truncate text-xs font-bold">{title}</h3>
+            <InfoTip label={`About ${title.toLowerCase()}`}>{info}</InfoTip>
+          </div>
+          {subtitle ? <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p> : null}
+        </div>
+        {action ? <div className="flex flex-wrap items-center gap-1.5">{action}</div> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export const DPR_SMALL_BUTTON =
+  "rounded-md border border-border/60 bg-muted/40 px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/** ✕ on a row: takes the row off. */
+export function DprRowRemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="shrink-0 rounded p-1 text-muted-foreground hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <X className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** "Same as 25 Nov": the last day's rows, copied as new ones to adjust. */
+export function DprCopyButton({ copyFrom }: { copyFrom: { date: string; onCopy: () => void } }) {
+  return (
+    <button
+      type="button"
+      onClick={copyFrom.onCopy}
+      className={cn(DPR_SMALL_BUTTON, "text-muted-foreground hover:text-foreground")}
+      title={`Copy what was entered on ${formatDisplayDate(copyFrom.date)}`}
+    >
+      Same as {dprShortDate(copyFrom.date)}
+    </button>
+  );
+}
+
+/** One manpower row as typed: a trade and its headcount (text, so an empty box stays empty). */
+export interface DprCrewRowState {
   id: string;
   trade: string;
-  /** As typed. */
   count: string;
 }
 
-/**
- * Headcount by trade: a share bar over the rows, each trade in the colour it wears on the Reports
- * screen (the register's trade order, then any trade new here), a − / + headcount per row.
- */
-export function DprManpowerCard({
+/** Who was on site, by trade: a trade from the configured list and its headcount per row. */
+export function DprCompactManpowerCard({
   rows,
   editable,
   trades,
-  tradeOrder,
   onEdit,
   onAdd,
   onRemove,
+  copyFrom = null,
+  title = "Manpower on site",
+  subtitle = (total) => (total > 0 ? `Headcount by trade · ${total} on site` : "Headcount by trade"),
   info,
   emptyText,
-  actions,
 }: {
-  rows: readonly DprManpowerRowState[];
+  rows: readonly DprCrewRowState[];
   editable: boolean;
-  /** The configured trades (Daily Progress › Settings › Lists). */
   trades: readonly string[];
-  /** The register's trade order (`dprTradeOrder`), so a trade keeps its colour. */
-  tradeOrder: readonly string[];
-  onEdit: (id: string, patch: Partial<DprManpowerRowState>) => void;
+  onEdit: (id: string, patch: Partial<DprCrewRowState>) => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
-  /** The InfoTip's text. */
-  info: ReactNode;
-  /** The empty card's line, read only. */
-  emptyText?: string;
-  /** More beside the "on site" pill: a "Same as …" button, say. */
-  actions?: ReactNode;
+  copyFrom?: { date: string; onCopy: () => void } | null;
+  title?: string;
+  /** The line under the title, given the total. */
+  subtitle?: (total: number) => string;
+  info: string;
+  /** With no rows: what to do (editable), or that none was entered (read only). */
+  emptyText: { editable: string; readOnly: string };
 }) {
-  const order = useMemo(() => {
-    const list = [...tradeOrder];
-    const known = new Set(list.map((trade) => trade.toLowerCase()));
-    for (const row of rows) {
-      const trade = row.trade.trim();
-      if (trade && !known.has(trade.toLowerCase())) {
-        known.add(trade.toLowerCase());
-        list.push(trade);
-      }
-    }
-    return list;
-  }, [tradeOrder, rows]);
-  const colourOf = useMemo(() => dprTradeColourOf(order), [order]);
-  /** Headcount by trade for the share bar: named trades with someone on site, in colour order. */
-  const share = useMemo(() => {
-    const byTrade = new Map<string, { trade: string; count: number }>();
-    for (const row of rows) {
-      const trade = row.trade.trim();
-      const count = dprNumber(row.count);
-      if (!trade || count <= 0) continue;
-      const key = trade.toLowerCase();
-      const current = byTrade.get(key);
-      if (current) current.count += count;
-      else byTrade.set(key, { trade, count });
-    }
-    const position = new Map(order.map((trade, index) => [trade.toLowerCase(), index]));
-    return [...byTrade.values()].sort(
-      (a, b) => (position.get(a.trade.toLowerCase()) ?? 0) - (position.get(b.trade.toLowerCase()) ?? 0),
-    );
-  }, [rows, order]);
-  const shareTotal = share.reduce((sum, part) => sum + part.count, 0);
-  const headcount = rows.reduce((sum, row) => sum + dprNumber(row.count), 0);
-
+  const total = rows.reduce((sum, row) => sum + (dprWholeHeadcount(row.count) ?? 0), 0);
   return (
-    <DprSheetCard
-      tint="blue"
-      icon={Users}
-      colours={["#93c5fd", "#2563eb"]}
-      title="Manpower"
-      subtitle="Headcount by trade"
-      info={<InfoTip label="About “Manpower”">{info}</InfoTip>}
-      aside={
-        <>
-          {actions}
-          <span className="whitespace-nowrap rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-blue-700">
-            {formatQty(headcount)} on site
-          </span>
-        </>
+    <DprCompactCard
+      title={title}
+      subtitle={subtitle(total)}
+      info={info}
+      action={
+        editable ? (
+          <>
+            {copyFrom ? <DprCopyButton copyFrom={copyFrom} /> : null}
+            <button type="button" onClick={onAdd} className={cn(DPR_SMALL_BUTTON, "text-indigo-700 hover:bg-indigo-50")}>
+              + Add trade
+            </button>
+          </>
+        ) : null
       }
     >
-      {shareTotal > 0 ? (
-        <div className="px-4 pt-3.5 sm:px-[18px]">
-          <div
-            className="flex h-3 overflow-hidden rounded-full bg-muted"
-            role="img"
-            aria-label={`Headcount by trade: ${share.map((part) => `${part.trade} ${formatQty(part.count)}`).join(", ")}`}
-          >
-            {share.map((part) => (
-              <i
-                key={part.trade}
-                className="block h-full"
-                style={{ width: `${(part.count / shareTotal) * 100}%`, backgroundColor: colourOf(part.trade).light }}
-                title={`${part.trade}: ${formatQty(part.count)}`}
-              />
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-x-3.5 gap-y-1 pb-3 pt-1.5 text-xs font-bold text-muted-foreground">
-            {share.map((part) => (
-              <span key={part.trade} className="flex min-w-0 items-center gap-1.5">
-                <i
-                  className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                  style={{ backgroundColor: colourOf(part.trade).light }}
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  {part.trade} {formatQty(part.count)} · {Math.round((part.count / shareTotal) * 100)}%
-                </span>
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      <fieldset disabled={!editable} className="min-w-0">
+      <fieldset disabled={!editable} className="min-w-0 space-y-1.5 text-xs">
         {rows.length === 0 ? (
-          <DprReportZero
-            icon={Users}
-            colours={["#93c5fd", "#2563eb"]}
-            glow={["rgba(147, 197, 253, 0.55)", "rgba(196, 181, 253, 0.45)"]}
-            title="No manpower recorded"
-            text={editable ? "Add the trades on site today." : (emptyText ?? "None was recorded.")}
-          />
+          <p className="rounded-lg border border-dashed border-border/80 px-2.5 py-3 text-center text-[11px] text-muted-foreground">
+            {editable ? emptyText.editable : emptyText.readOnly}
+          </p>
         ) : (
-          <div className={cn("max-h-[40vh] overflow-y-auto", shareTotal > 0 && "border-t border-border/40")}>
-            {rows.map((row, index) => {
-              const colour = colourOf(row.trade);
-              const TradeIcon = dprTradeIcon(row.trade);
-              return (
-                <div
-                  key={row.id}
-                  className="grid grid-cols-[minmax(0,1fr)_7.5rem_2rem] items-center gap-2.5 border-b border-border/40 px-4 py-2.5 last:border-b-0 sm:px-[18px]"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className="keep-light flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-white"
-                      style={{ backgroundImage: `linear-gradient(135deg, ${colour.card[0]}, ${colour.card[1]})` }}
-                      aria-hidden="true"
-                    >
-                      <TradeIcon className="h-[17px] w-[17px]" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <DprConfiguredListPick
-                        className="h-9 font-semibold"
-                        value={row.trade}
-                        options={trades}
-                        disabled={!editable}
-                        placeholder="Choose a trade"
-                        ariaLabel={`Trade, row ${index + 1}`}
-                        onChange={(trade) => onEdit(row.id, { trade })}
-                      />
-                    </div>
-                  </div>
-                  <DprStepper
-                    value={row.count}
-                    colour={colour.light}
-                    ariaLabel={`Headcount, row ${index + 1}`}
-                    onChange={(count) => onEdit(row.id, { count })}
-                  />
-                  {editable ? (
-                    <DprRemoveButton label={`Remove trade, row ${index + 1}`} onClick={() => onRemove(row.id)} />
-                  ) : (
-                    <span aria-hidden="true" />
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          rows.map((row, index) => (
+            <div key={row.id} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border/40 bg-muted/30 px-2 py-1.5">
+              <div className="min-w-0 flex-1">
+                <DprConfiguredListPick
+                  className="h-7 bg-card text-xs font-medium"
+                  value={row.trade}
+                  options={trades}
+                  disabled={!editable}
+                  placeholder="Choose a trade"
+                  ariaLabel={`Trade, row ${index + 1}`}
+                  onChange={(trade) => onEdit(row.id, { trade })}
+                />
+              </div>
+              <Input
+                inputMode="numeric"
+                aria-label={`Headcount, row ${index + 1}`}
+                placeholder="0"
+                className="h-7 w-16 shrink-0 rounded-md bg-card px-2 text-right text-xs font-semibold tabular-nums"
+                value={row.count}
+                onChange={(event) => onEdit(row.id, { count: event.target.value })}
+              />
+              {editable ? <DprRowRemoveButton label={`Remove trade, row ${index + 1}`} onClick={() => onRemove(row.id)} /> : null}
+            </div>
+          ))
         )}
-        {editable ? (
-          <div className="border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-[18px]">
-            <DprAddButton tone="blue" onClick={onAdd}>
-              Add trade
-            </DprAddButton>
+        {rows.length > 0 ? (
+          <div className="flex items-center justify-between px-2 pt-0.5 text-[11px] font-semibold text-muted-foreground">
+            <span>Total</span>
+            <span className="tabular-nums text-foreground">{total}</span>
           </div>
         ) : null}
       </fieldset>
-    </DprSheetCard>
+    </DprCompactCard>
   );
 }
 
-/* ── Plant and equipment ────────────────────────────────────────────────────────────────────── */
-
-export interface DprEquipmentRowState {
+/** One plant row as typed: a blank number deployed counts as one. */
+export interface DprPlantRowState {
   id: string;
   name: string;
-  /** As typed; blank counts as one. */
   deployed: string;
   runningHours: string;
   idleHours: string;
 }
 
-/** Machines on site and the hours they worked: number deployed, running and idle hours per row. */
-export function DprPlantCard({
+/** Plant on site: a machine from the configured list, units deployed, running and idle hours per row. */
+export function DprCompactPlantCard({
   rows,
   editable,
   equipmentTypes,
   onEdit,
   onAdd,
   onRemove,
+  copyFrom = null,
   info,
   emptyText,
-  actions,
 }: {
-  rows: readonly DprEquipmentRowState[];
+  rows: readonly DprPlantRowState[];
   editable: boolean;
-  /** The configured equipment (Daily Progress › Settings › Lists). */
   equipmentTypes: readonly string[];
-  onEdit: (id: string, patch: Partial<DprEquipmentRowState>) => void;
+  onEdit: (id: string, patch: Partial<DprPlantRowState>) => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
-  /** The InfoTip's text. */
-  info: ReactNode;
-  /** The empty card's line, read only. */
-  emptyText?: string;
-  /** More beside the "recorded" pill. */
-  actions?: ReactNode;
+  copyFrom?: { date: string; onCopy: () => void } | null;
+  info: string;
+  emptyText: { editable: string; readOnly: string };
 }) {
+  const running = rows.reduce((sum, row) => sum + Math.max(0, typedNumber(row.runningHours)), 0);
+  const named = rows.filter((row) => row.name.trim()).length;
+  const grid = "grid grid-cols-[minmax(0,1fr)_2.75rem_3.5rem_3.5rem_1.5rem] items-center gap-1.5";
   return (
-    <DprSheetCard
-      tint="amber"
-      icon={Truck}
-      colours={["#fcd34d", "#d97706"]}
-      title="Plant and equipment"
-      subtitle="Machines on site and the hours they worked"
-      info={<InfoTip label="About “Plant and equipment”">{info}</InfoTip>}
-      aside={
-        <>
-          {actions}
-          <DprReportPill tone="warning">{rows.length} recorded</DprReportPill>
-        </>
+    <DprCompactCard
+      title="Plant & equipment"
+      subtitle={
+        named > 0
+          ? `Machines & running hours · ${named} machine${named === 1 ? "" : "s"}, ${formatQtyAt(running, 2)} h`
+          : "Machines & running hours"
+      }
+      info={info}
+      action={
+        editable ? (
+          <>
+            {copyFrom ? <DprCopyButton copyFrom={copyFrom} /> : null}
+            <button type="button" onClick={onAdd} className={cn(DPR_SMALL_BUTTON, "text-amber-700 hover:bg-amber-50")}>
+              + Add machine
+            </button>
+          </>
+        ) : null
       }
     >
-      <fieldset disabled={!editable} className="min-w-0">
+      <fieldset disabled={!editable} className="min-w-0 space-y-1.5 text-xs">
         {rows.length === 0 ? (
-          <DprReportZero
-            icon={Truck}
-            colours={["#fcd34d", "#d97706"]}
-            glow={["rgba(253, 230, 138, 0.6)", "rgba(254, 215, 170, 0.5)"]}
-            title="No plant recorded"
-            text={editable ? "Equipment used today appears here." : (emptyText ?? "None was recorded.")}
-          />
+          <p className="rounded-lg border border-dashed border-border/80 px-2.5 py-3 text-center text-[11px] text-muted-foreground">
+            {editable ? emptyText.editable : emptyText.readOnly}
+          </p>
         ) : (
           <>
-            {/* Column names from sm up; a phone labels each figure under the equipment instead. */}
-            <div className="hidden grid-cols-[minmax(0,1fr)_6.5rem_5.5rem_5.5rem_2rem] gap-2 border-b border-border/40 bg-muted/30 px-4 py-2 text-[10.5px] font-extrabold uppercase tracking-wide text-muted-foreground sm:grid sm:px-[18px]">
-              <span className="truncate">Equipment</span>
-              <span className="truncate text-center">Nos</span>
-              <span className="truncate text-right">Running hrs</span>
-              <span className="truncate text-right">Idle hrs</span>
+            <div className={cn(grid, "px-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground")}>
+              <span>Machine</span>
+              <span className="text-right">Nos</span>
+              <span className="text-right">Run h</span>
+              <span className="text-right">Idle h</span>
               <span />
             </div>
-            <div className="max-h-[40vh] overflow-y-auto">
-              {rows.map((row, index) => {
-                const colours = DPR_PLANT_COLOURS[index % DPR_PLANT_COLOURS.length];
-                return (
-                  <div
-                    key={row.id}
-                    className="grid grid-cols-[minmax(0,1fr)_2rem] items-center gap-2 border-b border-border/40 px-4 py-2.5 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_6.5rem_5.5rem_5.5rem_2rem] sm:px-[18px]"
-                  >
-                    <div className="order-1 flex min-w-0 items-center gap-2.5 sm:order-none">
-                      <span
-                        className="keep-light flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-white"
-                        style={{ backgroundImage: `linear-gradient(135deg, ${colours[0]}, ${colours[1]})` }}
-                        aria-hidden="true"
-                      >
-                        <Truck className="h-[17px] w-[17px]" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <DprConfiguredListPick
-                          className="h-9 font-semibold"
-                          value={row.name}
-                          options={equipmentTypes}
-                          disabled={!editable}
-                          placeholder="Choose equipment"
-                          ariaLabel={`Equipment, row ${index + 1}`}
-                          onChange={(name) => onEdit(row.id, { name })}
-                        />
-                      </div>
-                    </div>
-                    <div className="order-3 col-span-2 grid grid-cols-[6.5rem_minmax(0,1fr)_minmax(0,1fr)] gap-2 sm:contents">
-                      <div className="min-w-0">
-                        <span className="mb-1 block text-[10.5px] font-bold text-muted-foreground sm:hidden">Nos</span>
-                        <DprStepper
-                          value={row.deployed}
-                          colour={colours[1]}
-                          placeholder="1"
-                          ariaLabel={`Number deployed, row ${index + 1}`}
-                          onChange={(deployed) => onEdit(row.id, { deployed })}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="mb-1 block text-[10.5px] font-bold text-muted-foreground sm:hidden">Running hrs</span>
-                        <Input
-                          type="number"
-                          min={0}
-                          step="0.5"
-                          inputMode="decimal"
-                          placeholder="0"
-                          aria-label={`Running hours, row ${index + 1}`}
-                          className="h-9 w-full min-w-0 rounded-xl text-right font-bold tabular-nums"
-                          value={row.runningHours}
-                          onChange={(event) => onEdit(row.id, { runningHours: event.target.value })}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="mb-1 block text-[10.5px] font-bold text-muted-foreground sm:hidden">Idle hrs</span>
-                        <Input
-                          type="number"
-                          min={0}
-                          step="0.5"
-                          inputMode="decimal"
-                          placeholder="0"
-                          aria-label={`Idle hours, row ${index + 1}`}
-                          className="h-9 w-full min-w-0 rounded-xl text-right font-bold tabular-nums"
-                          value={row.idleHours}
-                          onChange={(event) => onEdit(row.id, { idleHours: event.target.value })}
-                        />
-                      </div>
-                    </div>
-                    <div className="order-2 sm:order-none">
-                      {editable ? (
-                        <DprRemoveButton label={`Remove equipment, row ${index + 1}`} onClick={() => onRemove(row.id)} />
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            {rows.map((row, index) => (
+              <div key={row.id} className={cn(grid, "rounded-lg border border-border/40 bg-muted/30 px-2 py-1.5")}>
+                <div className="min-w-0">
+                  <DprConfiguredListPick
+                    className="h-7 bg-card text-xs font-medium"
+                    value={row.name}
+                    options={equipmentTypes}
+                    disabled={!editable}
+                    placeholder="Choose a machine"
+                    ariaLabel={`Equipment, row ${index + 1}`}
+                    onChange={(name) => onEdit(row.id, { name })}
+                  />
+                </div>
+                <Input
+                  inputMode="numeric"
+                  aria-label={`Number deployed, row ${index + 1}`}
+                  placeholder="1"
+                  className="h-7 min-w-0 rounded-md bg-card px-1.5 text-right text-xs font-semibold tabular-nums"
+                  value={row.deployed}
+                  onChange={(event) => onEdit(row.id, { deployed: event.target.value })}
+                />
+                <Input
+                  inputMode="decimal"
+                  aria-label={`Running hours, row ${index + 1}`}
+                  placeholder="0"
+                  className="h-7 min-w-0 rounded-md bg-card px-1.5 text-right text-xs font-semibold tabular-nums"
+                  value={row.runningHours}
+                  onChange={(event) => onEdit(row.id, { runningHours: event.target.value })}
+                />
+                <Input
+                  inputMode="decimal"
+                  aria-label={`Idle hours, row ${index + 1}`}
+                  placeholder="0"
+                  className="h-7 min-w-0 rounded-md bg-card px-1.5 text-right text-xs font-semibold tabular-nums"
+                  value={row.idleHours}
+                  onChange={(event) => onEdit(row.id, { idleHours: event.target.value })}
+                />
+                {editable ? <DprRowRemoveButton label={`Remove equipment, row ${index + 1}`} onClick={() => onRemove(row.id)} /> : <span />}
+              </div>
+            ))}
           </>
         )}
-        {editable ? (
-          <div className="border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-[18px]">
-            <DprAddButton tone="amber" onClick={onAdd}>
-              Add equipment
-            </DprAddButton>
-          </div>
-        ) : null}
       </fieldset>
-    </DprSheetCard>
+    </DprCompactCard>
   );
 }
 
-/* ── Lost time, hindrances and remarks ──────────────────────────────────────────────────────── */
-
-export interface DprDiaryState {
+/** The day's diary as typed: the weather, time lost and why, hindrances, and the day's remark. */
+export interface DprDiaryText {
+  weather: string;
   lostTimeHours: string;
   lostTimeReason: string;
   hindrances: string;
   remarks: string;
 }
 
-/** The site diary for the day: time lost and why, hindrances, remarks — one row on a wide screen. */
-export function DprDiaryCard({
+/** The weather (chosen from the fixed list), time lost and why, hindrances and the day's remark. */
+export function DprCompactDiaryCard({
   value,
   editable,
+  weatherOptions,
   maxLostHours,
-  onChange,
   idPrefix,
   info,
+  remarksPlaceholder,
+  onChange,
 }: {
-  value: DprDiaryState;
+  value: DprDiaryText;
   editable: boolean;
-  /** The most time that can be lost: the shift, times the days a sheet covers. */
+  weatherOptions: readonly string[];
+  /** The most time the day (or the days a sheet covers) can lose. */
   maxLostHours: number;
-  onChange: (patch: Partial<DprDiaryState>) => void;
-  /** Unique on the page: the fields' ids start with it. */
+  /** Prefix of the boxes' ids: `{prefix}-lost`, `-reason`, `-hindrances`, `-remarks`. */
   idPrefix: string;
-  /** The InfoTip's text. */
-  info: ReactNode;
+  info: string;
+  remarksPlaceholder: string;
+  onChange: (patch: Partial<DprDiaryText>) => void;
 }) {
-  const lostHours = dprNumber(value.lostTimeHours);
-  // One segment per hour, up to 24; a longer allowance spreads its hours over the 24.
-  const segments = Math.min(24, Math.max(1, Math.ceil(maxLostHours)));
-  const filled = maxLostHours > 0 ? (lostHours / maxLostHours) * segments : 0;
+  const options = [...weatherOptions];
+  if (value.weather && !options.some((option) => option.toLowerCase() === value.weather.toLowerCase())) {
+    options.push(value.weather);
+  }
   return (
-    <DprSheetCard
-      tint="rose"
-      icon={Clock}
-      colours={["#fda4af", "#e11d48"]}
-      title="Lost time, hindrances and remarks"
-      subtitle="The site diary for the day"
-      info={<InfoTip label="About “Lost time, hindrances and remarks”">{info}</InfoTip>}
-      aside={<DprReportPill tone="danger">{formatQty(lostHours)} hrs lost</DprReportPill>}
+    <DprCompactCard
+      title="Weather & site diary"
+      info={info}
+      action={
+        <div className="flex flex-wrap gap-1 text-[11px]" role="group" aria-label="Weather">
+          {options.map((option) => {
+            const look = dprWeatherLook(option);
+            const on = value.weather.toLowerCase() === option.toLowerCase();
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={on}
+                disabled={!editable}
+                onClick={() => onChange({ weather: on ? "" : option })}
+                title={on && editable ? `${option} — press again to clear` : option}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed",
+                  on
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                    : "border-border/60 text-muted-foreground hover:text-foreground disabled:opacity-60",
+                )}
+              >
+                <look.icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {option}
+              </button>
+            );
+          })}
+        </div>
+      }
     >
-      <fieldset disabled={!editable} className="min-w-0">
-        {/* Time lost and its reason, then hindrances and remarks: one row on a wide screen. */}
-        <div className="grid grid-cols-1 gap-3.5 p-4 sm:px-[18px] md:grid-cols-2 xl:grid-cols-[12.5rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
-          <div className="min-w-0 space-y-1.5">
-            <DprFieldLabel htmlFor={`${idPrefix}-lost-hours`} accent={{ colour: "#e11d48", icon: Clock }}>
-              Time lost <span className="font-semibold text-muted-foreground/80">(hrs, max {formatQty(maxLostHours)})</span>
-            </DprFieldLabel>
-            <Input
-              id={`${idPrefix}-lost-hours`}
-              type="number"
-              min={0}
-              max={maxLostHours}
-              step="0.5"
-              inputMode="decimal"
-              placeholder="0"
-              className="rounded-xl font-bold"
-              value={value.lostTimeHours}
-              onChange={(event) => onChange({ lostTimeHours: event.target.value })}
-            />
-            {/* Segments filled up to the time lost. */}
-            <div className="flex gap-1 pt-0.5" aria-hidden="true">
-              {Array.from({ length: segments }, (_, hour) => (
-                <i
-                  key={hour}
-                  className={cn("h-2 flex-1 rounded-[3px]", hour < filled ? "" : "bg-muted")}
-                  style={hour < filled ? { backgroundImage: "linear-gradient(90deg, #fb7185, #e11d48)" } : undefined}
-                />
-              ))}
-            </div>
-          </div>
-          <div className="min-w-0 space-y-1.5">
-            <DprFieldLabel htmlFor={`${idPrefix}-lost-reason`} accent={{ colour: "#d97706", icon: AlertCircle }}>
-              Reason
-            </DprFieldLabel>
-            <Input
-              id={`${idPrefix}-lost-reason`}
-              placeholder="Rain, power failure, material shortage…"
-              className="rounded-xl font-semibold"
-              value={value.lostTimeReason}
-              onChange={(event) => onChange({ lostTimeReason: event.target.value })}
-            />
-          </div>
-          <div className="min-w-0 space-y-1.5">
-            <DprFieldLabel htmlFor={`${idPrefix}-hindrances`} accent={{ colour: "#ea580c", icon: AlertTriangle }}>
-              Hindrances
-            </DprFieldLabel>
-            <Textarea
-              id={`${idPrefix}-hindrances`}
-              rows={3}
-              placeholder="Blockers raised today and who they sit with."
-              className="rounded-xl font-semibold"
-              value={value.hindrances}
-              onChange={(event) => onChange({ hindrances: event.target.value })}
-            />
-            <p className="text-right text-[11px] font-bold tabular-nums text-muted-foreground">
-              {value.hindrances.length} char{value.hindrances.length === 1 ? "" : "s"}
-            </p>
-          </div>
-          <div className="min-w-0 space-y-1.5">
-            <DprFieldLabel htmlFor={`${idPrefix}-remarks`} accent={{ colour: "#7c3aed", icon: MessageSquare }}>
-              Remarks
-            </DprFieldLabel>
-            <Textarea
-              id={`${idPrefix}-remarks`}
-              rows={3}
-              placeholder="Anything else the day should be remembered by."
-              className="rounded-xl font-semibold"
-              value={value.remarks}
-              onChange={(event) => onChange({ remarks: event.target.value })}
-            />
-            <p className="text-right text-[11px] font-bold tabular-nums text-muted-foreground">
-              {value.remarks.length} char{value.remarks.length === 1 ? "" : "s"}
-            </p>
-          </div>
+      <fieldset disabled={!editable} className="grid min-w-0 grid-cols-3 gap-2 text-xs">
+        <div className="min-w-0">
+          <label htmlFor={`${idPrefix}-lost`} className="text-[10px] font-medium text-muted-foreground">
+            Lost hrs <span className="text-muted-foreground/70">(max {formatQtyAt(maxLostHours, 2)})</span>
+          </label>
+          <Input
+            id={`${idPrefix}-lost`}
+            inputMode="decimal"
+            placeholder="0"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs tabular-nums"
+            value={value.lostTimeHours}
+            onChange={(event) => onChange({ lostTimeHours: event.target.value })}
+          />
+        </div>
+        <div className="col-span-2 min-w-0">
+          <label htmlFor={`${idPrefix}-reason`} className="text-[10px] font-medium text-muted-foreground">
+            Reason for time lost
+          </label>
+          <Input
+            id={`${idPrefix}-reason`}
+            placeholder="Rain, power failure, material shortage…"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs"
+            value={value.lostTimeReason}
+            onChange={(event) => onChange({ lostTimeReason: event.target.value })}
+          />
+        </div>
+        <div className="col-span-3 min-w-0">
+          <label htmlFor={`${idPrefix}-hindrances`} className="text-[10px] font-medium text-muted-foreground">
+            Hindrances / blockers
+          </label>
+          <Input
+            id={`${idPrefix}-hindrances`}
+            placeholder="Material, access, drawings awaited…"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs"
+            value={value.hindrances}
+            onChange={(event) => onChange({ hindrances: event.target.value })}
+          />
+        </div>
+        <div className="col-span-3 min-w-0">
+          <label htmlFor={`${idPrefix}-remarks`} className="text-[10px] font-medium text-muted-foreground">
+            Remark for the day
+          </label>
+          <Input
+            id={`${idPrefix}-remarks`}
+            placeholder={remarksPlaceholder}
+            className="mt-0.5 h-7 rounded-md px-2 text-xs"
+            value={value.remarks}
+            onChange={(event) => onChange({ remarks: event.target.value })}
+          />
         </div>
       </fieldset>
-    </DprSheetCard>
+    </DprCompactCard>
   );
 }
