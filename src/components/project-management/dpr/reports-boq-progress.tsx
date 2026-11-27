@@ -80,7 +80,7 @@ const itemList = (rows: readonly DprPeriodRow[], none: string): string => {
   return `${rows.length === 1 ? "Item" : "Items"} ${named.join(" · ")}${more > 0 ? ` +${more}` : ""}`;
 };
 
-const CHIP = "max-w-full truncate rounded-lg px-2 py-0.5 text-[11px] font-bold";
+const CHIP = "max-w-full truncate rounded-lg px-1.5 py-0.5 text-[10.5px] font-bold sm:px-2 sm:text-[11px]";
 
 export function DprBoqProgressView({
   rows,
@@ -267,7 +267,7 @@ export function DprBoqProgressView({
             </DprReportPill>
           }
         >
-          <div className="grid max-h-[70vh] gap-3 overflow-y-auto p-4 sm:p-5">
+          <div className="grid max-h-[70vh] gap-2.5 overflow-y-auto p-3 sm:gap-3 sm:p-5">
             {rows.map((row) => (
               <LineCard
                 key={row.id}
@@ -414,14 +414,16 @@ function LineCard({
   const label = row.boqSlNo || row.erpSlNo || "—";
 
   return (
-    <div className="relative grid min-w-0 grid-cols-[56px_minmax(0,1fr)] items-center gap-x-4 gap-y-3 overflow-hidden rounded-[18px] border border-border/60 bg-card py-3.5 pl-5 pr-4 md:grid-cols-[64px_minmax(0,1fr)_300px]">
+    // On a phone, one light column (the user, 2026-11-27: "heavy size cards"): the SL No is a small
+    // pill before the description instead of the big tile, the chips and padding smaller.
+    <div className="relative grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-2.5 overflow-hidden rounded-2xl border border-border/60 bg-card py-3 pl-4 pr-3 sm:grid-cols-[56px_minmax(0,1fr)] sm:gap-y-3 sm:rounded-[18px] sm:py-3.5 sm:pl-5 sm:pr-4 md:grid-cols-[64px_minmax(0,1fr)_300px]">
       <span
-        className="absolute inset-y-0 left-0 w-[5px]"
+        className="absolute inset-y-0 left-0 w-1 sm:w-[5px]"
         style={{ backgroundImage: `linear-gradient(180deg, ${gradient[0]}, ${gradient[1]})` }}
         aria-hidden="true"
       />
       <span
-        className="keep-light flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl px-1 text-[13px] font-extrabold text-white shadow-md"
+        className="keep-light hidden h-14 w-14 items-center justify-center overflow-hidden rounded-2xl px-1 text-[13px] font-extrabold text-white shadow-md sm:flex"
         style={{ backgroundImage: `linear-gradient(140deg, ${gradient[0]}, ${gradient[1]})` }}
         title={label}
       >
@@ -429,11 +431,20 @@ function LineCard({
       </span>
 
       <div className="min-w-0">
-        <div
-          className="line-clamp-2 break-words text-[13.5px] font-bold leading-snug"
-          title={path ? `${path} › ${row.description}` : row.description}
-        >
-          {row.description || "BOQ line"}
+        <div className="flex min-w-0 items-start gap-2">
+          <span
+            className="keep-light mt-px max-w-[6rem] shrink-0 truncate rounded-md px-1.5 py-px text-[11px] font-extrabold tabular-nums text-white sm:hidden"
+            style={{ backgroundImage: `linear-gradient(140deg, ${gradient[0]}, ${gradient[1]})` }}
+            title={label}
+          >
+            {label}
+          </span>
+          <div
+            className="line-clamp-2 min-w-0 break-words text-[13px] font-bold leading-snug sm:text-[13.5px]"
+            title={path ? `${path} › ${row.description}` : row.description}
+          >
+            {row.description || "BOQ line"}
+          </div>
         </div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {path ? (
@@ -496,7 +507,7 @@ function LineCard({
         </div>
       </div>
 
-      <div className="col-span-2 grid gap-[7px] md:col-span-1">
+      <div className="grid gap-1.5 sm:col-span-2 sm:gap-[7px] md:col-span-1">
         <Bar label="Planned" value={qty(row.plannedQty)} width={widthOf(row.plannedQty)} fill="#cbd5e1" />
         <Bar
           label="Actual"

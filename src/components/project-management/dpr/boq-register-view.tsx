@@ -374,18 +374,23 @@ export function DprBoqRegisterView({
           </InfoTip>
         }
       >
-        {/* Every control on one line, at one height; it wraps only on a narrow screen. */}
-        <div className="flex flex-wrap items-end gap-3 border-b border-border/60 px-4 py-3.5 sm:px-5">
-          <div className="space-y-1.5">
-            <DprFieldLabel>Scope</DprFieldLabel>
-            <DprScopeTabs value={scope} onChange={(next) => next !== "All" && setScope(next)} asField />
+        {/* Every control on one line, at one height; it wraps only on a narrow screen. On a phone
+            (the user, 2026-11-27): the scope strip fills the first row, then Show, Find and the
+            fold buttons share one line that fits the screen — Find takes what is left, the buttons
+            go icon-only and the labels stay for screen readers. */}
+        <div className="flex flex-wrap items-end gap-2 border-b border-border/60 px-3 py-3 sm:gap-3 sm:px-5 sm:py-3.5">
+          <div className="space-y-1.5 max-sm:w-full max-sm:space-y-0">
+            <DprFieldLabel className="max-sm:sr-only">Scope</DprFieldLabel>
+            <DprScopeTabs value={scope} onChange={(next) => next !== "All" && setScope(next)} asField fill />
           </div>
-          <div className="min-w-[11rem] space-y-1.5">
-            <DprFieldLabel htmlFor="boq-register-show">Show</DprFieldLabel>
+          <div className="space-y-1.5 max-sm:w-[7rem] max-sm:shrink-0 max-sm:space-y-0 sm:min-w-[11rem]">
+            <DprFieldLabel htmlFor="boq-register-show" className="max-sm:sr-only">
+              Show
+            </DprFieldLabel>
             <Select value={show} onValueChange={(next) => setShow(next as DprRegisterShow)}>
               <SelectTrigger
                 id="boq-register-show"
-                className="text-left"
+                className="text-left max-sm:px-2.5"
                 style={{ borderLeftWidth: 3, borderLeftColor: "#0891b2" }}
               >
                 <SelectValue />
@@ -399,39 +404,49 @@ export function DprBoqRegisterView({
               </SelectContent>
             </Select>
           </div>
-          <div className="min-w-[14rem] flex-1 space-y-1.5">
-            <DprFieldLabel htmlFor="breakdown-filter">Find</DprFieldLabel>
+          <div className="min-w-0 flex-1 space-y-1.5 max-sm:space-y-0 sm:min-w-[14rem]">
+            <DprFieldLabel htmlFor="breakdown-filter" className="max-sm:sr-only">
+              Find
+            </DprFieldLabel>
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground max-sm:left-2.5" />
               <Input
                 id="breakdown-filter"
-                className="pl-9"
+                className="pl-9 max-sm:pl-8"
                 placeholder="SL No, description or unit…"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex shrink-0 gap-2 sm:flex-wrap">
             <Button
               variant="outline"
+              className="max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0"
+              aria-label="Expand all"
+              title="Expand all"
               onClick={() => {
                 setCollapsed(new Set());
                 setCollapsedSections(new Set());
               }}
               disabled={nothingFolded || searching}
             >
-              <ChevronsUpDown className="mr-1.5 h-4 w-4" /> Expand all
+              <ChevronsUpDown className="h-4 w-4 sm:mr-1.5" aria-hidden="true" />
+              <span className="max-sm:hidden">Expand all</span>
             </Button>
             <Button
               variant="outline"
+              className="max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0"
+              aria-label="Collapse all"
+              title="Collapse all"
               onClick={() => {
                 setCollapsed(new Set(groupIds));
                 setCollapsedSections(new Set(sectionKeys));
               }}
               disabled={sectionKeys.length === 0 || searching}
             >
-              <ChevronsDownUp className="mr-1.5 h-4 w-4" /> Collapse all
+              <ChevronsDownUp className="h-4 w-4 sm:mr-1.5" aria-hidden="true" />
+              <span className="max-sm:hidden">Collapse all</span>
             </Button>
           </div>
         </div>

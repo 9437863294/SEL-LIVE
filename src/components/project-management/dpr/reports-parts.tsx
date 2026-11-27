@@ -153,7 +153,9 @@ export function DprReportCard({
     <section className={cn("min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm", className)}>
       <div className="flex flex-wrap items-center gap-2.5 border-b border-border/60 bg-gradient-to-r from-violet-50 to-transparent px-4 py-3 sm:px-5">
         <DprGradientChip icon={icon} colours={colours} className="h-[30px] w-[30px] rounded-[10px]" iconClassName="h-[15px] w-[15px]" />
-        <div className="min-w-0 flex-1">
+        {/* `basis-[10rem]`: the title keeps its line — a wide aside (a chart's legend) wraps under
+            it on a phone instead of squeezing it to a word a line; a small pill still fits beside. */}
+        <div className="min-w-0 flex-1 basis-[10rem]">
           <b className="block text-sm leading-tight">{title}</b>
           {subtitle ? (
             <small className="block truncate text-[11.5px] text-muted-foreground" title={subtitle}>
@@ -309,7 +311,8 @@ export function DprReportZero({
 }) {
   return (
     <div>
-      <div className="relative overflow-hidden px-5 pb-10 pt-11 text-center text-muted-foreground">
+      {/* Lighter on a phone: less air, a smaller chip. */}
+      <div className="relative overflow-hidden px-4 pb-6 pt-7 text-center text-muted-foreground sm:px-5 sm:pb-10 sm:pt-11">
         <div
           className="pointer-events-none absolute inset-x-[-10%] top-[-40%] h-[120%] opacity-50"
           style={{
@@ -321,11 +324,11 @@ export function DprReportZero({
           <DprGradientChip
             icon={icon}
             colours={colours}
-            className="mx-auto mb-3 h-[66px] w-[66px] rounded-[20px] shadow-lg"
-            iconClassName="h-7 w-7"
+            className="mx-auto mb-2.5 h-12 w-12 rounded-2xl shadow-lg sm:mb-3 sm:h-[66px] sm:w-[66px] sm:rounded-[20px]"
+            iconClassName="h-6 w-6 sm:h-7 sm:w-7"
           />
-          <b className="mb-1 block text-base text-foreground">{title}</b>
-          {text ? <p className="mx-auto max-w-[360px] text-[13px]">{text}</p> : null}
+          <b className="mb-1 block text-[15px] text-foreground sm:text-base">{title}</b>
+          {text ? <p className="mx-auto max-w-[360px] text-[12.5px] sm:text-[13px]">{text}</p> : null}
           {clear ? (
             <span className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-700">
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -335,11 +338,11 @@ export function DprReportZero({
         </div>
       </div>
       {steps?.length ? (
-        <ol className="grid grid-cols-1 gap-3 px-4 pb-4 sm:px-5 sm:pb-5 md:grid-cols-3">
+        <ol className="grid grid-cols-1 gap-2 px-4 pb-4 sm:gap-3 sm:px-5 sm:pb-5 md:grid-cols-3">
           {steps.map((step, index) => (
             <li
               key={step.text}
-              className="flex items-center gap-2.5 rounded-[14px] border px-3.5 py-3 text-[12.5px] font-semibold text-muted-foreground"
+              className="flex items-center gap-2.5 rounded-[14px] border px-3 py-2.5 text-[12.5px] font-semibold text-muted-foreground sm:px-3.5 sm:py-3"
               style={{ backgroundImage: `linear-gradient(135deg, ${step.colours[0]}, transparent)`, borderColor: step.colours[1] }}
             >
               <i

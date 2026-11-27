@@ -293,9 +293,10 @@ export default function DailyProgressDashboardPage() {
         <CardContent className="p-4">
           {/* Scope and period on one line at their own height; it wraps only when narrow. */}
           <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1.5">
+            {/* On a phone the scope strip fills its row (the user, 2026-11-27). */}
+            <div className="space-y-1.5 max-sm:w-full">
               <Label>Scope</Label>
-              <DprScopeTabs value={scope} onChange={setScope} includeAll asField />
+              <DprScopeTabs value={scope} onChange={setScope} includeAll asField fill />
             </div>
             <DprPeriodPicker value={period} onChange={setPeriod} settings={settings} inline />
           </div>

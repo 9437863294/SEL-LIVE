@@ -501,26 +501,35 @@ export function DprReportsView({
         tabs={VIEWS}
         active={view}
         onTabChange={setView}
+        inlineActions
         actions={
           canExport ? (
+            // Icon-only on a phone, so it sits beside the title instead of on a row of its own.
             <Button
               onClick={downloadCsv}
               disabled={exportRows.rows.length === 0}
-              className={DPR_HERO_PRIMARY}
+              className={cn(DPR_HERO_PRIMARY, "max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0")}
+              aria-label="Export CSV"
+              title="Export CSV"
             >
-              <Download className="mr-2 h-4 w-4" /> Export CSV
+              <Download className="h-4 w-4 sm:mr-2" aria-hidden="true" />
+              <span className="max-sm:hidden">Export CSV</span>
             </Button>
           ) : undefined
         }
       />
 
       <Card className="rounded-[20px] border-border/60 shadow-sm">
-        <CardContent className="p-4">
-          {/* Scope and period on one line at one height; it wraps only when narrow. */}
-          <div className="flex flex-wrap items-end gap-3.5">
-            <div className="space-y-1.5">
-              <DprFieldLabel accent={DPR_FIELD_ACCENTS.scope}>Scope</DprFieldLabel>
-              <DprScopeTabs value={scope} onChange={setScope} includeAll asField />
+        <CardContent className="p-3 sm:p-4">
+          {/* Scope and period on one line at one height; it wraps only when narrow. On a phone the
+              labels stay for screen readers only (the values say what they are) and the scope
+              strip fills its row. */}
+          <div className="flex flex-wrap items-end gap-2 sm:gap-3.5">
+            <div className="space-y-1.5 max-sm:w-full max-sm:space-y-0">
+              <DprFieldLabel accent={DPR_FIELD_ACCENTS.scope} className="max-sm:sr-only">
+                Scope
+              </DprFieldLabel>
+              <DprScopeTabs value={scope} onChange={setScope} includeAll asField fill />
             </div>
             <DprPeriodPicker value={period} onChange={setPeriod} settings={settings} inline decorated stepper />
           </div>

@@ -112,6 +112,7 @@ export function HeroBand({
   crumbs,
   title,
   actions,
+  inlineActions = false,
   children,
   band = "violet",
   className,
@@ -125,6 +126,8 @@ export function HeroBand({
   /** Not shown any more (the user, 2026-11-27): kept so callers that pass one need no change. */
   description?: ReactNode;
   actions?: ReactNode;
+  /** The actions are icon-sized on a phone: keep them on the title's row there, not on a row of their own. */
+  inlineActions?: boolean;
   /** A row under the title: view tabs, quick links. */
   children?: ReactNode;
   band?: HeroBandColour;
@@ -157,28 +160,34 @@ export function HeroBand({
         >
           <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
         </span>
-        <div className="min-w-0 flex-1 basis-[16rem]">
+        <div className={cn("min-w-0 flex-1", inlineActions ? "sm:basis-[16rem]" : "basis-[16rem]")}>
           {crumbs?.length ? (
             <nav aria-label="Breadcrumb" className="truncate text-[11px] font-bold tracking-[0.06em] text-violet-200">
-              {crumbs.map((crumb, index) => (
-                <span key={`${crumb.label}-${index}`}>
-                  {index > 0 ? " / " : null}
-                  {crumb.href ? (
-                    <Link href={crumb.href} className="hover:text-white hover:underline">
-                      {crumb.label}
-                    </Link>
-                  ) : (
-                    <span>{crumb.label}</span>
-                  )}
-                </span>
-              ))}
+              {crumbs.map((crumb, index) => {
+                // On a phone only the last two show ("Daily Progress / PROJECT"), as on the DPR
+                // compact header — the rest would push the project off the end.
+                const phoneHidden = index < crumbs.length - 2;
+                const firstOnPhone = index > 0 && index === crumbs.length - 2;
+                return (
+                  <span key={`${crumb.label}-${index}`} className={phoneHidden ? "max-sm:hidden" : undefined}>
+                    {index > 0 ? <span className={firstOnPhone ? "max-sm:hidden" : undefined}>{" / "}</span> : null}
+                    {crumb.href ? (
+                      <Link href={crumb.href} className="hover:text-white hover:underline">
+                        {crumb.label}
+                      </Link>
+                    ) : (
+                      <span>{crumb.label}</span>
+                    )}
+                  </span>
+                );
+              })}
             </nav>
           ) : null}
           <h1 className="mt-px text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{title}</h1>
         </div>
         {actions ? <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">{actions}</div> : null}
       </div>
-      {children ? <div className="relative mt-4">{children}</div> : null}
+      {children ? <div className="relative mt-3 sm:mt-4">{children}</div> : null}
     </section>
   );
 }

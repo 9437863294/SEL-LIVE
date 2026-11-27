@@ -254,7 +254,8 @@ function TradeCards({ rows, colourOf }: { rows: readonly DprManpowerTradeRow[]; 
           return (
             <div
               key={row.trade}
-              className="keep-light relative min-w-0 overflow-hidden rounded-[18px] p-4 text-white"
+              // Lighter on a phone: less padding, a smaller figure and chip.
+              className="keep-light relative min-w-0 overflow-hidden rounded-2xl p-3 text-white sm:rounded-[18px] sm:p-4"
               style={{
                 backgroundImage: `radial-gradient(240px 120px at 100% 0%, rgba(255, 255, 255, 0.2), transparent 70%), linear-gradient(140deg, ${colour.card[0]}, ${colour.card[1]})`,
                 boxShadow: `0 16px 30px -20px ${colour.card[1]}`,
@@ -262,10 +263,10 @@ function TradeCards({ rows, colourOf }: { rows: readonly DprManpowerTradeRow[]; 
             >
               <div className="flex items-center gap-2.5">
                 <span
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] border border-white/35 bg-white/20"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[11px] border border-white/35 bg-white/20 sm:h-10 sm:w-10 sm:rounded-[13px]"
                   aria-hidden="true"
                 >
-                  <Icon className="h-[19px] w-[19px]" />
+                  <Icon className="h-4 w-4 sm:h-[19px] sm:w-[19px]" />
                 </span>
                 <div className="min-w-0">
                   <b className="block truncate text-base font-extrabold" title={row.trade}>
@@ -277,11 +278,11 @@ function TradeCards({ rows, colourOf }: { rows: readonly DprManpowerTradeRow[]; 
                   {pct(row.sharePct)}
                 </span>
               </div>
-              <div className="mb-0.5 mt-3 text-[38px] font-extrabold leading-none tracking-tight">
+              <div className="mb-0.5 mt-2 text-[28px] font-extrabold leading-none tracking-tight sm:mt-3 sm:text-[38px]">
                 {fmt(row.manDays)}
-                <small className="ml-1.5 text-[13px] font-bold text-white/90">man-days</small>
+                <small className="ml-1.5 text-xs font-bold text-white/90 sm:text-[13px]">man-days</small>
               </div>
-              <div className="mt-3 grid grid-cols-3 gap-1.5">
+              <div className="mt-2 grid grid-cols-3 gap-1.5 sm:mt-3">
                 {[
                   ["Days", String(row.days)],
                   ["Peak", fmt(row.peak)],
@@ -289,7 +290,7 @@ function TradeCards({ rows, colourOf }: { rows: readonly DprManpowerTradeRow[]; 
                 ].map(([label, value]) => (
                   <div key={label} className="min-w-0 rounded-[11px] border border-white/25 bg-white/15 px-2 py-1.5">
                     <small className="block truncate text-[10.5px] font-bold text-white/90">{label}</small>
-                    <b className="block truncate text-base font-extrabold tabular-nums">{value}</b>
+                    <b className="block truncate text-sm font-extrabold tabular-nums sm:text-base">{value}</b>
                   </div>
                 ))}
               </div>
@@ -503,7 +504,7 @@ function ShareDonut({
         </svg>
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">
           <div>
-            <b className="block text-[44px] font-extrabold leading-none tracking-tight tabular-nums">
+            <b className="block text-[34px] font-extrabold leading-none tracking-tight tabular-nums sm:text-[44px]">
               {fmt(focus ? focus.manDays : total)}
             </b>
             <small className="block max-w-[7.5rem] truncate font-bold text-muted-foreground">

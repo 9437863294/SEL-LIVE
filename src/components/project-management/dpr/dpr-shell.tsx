@@ -242,14 +242,17 @@ export const DPR_FIELD_ACCENTS = {
 export function DprFieldLabel({
   htmlFor,
   accent,
+  className,
   children,
 }: {
   htmlFor?: string;
   accent?: { colour: string; icon: LucideIcon };
+  /** Placement only — `max-sm:sr-only` where a phone row keeps its labels for screen readers. */
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <div className="flex h-6 items-center gap-1.5">
+    <div className={cn("flex h-6 items-center gap-1.5", className)}>
       {accent ? (
         <span
           className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-md text-white"
@@ -317,16 +320,20 @@ export function DprPeriodPicker({
 
   // In a row, each field takes its share of the line; the readout gets the widest, so its dates
   // never clip. In the default grid, the readout spans two columns for the same reason.
-  const field = inline ? "min-w-[8rem] flex-1 space-y-1.5" : "space-y-1.5";
+  // Reports' bar on a phone (`inline` + `decorated`): the labels go to screen readers only — the
+  // values say what they are — so the boxes sit close: period and date share a row, the readout
+  // takes the next.
+  const phoneBare = inline && decorated;
+  const field = inline ? cn("min-w-[8rem] flex-1 space-y-1.5", phoneBare && "max-sm:space-y-0") : "space-y-1.5";
   const coversField = inline
-    ? "min-w-[12.5rem] flex-[2.2] space-y-1.5"
+    ? cn("min-w-[12.5rem] flex-[2.2] space-y-1.5", phoneBare && "max-sm:space-y-0")
     : cn("min-w-0 space-y-1.5", value.choice !== "Custom" && "sm:col-span-2");
   const edge = (accent: { colour: string }) =>
     decorated ? { borderLeftWidth: 3, borderLeftColor: accent.colour } : undefined;
   // Plain labels unless decorated: the other screens' rows are aligned against plain labels.
   const labelFor = (htmlFor: string | undefined, accent: { colour: string; icon: LucideIcon }, text: ReactNode) =>
     decorated ? (
-      <DprFieldLabel htmlFor={htmlFor} accent={accent}>
+      <DprFieldLabel htmlFor={htmlFor} accent={accent} className={phoneBare ? "max-sm:sr-only" : undefined}>
         {text}
       </DprFieldLabel>
     ) : (
@@ -476,6 +483,7 @@ export function DprScopeTabs({
   onChange,
   includeAll = false,
   asField = false,
+  fill = false,
   className,
 }: {
   value: DprScope | "All";
@@ -487,18 +495,28 @@ export function DprScopeTabs({
    * boxes line up across the row.
    */
   asField?: boolean;
+  /**
+   * On a phone the strip fills its row, the scopes sharing it (the user, 2026-11-27: "keep the
+   * scope auto fit"). The caller's wrapper must be full width there too (`max-sm:w-full`).
+   */
+  fill?: boolean;
   className?: string;
 }) {
+  const trigger = fill ? "max-sm:flex-1 max-sm:px-2" : undefined;
   return (
     <Tabs
       value={value}
       onValueChange={(next) => onChange(next as DprScope | "All")}
-      className={cn(asField && "flex", className)}
+      className={cn(asField && "flex", fill && "max-sm:w-full", className)}
     >
-      <TabsList className={asField ? "h-[var(--control-h,2.5rem)] p-0.5" : undefined}>
-        {includeAll && <TabsTrigger value="All">All scopes</TabsTrigger>}
+      <TabsList className={cn(asField && "h-[var(--control-h,2.5rem)] p-0.5", fill && "max-sm:w-full")}>
+        {includeAll && (
+          <TabsTrigger value="All" className={trigger}>
+            All scopes
+          </TabsTrigger>
+        )}
         {DPR_SCOPES.map((scope) => (
-          <TabsTrigger key={scope} value={scope}>
+          <TabsTrigger key={scope} value={scope} className={trigger}>
             {scope}
           </TabsTrigger>
         ))}
