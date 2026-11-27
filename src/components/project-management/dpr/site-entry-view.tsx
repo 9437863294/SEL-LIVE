@@ -18,14 +18,16 @@
  * Items are picked onto the day, not all opened. When more are added, the items already on the
  * table fold down to their own row and the new ones open (the user, 2026-11-26: "it should collapse
  * old item once new item is get added, and keep buttons too"); each item has its own fold button,
- * and Expand all / Collapse all sits above the table. A check message about a folded line opens it.
+ * a click anywhere else on the item's row does the same (the user: "clicking on the item will
+ * expand and collapse"), and Expand all / Collapse all sits above the table. A check message about
+ * a folded line opens it.
  *
  * Everything comes in as props and every write goes out through a callback, so the view renders
  * the same from fabricated data as from the register; `dpr/site/page.tsx` resolves the project,
  * the permissions and the URL, and does the writes.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { nanoid } from "nanoid";
 import {
@@ -2052,6 +2054,18 @@ function WorkTable({
   );
 }
 
+/**
+ * True for a click on the row itself — the same test Bill Tracking's and Daily Requisition's
+ * tables use. React bubbles clicks from portals through the row, so only clicks inside its own DOM
+ * count; never ones on its controls (the fold arrow, ✕, a link), nor a drag that selected text.
+ */
+function isRowOwnClick(event: MouseEvent<HTMLElement>): boolean {
+  const target = event.target as HTMLElement;
+  if (!event.currentTarget.contains(target)) return false;
+  if (target.closest('a, button, input, label, select, textarea, [role="checkbox"], [role="menuitem"]')) return false;
+  return !window.getSelection()?.toString();
+}
+
 /** One BOQ item's rows: the item, then its breakdown, level by level. */
 function ItemRows({
   card,
@@ -2108,14 +2122,30 @@ function ItemRows({
 
   return (
     <>
-      <TableRow id={`site-item-${item.id}`} className="border-t-2 border-border/60 bg-muted/30 hover:bg-muted/30">
+      <TableRow
+        id={`site-item-${item.id}`}
+        className={cn(
+          "border-t-2 border-border/60 bg-muted/30",
+          hasBreakdown ? "cursor-pointer hover:bg-muted/60" : "hover:bg-muted/30",
+        )}
+        // A click on the item's row opens or folds its sub-items, as its arrow does. The arrow stays
+        // the control for the keyboard and screen readers; the row is not made a button of its own.
+        onClick={
+          hasBreakdown
+            ? (event) => {
+                if (isRowOwnClick(event)) onToggle();
+              }
+            : undefined
+        }
+      >
         <TableCell className="align-top">
           <DprSlNoPill slNo={item.boqSlNo || item.erpSlNo || ""} seed={item.id} />
         </TableCell>
         <TableCell className="align-top">
           <span className="flex min-w-0 items-start gap-1.5">
             {hasBreakdown ? (
-              // Opens or folds its sub-items; a folded item keeps its figures and its own row.
+              // Opens or folds its sub-items (so does a click on the row); a folded item keeps its
+              // figures and its own row.
               <button
                 type="button"
                 onClick={onToggle}
