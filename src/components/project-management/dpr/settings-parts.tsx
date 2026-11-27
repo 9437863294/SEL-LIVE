@@ -295,6 +295,7 @@ export function DprListEditor({
   readOnly,
   disabled,
   suggestions,
+  className,
 }: {
   id: string;
   label: string;
@@ -309,6 +310,8 @@ export function DprListEditor({
   disabled?: boolean;
   /** Values already typed on this project's sheets, offered in one click. */
   suggestions?: readonly string[];
+  /** On the block — the rules between lists laid out in a grid. */
+  className?: string;
 }) {
   const { toast } = useToast();
   const [text, setText] = useState("");
@@ -332,6 +335,7 @@ export function DprListEditor({
     <DprSettingsBlock
       title={label}
       htmlFor={id}
+      className={className}
       icon={
         <span
           className={cn("flex h-6 w-6 shrink-0 items-center justify-center rounded-lg", LIST_TONES[tone].chip)}

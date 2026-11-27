@@ -1,10 +1,13 @@
 "use client";
 
 /**
- * Daily Progress settings — the per-project rules the planning engine and the checks read, laid out
- * after the user's mock-up (`sel-dpr-register-log-settings`): a rose headline band carrying Reset
- * and Save, the working calendar and the limits on the left, the lists offered on the daily sheet
- * on the right.
+ * Daily Progress settings — the per-project rules the planning engine and the checks read, after
+ * the user's mock-up (`sel-dpr-register-log-settings`): a rose headline band carrying Reset and
+ * Save, then one tab per part (the user, 2026-11-27: "keep all this part with separated tab wise")
+ * — Recording schedule, Working calendar, Limits, Lists, and BOQ data (read from the register).
+ * The tabs share one form and one save: switching tabs keeps what was typed, a tab with unsaved
+ * changes carries an amber dot, one a save was refused for a red dot, and a refused save opens the
+ * first tab that needs fixing. The page keeps the open tab in the address (`?tab=`).
  *
  * Everything here is stored in one document, `projects/{globalProjectId}/dprSettings/config`, and
  * read through `sanitizeDprSettings`, so a missing or partial document still yields settings every
@@ -15,7 +18,7 @@
  * it can be rendered with fabricated data. With no project id the save does nothing.
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CalendarClock,
@@ -114,6 +117,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 
 export interface DprSettingsUser {
   id: string;
@@ -122,6 +127,40 @@ export interface DprSettingsUser {
 }
 
 const SETTINGS_TAB = DPR_TABS.find((tab) => tab.key === "settings")!;
+
+/** The page's tabs, one per part of the settings. */
+export type DprSettingsArea = "schedule" | "calendar" | "limits" | "lists" | "boq";
+
+export const DPR_SETTINGS_AREAS: ReadonlyArray<{
+  id: DprSettingsArea;
+  label: string;
+  /** The word shown on a phone, so the strip stays short. */
+  short: string;
+  icon: LucideIcon;
+}> = [
+  { id: "schedule", label: "Recording schedule", short: "Schedule", icon: CalendarClock },
+  { id: "calendar", label: "Working calendar", short: "Calendar", icon: CalendarDays },
+  { id: "limits", label: "Limits", short: "Limits", icon: SlidersHorizontal },
+  { id: "lists", label: "Lists", short: "Lists", icon: ListChecks },
+  { id: "boq", label: "BOQ data", short: "BOQ", icon: Database },
+];
+
+export const isDprSettingsArea = (value: string | null | undefined): value is DprSettingsArea =>
+  DPR_SETTINGS_AREAS.some((area) => area.id === value);
+
+const AREA_LABEL = Object.fromEntries(DPR_SETTINGS_AREAS.map((area) => [area.id, area.label])) as Record<
+  DprSettingsArea,
+  string
+>;
+
+/** The stored settings each tab edits — what its "unsaved" dot compares. BOQ data only reads the register. */
+const AREA_FIELDS: Record<DprSettingsArea, ReadonlyArray<keyof DprSettings>> = {
+  schedule: ["recordingSchedule"],
+  calendar: ["weeklyOff", "holidays", "startDate", "endDate"],
+  limits: ["tolerancePct", "backdateDays", "shiftHours", "spikeMultiple"],
+  lists: ["weatherOptions", "wholeNumberUnits", "trades", "equipmentTypes"],
+  boq: [],
+};
 
 /** The form as typed. Numbers stay text so a half-typed "0." is not clamped under the cursor. */
 interface SettingsForm {
@@ -175,16 +214,23 @@ const readTyped = (text: string): number | null => {
   return Number.isFinite(value) ? value : Number.NaN;
 };
 
+/** A reason a save is refused, and the tab where it is fixed. */
+interface SettingsIssue {
+  area: DprSettingsArea;
+  message: string;
+}
+
 /** What stops a save. Clamping would quietly change a figure, so out-of-range values are refused. */
 function validateForm(
   form: SettingsForm,
   projectRecordDates: { startDate: string; endDate: string },
-): string[] {
-  const errors: string[] = [];
-  if (form.weeklyOff.length >= 7) errors.push("Leave at least one working day in the week.");
+): SettingsIssue[] {
+  const issues: SettingsIssue[] = [];
+  const refuse = (area: DprSettingsArea, message: string) => issues.push({ area, message });
+  if (form.weeklyOff.length >= 7) refuse("calendar", "Leave at least one working day in the week.");
   const dates = dprProjectDates(form, projectRecordDates);
   if (dates.startDate && dates.endDate && dates.endDate < dates.startDate) {
-    errors.push("The project completion date cannot be before its start date.");
+    refuse("calendar", "The project completion date cannot be before its start date.");
   }
   const number = (
     text: string,
@@ -193,26 +239,27 @@ function validateForm(
   ) => {
     const value = readTyped(text);
     if (value === null || Number.isNaN(value) || value < min || value > max || (whole && !Number.isInteger(value))) {
-      errors.push(
-        `${label} must be ${whole ? "a whole number " : ""}between ${min} and ${max}.`,
-      );
+      refuse("limits", `${label} must be ${whole ? "a whole number " : ""}between ${min} and ${max}.`);
     }
   };
   number(form.tolerancePct, "Tolerance over BOQ quantity", { min: 0, max: 100 });
   number(form.backdateDays, "Backdating allowed", { min: 0, max: 365, whole: true });
   number(form.shiftHours, "Shift length", { min: 1, max: 24 });
   number(form.spikeMultiple, "The multiple of plan that is queried", { min: 1, max: 100 });
-  if (form.weatherOptions.length === 0) errors.push("Keep at least one weather option.");
+  if (form.weatherOptions.length === 0) refuse("lists", "Keep at least one weather option.");
   for (const scope of DPR_SCOPES) {
     const schedule = form.recordingSchedule[scope];
     if (!schedule || schedule.frequency === "daily") continue;
     if (schedule.weekdays.length === 0) {
-      errors.push(`${scope}: pick the day${schedule.frequency === "days" ? "s" : ""} its sheet is recorded on.`);
+      refuse("schedule", `${scope}: pick the day${schedule.frequency === "days" ? "s" : ""} its sheet is recorded on.`);
     } else if (schedule.weekdays.every((day) => form.weeklyOff.includes(day))) {
-      errors.push(`${scope}: its recording day${schedule.weekdays.length === 1 ? " is a weekly off" : "s are all weekly offs"} — pick a working day.`);
+      refuse(
+        "schedule",
+        `${scope}: its recording day${schedule.weekdays.length === 1 ? " is a weekly off" : "s are all weekly offs"} — pick a working day.`,
+      );
     }
   }
-  return errors;
+  return issues;
 }
 
 type LimitKey = "tolerancePct" | "backdateDays" | "shiftHours" | "spikeMultiple";
@@ -287,17 +334,25 @@ const LISTS: ReadonlyArray<{
   { key: "equipmentTypes", id: "dpr-equipment-types", label: "Plant and equipment", placeholder: "Add equipment (Excavator, Crane…)", tone: "amber", icon: Truck },
 ];
 
+/** Two lists to a row from lg: the first index on the last row, which has no rule under it. */
+const LISTS_LAST_ROW_FROM = LISTS.length - (LISTS.length % 2 === 0 ? 2 : 1);
+
 export function DprSettingsView({
   data,
   mappingId,
   user,
   canEditSettings,
+  tab,
+  onTabChange,
 }: {
   data: DprDataState;
   mappingId: string;
   user: DprSettingsUser | null;
   /** The DPR "Edit Settings" action. Without it every control is read-only. */
   canEditSettings: boolean;
+  /** The tab open; the page keeps it in the address. */
+  tab: DprSettingsArea;
+  onTabChange: (next: DprSettingsArea) => void;
 }) {
   const { toast } = useToast();
   const {
@@ -332,10 +387,18 @@ export function DprSettingsView({
   const [isSaving, setIsSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
 
-  const errors = useMemo(() => validateForm(form, projectRecordDates), [form, projectRecordDates]);
-  const isDirty = useMemo(
-    () => JSON.stringify(fromForm(form)) !== JSON.stringify(settings),
-    [form, settings],
+  const issues = useMemo(() => validateForm(form, projectRecordDates), [form, projectRecordDates]);
+  // Listed above the tabs, each naming the tab it is fixed on.
+  const errors = useMemo(() => issues.map((issue) => `${AREA_LABEL[issue.area]} › ${issue.message}`), [issues]);
+  const cleanForm = useMemo(() => fromForm(form), [form]);
+  const isDirty = useMemo(() => JSON.stringify(cleanForm) !== JSON.stringify(settings), [cleanForm, settings]);
+  /** Tabs holding a change not saved yet, in tab order. */
+  const unsavedAreas = useMemo(
+    () =>
+      DPR_SETTINGS_AREAS.filter(({ id }) =>
+        AREA_FIELDS[id].some((key) => JSON.stringify(cleanForm[key]) !== JSON.stringify(settings[key])),
+      ).map(({ id }) => id),
+    [cleanForm, settings],
   );
 
   // Counted on the BOQ register's own lines; sub-items are counted separately, so a line split
@@ -412,13 +475,19 @@ export function DprSettingsView({
   };
 
   const handleSave = async () => {
-    // No project (or no one signed in, or no right to): nothing to write to.
-    if (!globalProjectId || !user || !canEdit) return;
-    if (errors.length > 0) {
+    if (!canEdit) return;
+    if (issues.length > 0) {
       setShowErrors(true);
+      // Refused over another tab's fields: open the first tab that needs fixing.
+      if (!issues.some((issue) => issue.area === tab)) {
+        const first = DPR_SETTINGS_AREAS.find(({ id }) => issues.some((issue) => issue.area === id));
+        if (first) onTabChange(first.id);
+      }
       return;
     }
-    const clean = fromForm(form);
+    // No project, or no one signed in: nothing to write to (the checks above still show).
+    if (!globalProjectId || !user) return;
+    const clean = cleanForm;
     setIsSaving(true);
     try {
       await setDoc(doc(db, "projects", globalProjectId, DPR_SETTINGS_COLLECTION, DPR_SETTINGS_DOC_ID), {
@@ -567,100 +636,126 @@ export function DprSettingsView({
       {showErrors ? <DprMessages errors={errors} warnings={[]} /> : null}
 
       {isLoading ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {Array.from({ length: 4 }).map((_, index) => (
-            <Skeleton key={index} className="h-64 w-full rounded-2xl" />
-          ))}
+        <div className="space-y-4">
+          <Skeleton className="h-10 w-full max-w-xl rounded-xl" />
+          <Skeleton className="h-72 w-full rounded-2xl" />
         </div>
       ) : (
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-          {/* Full width: one row per scope, every control on that row. */}
-          <DprReportCard
-            className="lg:col-span-2"
-            icon={CalendarClock}
-            colours={["#c4b5fd", "#7c3aed"]}
-            title="Recording schedule"
-            subtitle="The days each scope is expected to file its sheet"
-            aside={
-              <InfoTip label="About the recording schedule">
-                Sheets stay one per scope per day. The schedule only says on which days a sheet is
-                expected: daily is every working day; weekly is one day a week; specific days are the
-                weekdays picked. A picked day that is a weekly off or a holiday is skipped. On a weekly or
-                specific-days scope a sheet covers the days since the previous recording day, so its
-                Planned is the plan for those days. The log, the dashboard, the reports and the Record
-                badge look for sheets on these days only. A sheet can still be recorded on any other day.
-              </InfoTip>
-            }
-          >
-            <Table className="min-w-[760px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[72px]">SL No</TableHead>
-                  <TableHead className="w-[110px]">Scope</TableHead>
-                  <TableHead className="w-[170px]">Frequency</TableHead>
-                  <TableHead className="w-[310px]">Days</TableHead>
-                  <TableHead>Expected</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {DPR_SCOPES.map((scope, index) => {
-                  const schedule = form.recordingSchedule[scope] ?? { frequency: "daily" as const, weekdays: [] };
-                  const lines = boqSummary.find((row) => row.scope === scope)?.lines ?? 0;
-                  return (
-                    <TableRow key={scope}>
-                      <TableCell className="py-2 tabular-nums text-muted-foreground">{index + 1}</TableCell>
-                      <TableCell className="py-2">
-                        <span className="block truncate font-extrabold" title={`${lines} BOQ line${lines === 1 ? "" : "s"}`}>
-                          {scope}
-                        </span>
-                      </TableCell>
-                      <TableCell className="py-2">
-                        <Select
-                          value={schedule.frequency}
-                          disabled={disabled}
-                          onValueChange={(next) => setSchedule(scope, next as DprRecordingFrequency)}
-                        >
-                          <SelectTrigger aria-label={`${scope} recording frequency`} className="h-9 w-[150px] text-left">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {DPR_RECORDING_FREQUENCIES.map((frequency) => (
-                              <SelectItem key={frequency} value={frequency}>
-                                {DPR_RECORDING_FREQUENCY_LABELS[frequency]}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </TableCell>
-                      <TableCell className="py-2">
-                        {schedule.frequency === "daily" ? (
-                          <span className="text-xs text-muted-foreground">Every working day — no days to pick</span>
-                        ) : (
-                          <DprScheduleDayToggles
-                            value={schedule.weekdays}
-                            multiple={schedule.frequency === "days"}
-                            offDays={form.weeklyOff}
-                            disabled={disabled}
-                            label={`${scope} recording days`}
-                            onChange={(weekdays) => setSchedule(scope, schedule.frequency, weekdays)}
-                          />
-                        )}
-                      </TableCell>
-                      <TableCell className="py-2">
-                        <span className="block truncate text-sm font-semibold" title={describeDprSchedule(schedule)}>
-                          {schedule.frequency === "days" && schedule.weekdays.length === 0
-                            ? "Pick at least one day"
-                            : describeDprSchedule(schedule)}
-                        </span>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </DprReportCard>
+        <Tabs value={tab} onValueChange={(next) => onTabChange(next as DprSettingsArea)} className="min-w-0 space-y-4">
+          <TabsList aria-label="Daily Progress settings">
+            {DPR_SETTINGS_AREAS.map(({ id, label, short, icon: Icon }) => {
+              const unsaved = unsavedAreas.includes(id);
+              const broken = showErrors && issues.some((issue) => issue.area === id);
+              return (
+                <TabsTrigger key={id} value={id} className="gap-1.5">
+                  <Icon className="hidden h-4 w-4 sm:block" aria-hidden="true" />
+                  {/* The short word on a phone, so the strip stays short. */}
+                  <span className="sm:hidden">{short}</span>
+                  <span className="hidden sm:inline">{label}</span>
+                  {broken || unsaved ? (
+                    <span
+                      className={cn("h-1.5 w-1.5 shrink-0 rounded-full", broken ? "bg-rose-500" : "bg-amber-500")}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  {broken ? (
+                    <span className="sr-only">(needs a fix)</span>
+                  ) : unsaved ? (
+                    <span className="sr-only">(unsaved changes)</span>
+                  ) : null}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
 
-          <div className="min-w-0 space-y-4">
+          {/* One row per scope, every control on that row. */}
+          <TabsContent value="schedule" className="mt-0 min-w-0">
+            <DprReportCard
+              icon={CalendarClock}
+              colours={["#c4b5fd", "#7c3aed"]}
+              title="Recording schedule"
+              subtitle="The days each scope is expected to file its sheet"
+              aside={
+                <InfoTip label="About the recording schedule">
+                  Sheets stay one per scope per day. The schedule only says on which days a sheet is
+                  expected: daily is every working day; weekly is one day a week; specific days are the
+                  weekdays picked. A picked day that is a weekly off or a holiday is skipped. On a weekly or
+                  specific-days scope a sheet covers the days since the previous recording day, so its
+                  Planned is the plan for those days. The log, the dashboard, the reports and the Record
+                  badge look for sheets on these days only. A sheet can still be recorded on any other day.
+                </InfoTip>
+              }
+            >
+              <Table className="min-w-[760px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-[72px]">SL No</TableHead>
+                    <TableHead className="w-[110px]">Scope</TableHead>
+                    <TableHead className="w-[170px]">Frequency</TableHead>
+                    <TableHead className="w-[310px]">Days</TableHead>
+                    <TableHead>Expected</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {DPR_SCOPES.map((scope, index) => {
+                    const schedule = form.recordingSchedule[scope] ?? { frequency: "daily" as const, weekdays: [] };
+                    const lines = boqSummary.find((row) => row.scope === scope)?.lines ?? 0;
+                    return (
+                      <TableRow key={scope}>
+                        <TableCell className="py-2 tabular-nums text-muted-foreground">{index + 1}</TableCell>
+                        <TableCell className="py-2">
+                          <span className="block truncate font-extrabold" title={`${lines} BOQ line${lines === 1 ? "" : "s"}`}>
+                            {scope}
+                          </span>
+                        </TableCell>
+                        <TableCell className="py-2">
+                          <Select
+                            value={schedule.frequency}
+                            disabled={disabled}
+                            onValueChange={(next) => setSchedule(scope, next as DprRecordingFrequency)}
+                          >
+                            <SelectTrigger aria-label={`${scope} recording frequency`} className="h-9 w-[150px] text-left">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {DPR_RECORDING_FREQUENCIES.map((frequency) => (
+                                <SelectItem key={frequency} value={frequency}>
+                                  {DPR_RECORDING_FREQUENCY_LABELS[frequency]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </TableCell>
+                        <TableCell className="py-2">
+                          {schedule.frequency === "daily" ? (
+                            <span className="text-xs text-muted-foreground">Every working day — no days to pick</span>
+                          ) : (
+                            <DprScheduleDayToggles
+                              value={schedule.weekdays}
+                              multiple={schedule.frequency === "days"}
+                              offDays={form.weeklyOff}
+                              disabled={disabled}
+                              label={`${scope} recording days`}
+                              onChange={(weekdays) => setSchedule(scope, schedule.frequency, weekdays)}
+                            />
+                          )}
+                        </TableCell>
+                        <TableCell className="py-2">
+                          <span className="block truncate text-sm font-semibold" title={describeDprSchedule(schedule)}>
+                            {schedule.frequency === "days" && schedule.weekdays.length === 0
+                              ? "Pick at least one day"
+                              : describeDprSchedule(schedule)}
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </DprReportCard>
+          </TabsContent>
+
+          <TabsContent value="calendar" className="mt-0 min-w-0">
             <DprReportCard
               icon={CalendarDays}
               colours={["#fda4af", "#e11d48"]}
@@ -674,108 +769,116 @@ export function DprSettingsView({
                 </InfoTip>
               }
             >
-              <DprSettingsBlock
-                title="Weekly off"
-                pill={
-                  <DprReportPill tone={offDays.length > 0 ? "danger" : "neutral"}>
-                    {offDays.length > 0 ? offDays.join(", ") : "None"}
-                  </DprReportPill>
-                }
-              >
-                <DprWeekdayToggles value={form.weeklyOff} onToggle={toggleWeeklyOff} disabled={disabled} />
-                {form.weeklyOff.length >= 7 ? (
-                  <p className="mt-2 text-xs text-destructive">Leave at least one working day in the week.</p>
-                ) : null}
-              </DprSettingsBlock>
-
-              <DprSettingsBlock
-                title="Holidays and shutdown days"
-                pill={<DprReportPill tone="warning">{form.holidays.length}</DprReportPill>}
-              >
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_minmax(0,1fr)_auto]">
-                  <div>
-                    <Label htmlFor="dpr-holiday-date" className="sr-only">
-                      Holiday date
-                    </Label>
-                    <Input
-                      id="dpr-holiday-date"
-                      type="date"
-                      value={holidayDate}
-                      disabled={disabled}
-                      onChange={(event) => setHolidayDate(event.target.value)}
-                      className="h-[38px] rounded-[11px]"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <Label htmlFor="dpr-holiday-reason" className="sr-only">
-                      Reason
-                    </Label>
-                    <Input
-                      id="dpr-holiday-reason"
-                      value={holidayReason}
-                      disabled={disabled}
-                      maxLength={80}
-                      placeholder="Reason (Diwali, client shutdown…)"
-                      onChange={(event) => setHolidayReason(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          addHoliday();
-                        }
-                      }}
-                      className="h-[38px] rounded-[11px]"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={disabled || !canAddHoliday}
-                    onClick={addHoliday}
-                    className="h-[38px] rounded-[11px] font-extrabold text-violet-700"
+              {/* From lg: the week and the project dates on the left; the holidays, which grow, on the right. */}
+              <div className="grid grid-cols-1 lg:grid-cols-2">
+                <div className="min-w-0 border-b border-border/60 lg:border-b-0 lg:border-r">
+                  <DprSettingsBlock
+                    title="Weekly off"
+                    pill={
+                      <DprReportPill tone={offDays.length > 0 ? "danger" : "neutral"}>
+                        {offDays.length > 0 ? offDays.join(", ") : "None"}
+                      </DprReportPill>
+                    }
                   >
-                    <Plus className="mr-1.5 h-4 w-4" /> Add day
-                  </Button>
+                    <DprWeekdayToggles value={form.weeklyOff} onToggle={toggleWeeklyOff} disabled={disabled} />
+                    {form.weeklyOff.length >= 7 ? (
+                      <p className="mt-2 text-xs text-destructive">Leave at least one working day in the week.</p>
+                    ) : null}
+                  </DprSettingsBlock>
+
+                  <DprSettingsBlock title="Project dates">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {dateField("startDate", "Project start")}
+                      {dateField("endDate", "Project completion")}
+                    </div>
+                    {effectiveDates.startDate && effectiveDates.endDate && effectiveDates.endDate < effectiveDates.startDate ? (
+                      <p className="mt-2 text-xs text-destructive">The completion date cannot be before the start date.</p>
+                    ) : null}
+                  </DprSettingsBlock>
                 </div>
-                {holidayDate && holidayDuplicate ? (
-                  <p className="mt-1.5 text-xs text-muted-foreground">
-                    {formatDisplayDate(holidayDate)} is already a holiday.
-                  </p>
-                ) : null}
-                {form.holidays.length === 0 ? (
-                  <p className="mt-2 text-[11.5px] text-muted-foreground">No holidays set.</p>
-                ) : (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {form.holidays.map((holiday) => (
-                      <DprTag
-                        key={holiday.date}
-                        tone="amber"
-                        className="tabular-nums"
-                        removeLabel={`Remove ${formatDisplayDate(holiday.date)}`}
-                        onRemove={
-                          canEdit && !isSaving
-                            ? () => patch({ holidays: form.holidays.filter((candidate) => candidate.date !== holiday.date) })
-                            : undefined
-                        }
+                <div className="min-w-0">
+                  <DprSettingsBlock
+                    title="Holidays and shutdown days"
+                    pill={<DprReportPill tone="warning">{form.holidays.length}</DprReportPill>}
+                  >
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_minmax(0,1fr)_auto]">
+                      <div>
+                        <Label htmlFor="dpr-holiday-date" className="sr-only">
+                          Holiday date
+                        </Label>
+                        <Input
+                          id="dpr-holiday-date"
+                          type="date"
+                          value={holidayDate}
+                          disabled={disabled}
+                          onChange={(event) => setHolidayDate(event.target.value)}
+                          className="h-[38px] rounded-[11px]"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <Label htmlFor="dpr-holiday-reason" className="sr-only">
+                          Reason
+                        </Label>
+                        <Input
+                          id="dpr-holiday-reason"
+                          value={holidayReason}
+                          disabled={disabled}
+                          maxLength={80}
+                          placeholder="Reason (Diwali, client shutdown…)"
+                          onChange={(event) => setHolidayReason(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              addHoliday();
+                            }
+                          }}
+                          className="h-[38px] rounded-[11px]"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={disabled || !canAddHoliday}
+                        onClick={addHoliday}
+                        className="h-[38px] rounded-[11px] font-extrabold text-violet-700"
                       >
-                        {formatDisplayDate(holiday.date)}
-                        {holiday.reason ? ` · ${holiday.reason}` : ""}
-                      </DprTag>
-                    ))}
-                  </div>
-                )}
-              </DprSettingsBlock>
-
-              <DprSettingsBlock title="Project dates">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {dateField("startDate", "Project start")}
-                  {dateField("endDate", "Project completion")}
+                        <Plus className="mr-1.5 h-4 w-4" /> Add day
+                      </Button>
+                    </div>
+                    {holidayDate && holidayDuplicate ? (
+                      <p className="mt-1.5 text-xs text-muted-foreground">
+                        {formatDisplayDate(holidayDate)} is already a holiday.
+                      </p>
+                    ) : null}
+                    {form.holidays.length === 0 ? (
+                      <p className="mt-2 text-[11.5px] text-muted-foreground">No holidays set.</p>
+                    ) : (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {form.holidays.map((holiday) => (
+                          <DprTag
+                            key={holiday.date}
+                            tone="amber"
+                            className="tabular-nums"
+                            removeLabel={`Remove ${formatDisplayDate(holiday.date)}`}
+                            onRemove={
+                              canEdit && !isSaving
+                                ? () => patch({ holidays: form.holidays.filter((candidate) => candidate.date !== holiday.date) })
+                                : undefined
+                            }
+                          >
+                            {formatDisplayDate(holiday.date)}
+                            {holiday.reason ? ` · ${holiday.reason}` : ""}
+                          </DprTag>
+                        ))}
+                      </div>
+                    )}
+                  </DprSettingsBlock>
                 </div>
-                {effectiveDates.startDate && effectiveDates.endDate && effectiveDates.endDate < effectiveDates.startDate ? (
-                  <p className="mt-2 text-xs text-destructive">The completion date cannot be before the start date.</p>
-                ) : null}
-              </DprSettingsBlock>
+              </div>
             </DprReportCard>
+          </TabsContent>
 
+          <TabsContent value="limits" className="mt-0 min-w-0">
             <DprReportCard
               icon={SlidersHorizontal}
               colours={["#a5b4fc", "#4f46e5"]}
@@ -788,7 +891,8 @@ export function DprSettingsView({
                 </InfoTip>
               }
             >
-              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5">
+              {/* Four across once there is room for each label; two across below that. */}
+              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5 2xl:grid-cols-4">
                 {LIMITS.map((limit) => (
                   <DprLimitTile
                     key={limit.key}
@@ -807,7 +911,46 @@ export function DprSettingsView({
                 ))}
               </div>
             </DprReportCard>
+          </TabsContent>
 
+          <TabsContent value="lists" className="mt-0 min-w-0">
+            <DprReportCard
+              icon={ListChecks}
+              colours={["#6ee7b7", "#059669"]}
+              title="Lists"
+              subtitle="Choices offered on the daily sheet"
+              aside={
+                <InfoTip label="About the lists">
+                  A daily sheet&apos;s weather (optional) is chosen from the first list. Units in the second list
+                  are counted in whole numbers — projections spread as 1s and 2s and actuals cannot take a
+                  fraction. Every other unit takes up to three decimals. Units match ignoring case, dots and
+                  spaces, so “Nos.” matches “NOS”. Trades and plant are the dropdowns on every daily
+                  sheet&apos;s manpower and equipment rows; an empty list is typed instead.
+                </InfoTip>
+              }
+            >
+              {/* From lg the lists sit two by two, ruled between them. */}
+              <div className="grid grid-cols-1 lg:grid-cols-2">
+                {LISTS.map((list, index) => (
+                  <DprListEditor
+                    key={list.key}
+                    id={list.id}
+                    label={list.label}
+                    values={form[list.key]}
+                    onChange={(next) => patch({ [list.key]: next } as Partial<SettingsForm>)}
+                    placeholder={list.placeholder}
+                    icon={list.icon}
+                    tone={list.tone}
+                    readOnly={!canEdit}
+                    disabled={isSaving}
+                    className={cn(index % 2 === 0 && "lg:border-r", index >= LISTS_LAST_ROW_FROM && "lg:border-b-0")}
+                  />
+                ))}
+              </div>
+            </DprReportCard>
+          </TabsContent>
+
+          <TabsContent value="boq" className="mt-0 min-w-0">
             <DprReportCard
               icon={Database}
               colours={["#93c5fd", "#2563eb"]}
@@ -880,45 +1023,30 @@ export function DprSettingsView({
                 </p>
               )}
             </DprReportCard>
-          </div>
-
-          <DprReportCard
-            icon={ListChecks}
-            colours={["#6ee7b7", "#059669"]}
-            title="Lists"
-            subtitle="Choices offered on the daily sheet"
-            aside={
-              <InfoTip label="About the lists">
-                A daily sheet&apos;s weather (optional) is chosen from the first list. Units in the second list
-                are counted in whole numbers — projections spread as 1s and 2s and actuals cannot take a
-                fraction. Every other unit takes up to three decimals. Units match ignoring case, dots and
-                spaces, so “Nos.” matches “NOS”. Trades and plant are the dropdowns on every daily
-                sheet&apos;s manpower and equipment rows; an empty list is typed instead.
-              </InfoTip>
-            }
-          >
-            {LISTS.map((list) => (
-              <DprListEditor
-                key={list.key}
-                id={list.id}
-                label={list.label}
-                values={form[list.key]}
-                onChange={(next) => patch({ [list.key]: next } as Partial<SettingsForm>)}
-                placeholder={list.placeholder}
-                icon={list.icon}
-                tone={list.tone}
-                readOnly={!canEdit}
-                disabled={isSaving}
-              />
-            ))}
-          </DprReportCard>
-        </div>
+          </TabsContent>
+        </Tabs>
       )}
 
       {/* The band scrolls away on a long page: changes keep a save within reach at the bottom. */}
       {!isLoading && canEdit && isDirty ? (
         <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-end gap-2 rounded-2xl border border-violet-200 bg-background/95 px-4 py-2.5 shadow-lg backdrop-blur">
-          <span className="mr-auto text-xs font-semibold text-amber-700 dark:text-amber-300">Unsaved changes</span>
+          {/* Names the tabs holding the changes; each name opens its tab. */}
+          <span className="mr-auto text-xs font-semibold text-amber-700 dark:text-amber-300">
+            Unsaved changes
+            {unsavedAreas.length > 0 ? " in " : ""}
+            {unsavedAreas.map((id, index) => (
+              <Fragment key={id}>
+                {index === 0 ? "" : index === unsavedAreas.length - 1 ? " and " : ", "}
+                <button
+                  type="button"
+                  className="rounded font-bold underline underline-offset-2 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => onTabChange(id)}
+                >
+                  {AREA_LABEL[id]}
+                </button>
+              </Fragment>
+            ))}
+          </span>
           <Button variant="outline" disabled={isSaving} onClick={resetForm}>
             <RotateCcw className="mr-2 h-4 w-4" /> Reset to saved
           </Button>
