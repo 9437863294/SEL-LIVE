@@ -29,12 +29,13 @@ import {
   DprPageShell,
   DprProjectNotFound,
   dprHref,
+  formatDisplayDate,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
 import { DprLogView } from "@/components/project-management/dpr/log-view";
 import { ProgressRecordView, ReopenSheetDialog } from "@/components/project-management/dpr/entry-record";
 import { DprEntryView, type DprEntrySaveRequest } from "@/components/project-management/dpr/entry-view";
-import { DprReportsHero } from "@/components/project-management/dpr/reports-hero";
+import { DprCommandHeader } from "@/components/project-management/dpr/sheet-parts";
 
 type RecordMode = "view" | "edit";
 
@@ -180,13 +181,19 @@ export default function DprLogPage() {
   if (recordId) {
     return (
       <DprPageShell>
-        <DprReportsHero
-          mappingId={mappingId}
+        {/* The log's compact header (`sheet-parts.tsx`), naming the sheet open. */}
+        <DprCommandHeader
           projectName={data.projectName}
+          pill={
+            openRecord
+              ? {
+                  text: `${openRecord.scope} · ${formatDisplayDate(openRecord.date)}`,
+                  className:
+                    openRecord.status === "Submitted" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800",
+                }
+              : null
+          }
           title={LOG_TAB.label}
-          description={LOG_TAB.description}
-          icon={LOG_TAB.icon}
-          band="violet"
         />
         <ProgressRecordView
           key={recordId}

@@ -1,44 +1,41 @@
 "use client";
 
 /**
- * Daily Progress log — every sheet filed on this project, newest first — after the user's mock-up
- * (`sel-dpr-register-log-settings`): the headline band, four figures over the sheets shown, the
- * one-line filters, each sheet as a row with its calendar tile, its counts and the BOQ lines on it,
- * and what is worth a second look.
+ * Daily Progress log — every sheet filed on this project, newest first — laid out as Site daily
+ * entry and Record progress are (the user, 2026-11-27: "make this layout same"; the shared parts are
+ * in `sheet-parts.tsx`): a compact command header with the scope pills and the last 14 days, four
+ * figures over the sheets shown, the sheets as a table in a card with its search and status filter
+ * in the header, and what is worth a second look.
+ *
+ * The strip shows each of the last 14 days — its sheet submitted or a draft, a recording day with no
+ * sheet (missing), another working day, or a day off — for the scope picked, or, under "All scopes",
+ * the day's worst across the scopes this project has BOQ lines in (each scope's own in the tooltip).
+ * Picking a day narrows the log to that day's sheets; picking it again shows every day.
  *
  * Quantities are never totalled across a sheet's lines — they are in different units — so a sheet
  * is summarised by counts (`project-management-dpr-log.ts`): lines on it, lines worked, and lines
  * that fell short of the plan snapshot taken when it was filed.
  *
- * Each sheet is a progress record, as on Record progress: Open shows it in full, Edit opens it in
- * the sheet editor (a submitted sheet is reopened first — the page confirms), Delete removes a sheet
- * that is not submitted. The page does all three; this view only asks.
+ * Each sheet is a progress record, as on Record progress: a click on its row (or Open) shows it in
+ * full, Edit opens it in the sheet editor (a submitted sheet is reopened first — the page confirms),
+ * Delete removes a sheet that is not submitted. The page does all three; this view only asks.
  *
  * Everything it needs comes in as props, so it renders the same from fabricated data as from the
  * register: `log/page.tsx` resolves the project, the permissions and the loading states, and does
  * the writes.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
+import { CalendarDays, Eye, Lock, Pencil, Plus, Trash2, Unlock, X } from "lucide-react";
 import {
-  AlertTriangle,
-  ArrowRight,
-  CalendarDays,
-  ClipboardList,
-  Clock,
-  IndianRupee,
-  Pencil,
-  Plus,
-  Trash2,
-  Unlock,
-  Users,
-} from "lucide-react";
-import {
+  dprProgressRecordState,
   dprRecordBoqLines,
   dprRecordDeleteAction,
   dprRecordEditAction,
   dprRecordMatches,
+  sortDprProgressRecords,
+  type DprProgressRecordState,
   type DprRecordAccess,
 } from "@/lib/project-management-dpr-progress-records";
 import {
@@ -48,51 +45,51 @@ import {
   dprUnpricedText,
   formatDprValue,
   formatDprValueCompact,
-  type DprSheetValue,
 } from "@/lib/project-management-dpr-values";
-import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import {
   DPR_BASE_PATH,
   DPR_SCOPES,
   DPR_STATUSES,
-  parseIsoDate,
+  addDays,
   type DprEntry,
   type DprScope,
   type DprStatus,
 } from "@/lib/project-management-dpr";
-import { dprCalendar } from "@/lib/project-management-dpr-plan";
-import {
-  buildDprLogChecks,
-  dprLogSheetStats,
-  summariseDprLog,
-  type DprLogSheetStats,
-} from "@/lib/project-management-dpr-log";
+import { dprCalendar, dprShortDate } from "@/lib/project-management-dpr-plan";
+import { dprIsRecordingDay, dprScheduleIsDaily, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
+import { buildDprLogChecks, dprLogSheetStats, summariseDprLog } from "@/lib/project-management-dpr-log";
 import type { DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import {
   DPR_TABS,
   DprPageShell,
-  DprScopeTabs,
   dprHref,
-  dprScopeTone,
   formatDisplayDate,
   formatQty,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DPR_HERO_PRIMARY, DprReportsHero } from "@/components/project-management/dpr/reports-hero";
+import { ScopeBadge } from "@/components/project-management/dpr/projections-shared";
+import { DprReportCallout, DprReportPill, DprSlNoPill } from "@/components/project-management/dpr/reports-parts";
 import {
-  DprFigureRow,
-  DprFigureTile,
-  DprReportCallout,
-  DprReportCard,
-  DprSlNoPill,
-  dprSlGradient,
-} from "@/components/project-management/dpr/reports-parts";
+  DPR_SHEET_DAY_DOT,
+  DPR_SMALL_BUTTON,
+  DPR_TABLE_HEAD,
+  DprCommandHeader,
+  DprCompactCard,
+  DprDayStrip,
+  DprKpiCard,
+  DprRowFilter,
+  DprScopePills,
+  DprWorkCard,
+  dprIsRowOwnClick,
+  dprWeekdayDate,
+  type DprDayPill,
+  type DprSheetDayState,
+  type DprStripDay,
+} from "@/components/project-management/dpr/sheet-parts";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
-import { StatusBadge } from "@/components/shared/status-badge";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -100,16 +97,83 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
 const LOG_TAB = DPR_TABS.find((tab) => tab.key === "log")!;
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
+const SCOPE_OPTIONS: ReadonlyArray<DprScope | "All"> = ["All", ...DPR_SCOPES];
+
+/** BOQ lines named on a sheet's row before the rest are counted as "+N". */
+const LINES_SHOWN = 3;
+
+/** A row's actions are icons (named on hover and to a screen reader), so the table fits a laptop. */
+const ACTION_BUTTON = "h-8 w-8 rounded-lg";
+
+/** Worst first: under "All scopes" a day's dot is the worst of its scopes'. */
+const DAY_ORDER: readonly DprSheetDayState[] = ["missing", "draft", "submitted", "notDue", "off"];
+
+/** A day's standing in words, for one scope… */
+const DAY_TEXT: Record<DprSheetDayState, string> = {
+  submitted: "Submitted",
+  draft: "Draft",
+  missing: "No sheet on a recording day",
+  notDue: "Not a recording day",
+  off: "Not a working day",
+};
+/** …and per scope, under "All scopes". */
+const DAY_TEXT_SHORT: Record<DprSheetDayState, string> = {
+  submitted: "submitted",
+  draft: "draft",
+  missing: "no sheet",
+  notDue: "not due",
+  off: "day off",
+};
+
+const weekdayOf = (isoDate: string): string => {
+  const date = new Date(`${isoDate}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString("en-IN", { weekday: "short" });
+};
+
+/** "Sat 21 Nov 2026" */
+const dayLabel = (isoDate: string): string => {
+  const weekday = weekdayOf(isoDate);
+  return `${weekday ? `${weekday} ` : ""}${formatDisplayDate(isoDate)}`;
+};
+
+/** Whole days from one ISO date to another (negative when `to` is earlier). */
+const daysBetween = (from: string, to: string): number => {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  return Number.isNaN(a) || Number.isNaN(b) ? Number.NaN : Math.round((b - a) / 86_400_000);
+};
+
+function StatePill({ state }: { state: DprProgressRecordState }) {
+  if (state === "submitted") {
+    return (
+      <DprReportPill tone="success">
+        <Lock className="mr-1 inline h-3 w-3 align-[-1px]" aria-hidden="true" />
+        Submitted
+        <span className="sr-only"> and locked</span>
+      </DprReportPill>
+    );
+  }
+  return <DprReportPill tone="warning">{state === "reopened" ? "Reopened" : "Draft"}</DprReportPill>;
+}
+
 export interface DprLogViewProps {
   /** The register as `useDprData` gives it; only these parts are read. */
   data: Pick<DprDataState, "entries" | "settings" | "isLoading" | "projectName" | "boqItems">;
   mappingId: string;
-  /** May record progress (the Add action): shows the Record progress buttons. */
+  /** May record progress (the Add action): shows the Record progress button. */
   canRecord: boolean;
   /** What this user may do with a sheet: edit it (Add, and Reopen for a submitted one), delete it. */
   access: DprRecordAccess;
@@ -140,172 +204,252 @@ export function DprLogView({
   const [scope, setScope] = useState<DprScope | "All">("All");
   const [status, setStatus] = useState<DprStatus | "All">("All");
   const [search, setSearch] = useState("");
+  /** A day picked on the strip: the log narrows to its sheets; picked again, every day shows. */
+  const [day, setDay] = useState<string | null>(null);
   /** The sheet waiting on its delete to be confirmed. */
   const [deleting, setDeleting] = useState<DprEntry | null>(null);
 
+  const calendar = useMemo(() => dprCalendar(settings), [settings]);
+  /** The scopes this project has BOQ lines in: the ones a sheet is expected for. */
+  const scopesWithLines = useMemo(
+    () => DPR_SCOPES.filter((candidate) => boqItems.some((item) => item.scope === candidate)),
+    [boqItems],
+  );
+
   const shown = useMemo(
     () =>
-      entries
-        .filter((entry) => (scope === "All" ? true : entry.scope === scope))
-        .filter((entry) => (status === "All" ? true : entry.status === status))
-        .filter((entry) => dprRecordMatches(entry, search)),
-    [entries, scope, status, search],
+      sortDprProgressRecords(
+        entries
+          .filter((entry) => (scope === "All" ? true : entry.scope === scope))
+          .filter((entry) => (status === "All" ? true : entry.status === status))
+          .filter((entry) => (day ? entry.date === day : true))
+          .filter((entry) => dprRecordMatches(entry, search)),
+      ),
+    [entries, scope, status, day, search],
   );
+  const filtered = scope !== "All" || status !== "All" || day !== null || search.trim() !== "";
+  const clearFilters = () => {
+    setScope("All");
+    setStatus("All");
+    setDay(null);
+    setSearch("");
+  };
 
   const summary = useMemo(() => summariseDprLog(shown), [shown]);
   const shownValue = useMemo(() => dprSheetsValue(shown, rates), [shown, rates]);
   const checks = useMemo(
     () =>
       buildDprLogChecks(shown, {
-        calendar: dprCalendar(settings),
+        calendar,
         today,
         backdateDays: settings.backdateDays,
         scope,
         // A sheet is expected only on its scope's recording days (Daily Progress › Settings), and
         // with "All scopes" only for the scopes this project has BOQ lines in.
         schedule: settings.recordingSchedule,
-        scopes: DPR_SCOPES.filter((candidate) => boqItems.some((item) => item.scope === candidate)),
+        scopes: scopesWithLines,
       }),
-    [shown, settings, today, scope, boqItems],
+    [shown, calendar, today, settings.backdateDays, settings.recordingSchedule, scope, scopesWithLines],
   );
+
+  /** The scopes the strip speaks for: the one picked, or every scope with BOQ lines. */
+  const scopesInView: DprScope[] = scope === "All" ? scopesWithLines : [scope];
+  /** The last fourteen days, oldest first: each day's sheet for the scope, or the worst of the scopes. */
+  const recentDays = useMemo((): DprStripDay[] => {
+    const byKey = new Map(entries.map((entry) => [`${entry.scope}|${entry.date}`, entry]));
+    const inView: DprScope[] = scope === "All" ? scopesWithLines : [scope];
+    return Array.from({ length: 14 }, (_, index) => {
+      const date = addDays(today, index - 13);
+      const working = calendar.isWorkingDay(date);
+      const parts = inView.map((candidate) => {
+        const filed = byKey.get(`${candidate}|${date}`);
+        const state: DprSheetDayState = filed
+          ? filed.status === "Submitted"
+            ? "submitted"
+            : "draft"
+          : dprIsRecordingDay(dprScopeScheduleOf(settings.recordingSchedule, candidate), calendar, date)
+            ? "missing"
+            : working
+              ? "notDue"
+              : "off";
+        return { scope: candidate, state };
+      });
+      const state = DAY_ORDER.find((candidate) => parts.some((part) => part.state === candidate)) ?? (working ? "notDue" : "off");
+      const statusText =
+        parts.length === 1
+          ? DAY_TEXT[state]
+          : parts.length === 0
+            ? DAY_TEXT[state]
+            : parts.map((part) => `${part.scope} ${DAY_TEXT_SHORT[part.state]}`).join(" · ");
+      return { day: date, dot: DPR_SHEET_DAY_DOT[state], statusText };
+    });
+  }, [entries, today, calendar, settings.recordingSchedule, scope, scopesWithLines]);
+  const legend = [
+    { dot: DPR_SHEET_DAY_DOT.submitted, label: "Submitted" },
+    { dot: DPR_SHEET_DAY_DOT.draft, label: "Draft" },
+    { dot: DPR_SHEET_DAY_DOT.missing, label: "Missing" },
+    ...(scopesInView.every((candidate) => dprScheduleIsDaily(dprScopeScheduleOf(settings.recordingSchedule, candidate)))
+      ? []
+      : [{ dot: DPR_SHEET_DAY_DOT.notDue, label: "Not a recording day" }]),
+  ];
+
+  /** The header's pill: the sheets shown, at a glance. */
+  const pill: DprDayPill = isLoading
+    ? { text: "Loading…", className: "bg-muted text-muted-foreground" }
+    : summary.sheets === 0
+      ? { text: entries.length === 0 ? "No sheets yet" : "None in this view", className: "bg-muted text-muted-foreground" }
+      : summary.drafts > 0
+        ? { text: `${plural(summary.drafts, "draft")} not submitted`, className: "bg-amber-100 text-amber-800" }
+        : { text: "All submitted", className: "bg-emerald-100 text-emerald-800" };
 
   // Straight to the sheet editor: Record progress itself lands on its list of records.
   const recordHref = dprHref(`${DPR_BASE_PATH}/entry`, mappingId, { view: "sheet" });
 
   return (
     <DprPageShell>
-      <DprReportsHero
-        mappingId={mappingId}
+      <DprCommandHeader
         projectName={projectName}
+        pill={pill}
         title={LOG_TAB.label}
-        description={LOG_TAB.description}
-        icon={LOG_TAB.icon}
-        band="violet"
-        actions={
+        controls={
+          <DprScopePills
+            value={scope}
+            options={SCOPE_OPTIONS}
+            onChange={setScope}
+            labelOf={(option) => (option === "All" ? "All scopes" : option)}
+          />
+        }
+        badges={
           canRecord ? (
-            <Button asChild className={DPR_HERO_PRIMARY}>
+            <Button
+              asChild
+              size="sm"
+              className="h-8 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+            >
               <Link href={recordHref}>
-                <Plus className="mr-2 h-4 w-4" /> Record progress
+                <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Record progress
               </Link>
             </Button>
           ) : null
         }
-      />
+      >
+        <DprDayStrip
+          days={recentDays}
+          selected={day ?? ""}
+          onSelect={(picked) => setDay((current) => (current === picked ? null : picked))}
+          legend={legend}
+        />
+      </DprCommandHeader>
 
+      {/* ── The sheets shown, at a glance ──────────────────────────────────────────────────── */}
       {!isLoading ? (
-        <DprFigureRow>
-          <DprFigureTile
-            icon={ClipboardList}
-            colours={["#c4b5fd", "#7c3aed"]}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <DprKpiCard
             label="Sheets filed"
             value={String(summary.sheets)}
             detail={
               summary.sheets === 0
-                ? "none in this view"
+                ? "None in this view"
                 : summary.drafts === 0
-                  ? "all submitted"
+                  ? "All submitted"
                   : `${plural(summary.drafts, "draft")} not submitted`
             }
           />
-          <DprFigureTile
-            icon={IndianRupee}
-            colours={["#6ee7b7", "#059669"]}
+          <DprKpiCard
             label="Value done"
-            value={
-              shownValue.priced > 0 ? (
-                <span title={`${formatDprValue(shownValue.actual)} done of ${formatDprValue(shownValue.planned)} planned`}>
-                  {formatDprValueCompact(shownValue.actual)}
-                </span>
-              ) : (
-                "—"
-              )
-            }
-            valueClassName="text-xl"
+            value={shownValue.priced > 0 ? formatDprValueCompact(shownValue.actual) : "—"}
+            valueClassName="text-emerald-700 dark:text-emerald-300"
+            info="Each line's actual × its BOQ rate, added up over the sheets shown. A line with no rate is counted, never priced."
             detail={
               shownValue.unpriced > 0
                 ? `${dprUnpricedText(shownValue.unpriced)} · ${summary.worked} lines worked`
                 : shownValue.priced > 0
-                  ? `of ${formatDprValueCompact(shownValue.planned)} planned · ${summary.worked} lines worked, ${summary.behind} behind`
+                  ? `of ${formatDprValueCompact(shownValue.planned)} planned · ${summary.worked} worked, ${summary.behind} behind`
                   : `${summary.worked} lines worked · ${summary.behind} behind plan`
             }
           />
-          <DprFigureTile
-            icon={Users}
-            colours={["#93c5fd", "#2563eb"]}
+          <DprKpiCard
             label="Manpower"
             value={formatQty(summary.manpower)}
-            detail="across all sheets"
+            valueClassName="text-indigo-700 dark:text-indigo-300"
+            detail="Man-days across the sheets shown"
           />
-          <DprFigureTile
-            icon={Clock}
-            colours={["#fda4af", "#e11d48"]}
+          <DprKpiCard
             label="Lost hours"
             value={formatQty(summary.lostHours)}
-            detail={summary.lostDays > 0 ? `on ${plural(summary.lostDays, "day")}` : "no time lost"}
+            valueClassName={summary.lostHours > 0 ? "text-rose-700 dark:text-rose-300" : undefined}
+            detail={summary.lostDays > 0 ? `On ${plural(summary.lostDays, "sheet")}` : "No time lost"}
           />
-        </DprFigureRow>
+        </div>
       ) : null}
 
-      <Card className="rounded-[20px] border-border/60 shadow-sm">
-        <CardContent className="p-4">
-          {/* Scope, status and search on one line at one height; it wraps only when narrow. */}
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1.5">
-              <Label>Scope</Label>
-              <DprScopeTabs value={scope} onChange={setScope} includeAll asField />
-            </div>
-            <div className="min-w-[11rem] space-y-1.5">
-              <Label htmlFor="dpr-log-status">Status</Label>
-              <Select value={status} onValueChange={(next) => setStatus(next as DprStatus | "All")}>
-                <SelectTrigger id="dpr-log-status" className="text-left">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="All">All statuses</SelectItem>
-                  {DPR_STATUSES.map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {option}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="min-w-[14rem] flex-1 space-y-1.5">
-              <Label htmlFor="dpr-log-search">Find</Label>
-              <Input
-                id="dpr-log-search"
-                placeholder="Search by date, BOQ line, recorder or remarks…"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <DprReportCard
-        icon={LOG_TAB.icon}
-        colours={["#c4b5fd", "#7c3aed"]}
-        title="Sheets"
-        subtitle="Newest first"
+      {/* ── The sheets: one row each, newest first ─────────────────────────────────────────── */}
+      <DprWorkCard
+        title={day ? `Sheets — ${dprWeekdayDate(day)}` : "Sheets — newest first"}
+        info={
+          <InfoTip label="About the log">
+            One row per sheet — a scope on a day — with the BOQ lines on it. A click on a row, or Open, shows the
+            sheet; Edit opens it in the sheet editor. A submitted sheet is locked: a DPR approver reopens it as a
+            draft first, and a draft counts in progress only once it is submitted again. Quantities are never added
+            across a sheet&apos;s lines, which are in different units, so a sheet is told by counts; value is each
+            line&apos;s quantity × its BOQ rate. Pick a day on the strip above to see only its sheets.
+          </InfoTip>
+        }
+        subtitle={
+          isLoading
+            ? "Loading…"
+            : `${plural(shown.length, "sheet")}${filtered ? ` of ${entries.length}` : ""} — a click on a row opens it.`
+        }
+        toolbar={
+          <>
+            <DprRowFilter
+              value={search}
+              onChange={setSearch}
+              ariaLabel="Search sheets"
+              placeholder="Search date, BOQ line, recorder…"
+            />
+            <Select value={status} onValueChange={(next) => setStatus(next as DprStatus | "All")}>
+              <SelectTrigger aria-label="Status" className="h-8 w-[9.5rem] rounded-lg text-left text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="All">All statuses</SelectItem>
+                {DPR_STATUSES.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {option}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {day ? (
+              <button
+                type="button"
+                className={cn(DPR_SMALL_BUTTON, "inline-flex h-8 items-center gap-1 text-indigo-700 hover:bg-indigo-50")}
+                onClick={() => setDay(null)}
+                aria-label={`Showing ${dprShortDate(day)} only — show every day`}
+                title="Show every day again"
+              >
+                {dprShortDate(day)}
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </>
+        }
       >
         {isLoading ? (
           <div className="space-y-2 p-4">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="h-20 animate-pulse rounded-xl bg-muted/50" />
+              <div key={index} className="h-11 animate-pulse rounded-lg bg-muted/50" />
             ))}
           </div>
-        ) : shown.length === 0 ? (
+        ) : entries.length === 0 ? (
           <PmEmptyState
             icon={CalendarDays}
-            title={entries.length === 0 ? "No daily progress recorded yet" : "Nothing matches these filters"}
-            description={
-              entries.length === 0
-                ? "Record a day's work against this project's Civil, Erection or Supply BOQ lines."
-                : "Clear the search or change the scope and status filters."
-            }
+            title="No daily progress recorded yet"
+            description="Record a day's work against this project's Civil, Erection or Supply BOQ lines."
             action={
-              entries.length === 0 && canRecord ? (
+              canRecord ? (
                 <Button asChild>
                   <Link href={recordHref}>
                     <Plus className="mr-2 h-4 w-4" /> Record progress
@@ -314,35 +458,81 @@ export function DprLogView({
               ) : undefined
             }
           />
-        ) : (
-          <div className="max-h-[70vh] overflow-y-auto">
-            {shown.map((entry) => (
-              <SheetRow
-                key={entry.id}
-                entry={entry}
-                stats={dprLogSheetStats(entry)}
-                value={dprSheetValue(entry.lines, rates)}
-                access={access}
-                onOpen={onOpen}
-                onEdit={onEdit}
-                onDelete={setDeleting}
-              />
-            ))}
+        ) : shown.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center text-sm text-muted-foreground">
+            <span>{day ? `No sheet matches on ${dprShortDate(day)}.` : "No sheet matches these filters."}</span>
+            <Button size="sm" variant="outline" onClick={clearFilters}>
+              Clear filters
+            </Button>
           </div>
+        ) : (
+          // One line per sheet: short values, so the columns size to their content; a bounded height
+          // under a pinned header, and a narrow screen scrolls it sideways.
+          // Tighter cells than the app's default, so every column — the actions too — fits beside the
+          // sidebar on a laptop; a phone still scrolls the table sideways in its frame.
+          <Table
+            stickyHeader
+            containerClassName="max-h-[70vh]"
+            className="min-w-full"
+            style={{ "--table-cell-px": "0.625rem" } as CSSProperties}
+          >
+            <TableHeader>
+              <TableRow className="bg-muted/40 hover:bg-muted/40">
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>SL No</TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Date</TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Scope</TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>BOQ lines</TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")} title="Lines with an actual above zero">
+                  Worked
+                </TableHead>
+                <TableHead
+                  className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}
+                  title="Planned lines whose actual fell short of the plan written onto the sheet"
+                >
+                  Behind
+                </TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")} title="Actual × each line's BOQ rate">
+                  Value done
+                </TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")} title="Headcount across every trade">
+                  Manpower
+                </TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}>Lost hrs</TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Status</TableHead>
+                {/* From 2xl only: on a laptop beside the sidebar the name is in the date's tooltip. */}
+                <TableHead className={cn(DPR_TABLE_HEAD, "hidden whitespace-nowrap 2xl:table-cell")}>Prepared by</TableHead>
+                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}>Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {shown.map((entry, index) => (
+                <SheetRow
+                  key={entry.id}
+                  entry={entry}
+                  index={index}
+                  rates={rates}
+                  today={today}
+                  access={access}
+                  onOpen={onOpen}
+                  onEdit={onEdit}
+                  onDelete={setDeleting}
+                />
+              ))}
+            </TableBody>
+          </Table>
         )}
-      </DprReportCard>
+      </DprWorkCard>
 
+      {/* ── Worth checking ─────────────────────────────────────────────────────────────────── */}
       {!isLoading && shown.length > 0 ? (
-        <DprReportCard
-          icon={AlertTriangle}
-          colours={["#fcd34d", "#d97706"]}
+        <DprCompactCard
           title="Worth checking"
-          subtitle="From the sheets above"
+          info="Hints from the sheets shown: drafts left unsubmitted, work recorded with no manpower, and recording days between them with no sheet. Nothing here blocks anything."
         >
-          <div className="grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {checks.length === 0 ? (
               <DprReportCallout tone="success" title="Nothing stands out">
-                Every sheet shown has its manpower, and no working day between them is missing a sheet.
+                Every sheet shown has its manpower, and no recording day between them is missing a sheet.
               </DprReportCallout>
             ) : (
               checks.map((check) => (
@@ -352,7 +542,7 @@ export function DprLogView({
               ))
             )}
           </div>
-        </DprReportCard>
+        </DprCompactCard>
       ) : null}
 
       <ConfirmDialog
@@ -383,225 +573,183 @@ export function DprLogView({
 
 /* ── One sheet ──────────────────────────────────────────────────────────────────────────────── */
 
-const initialsOf = (name: string) =>
-  name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0]?.toUpperCase() ?? "")
-    .join("") || "?";
-
-/** A small tinted tile: its label in the tint's own colour, the figure in text colour. */
-const STAT_TINT = {
-  violet: { box: "border-violet-200 bg-violet-50", label: "text-violet-700" },
-  emerald: { box: "border-emerald-200 bg-emerald-50", label: "text-emerald-700" },
-  slate: { box: "border-slate-200 bg-slate-50", label: "text-slate-600" },
-  rose: { box: "border-rose-200 bg-rose-50", label: "text-rose-700" },
-  blue: { box: "border-blue-200 bg-blue-50", label: "text-blue-700" },
-  amber: { box: "border-amber-200 bg-amber-50", label: "text-amber-700" },
-} as const;
-
-function Stat({
-  label,
-  value,
-  tint,
-  note,
-  title,
-}: {
-  label: string;
-  value: string;
-  tint: keyof typeof STAT_TINT;
-  /** Why the tile is tinted, for a screen reader and on hover — colour is never the only signal. */
-  note?: string;
-  /** The figure in full (a compact value's exact amount), on hover and for a screen reader. */
-  title?: string;
-}) {
-  const style = STAT_TINT[tint];
-  return (
-    <div className={cn("min-w-0 rounded-xl border px-2.5 py-1.5", style.box)} title={title ?? note}>
-      <small className={cn("block truncate text-[10.5px] font-extrabold uppercase tracking-wide", style.label)}>
-        {label}
-        {note ? <span className="sr-only"> — {note}</span> : null}
-        {title ? <span className="sr-only"> — {title}</span> : null}
-      </small>
-      <b className="block truncate text-[17px] font-extrabold tabular-nums">{value}</b>
-    </div>
-  );
-}
-
-/** BOQ lines named on a sheet's row before the rest are counted as "+N more". */
-const LINES_SHOWN = 8;
-
 function SheetRow({
   entry,
-  stats,
-  value,
+  index,
+  rates,
+  today,
   access,
   onOpen,
   onEdit,
   onDelete,
 }: {
   entry: DprEntry;
-  stats: DprLogSheetStats;
-  /** The sheet's planned and actual value (quantity × BOQ rate). */
-  value: DprSheetValue;
+  index: number;
+  rates: ReturnType<typeof buildDprRateLookup>;
+  today: string;
   access: DprRecordAccess;
   onOpen: (entry: DprEntry) => void;
   onEdit: (entry: DprEntry) => void;
   onDelete: (entry: DprEntry) => void;
 }) {
-  const date = parseIsoDate(entry.date);
-  const month = date ? date.toLocaleDateString("en-IN", { month: "short" }).toUpperCase() : "";
-  const weekday = date ? date.toLocaleDateString("en-IN", { weekday: "short" }).toUpperCase() : "";
-  const [from, to] = dprSlGradient(entry.id || entry.date);
-  const recorder = entry.preparedByName || entry.createdByName || "";
-  const noCrew = stats.worked > 0 && stats.manpower === 0;
+  const stats = dprLogSheetStats(entry);
+  const value = dprSheetValue(entry.lines, rates);
+  const unpriced = dprUnpricedText(value.unpriced);
+  const state = dprProgressRecordState(entry);
+  const label = dayLabel(entry.date);
+  const ago = daysBetween(entry.date, today);
+  const hint = ago === 0 ? "today" : ago === 1 ? "yesterday" : null;
   const boqLines = dprRecordBoqLines(entry);
   const lineTitle = (line: (typeof boqLines)[number]) =>
     `${line.slNo} — ${line.description || "No description"}${line.rows > 1 ? ` (${line.rows} rows)` : ""}`;
   const hidden = boqLines.slice(LINES_SHOWN);
-  const what = `the ${entry.scope} sheet of ${formatDisplayDate(entry.date)}`;
+  const trades = (entry.manpower ?? [])
+    .filter((line) => line.trade)
+    .map((line) => `${line.trade} ${formatQty(line.count)}`)
+    .join(", ");
+  const noCrew = stats.worked > 0 && stats.manpower === 0;
+  const preparedBy = entry.preparedByName || entry.createdByName || "";
+  const what = `the ${entry.scope} sheet of ${label}`;
   const editAction = dprRecordEditAction(entry, access);
   const deleteAction = dprRecordDeleteAction(entry, access);
   const reopenAndEdit = editAction.reopenFirst && editAction.allowed;
+  const editTitle = editAction.reason ?? (reopenAndEdit ? `Reopen ${what} as a draft and edit it` : `Edit ${what}`);
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 border-b border-border/60 px-4 py-4 last:border-b-0 hover:bg-muted/30 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-5">
-      <div
-        className="w-[62px] overflow-hidden rounded-[14px] border border-border/70 text-center shadow-sm"
-        aria-hidden="true"
-      >
-        <small
-          className="keep-light block py-0.5 text-[10.5px] font-extrabold tracking-[0.08em] text-white"
-          style={{ backgroundImage: `linear-gradient(135deg, ${from}, ${to})` }}
-        >
-          {month}
-        </small>
-        <b className="block bg-card text-2xl font-extrabold leading-snug tabular-nums">{date ? date.getDate() : "—"}</b>
-        <span className="block bg-card pb-0.5 text-[10.5px] font-bold text-muted-foreground">{weekday}</span>
-      </div>
-
-      <div className="min-w-0">
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <b className="text-[14.5px]">{formatDisplayDate(entry.date)}</b>
-          <StatusBadge status={entry.scope} tone={dprScopeTone(entry.scope)} />
-          <StatusBadge status={entry.status} dot />
-          {recorder ? (
-            <span className="ml-auto flex min-w-0 items-center gap-2 font-extrabold" title={recorder}>
-              <span
-                className="keep-light flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[10.5px] font-extrabold text-white"
-                style={{ backgroundImage: "linear-gradient(135deg, #f472b6, #7c3aed)" }}
-                aria-hidden="true"
-              >
-                {initialsOf(recorder)}
+    <TableRow
+      className="cursor-pointer"
+      onClick={(event) => {
+        if (dprIsRowOwnClick(event)) onOpen(entry);
+      }}
+    >
+      <TableCell className="whitespace-nowrap py-1.5">
+        <DprSlNoPill slNo={String(index + 1)} seed={entry.id || entry.date} />
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-sm tabular-nums" title={preparedBy ? `${label} · prepared by ${preparedBy}` : label}>
+        <span className="font-bold">{label}</span>
+        {hint ? <span className="ml-1.5 text-xs text-muted-foreground">{hint}</span> : null}
+      </TableCell>
+      <TableCell className="whitespace-nowrap py-1.5">
+        <ScopeBadge scope={entry.scope} />
+      </TableCell>
+      <TableCell className="py-1.5">
+        {boqLines.length === 0 ? (
+          <span className="text-xs text-muted-foreground">None recorded</span>
+        ) : (
+          // The BOQ lines on the sheet, once each, by SL No — the description on hover.
+          <span className="flex min-w-0 items-center gap-1">
+            {boqLines.slice(0, LINES_SHOWN).map((line) => (
+              <span key={line.key} title={lineTitle(line)} className="inline-flex">
+                <DprSlNoPill slNo={line.slNo} seed={line.key} />
+                <span className="sr-only">{lineTitle(line)}</span>
               </span>
-              <span className="truncate">{recorder}</span>
+            ))}
+            {hidden.length > 0 ? (
+              <span className="whitespace-nowrap text-xs font-bold text-muted-foreground" title={hidden.map(lineTitle).join("\n")}>
+                +{hidden.length}
+              </span>
+            ) : null}
+          </span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-sm tabular-nums">
+        {stats.lines === 0 ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          <>
+            <span className="font-bold">{stats.worked}</span>
+            <span className="text-muted-foreground"> of {stats.lines}</span>
+          </>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap py-1.5 text-right">
+        {stats.behind > 0 ? (
+          <DprReportPill tone="warning">{stats.behind}</DprReportPill>
+        ) : (
+          <span className="text-sm text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell
+        className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
+        title={
+          value.priced > 0
+            ? `${formatDprValue(value.actual)} done of ${formatDprValue(value.planned)} planned${unpriced ? ` · ${unpriced}` : ""}`
+            : unpriced || undefined
+        }
+      >
+        {value.priced > 0 ? formatDprValueCompact(value.actual) : <span className="font-normal text-muted-foreground">—</span>}
+        {unpriced ? (
+          <>
+            <span className="ml-1 text-xs font-semibold text-muted-foreground" aria-hidden="true">
+              *
             </span>
-          ) : null}
-        </div>
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-          <Stat
-            label="Value done"
-            value={value.priced > 0 ? formatDprValueCompact(value.actual) : "—"}
-            tint="emerald"
-            title={
-              value.priced > 0
-                ? `${formatDprValue(value.actual)} done of ${formatDprValue(value.planned)} planned${
-                    value.unpriced > 0 ? ` · ${dprUnpricedText(value.unpriced)}` : ""
-                  }`
-                : value.unpriced > 0
-                  ? dprUnpricedText(value.unpriced)
-                  : undefined
-            }
-          />
-          <Stat label="Lines" value={String(stats.lines)} tint="violet" />
-          <Stat label="Worked" value={String(stats.worked)} tint="emerald" />
-          <Stat
-            label="Behind plan"
-            value={String(stats.behind)}
-            tint={stats.behind > 0 ? "rose" : "slate"}
-            note={stats.behind > 0 ? "lines short of the plan" : undefined}
-          />
-          <Stat
-            label="Manpower"
-            value={formatQty(stats.manpower)}
-            tint={noCrew ? "amber" : "blue"}
-            note={noCrew ? "work recorded with no manpower" : undefined}
-          />
-          <Stat
-            label="Lost hrs"
-            value={formatQty(stats.lostHours)}
-            tint={stats.lostHours > 0 ? "rose" : "slate"}
-            note={stats.lostHours > 0 ? "time lost this day" : undefined}
-          />
-        </div>
-        {/* The BOQ lines on the sheet, once each, by SL No — the description on hover. */}
-        <div className="mt-2 flex min-w-0 items-center gap-2">
-          <small className="shrink-0 text-[10.5px] font-extrabold uppercase tracking-wide text-muted-foreground">
-            BOQ lines
-          </small>
-          {boqLines.length === 0 ? (
-            <span className="text-xs text-muted-foreground">None recorded</span>
-          ) : (
-            <span className="flex min-w-0 flex-wrap items-center gap-1">
-              {boqLines.slice(0, LINES_SHOWN).map((line) => (
-                <span key={line.key} title={lineTitle(line)} className="inline-flex">
-                  <DprSlNoPill slNo={line.slNo} seed={line.key} />
-                  <span className="sr-only">{lineTitle(line)}</span>
-                </span>
-              ))}
-              {hidden.length > 0 ? (
-                <span
-                  className="whitespace-nowrap text-xs font-bold text-muted-foreground"
-                  title={hidden.map(lineTitle).join("\n")}
-                >
-                  +{hidden.length} more
-                </span>
-              ) : null}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="col-span-2 flex items-center gap-2 justify-self-end sm:col-span-1">
-        <Button
-          type="button"
-          size="sm"
-          className="keep-light h-9 rounded-[11px] border-0 font-extrabold text-white shadow-md hover:brightness-105"
-          style={{ backgroundImage: "linear-gradient(135deg, #a78bfa, #7c3aed)" }}
-          aria-label={`Open ${what}`}
-          onClick={() => onOpen(entry)}
-        >
-          Open <ArrowRight className="ml-1.5 h-4 w-4" />
-        </Button>
-        {/* A disabled button shows no tooltip, so the reason sits on a wrapper. */}
-        <span title={editAction.reason ?? undefined} className="inline-flex">
+            <span className="sr-only"> ({unpriced})</span>
+          </>
+        ) : null}
+      </TableCell>
+      <TableCell
+        className="whitespace-nowrap text-right text-sm tabular-nums"
+        title={noCrew ? "Work recorded with no manpower" : trades || undefined}
+      >
+        {stats.manpower > 0 ? (
+          <span className="font-bold">{formatQty(stats.manpower)}</span>
+        ) : noCrew ? (
+          <span className="font-bold text-amber-700 dark:text-amber-300">0</span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-right text-sm tabular-nums">
+        {stats.lostHours > 0 ? (
+          <span className="font-bold text-rose-700 dark:text-rose-300">{formatQty(stats.lostHours)}</span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap py-1.5">
+        <StatePill state={state} />
+      </TableCell>
+      <TableCell className="hidden whitespace-nowrap text-sm 2xl:table-cell" title={preparedBy || undefined}>
+        <span className="block max-w-[130px] truncate">{preparedBy || "—"}</span>
+      </TableCell>
+      <TableCell className="whitespace-nowrap py-1.5 text-right">
+        <div className="flex items-center justify-end gap-1">
           <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-9 rounded-[11px] font-bold"
-            disabled={!editAction.allowed}
-            aria-label={reopenAndEdit ? `Reopen and edit ${what}` : `Edit ${what}`}
-            onClick={() => onEdit(entry)}
-          >
-            {reopenAndEdit ? <Unlock className="mr-1.5 h-4 w-4" /> : <Pencil className="mr-1.5 h-4 w-4" />}
-            {reopenAndEdit ? "Reopen & edit" : "Edit"}
-          </Button>
-        </span>
-        <span title={deleteAction.reason ?? `Delete ${what}`} className="inline-flex">
-          <Button
-            type="button"
             size="icon"
             variant="outline"
-            className="h-9 w-9 rounded-[11px] text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-            disabled={!deleteAction.allowed}
-            aria-label={`Delete ${what}`}
-            onClick={() => onDelete(entry)}
+            className={ACTION_BUTTON}
+            aria-label={`Open ${what}`}
+            title={`Open ${what}`}
+            onClick={() => onOpen(entry)}
           >
-            <Trash2 className="h-4 w-4" />
+            <Eye className="h-4 w-4" aria-hidden="true" />
           </Button>
-        </span>
-      </div>
-    </div>
+          {/* A disabled button takes no pointer events, so its reason sits on a wrapper. */}
+          <span className="inline-flex" title={editTitle}>
+            <Button
+              size="icon"
+              variant="outline"
+              className={cn(ACTION_BUTTON, reopenAndEdit && "text-amber-700 hover:text-amber-800")}
+              aria-label={reopenAndEdit ? `Reopen and edit ${what}` : `Edit ${what}`}
+              disabled={!editAction.allowed}
+              onClick={() => onEdit(entry)}
+            >
+              {reopenAndEdit ? <Unlock className="h-4 w-4" aria-hidden="true" /> : <Pencil className="h-4 w-4" aria-hidden="true" />}
+            </Button>
+          </span>
+          <span className="inline-flex" title={deleteAction.reason ?? `Delete ${what}`}>
+            <Button
+              size="icon"
+              variant="outline"
+              className={cn(ACTION_BUTTON, "text-destructive hover:bg-destructive/10 hover:text-destructive")}
+              aria-label={`Delete ${what}`}
+              disabled={!deleteAction.allowed}
+              onClick={() => onDelete(entry)}
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </span>
+        </div>
+      </TableCell>
+    </TableRow>
   );
 }

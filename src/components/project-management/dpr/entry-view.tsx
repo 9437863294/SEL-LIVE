@@ -124,6 +124,7 @@ import {
 import { breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import { DprReportCallout, DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
 import {
+  DPR_SHEET_DAY_DOT,
   DPR_TABLE_HEAD,
   DPR_TODAY_CELL,
   DPR_TODAY_HEAD,
@@ -145,6 +146,7 @@ import {
   dprIsRowOwnClick,
   dprWeekdayDate,
   dprWholeHeadcount,
+  type DprSheetDayState,
   type DprStripDay,
 } from "@/components/project-management/dpr/sheet-parts";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
@@ -283,17 +285,6 @@ const STATUS_PILL = {
   reopened: { text: "Reopened — editing", className: "bg-amber-100 text-amber-800" },
   locked: { text: "Submitted · locked", className: "bg-emerald-100 text-emerald-800" },
 } as const;
-
-/** A day on the 14-day strip: its sheet's status, or no sheet on a recording day, another working day, or a day off. */
-type StripState = "submitted" | "draft" | "missing" | "notDue" | "off";
-
-const STRIP_DOT: Record<StripState, string> = {
-  submitted: "bg-emerald-500",
-  draft: "bg-amber-400",
-  missing: "bg-rose-400",
-  notDue: "border border-slate-300 bg-transparent",
-  off: "bg-slate-300",
-};
 
 const WORK_DONE_HELP =
   "Planned comes from Projections and cannot be typed here — on a weekly or specific-days scope, it is the plan for the days the sheet covers. Done / BOQ is everything submitted on the line before this sheet, of its BOQ quantity, with the bar adding today. Enter an actual on every row, 0 if no work was done. A BOQ line split into sub-items is entered on its lowest sub-items; it sits over them with their figures rolled up in its own unit, and its arrow, or a click on its row, folds or opens it. A planned line already finished before this day — its BOQ quantity reached, or its projection met early — is left off and listed, collapsed, under Already complete; add it back if more was done.";
@@ -787,7 +778,7 @@ export function DprEntryView({
     return Array.from({ length: 14 }, (_, index) => {
       const day = addDays(today, index - 13);
       const filed = byDate.get(day) ?? null;
-      const state: StripState = filed
+      const state: DprSheetDayState = filed
         ? filed.status === "Submitted"
           ? "submitted"
           : "draft"
@@ -810,14 +801,14 @@ export function DprEntryView({
               : state === "notDue"
                 ? "Not a recording day"
                 : "Not a working day";
-      return { day, dot: STRIP_DOT[state], statusText };
+      return { day, dot: DPR_SHEET_DAY_DOT[state], statusText };
     });
   }, [entries, scope, today, schedule, calendar]);
   const legend = [
-    { dot: STRIP_DOT.submitted, label: "Submitted" },
-    { dot: STRIP_DOT.draft, label: "Draft" },
-    { dot: STRIP_DOT.missing, label: "Missing" },
-    ...(dailyScope ? [] : [{ dot: STRIP_DOT.notDue, label: "Not a recording day" }]),
+    { dot: DPR_SHEET_DAY_DOT.submitted, label: "Submitted" },
+    { dot: DPR_SHEET_DAY_DOT.draft, label: "Draft" },
+    { dot: DPR_SHEET_DAY_DOT.missing, label: "Missing" },
+    ...(dailyScope ? [] : [{ dot: DPR_SHEET_DAY_DOT.notDue, label: "Not a recording day" }]),
   ];
 
   /* ── The four figures ──────────────────────────────────────────────────────────────────── */

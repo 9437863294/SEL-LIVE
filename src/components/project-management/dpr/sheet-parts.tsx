@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * The day sheet's shared layout. Site daily entry (`site-entry-view.tsx`) and Record progress
- * (`entry-view.tsx`) read alike — the user built the site page from an HTML mock-up (2026-11-26),
- * then asked for Record progress to take the same layout (2026-11-27: "take this layout and make it
- * in [Record progress]"):
+ * The day sheet's shared layout. Site daily entry (`site-entry-view.tsx`), Record progress
+ * (`entry-view.tsx`) and the Log (`log-view.tsx`) read alike — the user built the site page from an
+ * HTML mock-up (2026-11-26), then asked for Record progress to take the same layout (2026-11-27:
+ * "take this layout and make it in [Record progress]"), then the Log ("make this layout same"):
  *
  *  - a compact command header — back, the project and the day's standing, scope pills, a day
- *    stepper, the schedule's badges — with the last 14 days under it (`DprDayHeader`, `DprDayStrip`);
+ *    stepper, the schedule's badges — with the last 14 days under it (`DprCommandHeader`,
+ *    `DprScopePills`, `DprDateStepper`, `DprDayHeader`, `DprDayStrip`, `DPR_SHEET_DAY_DOT`);
  *  - four figures (`DprKpiCard`);
  *  - the work card, its filter and actions in the header (`DprWorkCard`, `DprRowFilter`,
  *    `DprFoldAllButton`), the table's BOQ tag and the tinted day column (`DPR_TABLE_HEAD`…);
@@ -158,10 +159,181 @@ export interface DprDayPill {
 }
 
 /**
- * A compact command header: back, the project and the day's standing, the title; scope pills and a
- * day stepper; badges and actions on the right — the last 14 days under it. Sticky under the app's
- * bar from lg up; on a phone it scrolls away.
+ * The compact command header's frame: back, the project and its standing, the title on the left;
+ * the page's controls in the middle; badges and actions on the right — and whatever sits under it
+ * (the last 14 days). Sticky under the app's bar from lg up; on a phone it scrolls away.
  */
+export function DprCommandHeader({
+  onBack,
+  backLabel,
+  projectName,
+  pill,
+  title,
+  controls,
+  badges,
+  children,
+}: {
+  onBack?: () => void;
+  backLabel?: string;
+  projectName: string;
+  pill?: DprDayPill | null;
+  title: string;
+  /** Scope pills, a day stepper… */
+  controls?: ReactNode;
+  /** The right side: badges and the page's own links or actions. */
+  badges?: ReactNode;
+  /** Under the header's row: the last 14 days. */
+  children?: ReactNode;
+}) {
+  return (
+    <header className="z-20 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm lg:sticky lg:top-[calc(var(--app-header-offset,4rem)+0.5rem)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          {onBack ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium"
+                onClick={onBack}
+              >
+                <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                {backLabel}
+              </Button>
+              <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+            </>
+          ) : null}
+          <div className="min-w-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
+                {projectName}
+              </span>
+              {pill ? (
+                <span
+                  className={cn("whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold", pill.className)}
+                  title={pill.title}
+                >
+                  {pill.text}
+                </span>
+              ) : null}
+            </div>
+            <h1 className="text-sm font-bold">{title}</h1>
+          </div>
+        </div>
+        {controls ? <div className="flex flex-wrap items-center gap-2">{controls}</div> : null}
+        {badges ? <div className="flex flex-wrap items-center gap-2">{badges}</div> : null}
+      </div>
+      {children}
+    </header>
+  );
+}
+
+/** Scope pills, one pressed. A list or a log may lead with "All". */
+export function DprScopePills<S extends string>({
+  value,
+  options,
+  onChange,
+  labelOf = (option) => option,
+}: {
+  value: S;
+  options: readonly S[];
+  onChange: (next: S) => void;
+  labelOf?: (option: S) => string;
+}) {
+  return (
+    <div className="inline-flex rounded-lg border border-border/60 bg-muted p-0.5 text-xs font-medium" role="group" aria-label="Scope">
+      {options.map((option) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={option === value}
+          onClick={() => onChange(option)}
+          className={cn(
+            "whitespace-nowrap rounded-md px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            option === value ? "bg-card font-semibold text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {labelOf(option)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** ‹ a date box ›, and a quick way back to the day that matters ("Today", "Latest") while another is open. */
+export function DprDateStepper({
+  date,
+  onDate,
+  max,
+  dateId,
+  previous,
+  next,
+  previousLabel = "Previous day",
+  nextLabel = "Next day",
+  jump,
+}: {
+  date: string;
+  onDate: (next: string) => void;
+  /** The latest day the date box offers. */
+  max: string;
+  dateId: string;
+  /** The day the ‹ arrow opens, or null to leave it off. */
+  previous: string | null;
+  /** The day the › arrow opens, or null to leave it off. */
+  next: string | null;
+  previousLabel?: string;
+  nextLabel?: string;
+  jump?: { label: string; date: string; title?: string } | null;
+}) {
+  return (
+    <>
+      <div className="inline-flex items-center rounded-lg border border-border/60 bg-card text-xs">
+        <button
+          type="button"
+          className="rounded-l-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+          aria-label={previousLabel}
+          title={previous ? `${previousLabel}: ${formatDisplayDate(previous)}` : previousLabel}
+          disabled={!previous}
+          onClick={() => previous && onDate(previous)}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <input
+          id={dateId}
+          type="date"
+          aria-label="Day"
+          className="h-7 border-x border-border/60 bg-transparent px-2 font-semibold tabular-nums outline-none"
+          value={date}
+          max={max}
+          onChange={(event) => onDate(event.target.value)}
+        />
+        <button
+          type="button"
+          className="rounded-r-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+          aria-label={nextLabel}
+          title={next ? `${nextLabel}: ${formatDisplayDate(next)}` : nextLabel}
+          disabled={!next}
+          onClick={() => next && onDate(next)}
+        >
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      {jump && jump.date !== date ? (
+        <button
+          type="button"
+          className="rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={jump.title}
+          onClick={() => onDate(jump.date)}
+        >
+          {jump.label}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+/** The header of a day's sheet: the frame, with scope pills and a day stepper as its controls. */
 export function DprDayHeader({
   onBack,
   backLabel,
@@ -176,8 +348,8 @@ export function DprDayHeader({
   dateId,
   previous,
   next,
-  previousLabel = "Previous day",
-  nextLabel = "Next day",
+  previousLabel,
+  nextLabel,
   jump,
   badges,
   children,
@@ -208,108 +380,32 @@ export function DprDayHeader({
   children?: ReactNode;
 }) {
   return (
-    <header className="z-20 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm lg:sticky lg:top-[calc(var(--app-header-offset,4rem)+0.5rem)]">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
-        <div className="flex min-w-0 items-center gap-3">
-          {onBack ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium"
-                onClick={onBack}
-              >
-                <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                {backLabel}
-              </Button>
-              <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
-            </>
-          ) : null}
-          <div className="min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
-                {projectName}
-              </span>
-              <span
-                className={cn("whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold", pill.className)}
-                title={pill.title}
-              >
-                {pill.text}
-              </span>
-            </div>
-            <h1 className="text-sm font-bold">{title}</h1>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex rounded-lg border border-border/60 bg-muted p-0.5 text-xs font-medium"
-            role="group"
-            aria-label="Scope"
-          >
-            {DPR_SCOPES.map((option) => (
-              <button
-                key={option}
-                type="button"
-                aria-pressed={option === scope}
-                onClick={() => onScope(option)}
-                className={cn(
-                  "rounded-md px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  option === scope ? "bg-card font-semibold text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-          <div className="inline-flex items-center rounded-lg border border-border/60 bg-card text-xs">
-            <button
-              type="button"
-              className="rounded-l-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
-              aria-label={previousLabel}
-              title={previous ? `${previousLabel}: ${formatDisplayDate(previous)}` : previousLabel}
-              disabled={!previous}
-              onClick={() => previous && onDate(previous)}
-            >
-              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-            <input
-              id={dateId}
-              type="date"
-              aria-label="Day"
-              className="h-7 border-x border-border/60 bg-transparent px-2 font-semibold tabular-nums outline-none"
-              value={date}
-              max={max}
-              onChange={(event) => onDate(event.target.value)}
-            />
-            <button
-              type="button"
-              className="rounded-r-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
-              aria-label={nextLabel}
-              title={next ? `${nextLabel}: ${formatDisplayDate(next)}` : nextLabel}
-              disabled={!next}
-              onClick={() => next && onDate(next)}
-            >
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-          {jump && jump.date !== date ? (
-            <button
-              type="button"
-              className="rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              title={jump.title}
-              onClick={() => onDate(jump.date)}
-            >
-              {jump.label}
-            </button>
-          ) : null}
-        </div>
-
-        {badges ? <div className="flex flex-wrap items-center gap-2">{badges}</div> : null}
-      </div>
+    <DprCommandHeader
+      onBack={onBack}
+      backLabel={backLabel}
+      projectName={projectName}
+      pill={pill}
+      title={title}
+      controls={
+        <>
+          <DprScopePills value={scope} options={DPR_SCOPES} onChange={onScope} />
+          <DprDateStepper
+            date={date}
+            onDate={onDate}
+            max={max}
+            dateId={dateId}
+            previous={previous}
+            next={next}
+            previousLabel={previousLabel}
+            nextLabel={nextLabel}
+            jump={jump}
+          />
+        </>
+      }
+      badges={badges}
+    >
       {children}
-    </header>
+    </DprCommandHeader>
   );
 }
 
@@ -338,6 +434,20 @@ export function DprHeaderBadge({
     </span>
   );
 }
+
+/**
+ * A day's DPR sheet on a strip: submitted, a draft, none on a recording day (missing), another
+ * working day with none expected, or a day off. Record progress and the Log draw them alike.
+ */
+export type DprSheetDayState = "submitted" | "draft" | "missing" | "notDue" | "off";
+
+export const DPR_SHEET_DAY_DOT: Record<DprSheetDayState, string> = {
+  submitted: "bg-emerald-500",
+  draft: "bg-amber-400",
+  missing: "bg-rose-400",
+  notDue: "border border-slate-300 bg-transparent",
+  off: "bg-slate-300",
+};
 
 /** One day on the strip: its date, its dot's colour, and its standing in words. */
 export interface DprStripDay {
