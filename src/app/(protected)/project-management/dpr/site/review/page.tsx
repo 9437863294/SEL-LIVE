@@ -7,9 +7,10 @@
  *
  * This page resolves the project and the permissions (Site progress › View to open it, Review to
  * approve, return and push, Reopen to send a pushed day back) and does the writes
- * (`useDprSiteActions`); the screen itself is the props-only `DprSiteReviewView`. The scope and the
- * window open live in the URL (`scope`, `day`), so a refresh or a shared link lands on the same
- * window.
+ * (`useDprSiteActions`); the screen itself is the props-only `DprSiteReviewView`. It opens on the
+ * log book of recording windows; a window opens on its own page. The window open lives in the URL
+ * (`scope` and `day`; a `scope` alone filters the log book), so a refresh or a shared link — the site
+ * log's, a DPR sheet's "From site progress" — lands on the same window.
  */
 
 import { useState } from "react";
@@ -57,27 +58,30 @@ export default function SiteReviewPage() {
   // Fixed for the life of the screen, so the queue and the window agree across midnight.
   const [today] = useState(todayIso);
 
-  const initialScope = searchParams?.get("scope");
-  const [scope, setScope] = useState<DprScope>(
-    DPR_SCOPES.includes(initialScope as DprScope) ? (initialScope as DprScope) : "Civil",
+  // The address names a window (scope and any day in it) to open it on its own page; a scope alone
+  // filters the log book.
+  const urlScope = searchParams?.get("scope");
+  const urlDay = searchParams?.get("day") ?? "";
+  const scopeFromUrl = DPR_SCOPES.includes(urlScope as DprScope) ? (urlScope as DprScope) : null;
+  const [openWindow, setOpenWindow] = useState<{ scope: DprScope; day: string } | null>(() =>
+    scopeFromUrl && parseIsoDate(urlDay) ? { scope: scopeFromUrl, day: urlDay } : null,
   );
-  /** The window asked for (any day in it). Until one is, the screen opens on its default window. */
-  const [batchDay, setBatchDay] = useState<string | null>(() => {
-    const day = searchParams?.get("day") ?? "";
-    return parseIsoDate(day) ? day : null;
-  });
+  const [logScope, setLogScope] = useState<DprScope | "All">(() =>
+    scopeFromUrl && !parseIsoDate(urlDay) ? scopeFromUrl : "All",
+  );
 
-  const change = (next: { scope?: DprScope; batchDay?: string | null }) => {
-    const nextScope = next.scope ?? scope;
-    // Another scope starts on its own default window, unless a window is given with it.
-    const nextDay =
-      next.batchDay !== undefined ? next.batchDay : next.scope && next.scope !== scope ? null : batchDay;
-    setScope(nextScope);
-    setBatchDay(nextDay);
+  const logQuery = (next: DprScope | "All"): Record<string, string> => (next === "All" ? {} : { scope: next });
+  const changeLogScope = (next: DprScope | "All") => {
+    setLogScope(next);
+    if (data.mappingId) router.replace(dprHref(DPR_SITE_PATHS.review, data.mappingId, logQuery(next)), { scroll: false });
+  };
+  const changeWindow = (next: { scope: DprScope; day: string } | null) => {
+    setOpenWindow(next);
     if (!data.mappingId) return;
-    const query: Record<string, string> = { scope: nextScope };
-    if (nextDay) query.day = nextDay;
-    router.replace(dprHref(DPR_SITE_PATHS.review, data.mappingId, query), { scroll: false });
+    router.replace(
+      dprHref(DPR_SITE_PATHS.review, data.mappingId, next ? { scope: next.scope, day: next.day } : logQuery(logScope)),
+      { scroll: true },
+    );
   };
 
   if (permissions.isLoading || data.isResolving) return <DprLoadingState blocks={2} />;
@@ -112,9 +116,10 @@ export default function SiteReviewPage() {
         data={data}
         site={site}
         mappingId={data.mappingId}
-        scope={scope}
-        batchDay={batchDay}
-        onChange={change}
+        logScope={logScope}
+        onLogScope={changeLogScope}
+        openWindow={openWindow}
+        onOpenWindow={changeWindow}
         canReview={permissions.canReview}
         canReopen={permissions.canReopen}
         canViewMain={permissions.canViewMain}

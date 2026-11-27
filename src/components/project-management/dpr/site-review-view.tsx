@@ -6,7 +6,9 @@
  * Site staff enter every day; Head Office reviews their entries in the main DPR's recording windows
  * for the scope (`buildDprSiteBatches`): a daily scope's window is the day itself, a weekly or
  * specific-days scope's is every day since its previous recording day, totalled onto the sheet of
- * the recording day. For the window picked here the screen shows each day's entry (view, approve,
+ * the recording day. The screen opens on a log book of every window, newest first (the user,
+ * 2026-11-26: "this should be a log book type, then clicking on this will open for the action in
+ * new page" — no side list); a window opens on its own page. There it shows each day's entry (view, approve,
  * return to the site with a reason, reopen a pushed one), the totals per BOQ item with the daily
  * figures behind them, and a Push column where Head Office may put its own figure in place of the
  * site's (with a reason). "Approve & push to DPR" writes the window onto the main sheet as a draft
@@ -21,6 +23,7 @@
 import { Fragment, useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  ArrowLeft,
   CalendarClock,
   Check,
   CheckCheck,
@@ -63,6 +66,7 @@ import {
   buildDprSitePush,
   buildDprSiteTree,
   dprMonthRange,
+  dprSiteEntryItemTotals,
   dprSitePlanNodes,
   buildDprSiteWindowItems,
   dprSiteBatchDay,
@@ -85,11 +89,14 @@ import {
   DprMessages,
   DprScopeTabs,
   dprHref,
+  dprScopeTone,
   formatDisplayDate,
   formatQtyAt,
   formatRangeCompact,
 } from "@/components/project-management/dpr/dpr-shell";
 import {
+  DprFigureRow,
+  DprFigureTile,
   DprReportCallout,
   DprReportCard,
   DprReportPill,
@@ -113,6 +120,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -125,11 +133,13 @@ export interface DprSiteReviewViewProps {
   /** Site progress's own records, as `useDprSiteData` gives them. */
   site: Pick<DprSiteDataState, "plans" | "entries" | "isLoading" | "loadError">;
   mappingId: string;
-  scope: DprScope;
-  /** The window picked (any day in it; the page keeps it in the URL), or null for the default. */
-  batchDay: string | null;
-  /** A scope or window was picked. A new scope starts on its default window. */
-  onChange: (next: { scope?: DprScope; batchDay?: string | null }) => void;
+  /** The log book's scope filter. */
+  logScope: DprScope | "All";
+  onLogScope: (next: DprScope | "All") => void;
+  /** The window open on its own page — its scope and any day in it (the page keeps both in the URL) — or null for the log book. */
+  openWindow: { scope: DprScope; day: string } | null;
+  /** A window opened from the log book, or null: back to it. */
+  onOpenWindow: (next: { scope: DprScope; day: string } | null) => void;
   /** Site progress › Review: approve, return and push. */
   canReview: boolean;
   /** Site progress › Reopen: send a pushed entry back to the site. */
@@ -287,15 +297,29 @@ const splitKey = (key: string): { boqItemId: string; nodeId: string } => {
 
 /* ── The view ───────────────────────────────────────────────────────────────────────────────── */
 
-type QueueFilter = "auto" | "waiting" | "all";
+/** What the log book shows: every window, or those waiting, ready to push, pushed, or with a day returned. */
+type LogStatus = "all" | "waiting" | "ready" | "pushed" | "returned";
+const LOG_STATUS_TEXT: Record<LogStatus, string> = {
+  all: "All windows",
+  waiting: "Waiting for review",
+  ready: "Ready to push",
+  pushed: "Pushed",
+  returned: "Day returned to site",
+};
+/** Rows drawn at first, and added by each "Show more". */
+const LOG_PAGE_SIZE = 40;
+/** The filters in the card's header share the fields' height, so they line up on one line. */
+const FIELD_HEIGHT = "h-[var(--control-h,2.5rem)]";
+const LOG_COLOURS: DprGradient = ["#fb7185", "#e11d48"];
 
 export function DprSiteReviewView({
   data,
   site,
   mappingId,
-  scope,
-  batchDay,
-  onChange,
+  logScope,
+  onLogScope,
+  openWindow,
+  onOpenWindow,
   canReview,
   canReopen,
   canViewMain,
@@ -308,77 +332,49 @@ export function DprSiteReviewView({
 }: DprSiteReviewViewProps) {
   const { settings, plan, decimalsFor, boqItems } = data;
   const calendar = useMemo(() => dprCalendar(settings), [settings]);
-  const schedule = dprScopeScheduleOf(settings.recordingSchedule, scope);
+  const windowScope = openWindow?.scope ?? null;
+  const schedule = dprScopeScheduleOf(settings.recordingSchedule, windowScope ?? "Civil");
   const scheduleText = describeDprScheduleShort(schedule);
 
-  /** The window today falls in, and the one asked for in the address (normalised to its sheet day). */
-  const currentDay = useMemo(() => dprSiteBatchDay(schedule, calendar, today), [schedule, calendar, today]);
-  const askedDay = useMemo(
-    () => (batchDay && parseIsoDate(batchDay) ? dprSiteBatchDay(schedule, calendar, batchDay) : null),
-    [batchDay, schedule, calendar],
-  );
-
-  const batches = useMemo(
-    () =>
-      buildDprSiteBatches({
-        entries: site.entries,
-        scope,
-        settings,
-        alsoDays: askedDay ? [currentDay, askedDay] : [currentDay],
-      }),
-    [site.entries, scope, settings, currentDay, askedDay],
-  );
-  const scopeEntryCount = useMemo(
-    () => site.entries.filter((entry) => entry.scope === scope).length,
-    [site.entries, scope],
-  );
-  const waitingByScope = useMemo(() => {
-    const counts = new Map<DprScope, number>();
-    for (const candidate of DPR_SCOPES) {
-      counts.set(
-        candidate,
-        site.entries.filter(
-          (entry) => entry.scope === candidate && (entry.status === "Submitted" || entry.status === "Approved"),
-        ).length,
-      );
-    }
-    return counts;
-  }, [site.entries]);
-
-  const [filter, setFilter] = useState<QueueFilter>("auto");
-  const anyWaiting = batches.some((batch) => batch.waiting > 0);
-  const effectiveFilter: Exclude<QueueFilter, "auto"> = filter === "auto" ? (anyWaiting ? "waiting" : "all") : filter;
-  const listed = effectiveFilter === "waiting" ? batches.filter((batch) => batch.waiting > 0) : batches;
-
-  /**
-   * Where the screen opens: the oldest window waiting that can be pushed (its day has come) — what
-   * Head Office should act on next — else any waiting, else the window today falls in.
-   */
-  const defaultBatch = useMemo(() => {
-    const pushable = batches.filter((batch) => batch.waiting > 0 && batch.batchDay <= today);
+  /** The window open: the one whose sheet day covers the day asked for (with no entry yet, an empty one). */
+  const selected = useMemo(() => {
+    if (!openWindow || !parseIsoDate(openWindow.day)) return null;
+    const day = dprSiteBatchDay(schedule, calendar, openWindow.day);
     return (
-      pushable[pushable.length - 1] ??
-      batches.find((batch) => batch.waiting > 0) ??
-      batches.find((batch) => batch.batchDay === currentDay) ??
-      batches[0] ??
-      null
+      buildDprSiteBatches({ entries: site.entries, scope: openWindow.scope, settings, alsoDays: [day] }).find(
+        (batch) => batch.batchDay === day,
+      ) ?? null
     );
-  }, [batches, today, currentDay]);
-  const selected = (askedDay ? batches.find((batch) => batch.batchDay === askedDay) : undefined) ?? defaultBatch;
+  }, [openWindow, schedule, calendar, site.entries, settings]);
 
   if (data.isLoading || site.isLoading) {
     return (
       <div className="space-y-4" aria-busy="true">
-        <Skeleton className="h-12 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-          <Skeleton className="h-80 w-full rounded-2xl" />
-          <Skeleton className="h-80 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <Skeleton key={index} className="h-24 w-full rounded-2xl" />
+          ))}
         </div>
+        <Skeleton className="h-80 w-full rounded-2xl" />
       </div>
     );
   }
 
-  const waitingHere = waitingByScope.get(scope) ?? 0;
+  // The log book (the user, 2026-11-26: "this should be a log book type, then clicking on this will
+  // open for the action in new page"): every window, newest first. A window opens on its own page.
+  if (!selected || !windowScope) {
+    return (
+      <ReviewLog
+        data={data}
+        site={site}
+        scope={logScope}
+        onScope={onLogScope}
+        onOpen={(batch) => onOpenWindow({ scope: batch.scope, day: batch.batchDay })}
+        canReview={canReview}
+        today={today}
+      />
+    );
+  }
 
   return (
     <div className="min-w-0 space-y-4">
@@ -388,180 +384,346 @@ export function DprSiteReviewView({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-border/60 bg-card px-4 py-3 shadow-sm">
-        <DprScopeTabs value={scope} onChange={(next) => onChange({ scope: next === "All" ? "Civil" : next, batchDay: null })} />
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-            {scope} is recorded {scheduleText}
-            <InfoTip label="How site entries are grouped">
-              Site staff enter every day. Their entries are reviewed in this scope&apos;s recording windows from
-              Daily Progress › Settings: a daily scope&apos;s window is the day itself; a weekly or specific-days
-              scope&apos;s window is every day since its previous recording day, and the window&apos;s total goes onto
-              the sheet of the recording day. Only submitted and approved entries count; drafts and entries
-              returned to the site are left out until they are submitted again.
-            </InfoTip>
-          </span>
-          {DPR_SCOPES.map((candidate) => {
-            const waiting = waitingByScope.get(candidate) ?? 0;
-            if (candidate === scope || waiting === 0) return null;
-            return (
-              <button
-                key={candidate}
-                type="button"
-                onClick={() => onChange({ scope: candidate, batchDay: null })}
-                className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {candidate}: {waiting} waiting
-              </button>
-            );
-          })}
-        </div>
+      {/* Back to the log book, and the window's scope and schedule. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="-ml-2 h-8 rounded-[10px] px-2.5 font-bold"
+          onClick={() => onOpenWindow(null)}
+        >
+          <ArrowLeft className="mr-1.5 h-4 w-4" aria-hidden="true" />
+          All recording windows
+        </Button>
+        <StatusBadge status={windowScope} tone={dprScopeTone(windowScope)} />
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {windowScope} is recorded {scheduleText}
+          <InfoTip label="How site entries are grouped">
+            Site staff enter every day. Their entries are reviewed in this scope&apos;s recording windows from Daily
+            Progress › Settings: a daily scope&apos;s window is the day itself; a weekly or specific-days scope&apos;s window
+            is every day since its previous recording day, and the window&apos;s total goes onto the sheet of the recording
+            day. Only submitted and approved entries count; drafts and entries returned to the site are left out until they
+            are submitted again.
+          </InfoTip>
+        </span>
       </div>
 
-      {scopeEntryCount === 0 ? (
-        <section className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
-          <DprReportZero
-            icon={Inbox}
-            colours={CARD_COLOURS.queue}
-            glow={["rgba(244, 63, 94, 0.25)", "rgba(217, 70, 239, 0.2)"]}
-            title={`No ${scope} site entries yet`}
-            text="Site staff enter each day's work in Site daily entry. Their entries show here, window by window, for you to review and push onto the DPR sheet."
-          />
-        </section>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-          <DprReportCard
-            icon={Inbox}
-            colours={CARD_COLOURS.queue}
-            title="Recording windows"
-            subtitle={waitingHere > 0 ? `${waitingHere} entr${waitingHere === 1 ? "y" : "ies"} waiting for review` : "Nothing waiting"}
-            aside={
-              <div className="flex rounded-lg border border-border/60 p-0.5 text-xs" role="group" aria-label="Show windows">
-                {(["waiting", "all"] as const).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    aria-pressed={effectiveFilter === option}
-                    onClick={() => setFilter(option)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      effectiveFilter === option ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {option === "waiting" ? "Waiting" : "All"}
-                  </button>
-                ))}
-              </div>
-            }
-          >
-            <BatchList
-              batches={listed}
-              selectedDay={selected?.batchDay ?? null}
-              entries={data.entries}
-              scope={scope}
-              today={today}
-              onSelect={(day) => onChange({ batchDay: day })}
-            />
-          </DprReportCard>
-
-          {selected ? (
-            <BatchDetail
-              key={`${scope}|${selected.batchDay}`}
-              batch={selected}
-              data={data}
-              plans={site.plans}
-              mappingId={mappingId}
-              scope={scope}
-              scheduleText={scheduleText}
-              boqItems={boqItems}
-              plan={plan}
-              decimalsFor={decimalsFor}
-              canReview={canReview}
-              canReopen={canReopen}
-              canViewMain={canViewMain}
-              onApprove={onApprove}
-              onReturn={onReturn}
-              onReopen={onReopen}
-              onPush={onPush}
-              newLineId={newLineId}
-              today={today}
-            />
-          ) : (
-            <section className="rounded-2xl border border-border/60 bg-card p-6 text-sm text-muted-foreground shadow-sm">
-              Pick a window to review.
-            </section>
-          )}
-        </div>
-      )}
+      <BatchDetail
+        key={`${windowScope}|${selected.batchDay}`}
+        batch={selected}
+        data={data}
+        plans={site.plans}
+        mappingId={mappingId}
+        scope={windowScope}
+        scheduleText={scheduleText}
+        boqItems={boqItems}
+        plan={plan}
+        decimalsFor={decimalsFor}
+        canReview={canReview}
+        canReopen={canReopen}
+        canViewMain={canViewMain}
+        onApprove={onApprove}
+        onReturn={onReturn}
+        onReopen={onReopen}
+        onPush={onPush}
+        newLineId={newLineId}
+        today={today}
+      />
     </div>
   );
 }
 
-/* ── The queue ──────────────────────────────────────────────────────────────────────────────── */
+/* ── The log book ───────────────────────────────────────────────────────────────────────────── */
 
-function BatchList({
-  batches,
-  selectedDay,
-  entries,
+/**
+ * Every recording window holding site entries, every scope, newest sheet day first, laid out as the
+ * other logs (Record progress's records, Site daily entry's entries): four figures over what is shown,
+ * then the windows in a card with the scope and status filters in its header. A row opens the window
+ * — its days, totals and push — on a page of its own.
+ */
+function ReviewLog({
+  data,
+  site,
   scope,
+  onScope,
+  onOpen,
+  canReview,
   today,
-  onSelect,
 }: {
-  batches: readonly DprSiteBatch[];
-  selectedDay: string | null;
-  entries: readonly DprEntry[];
-  scope: DprScope;
+  data: DprSiteReviewViewProps["data"];
+  site: DprSiteReviewViewProps["site"];
+  scope: DprScope | "All";
+  onScope: (next: DprScope | "All") => void;
+  onOpen: (batch: DprSiteBatch) => void;
+  canReview: boolean;
   today: string;
-  onSelect: (day: string) => void;
 }) {
-  if (batches.length === 0) {
-    return <p className="px-4 py-6 text-center text-sm text-muted-foreground">No window is waiting for review.</p>;
-  }
+  const [status, setStatus] = useState<LogStatus>("all");
+  const [limit, setLimit] = useState(LOG_PAGE_SIZE);
+  const { settings } = data;
+
+  /** Every window holding site entries, every scope, newest sheet day first. */
+  const windows = useMemo(
+    () =>
+      DPR_SCOPES.flatMap((candidate) => buildDprSiteBatches({ entries: site.entries, scope: candidate, settings })).sort(
+        (a, b) => b.batchDay.localeCompare(a.batchDay) || DPR_SCOPES.indexOf(a.scope) - DPR_SCOPES.indexOf(b.scope),
+      ),
+    [site.entries, settings],
+  );
+  const sheets = useMemo(() => new Map(data.entries.map((entry) => [`${entry.scope}|${entry.date}`, entry])), [data.entries]);
+  const sheetOf = (batch: DprSiteBatch) => sheets.get(`${batch.scope}|${batch.batchDay}`) ?? null;
+  /** Waiting, its sheet day come, and its sheet not submitted: Head Office can push it now. */
+  const ready = (batch: DprSiteBatch) =>
+    batch.waiting > 0 && batch.batchDay <= today && sheetOf(batch)?.status !== "Submitted";
+
+  const inScope = windows.filter((batch) => scope === "All" || batch.scope === scope);
+  const rows = inScope.filter((batch) =>
+    status === "waiting"
+      ? batch.waiting > 0
+      : status === "ready"
+        ? ready(batch)
+        : status === "pushed"
+          ? batch.counts.Pushed > 0
+          : status === "returned"
+            ? batch.counts.Returned > 0
+            : true,
+  );
+  const waitingEntries = inScope.reduce((sum, batch) => sum + batch.waiting, 0);
+  const waitingWindows = inScope.filter((batch) => batch.waiting > 0).length;
+  const readyWindows = inScope.filter(ready).length;
+  const pushedWindows = inScope.filter((batch) => Boolean(sheetOf(batch)?.sitePush)).length;
+  const submittedSheets = inScope.filter((batch) => sheetOf(batch)?.sitePush && sheetOf(batch)?.status === "Submitted").length;
+  const returned = inScope.reduce((sum, batch) => sum + batch.counts.Returned, 0);
+  const filtered = scope !== "All" || status !== "all";
+  const shown = rows.slice(0, limit);
+  const left = rows.length - shown.length;
+
   return (
-    <ul className="max-h-[70vh] divide-y divide-border/60 overflow-y-auto">
-      {batches.map((batch) => {
-        const main = entries.find((entry) => entry.scope === scope && entry.date === batch.batchDay) ?? null;
-        const selected = batch.batchDay === selectedDay;
-        const windowText =
-          batch.window.startDate === batch.window.endDate
-            ? batch.onSchedule
-              ? "Its own day"
-              : "Off the schedule: its own day"
-            : `Covers ${formatRangeCompact(batch.window.startDate, batch.window.endDate)}`;
-        return (
-          <li key={batch.batchDay}>
-            <button
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onSelect(batch.batchDay)}
-              className={cn(
-                "flex w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                selected ? "bg-rose-50" : "hover:bg-muted/40",
-              )}
+    <div className="space-y-4">
+      {site.loadError ? (
+        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {site.loadError}
+        </div>
+      ) : null}
+
+      <DprFigureRow>
+        <DprFigureTile
+          icon={Inbox}
+          colours={LOG_COLOURS}
+          label="Waiting for review"
+          value={String(waitingEntries)}
+          detail={
+            waitingEntries === 0 ? "nothing to review" : `entr${waitingEntries === 1 ? "y" : "ies"} in ${waitingWindows} window${waitingWindows === 1 ? "" : "s"}`
+          }
+        />
+        <DprFigureTile
+          icon={SendHorizontal}
+          colours={["#d946ef", "#a21caf"]}
+          label="Ready to push"
+          value={String(readyWindows)}
+          detail={readyWindows === 0 ? "no window to push now" : `window${readyWindows === 1 ? "" : "s"} whose sheet day has come`}
+        />
+        <DprFigureTile
+          icon={CheckCheck}
+          colours={["#6ee7b7", "#059669"]}
+          label="Pushed"
+          value={String(pushedWindows)}
+          detail={pushedWindows === 0 ? "no sheet filled from site yet" : `sheet${pushedWindows === 1 ? "" : "s"} · ${submittedSheets} submitted`}
+        />
+        <DprFigureTile
+          icon={Undo2}
+          colours={["#fdba74", "#ea580c"]}
+          label="Returned to site"
+          value={String(returned)}
+          detail={returned === 0 ? "none sent back" : "waiting for the site to send them again"}
+        />
+      </DprFigureRow>
+
+      <DprReportCard
+        icon={Inbox}
+        colours={LOG_COLOURS}
+        title="Recording windows"
+        subtitle="Each DPR sheet's window of site entries — open one to review and push it"
+        aside={
+          <>
+            <InfoTip label="About recording windows">
+              Site staff enter every day; Head Office reviews their entries window by window, as the main module records
+              each scope (Daily Progress › Settings): a daily scope&apos;s window is the day itself; a weekly or specific-days
+              scope&apos;s is every day since its previous recording day, totalled onto that day&apos;s DPR sheet. Open a window
+              to view, approve or return its days and push its totals onto the sheet. Only submitted and approved days count.
+            </InfoTip>
+            <DprScopeTabs
+              value={scope}
+              onChange={(next) => {
+                onScope(next);
+                setLimit(LOG_PAGE_SIZE);
+              }}
+              includeAll
+              asField
+            />
+            <Select
+              value={status}
+              onValueChange={(next) => {
+                setStatus(next as LogStatus);
+                setLimit(LOG_PAGE_SIZE);
+              }}
             >
-              <span className="flex items-center justify-between gap-2">
-                <span className={cn("text-sm font-bold", selected && "text-rose-700")}>{dayLabel(batch.batchDay)}</span>
-                <span className="text-[11px] font-semibold text-muted-foreground">
-                  {!main ? "No sheet" : main.status === "Submitted" ? "Sheet submitted" : "Sheet draft"}
-                </span>
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {windowText}
-                {batch.batchDay > today ? " · still running" : ""}
-              </span>
-              <span className="flex flex-wrap gap-1">
-                {batch.waiting > 0 ? <DprReportPill tone="warning">{batch.waiting} waiting</DprReportPill> : null}
-                {batch.counts.Pushed > 0 ? <DprReportPill tone="success">{batch.counts.Pushed} pushed</DprReportPill> : null}
-                {batch.counts.Returned > 0 ? <DprReportPill tone="danger">{batch.counts.Returned} returned</DprReportPill> : null}
-                {batch.counts.Draft > 0 ? <DprReportPill tone="neutral">{batch.counts.Draft} draft</DprReportPill> : null}
-                {batch.entries.length === 0 ? <DprReportPill tone="neutral">No entries yet</DprReportPill> : null}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+              <SelectTrigger aria-label="Show" className={`${FIELD_HEIGHT} w-[11.5rem] text-left`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(LOG_STATUS_TEXT) as LogStatus[]).map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {LOG_STATUS_TEXT[option]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        }
+      >
+        {site.entries.length === 0 ? (
+          <DprReportZero
+            icon={Inbox}
+            colours={LOG_COLOURS}
+            glow={["rgba(244, 63, 94, 0.25)", "rgba(217, 70, 239, 0.2)"]}
+            title="No site entries yet"
+            text="Site staff enter each day's work in Site daily entry. Their entries show here, window by window, for you to review and push onto the DPR sheet."
+          />
+        ) : rows.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center text-sm text-muted-foreground">
+            <span>No window matches these filters.</span>
+            {filtered ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  onScope("All");
+                  setStatus("all");
+                }}
+              >
+                Clear filters
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-full">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="whitespace-nowrap">SL No</TableHead>
+                  <TableHead className="whitespace-nowrap">Sheet day</TableHead>
+                  <TableHead className="whitespace-nowrap">Scope</TableHead>
+                  <TableHead className="whitespace-nowrap">Covers</TableHead>
+                  <TableHead className="whitespace-nowrap" title="The site's days in the window, by where they stand">
+                    Site entries
+                  </TableHead>
+                  <TableHead className="whitespace-nowrap text-right" title="Submitted or approved days not pushed yet">
+                    Waiting
+                  </TableHead>
+                  <TableHead className="whitespace-nowrap">DPR sheet</TableHead>
+                  <TableHead className="whitespace-nowrap">Last push</TableHead>
+                  <TableHead className="whitespace-nowrap text-right">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {shown.map((batch, index) => {
+                  const sheet = sheetOf(batch);
+                  const push = sheet?.sitePush ?? null;
+                  const covers =
+                    batch.window.startDate === batch.window.endDate
+                      ? batch.onSchedule
+                        ? "Its own day"
+                        : "Off the schedule: its own day"
+                      : formatRangeCompact(batch.window.startDate, batch.window.endDate);
+                  const pushedWhen = push ? stampText(push.pushedAt) : "";
+                  const canPushNow = ready(batch);
+                  const what = `the ${batch.scope} window of ${dayLabel(batch.batchDay)}`;
+                  return (
+                    <TableRow key={`${batch.scope}|${batch.batchDay}`} className="cursor-pointer" onClick={() => onOpen(batch)}>
+                      <TableCell className="whitespace-nowrap py-1.5">
+                        <DprSlNoPill slNo={String(index + 1)} seed={`${batch.scope}${batch.batchDay}`} />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-sm tabular-nums">
+                        <span className="font-bold">{dayLabel(batch.batchDay)}</span>
+                        {batch.batchDay === today ? (
+                          <span className="ml-1.5 text-xs text-muted-foreground">today</span>
+                        ) : batch.batchDay > today ? (
+                          <span className="ml-1.5 text-xs text-muted-foreground">still running</span>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap py-1.5">
+                        <StatusBadge status={batch.scope} tone={dprScopeTone(batch.scope)} />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{covers}</TableCell>
+                      <TableCell className="whitespace-nowrap py-1.5">
+                        <span className="flex flex-wrap items-center gap-1">
+                          <span className="mr-1 text-sm font-bold tabular-nums">
+                            {batch.entries.length} day{batch.entries.length === 1 ? "" : "s"}
+                          </span>
+                          {batch.counts.Pushed > 0 ? <DprReportPill tone="success">{batch.counts.Pushed} pushed</DprReportPill> : null}
+                          {batch.counts.Returned > 0 ? <DprReportPill tone="danger">{batch.counts.Returned} returned</DprReportPill> : null}
+                          {batch.counts.Draft > 0 ? <DprReportPill tone="neutral">{batch.counts.Draft} draft</DprReportPill> : null}
+                        </span>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap py-1.5 text-right">
+                        {batch.waiting > 0 ? (
+                          <DprReportPill tone="warning">{batch.waiting}</DprReportPill>
+                        ) : (
+                          <span className="text-sm text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap py-1.5">
+                        <MainSheetBadge main={sheet} />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        {push ? (
+                          <span title={push.pushedByName ? `By ${push.pushedByName}` : undefined}>
+                            <span className="font-semibold text-foreground">{push.pushCount}×</span>
+                            {pushedWhen ? ` · ${pushedWhen}` : ""}
+                            {push.pushedByName ? ` · ${push.pushedByName}` : ""}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap py-1.5 text-right">
+                        <Button
+                          size="sm"
+                          variant={canPushNow && canReview ? "default" : "outline"}
+                          className="h-8 rounded-[10px] px-2.5 text-xs font-bold"
+                          aria-label={`${canPushNow && canReview ? "Review and push" : "Open"} ${what}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpen(batch);
+                          }}
+                        >
+                          {canPushNow && canReview ? (
+                            <SendHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          {canPushNow && canReview ? "Review & push" : "Open"}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+            {left > 0 ? (
+              <div className="flex justify-center border-t border-border/60 px-4 py-3">
+                <Button size="sm" variant="outline" onClick={() => setLimit((value) => value + LOG_PAGE_SIZE)}>
+                  Show {Math.min(LOG_PAGE_SIZE, left)} more ({left} left)
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </DprReportCard>
+    </div>
   );
 }
 
@@ -1049,6 +1211,7 @@ function BatchDetail({
         items={items}
         nodeInfo={nodeInfo}
         decimalsFor={decimalsFor}
+        totalsOf={(entry) => dprSiteEntryItemTotals(entry, { plans, plan, unitOf: (id) => items.get(id)?.unit ?? "" })}
         onClose={() => setViewing(null)}
       />
 
@@ -1410,14 +1573,18 @@ function SiteEntryDialog({
   items,
   nodeInfo,
   decimalsFor,
+  totalsOf,
   onClose,
 }: {
   entry: DprSiteEntry | null;
   items: ReadonlyMap<string, DprBoqItem>;
   nodeInfo: NodeInfo;
   decimalsFor: (unit: string) => number;
+  /** The day's figure per item in the item's unit, by the breakdown in force — sub-items' units differ. */
+  totalsOf: (entry: DprSiteEntry) => Map<string, number>;
   onClose: () => void;
 }) {
+  const totals = useMemo(() => (entry ? totalsOf(entry) : new Map<string, number>()), [entry, totalsOf]);
   const groups = useMemo(() => {
     if (!entry) return [];
     const byItem = new Map<string, DprSiteEntry["lines"]>();
@@ -1469,7 +1636,7 @@ function SiteEntryDialog({
                 const item = items.get(boqItemId);
                 const unit = item?.unit ?? "";
                 const decimals = decimalsFor(unit);
-                const total = lines.reduce((sum, line) => sum + dprNumber(line.qty), 0);
+                const total = totals.get(boqItemId) ?? 0;
                 return (
                   <div key={boqItemId} className="overflow-hidden rounded-xl border border-border/60">
                     <div className="flex items-center gap-2 bg-muted/40 px-3 py-2 text-sm">

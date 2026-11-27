@@ -657,6 +657,71 @@ test('only the site can change a draft or a returned entry; HO acts on the rest'
 /* ── Windows ────────────────────────────────────────────────────────────────────────────────── */
 
 const crew = (...rows) => ({ manpower: rows.map(([trade, count], index) => ({ id: `m${index}`, trade, count })) });
+
+test('the site log: newest first, counts per day, search, and what the site may do', () => {
+  const list = [
+    entry('Erection', '2026-11-22', 'Submitted', [['twr', '', 3]]),
+    entry('Civil', '2026-11-22', 'Draft', [['pcc', 'a1', 1]]),
+    entry('Civil', '2026-11-23', 'Pushed', [['pcc', 'b', 1]]),
+  ];
+  assert.deepEqual(site.sortDprSiteEntries(list).map((item) => item.id), [
+    'Civil-2026-11-23',
+    'Civil-2026-11-22',
+    'Erection-2026-11-22',
+  ]);
+
+  const day = entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1, 'Shuttering short'], ['pcc', 'a2', 0], ['exc', '', 2]], {
+    ...crew(['Mason', 4], ['Helper', 6]),
+    equipment: [
+      { id: 'e', name: 'JCB', deployed: 1, runningHours: 6, idleHours: 1 },
+      { id: 'f', name: '', deployed: 1 },
+    ],
+    lostTimeHours: 2,
+  });
+  assert.deepEqual(site.dprSiteEntryStats(day), {
+    items: 2,
+    lines: 3,
+    worked: 2,
+    headcount: 10,
+    trades: 2,
+    machines: 1,
+    runningHours: 6,
+    lostHours: 2,
+  });
+  const describe = (id) => ({ slNo: itemMap.get(id)?.boqSlNo, description: itemMap.get(id)?.description });
+  assert.equal(site.dprSiteEntryMatches(day, '16-11-2026', describe), true);
+  assert.equal(site.dprSiteEntryMatches(day, 'monday', describe), true);
+  assert.equal(site.dprSiteEntryMatches(day, '3.1', describe), true);
+  assert.equal(site.dprSiteEntryMatches(day, 'shuttering', describe), true);
+  assert.equal(site.dprSiteEntryMatches(day, 'blockwork', describe), false);
+
+  // The site edits its drafts and returned days, and deletes only drafts.
+  const can = { canRecord: true };
+  assert.deepEqual(site.dprSiteRecordActions({ status: 'Draft' }, can), { edit: { allowed: true }, remove: { allowed: true } });
+  assert.deepEqual(site.dprSiteRecordActions({ status: 'Returned' }, can).edit, { allowed: true });
+  assert.equal(site.dprSiteRecordActions({ status: 'Returned' }, can).remove.allowed, false);
+  assert.equal(
+    site.dprSiteRecordActions({ status: 'Pushed' }, can).edit.reason,
+    'On the DPR sheet — locked. Only Head Office can reopen it.',
+  );
+  assert.equal(site.dprSiteRecordActions({ status: 'Draft' }, { canRecord: false }).edit.allowed, false);
+});
+
+test('a day’s figures per item are in the item’s unit, by the breakdown in force', () => {
+  const plans = [
+    perUnitPlan('2026-11', 'pcc', [
+      { id: 's', parentId: null, description: 'Shuttering', qty: 1, order: 0 },
+      { id: 'c', parentId: null, description: 'Concreting', qty: 1, order: 1 },
+    ]),
+  ];
+  // 2 of shuttering and 1 of concreting, each half of a Cum of PCC: 1.5 Cum; a gone sub-item counts nothing.
+  const day = entry('Civil', '2026-11-16', 'Submitted', [['pcc', 's', 2], ['pcc', 'c', 1], ['exc', '', 2], ['pcc', 'gone', 5]]);
+  const totals = site.dprSiteEntryItemTotals(day, { plans, plan, unitOf: (id) => itemMap.get(id).unit });
+  assert.deepEqual([...totals.entries()], [
+    ['pcc', 1.5],
+    ['exc', 2],
+  ]);
+});
 const windowEntries = [
   entry('Civil', '2026-11-15', 'Submitted', [['pcc', 'a1', 0.5]], crew(['Mason', 4])),
   entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1], ['pcc', 'a2', 0.5, 'Shuttering short']], crew(['Mason', 6], ['Helper', 8])),

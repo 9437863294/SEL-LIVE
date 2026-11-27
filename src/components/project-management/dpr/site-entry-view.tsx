@@ -25,32 +25,31 @@
  * the permissions and the URL, and does the writes.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { nanoid } from "nanoid";
 import {
   AlertTriangle,
-  CalendarDays,
+  ArrowLeft,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
-  HardHat,
   Inbox,
   ListChecks,
   ListPlus,
   Loader2,
-  Lock,
-  LockOpen,
   RotateCcw,
+  Search,
   Send,
   Split,
   Trash2,
   X,
 } from "lucide-react";
 import {
+  DPR_SCOPES,
   addDays,
   dprNumber,
   parseIsoDate,
@@ -59,8 +58,7 @@ import {
   type DprScope,
 } from "@/lib/project-management-dpr";
 import { dprCalendar, dprShortDate, indexDprActuals } from "@/lib/project-management-dpr-plan";
-import { dprTradeOrder } from "@/lib/project-management-dpr-reports";
-import { describeDprScheduleShort, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
+import { describeDprScheduleShort, dprScopeScheduleOf, dprSheetCover } from "@/lib/project-management-dpr-schedule";
 import {
   buildDprSiteTargets,
   buildDprSiteTree,
@@ -95,13 +93,12 @@ import {
   DPR_TABS,
   DprMessages,
   DprPageShell,
-  DprScopeTabs,
   dprHref,
   formatDisplayDate,
   formatQtyAt,
+  formatRangeCompact,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DprReportsHero } from "@/components/project-management/dpr/reports-hero";
 import {
   DprGradientChip,
   DprReportCallout,
@@ -109,23 +106,15 @@ import {
   dprSlNoColumnWidth,
 } from "@/components/project-management/dpr/reports-parts";
 import { dprSiteBreakdownHref } from "@/components/project-management/dpr/site-breakdown-editor";
-import {
-  DprDiaryCard,
-  DprManpowerCard,
-  DprPlantCard,
-  DprWeatherTile,
-} from "@/components/project-management/dpr/sheet-parts";
+import { DprConfiguredListPick, dprWeatherLook } from "@/components/project-management/dpr/sheet-parts";
 import { DprBoqLinePickerDialog } from "@/components/project-management/dpr/boq-line-picker-dialog";
 import {
   DPR_SITE_PATHS,
   DPR_SITE_STATUS_TEXT,
-  DPR_SITE_STATUS_TONE,
-  DprSiteStatusBadge,
   siteLeafLabel,
 } from "@/components/project-management/dpr/site-shared";
 import { InfoTip } from "@/components/shared/info-tip";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
-import type { StatusTone } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -167,6 +156,9 @@ export interface DprSiteEntryViewProps {
   onSave: (request: DprSiteEntrySaveRequest) => Promise<boolean>;
   /** Discard a draft; resolve true once deleted. */
   onDiscard: (entry: DprSiteEntry) => Promise<boolean>;
+  /** Back to the site's log (or the entry this was opened from), under the headline band. */
+  onBack?: () => void;
+  backLabel?: string;
   /** Defaults to the real today; fixed for a test. */
   today?: string;
 }
@@ -302,21 +294,34 @@ const byWhen = (name: string | undefined, at: unknown): string => {
   return [name ? `by ${name}` : "", when].filter(Boolean).join(", ");
 };
 
-/** A status as a coloured glyph on the recent-days strip — never colour alone: each has its own mark. */
-const STATUS_GLYPH: Record<DprSiteStatus, string> = {
-  Draft: "✎",
-  Submitted: "•",
-  Approved: "✓",
-  Returned: "!",
-  Pushed: "✓",
+/** A day on the 14-day strip: its entry's status, or no entry on a working day (missing) or a day off. */
+type DayState = DprSiteStatus | "Missing" | "Off";
+
+/** The strip's dot per day — each day also says its status in words, on hover and to a screen reader. */
+const DAY_DOT: Record<DayState, string> = {
+  Pushed: "bg-emerald-500",
+  Approved: "bg-violet-500",
+  Submitted: "bg-sky-500",
+  Returned: "bg-orange-500",
+  Draft: "bg-amber-400",
+  Missing: "bg-rose-400",
+  Off: "bg-slate-300",
 };
-const TONE_TEXT: Record<StatusTone, string> = {
-  neutral: "text-slate-500",
-  info: "text-sky-600",
-  progress: "text-violet-600",
-  success: "text-emerald-600",
-  warning: "text-amber-600",
-  danger: "text-rose-600",
+const DAY_LEGEND: ReadonlyArray<[DayState, string]> = [
+  ["Pushed", "Pushed"],
+  ["Submitted", "Waiting for HO"],
+  ["Draft", "Draft"],
+  ["Returned", "Returned"],
+  ["Missing", "Missing"],
+];
+
+/** The header's pill: where the day stands. */
+const DAY_PILL: Record<DprSiteStatus, { text: string; className: string }> = {
+  Draft: { text: "Draft · not sent to HO", className: "bg-amber-100 text-amber-800" },
+  Submitted: { text: "Waiting for HO", className: "bg-sky-100 text-sky-800" },
+  Approved: { text: "Approved by HO", className: "bg-violet-100 text-violet-800" },
+  Returned: { text: "Returned to site", className: "bg-orange-100 text-orange-800" },
+  Pushed: { text: "Pushed to DPR", className: "bg-emerald-100 text-emerald-800" },
 };
 
 
@@ -334,6 +339,8 @@ export function DprSiteEntryView({
   canBreakDown,
   onSave,
   onDiscard,
+  onBack,
+  backLabel = "All site entries",
   today: todayProp,
 }: DprSiteEntryViewProps) {
   const today = todayProp ?? todayIso();
@@ -382,168 +389,181 @@ export function DprSiteEntryView({
     });
   }, [site.entries, scope, today, calendar]);
 
-  const locked = entry !== null && !dprSiteEntryEditable(entry);
-  const heroDay = validDate ? formatDisplayDate(date) : "";
+  /** The day's standing, as the header's pill says it. */
+  const statusPill = entry
+    ? DAY_PILL[entry.status]
+    : { text: "Not entered yet", className: "bg-muted text-muted-foreground" };
+  const targetsHref = dprHref(DPR_SITE_PATHS.targets, mappingId, { month, scope });
 
   return (
     <DprPageShell>
-      <DprReportsHero
-        mappingId={mappingId}
-        projectName={data.projectName}
-        title={tab.label}
-        description={tab.description}
-        icon={tab.icon}
-        band="cyan"
-        actions={
-          <span
-            className="inline-flex max-w-full items-center gap-2 rounded-xl border border-white/30 bg-white/10 px-3.5 py-2 text-sm font-extrabold backdrop-blur"
-            title={entry ? DPR_SITE_STATUS_TEXT[entry.status] : "Not entered yet"}
-          >
+      {/* ── A compact command header (the user's mock-up, 2026-11-26): back, the project and the
+          day's standing; scope and day; the sync rule and the breakdown — the last 14 days under it.
+          Sticky under the app's bar from lg up; on a phone it scrolls away. ───────────────────── */}
+      <header className="z-20 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm lg:sticky lg:top-[calc(var(--app-header-offset,4rem)+0.5rem)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            {onBack ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium"
+                  onClick={onBack}
+                >
+                  <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {backLabel}
+                </Button>
+                <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+              </>
+            ) : null}
+            <div className="min-w-0">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
+                  {data.projectName}
+                </span>
+                <span className={cn("whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold", statusPill.className)}>
+                  {statusPill.text}
+                </span>
+              </div>
+              <h1 className="text-sm font-bold">{tab.label}</h1>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-border/60 bg-muted p-0.5 text-xs font-medium" role="group" aria-label="Scope">
+              {DPR_SCOPES.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={option === scope}
+                  onClick={() => onSheetChange({ scope: option })}
+                  className={cn(
+                    "rounded-md px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    option === scope ? "bg-card font-semibold text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex items-center rounded-lg border border-border/60 bg-card text-xs">
+              <button
+                type="button"
+                className="rounded-l-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+                aria-label="Previous day"
+                disabled={!validDate}
+                onClick={() => onSheetChange({ date: addDays(date, -1) })}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <input
+                id="site-entry-date"
+                type="date"
+                aria-label="Day"
+                className="h-7 border-x border-border/60 bg-transparent px-2 font-semibold tabular-nums outline-none"
+                value={date}
+                max={today}
+                onChange={(event) => onSheetChange({ date: event.target.value })}
+              />
+              <button
+                type="button"
+                className="rounded-r-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+                aria-label="Next day"
+                disabled={!validDate || date >= today}
+                onClick={() => onSheetChange({ date: addDays(date, 1) })}
+              >
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            {date !== today ? (
+              <button
+                type="button"
+                className="rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => onSheetChange({ date: today })}
+              >
+                Today
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={
-                locked
-                  ? { backgroundColor: "#34d399", boxShadow: "0 0 0 4px rgba(52, 211, 153, 0.25)" }
-                  : { backgroundColor: "#fbbf24", boxShadow: "0 0 0 4px rgba(251, 191, 36, 0.25)" }
-              }
-              aria-hidden="true"
-            />
-            <span className="truncate tabular-nums">
-              {scope}
-              {heroDay ? ` · ${heroDay}` : ""}
+              className="whitespace-nowrap rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-800"
+              title={`Head Office reviews the site's days and pushes them onto the ${scope} DPR sheet, recorded ${scheduleWords}${
+                batchDay ? ` — this day goes onto the sheet of ${formatDisplayDate(batchDay)}` : ""
+              }.`}
+            >
+              HO sync: {scheduleWords}
             </span>
-          </span>
-        }
-      />
+            {canBreakDown ? (
+              <Button asChild variant="outline" size="sm" className="h-8 rounded-lg px-3 text-xs font-semibold">
+                <Link href={targetsHref}>
+                  <Split className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Manage sub-item breakdown
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* The last 14 days: each day's site entry at a glance; select one to open it. */}
+        <div className="border-t border-border/60 bg-muted/30 px-3 py-1.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+            <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">Last 14 days:</span>
+            <div className="flex items-center gap-1">
+              {recentDays.map(({ day, entry: dayEntry, working }) => {
+                const parsed = parseIsoDate(day);
+                const selected = day === date;
+                const state: DayState = dayEntry ? dayEntry.status : working ? "Missing" : "Off";
+                const statusText = dayEntry
+                  ? DPR_SITE_STATUS_TEXT[dayEntry.status]
+                  : working
+                    ? "No entry"
+                    : "Not a working day";
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={`${formatDisplayDate(day)}: ${statusText}`}
+                    title={`${formatDisplayDate(day)} · ${statusText}`}
+                    onClick={() => onSheetChange({ date: day })}
+                    className={cn(
+                      "flex min-w-[44px] shrink-0 flex-col items-center rounded-lg border px-2 py-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      selected
+                        ? "keep-light border-indigo-600 bg-indigo-600 font-bold text-white shadow-sm"
+                        : "border-border/60 bg-card hover:border-foreground/30",
+                    )}
+                  >
+                    <span className="uppercase opacity-75">{parsed ? WEEKDAYS[parsed.getDay()] : ""}</span>
+                    <span className="text-xs font-bold tabular-nums">{parsed ? parsed.getDate() : ""}</span>
+                    <span
+                      className={cn("mt-0.5 h-1.5 w-1.5 rounded-full", selected ? "bg-white" : DAY_DOT[state])}
+                      aria-hidden="true"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            <div className="ml-auto hidden shrink-0 items-center gap-3 pl-2 text-[11px] text-muted-foreground md:flex">
+              {DAY_LEGEND.map(([state, label]) => (
+                <span key={state} className="flex items-center gap-1">
+                  <i className={cn("h-2 w-2 rounded-full", DAY_DOT[state])} aria-hidden="true" />
+                  {label}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      </header>
 
       {data.loadError || site.loadError ? (
         <Card className="border-destructive/40">
           <CardContent className="p-4 text-sm text-destructive">{site.loadError || data.loadError}</CardContent>
         </Card>
       ) : null}
-
-      {/* ── The day: scope, date, status — and the last two weeks at a glance ──────────────── */}
-      <section className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-        <div className="min-w-0 space-y-3 rounded-2xl border border-border/60 bg-card p-3 shadow-sm sm:p-4">
-          <div className="min-w-0">
-            <span className="mb-1.5 block text-[11.5px] font-extrabold text-muted-foreground">Scope</span>
-            <DprScopeTabs value={scope} onChange={(next) => (next === "All" ? undefined : onSheetChange({ scope: next }))} />
-          </div>
-          <div className="min-w-0">
-            <div className="mb-1.5 flex min-w-0 items-center gap-1.5">
-              <label htmlFor="site-entry-date" className="text-[11.5px] font-extrabold text-muted-foreground">
-                Day
-              </label>
-              <InfoTip label="Where this day goes">
-                Site progress is entered every day. Head Office reviews it and pushes it onto the {scope} DPR
-                sheet{batchDay ? ` of ${formatDisplayDate(batchDay)}` : ""} — {scope} is recorded {scheduleWords} in
-                the main module, so each DPR sheet sums the site&apos;s days since the last one.
-              </InfoTip>
-            </div>
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="h-9 w-9 shrink-0 rounded-xl"
-                aria-label="Previous day"
-                disabled={!validDate}
-                onClick={() => onSheetChange({ date: addDays(date, -1) })}
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <Input
-                id="site-entry-date"
-                type="date"
-                className="h-9 w-[10.5rem] rounded-xl font-bold"
-                value={date}
-                max={today}
-                onChange={(event) => onSheetChange({ date: event.target.value })}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="h-9 w-9 shrink-0 rounded-xl"
-                aria-label="Next day"
-                disabled={!validDate || date >= today}
-                onClick={() => onSheetChange({ date: addDays(date, 1) })}
-              >
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-              {date !== today ? (
-                <Button type="button" variant="ghost" size="sm" className="font-bold" onClick={() => onSheetChange({ date: today })}>
-                  Today
-                </Button>
-              ) : null}
-              <div className="ml-auto flex shrink-0 items-center">
-                {entry ? (
-                  <DprSiteStatusBadge status={entry.status} />
-                ) : (
-                  <span className="text-xs font-bold text-muted-foreground">Not entered</span>
-                )}
-              </div>
-            </div>
-            {batchDay ? (
-              <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-                <CalendarDays className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">
-                  {batchDay === date
-                    ? `Goes onto the ${scope} DPR sheet of this day`
-                    : `Goes onto the ${scope} DPR sheet of ${dprShortDate(batchDay)}`}
-                </span>
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="min-w-0 rounded-2xl border border-border/60 bg-card p-3 shadow-sm sm:p-4">
-          <div className="mb-2 flex items-center gap-1.5">
-            <b className="text-[13px]">Last 14 days</b>
-            <InfoTip label="About the last 14 days">
-              Each day&apos;s {scope} site entry: ✎ draft, • waiting for Head Office, ✓ approved (violet) or pushed to the
-              DPR (green), ! returned to the site. A blank day has no entry; a faded one is not a working day. Select a
-              day to open it.
-            </InfoTip>
-          </div>
-          <div className="grid grid-cols-7 gap-1">
-            {recentDays.map(({ day, entry: dayEntry, working }) => {
-              const parsed = parseIsoDate(day);
-              const selected = day === date;
-              const statusText = dayEntry ? DPR_SITE_STATUS_TEXT[dayEntry.status] : "No entry";
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  aria-pressed={selected}
-                  aria-label={`${formatDisplayDate(day)}: ${statusText}`}
-                  title={`${formatDisplayDate(day)} · ${statusText}`}
-                  onClick={() => onSheetChange({ date: day })}
-                  className={cn(
-                    "flex min-w-0 flex-col items-center gap-0.5 rounded-lg border px-0.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    selected ? "border-cyan-500 bg-cyan-50 ring-1 ring-cyan-500" : "border-border/60 hover:bg-muted/50",
-                    !working && !selected && "opacity-60",
-                  )}
-                >
-                  <span className="text-[10px] font-semibold uppercase leading-none text-muted-foreground">
-                    {parsed ? WEEKDAYS[parsed.getDay()] : ""}
-                  </span>
-                  <span className="text-sm font-extrabold leading-tight tabular-nums">{parsed ? parsed.getDate() : ""}</span>
-                  <span
-                    className={cn(
-                      "h-3 text-[11px] font-black leading-none",
-                      dayEntry ? TONE_TEXT[DPR_SITE_STATUS_TONE[dayEntry.status]] : "text-transparent",
-                    )}
-                    aria-hidden="true"
-                  >
-                    {dayEntry ? STATUS_GLYPH[dayEntry.status] : "·"}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </section>
 
       {isLoading ? (
         <div className="space-y-3" aria-busy="true">
@@ -643,6 +663,8 @@ function SiteEntryForm({
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
   /** An item just added: the table brings it into view once it is drawn. */
   const scrollToItem = useRef<string | null>(null);
+  /** The work table's filter: BOQ items whose SL No, description or a sub-item matches. */
+  const [rowFilter, setRowFilter] = useState("");
   const [messages, setMessages] = useState<Messages | null>(null);
   /** Set once warnings have been shown: the next Submit goes through ("Submit anyway"). */
   const [confirming, setConfirming] = useState(false);
@@ -788,8 +810,6 @@ function SiteEntryForm({
   const plantEmpty = plant.every(
     (row) => !row.name.trim() && !row.deployed.trim() && !row.runningHours.trim() && !row.idleHours.trim(),
   );
-  /** The register's trade order (`dprTradeOrder`, as Reports colours them), so a trade keeps its colour. */
-  const tradeOrder = useMemo(() => dprTradeOrder(data.entries, data.settings.trades), [data.entries, data.settings.trades]);
 
   /* ── Editing ──────────────────────────────────────────────────────────────────────────────── */
 
@@ -1045,122 +1065,184 @@ function SiteEntryForm({
   const targetsHref = dprHref(DPR_SITE_PATHS.targets, mappingId, { month, scope });
   const pushedDay = entry?.pushedTo ? entry.pushedTo.slice(entry.pushedTo.indexOf("-") + 1) : "";
 
-  const banner = (() => {
-    if (!canRecord) {
-      return (
-        <DprReportCallout tone="warning" title="Read only">
-          You can see the site&apos;s entries but not enter them. Ask for the Record action on Site Progress.
-        </DprReportCallout>
-      );
-    }
-    if (future) {
-      return (
-        <DprReportCallout tone="info" title="This day has not come yet">
-          Work is entered on the day it is done, or after.
-        </DprReportCallout>
-      );
-    }
-    switch (status) {
-      case "Returned":
-        return (
-          <DprReportCallout
-            tone="warning"
-            title={`Returned to the site${entry?.reopenedByName || entry?.returnedByName ? ` by ${entry?.reopenedByName || entry?.returnedByName}` : ""}`}
-          >
-            {entry?.returnReason ? `“${entry.returnReason}” ` : ""}
-            {stampText(entry?.reopenedAt ?? entry?.returnedAt) ? `(${stampText(entry?.reopenedAt ?? entry?.returnedAt)}) ` : ""}
-            Correct the figures and submit the day again.
-          </DprReportCallout>
-        );
-      case "Pushed":
-        return (
-          <DprReportCallout tone="success" title="Pushed to the DPR">
-            On the {scope} DPR sheet of {parseIsoDate(pushedDay) ? formatDisplayDate(pushedDay) : entry?.pushedTo || "its window"}
-            {entry?.pushedByName ? `, by ${entry.pushedByName}` : ""}. Locked — only Head Office can reopen it.
-          </DprReportCallout>
-        );
-      case "Approved":
-        return (
-          <DprReportCallout tone="success" title="Approved by Head Office">
-            {byWhen(entry?.approvedByName, entry?.approvedAt) ? `${byWhen(entry?.approvedByName, entry?.approvedAt)}. ` : ""}
-            It goes onto the DPR sheet when Head Office pushes its window.
-          </DprReportCallout>
-        );
-      case "Submitted":
-        return (
-          <DprReportCallout tone="info" title="Sent to Head Office">
-            {byWhen(entry?.submittedByName, entry?.submittedAt) ? `${byWhen(entry?.submittedByName, entry?.submittedAt)}. ` : ""}
-            Locked while it is reviewed; Head Office can return it if something needs correcting.
-          </DprReportCallout>
-        );
-      case "Draft":
-        return (
-          <DprReportCallout tone="info" title="Draft">
-            Not sent to Head Office yet. It counts once you submit it.
-          </DprReportCallout>
-        );
-      default:
-        return null;
-    }
-  })();
+  // Only what the header's status pill and the bottom bar cannot say: no Record action, a day not
+  // come, a day Head Office returned (with its reason).
+  const callout = !canRecord ? (
+    <DprReportCallout tone="warning" title="Read only">
+      You can see the site&apos;s entries but not enter them. Ask for the Record action on Site Progress.
+    </DprReportCallout>
+  ) : future ? (
+    <DprReportCallout tone="info" title="This day has not come yet">
+      Work is entered on the day it is done, or after.
+    </DprReportCallout>
+  ) : status === "Returned" ? (
+    <DprReportCallout
+      tone="warning"
+      title={`Returned to the site${entry?.reopenedByName || entry?.returnedByName ? ` by ${entry?.reopenedByName || entry?.returnedByName}` : ""}`}
+    >
+      {entry?.returnReason ? `“${entry.returnReason}” ` : ""}
+      {stampText(entry?.reopenedAt ?? entry?.returnedAt) ? `(${stampText(entry?.reopenedAt ?? entry?.returnedAt)}) ` : ""}
+      Correct the figures and submit the day again.
+    </DprReportCallout>
+  ) : null;
 
-  const barText = !canRecord
+  /* ── The four figures over the day ─────────────────────────────────────────────────────── */
+
+  const schedule = dprScopeScheduleOf(data.settings.recordingSchedule, scope);
+  const workingDays = dprCalendar(data.settings);
+  const batchDay = validDate ? dprSiteBatchDay(schedule, workingDays, date) : "";
+  const cover = batchDay ? dprSheetCover(schedule, workingDays, batchDay) : null;
+  const oneDayWindow = !cover || cover.startDate === cover.endDate;
+  const daysLogged = cover
+    ? new Set(
+        site.entries
+          .filter((candidate) => candidate.scope === scope && candidate.date >= cover.startDate && candidate.date <= cover.endDate)
+          .map((candidate) => candidate.date),
+      ).size
+    : 0;
+  /** Sub-activities the month's targets are split into (the lowest sub-items the site enters on). */
+  const subActivities = allTargets.reduce((sum, target) => sum + target.tree.leaves.length, 0);
+  const brokenDown = allTargets.filter((target) => target.tree.ordered.length > 0).length;
+  /**
+   * The month so far, today's typed figures included: each target item's done over its target
+   * (capped at all of it), averaged over the items — they are in different units, so never added.
+   */
+  const monthPct = (() => {
+    const planned = allTargets.filter((target) => target.target > 0);
+    if (planned.length === 0) return null;
+    const share = planned.reduce((sum, target) => {
+      const card = cards.find((candidate) => candidate.target.item.id === target.item.id);
+      const today = !card
+        ? 0
+        : target.tree.ordered.length > 0
+          ? dprSiteItemValue(target.tree, (node) => typedQty(rows[dprSiteLineKey(target.item.id, node.id)]?.qty))
+          : typedQty(rows[dprSiteLineKey(target.item.id, "")]?.qty);
+      return sum + Math.min(1, Math.max(0, target.done + today) / target.target);
+    }, 0);
+    return (share / planned.length) * 100;
+  })();
+  const leafTotal = cards.reduce((sum, card) => sum + card.leaves.length, 0);
+  const leafEntered = cards.reduce(
+    (sum, card) => sum + card.leaves.filter((leaf) => (rows[leaf.key]?.qty ?? "").trim() !== "").length,
+    0,
+  );
+  const shortDay = (iso: string) => {
+    const parsed = parseIsoDate(iso);
+    return parsed ? `${WEEKDAYS[parsed.getDay()]}, ${dprShortDate(iso)}` : iso;
+  };
+
+  /** The bottom bar's line: where the day stands, and where it goes. */
+  const statusLine = !canRecord
     ? "Read only — you can see this day but not enter it."
     : future
       ? "This day has not come yet."
-      : status === "Submitted"
-        ? "Sent to Head Office — locked while it is reviewed."
+      : status === "Pushed"
+        ? `On the ${scope} DPR sheet${pushedDay ? ` of ${shortDay(pushedDay)}` : ""} — locked; only Head Office can reopen it.`
         : status === "Approved"
           ? "Approved by Head Office — it goes onto the DPR with its window."
-          : status === "Pushed"
-            ? "On the DPR sheet — locked. Only Head Office can reopen it."
+          : status === "Submitted"
+            ? "Sent to Head Office — locked while it is reviewed."
             : status === "Returned"
               ? "Returned by Head Office — correct it and submit again."
               : status === "Draft"
-                ? "A draft — Head Office sees it once you submit it."
-                : "Not entered yet — save a draft, or submit when the day's work is in.";
-  const barLocked = status === "Submitted" || status === "Approved" || status === "Pushed";
+                ? "Saved as draft."
+                : "Not entered yet.";
+  const batchLine =
+    batchDay && status !== "Pushed" && canRecord && !future
+      ? `Will be included in the ${shortDay(batchDay)} HO ${oneDayWindow ? "daily" : "weekly"} review batch.`
+      : "";
 
   return (
     <>
-      {banner}
+      {callout}
+
+      {/* ── The month, the day and the sheet's pool, at a glance ─────────────────────────────── */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard
+          label={`${dprMonthShort(month)} projection`}
+          value={`${allTargets.length} BOQ item${allTargets.length === 1 ? "" : "s"}`}
+          detail={
+            subActivities > 0
+              ? `Split into ${subActivities} site sub-activit${subActivities === 1 ? "y" : "ies"}${brokenDown < allTargets.length ? ` on ${brokenDown} item${brokenDown === 1 ? "" : "s"}` : ""}`
+              : allTargets.length === 0
+                ? `Nothing planned for ${scope}`
+                : "None broken down yet"
+          }
+        />
+        <KpiCard
+          label={`Site done (${dprMonthShort(month)})`}
+          value={monthPct === null ? "—" : `${formatQtyAt(monthPct, 1)}%`}
+          valueClassName="text-emerald-700 dark:text-emerald-300"
+          info="Each target item's progress this month — submitted days plus what is typed today — against its target, averaged over the items. Items are in different units, so their quantities are never added."
+        >
+          {monthPct !== null ? (
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, monthPct)}%` }} />
+            </div>
+          ) : null}
+        </KpiCard>
+        <KpiCard
+          label="Today's lines entered"
+          value={`${leafEntered} / ${leafTotal}`}
+          valueClassName="text-indigo-700 dark:text-indigo-300"
+          detail={leafTotal === 0 ? "Select the items worked on" : "Items roll up from their sub-items"}
+        />
+        <KpiCard
+          label={oneDayWindow ? "This day's DPR sheet" : `Current week pool (${cover ? formatRangeCompact(cover.startDate, cover.endDate) : ""})`}
+          value={`${daysLogged} day${daysLogged === 1 ? "" : "s"} logged`}
+          detail={batchDay ? `For the ${shortDay(batchDay)} HO review` : "Pick a valid day"}
+        />
+      </div>
 
       {/* ── The month's work, item by item ─────────────────────────────────────────────────── */}
-      <section className="min-w-0 space-y-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <DprGradientChip icon={HardHat} colours={["#67e8f9", "#0891b2"]} className="h-8 w-8 rounded-[10px]" iconClassName="h-4 w-4" />
-          <div className="min-w-0 flex-1">
+      <section className="min-w-0 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-4 py-2.5">
+          <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-1.5">
-              <b className="truncate text-[14.5px] leading-tight">Work done · {monthText} targets</b>
+              <h2 className="truncate text-sm font-bold">Work done — {monthText} breakdown</h2>
               <InfoTip label="About the work done">
                 The month&apos;s targets come from Projections in the main module. Enter today&apos;s quantity on each
                 line worked — the lowest level of an item&apos;s breakdown, or the item itself where it has none. Groups
-                and the item add their lines up. Planned is the line&apos;s share of the month; Done is what was submitted
-                on other days this month. Leave a line blank if nothing was done on it. When you add items, the ones
-                already on the day fold down to their own row; the arrow beside an item opens or folds it, and Expand
+                and the item add their lines up. Target is the line&apos;s share of the month; Prev done is what was
+                submitted on other days this month. Leave a line blank if nothing was done on it. When you add items, the
+                ones already on the day fold down to their own row; the arrow beside an item opens or folds it, and Expand
                 all opens them all. Figures under a folded item are kept.
               </InfoTip>
             </div>
-            <small className="block truncate text-[11.5px] font-semibold text-muted-foreground">
-              {allTargets.length === 0
-                ? `Nothing planned for ${scope} in ${monthText}`
-                : `${shownTargets} of ${allTargets.length} target item${allTargets.length === 1 ? "" : "s"} on this day · ${scope}`}
-            </small>
+            <p className="text-xs text-muted-foreground">
+              Enter today&apos;s executed quantity on leaf sub-items. Parent BOQ totals calculate automatically.
+              {allTargets.length > 0 ? ` ${shownTargets} of ${allTargets.length} target items on this day.` : ""}
+            </p>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            {cards.length > 0 ? (
+              <div className="relative w-full sm:w-48">
+                <Search
+                  className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  aria-label="Filter BOQ items or sub-items"
+                  placeholder="Filter BOQ or sub-item…"
+                  className="h-8 rounded-lg pl-7 text-xs"
+                  value={rowFilter}
+                  onChange={(event) => setRowFilter(event.target.value)}
+                />
+              </div>
+            ) : null}
             {cards.length > 1 && foldableIds.length > 0 ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="rounded-[11px] font-bold"
+                className="h-8 rounded-lg px-2.5 text-xs font-semibold"
                 onClick={() => setCollapsedIds(anyFolded ? new Set() : new Set(foldableIds))}
                 title={anyFolded ? "Open every item's sub-items" : "Fold every item down to its own row"}
               >
                 {anyFolded ? (
-                  <ChevronsUpDown className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronsUpDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
-                  <ChevronsDownUp className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronsDownUp className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 {anyFolded ? "Expand all" : "Collapse all"}
               </Button>
@@ -1170,11 +1252,11 @@ function SiteEntryForm({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="rounded-[11px] font-bold"
+                className="h-8 rounded-lg px-2.5 text-xs font-semibold"
                 onClick={() => pickItems(previousItems.ids)}
                 title={`Add the ${previousItems.ids.length} item${previousItems.ids.length === 1 ? "" : "s"} entered on ${formatDisplayDate(previousItems.date)} that are not on this day yet`}
               >
-                <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                <Copy className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                 Same items as {dprShortDate(previousItems.date)}
               </Button>
             ) : null}
@@ -1182,20 +1264,24 @@ function SiteEntryForm({
               <Button
                 type="button"
                 size="sm"
-                className="keep-light rounded-[11px] font-bold text-white hover:brightness-105"
-                style={{ backgroundImage: "linear-gradient(135deg, #22d3ee, #0891b2)" }}
+                className="h-8 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700"
                 onClick={() => setPickerMode("targets")}
               >
-                <ListChecks className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                <ListChecks className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                 Select items
               </Button>
             ) : null}
-            {canBreakDown ? (
-              <Button asChild variant="outline" size="sm" className="rounded-[11px] font-bold">
-                <Link href={targetsHref}>
-                  <Split className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                  Targets &amp; breakdown
-                </Link>
+            {editable ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 rounded-lg border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                onClick={() => setPickerMode("unplanned")}
+                title={`A BOQ line with nothing projected for ${monthText}: entered on the line itself, flagged as unplanned for Head Office`}
+              >
+                <ListPlus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Add unplanned BOQ line
               </Button>
             ) : null}
           </div>
@@ -1203,16 +1289,17 @@ function SiteEntryForm({
 
         {cards.length === 0 ? (
           allTargets.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border/80 bg-card px-4 py-8 text-center">
-              <DprGradientChip icon={Inbox} colours={["#a5f3fc", "#0891b2"]} className="h-12 w-12 rounded-2xl" iconClassName="h-6 w-6" />
+            <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+              <DprGradientChip icon={Inbox} colours={["#c7d2fe", "#4f46e5"]} className="h-12 w-12 rounded-2xl" iconClassName="h-6 w-6" />
               <b className="text-sm">Nothing is planned for {scope} in {monthText}</b>
               <span className="max-w-md text-xs text-muted-foreground">
-                Targets come from Projections in the main module. Work done on a BOQ line anyway can still be entered.
+                Targets come from Projections in the main module. Work done on a BOQ line anyway can still be entered — Add
+                unplanned BOQ line.
               </span>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-cyan-300 bg-card px-4 py-8 text-center">
-              <DprGradientChip icon={ListChecks} colours={["#a5f3fc", "#0891b2"]} className="h-12 w-12 rounded-2xl" iconClassName="h-6 w-6" />
+            <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+              <DprGradientChip icon={ListChecks} colours={["#c7d2fe", "#4f46e5"]} className="h-12 w-12 rounded-2xl" iconClassName="h-6 w-6" />
               <b className="text-sm">{editable ? "Select the items worked on today" : "No items were entered on this day"}</b>
               <span className="max-w-md text-xs text-muted-foreground">
                 {allTargets.length} {scope} item{allTargets.length === 1 ? " is" : "s are"} projected for {monthText}.
@@ -1222,8 +1309,7 @@ function SiteEntryForm({
                 <div className="mt-1 flex flex-wrap justify-center gap-2">
                   <Button
                     type="button"
-                    className="keep-light rounded-[11px] font-bold text-white hover:brightness-105"
-                    style={{ backgroundImage: "linear-gradient(135deg, #22d3ee, #0891b2)" }}
+                    className="rounded-lg bg-indigo-600 font-semibold text-white hover:bg-indigo-700"
                     onClick={() => setPickerMode("targets")}
                   >
                     <ListChecks className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -1233,7 +1319,7 @@ function SiteEntryForm({
                     <Button
                       type="button"
                       variant="outline"
-                      className="rounded-[11px] font-bold"
+                      className="rounded-lg font-semibold"
                       onClick={() => pickItems(previousItems.ids)}
                       title={`Open the ${previousItems.ids.length} item${previousItems.ids.length === 1 ? "" : "s"} entered on ${formatDisplayDate(previousItems.date)}`}
                     >
@@ -1262,18 +1348,20 @@ function SiteEntryForm({
             onRemoveItem={editable ? removeItem : null}
             collapsedIds={collapsedIds}
             onToggleItem={toggleItem}
+            filter={rowFilter}
+            monthShort={dprMonthShort(month)}
+            todayLabel={validDate ? dprShortDate(date) : "today"}
           />
         )}
 
         {orphanKeys.length > 0 ? (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 sm:p-4">
+          <div className="border-t border-amber-200 bg-amber-50 p-3 sm:p-4">
             <div className="mb-2 flex items-center gap-1.5 text-sm font-bold text-amber-900">
               <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
               No longer in the month&apos;s breakdown
             </div>
             <p className="mb-2 text-xs text-amber-900">
-              The breakdown changed after these were entered. Clear them, and enter the work on the lines that
-              replaced them.
+              The breakdown changed after these were entered. Clear them, and enter the work on the lines that replaced them.
             </p>
             <div className="space-y-1.5">
               {orphanKeys.map((key) => {
@@ -1292,7 +1380,7 @@ function SiteEntryForm({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="shrink-0 rounded-[11px] font-bold"
+                        className="shrink-0 rounded-lg font-semibold"
                         onClick={() => editRow(key, { qty: "", remarks: "", showRemark: false })}
                       >
                         Clear
@@ -1304,100 +1392,41 @@ function SiteEntryForm({
             </div>
           </div>
         ) : null}
-
-        {editable ? (
-          <button
-            type="button"
-            onClick={() => setPickerMode("unplanned")}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-cyan-300 bg-cyan-50 px-4 py-3 text-sm font-bold text-cyan-800 transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <ListPlus className="h-4 w-4" aria-hidden="true" />
-            Add a BOQ line not planned this month
-          </button>
-        ) : null}
       </section>
 
-      {/* ── Manpower and plant, as the DPR sheet keeps them ─────────────────────────────────── */}
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-        <DprManpowerCard
+      {/* ── Manpower, plant, and the weather and diary: three compact cards ─────────────────── */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
+        <SiteManpowerCard
           rows={crew}
           editable={editable}
           trades={data.settings.trades}
-          tradeOrder={tradeOrder}
-          emptyText="No manpower was entered for this day."
-          info="Who was on site today, by trade, and how many of each. A day with work entered needs its manpower before it can be submitted. Head Office pushes it onto the DPR sheet with the day's work: a sheet covering several days (a weekly one) carries each trade's man-days — the daily headcounts added up."
           onEdit={editCrew}
           onAdd={addCrewRow}
           onRemove={removeCrewRow}
-          actions={
-            editable && crewEmpty && previousCrew ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 rounded-[10px] px-2.5 text-xs font-bold"
-                onClick={copyPreviousCrew}
-                title={`Copy the ${scope} manpower entered for ${formatDisplayDate(previousCrew.date)}`}
-              >
-                <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                Same as {dprShortDate(previousCrew.date)}
-              </Button>
-            ) : null
-          }
+          copyFrom={editable && crewEmpty && previousCrew ? { date: previousCrew.date, onCopy: copyPreviousCrew } : null}
         />
-        <DprPlantCard
+        <SitePlantCard
           rows={plant}
           editable={editable}
           equipmentTypes={data.settings.equipmentTypes}
-          emptyText="No plant was entered for this day."
-          info="What was on site and how long it worked. Running and idle hours together cannot exceed 24 a day for each unit deployed; a blank number deployed counts as one. On a sheet covering several days, Head Office's push adds the hours up and takes the most units out on any day."
           onEdit={editPlant}
           onAdd={addPlantRow}
           onRemove={removePlantRow}
-          actions={
-            editable && plantEmpty && previousPlant ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 rounded-[10px] px-2.5 text-xs font-bold"
-                onClick={copyPreviousPlant}
-                title={`Copy the ${scope} plant entered for ${formatDisplayDate(previousPlant.date)}`}
-              >
-                <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                Same as {dprShortDate(previousPlant.date)}
-              </Button>
-            ) : null
-          }
+          copyFrom={editable && plantEmpty && previousPlant ? { date: previousPlant.date, onCopy: copyPreviousPlant } : null}
         />
-      </div>
-
-      {/* ── The rest of the day's diary: weather, time lost, hindrances, remarks ─────────────── */}
-      <div className="max-w-xl">
-        <DprWeatherTile
-          value={diary.weather}
-          options={data.settings.weatherOptions}
+        <SiteDiaryCard
+          diary={diary}
+          remarks={remarks}
           editable={editable}
-          labelId="site-weather-label"
-          onChange={(weather) => editDiary({ weather })}
-          info="Optional. Chosen from the list set under Daily Progress › Settings; press the chosen one again to clear it. Worth recording on a day with time lost. A sheet covering several days takes the weather seen on most of them."
+          weatherOptions={data.settings.weatherOptions}
+          shiftHours={data.settings.shiftHours}
+          onDiary={editDiary}
+          onRemarks={(next) => {
+            setConfirming(false);
+            setRemarks(next);
+          }}
         />
       </div>
-      <DprDiaryCard
-        value={{ ...diary, remarks }}
-        editable={editable}
-        maxLostHours={data.settings.shiftHours}
-        idPrefix="site"
-        info="The day's site diary. Time lost above zero needs a reason, and a day with no work needs a remark, a hindrance or time lost before it can be submitted. Head Office pushes all of it onto the DPR sheet with the day's work: over several days the time lost is added up, and the reasons and hindrances are listed by day."
-        onChange={({ remarks: nextRemarks, ...patch }) => {
-          if (nextRemarks !== undefined) {
-            setConfirming(false);
-            setRemarks(nextRemarks);
-          }
-          if (Object.keys(patch).length > 0) editDiary(patch);
-        }}
-      />
-
 
       {/* What blocks a submit, then what needs a second look — just above the bar that submits. */}
       <div ref={messagesRef}>
@@ -1412,60 +1441,54 @@ function SiteEntryForm({
       </div>
 
       {/* ── The day's actions, pinned to the bottom ────────────────────────────────────────── */}
-      <div data-floating-nav="hide" className="sticky bottom-3 z-10 rounded-2xl bg-card shadow-lg">
-        <div
-          className={cn(
-            "flex flex-wrap items-center gap-3 rounded-2xl border px-3 py-3 font-bold sm:px-4",
-            barLocked ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-900",
-          )}
-        >
-          <DprGradientChip
-            icon={barLocked ? Lock : LockOpen}
-            colours={barLocked ? ["#34d399", "#059669"] : ["#fbbf24", "#d97706"]}
-            className="h-[34px] w-[34px] rounded-[11px]"
-            iconClassName="h-4 w-4"
-          />
-          <span className="min-w-0 flex-1 basis-[12rem] text-sm">
-            {barText}
-            {editable && dirty ? <span className="ml-1.5 font-extrabold">Unsaved changes.</span> : null}
-          </span>
-          {editable ? (
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-              {dirty ? (
-                <Button variant="outline" className="rounded-[11px] font-extrabold" disabled={isSaving} onClick={discardChanges}>
-                  <RotateCcw className="mr-2 h-4 w-4" /> Undo changes
-                </Button>
-              ) : null}
-              {status === "Draft" && entry ? (
-                <Button
-                  variant="outline"
-                  className="rounded-[11px] font-extrabold text-rose-700"
-                  disabled={isSaving}
-                  onClick={() => setDiscardOpen(true)}
-                >
-                  <Trash2 className="mr-2 h-4 w-4" /> Discard draft
-                </Button>
-              ) : null}
-              <Button
-                variant="outline"
-                className="rounded-[11px] font-extrabold"
-                disabled={isSaving}
-                onClick={() => void handleSave("Draft")}
-              >
-                Save draft
-              </Button>
-              <Button
-                className="keep-light rounded-[11px] font-extrabold text-white shadow-md hover:brightness-105"
-                style={{ backgroundImage: "linear-gradient(135deg, #22d3ee, #0891b2)" }}
-                disabled={isSaving}
-                onClick={() => void handleSave("Submitted")}
-              >
-                {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
-                {confirming ? "Submit anyway" : "Submit to Head Office"}
-              </Button>
-            </div>
+      <div
+        data-floating-nav="hide"
+        className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur"
+      >
+        <div className="min-w-0 flex-1 basis-[16rem] text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">Status:</span> {statusLine}
+          {batchLine ? <> {batchLine}</> : null}
+          {editable && dirty ? (
+            <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+              Unsaved changes
+            </span>
           ) : null}
         </div>
+        {editable ? (
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            {dirty ? (
+              <Button variant="outline" className="h-9 rounded-lg text-xs font-semibold" disabled={isSaving} onClick={discardChanges}>
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Undo changes
+              </Button>
+            ) : null}
+            {status === "Draft" && entry ? (
+              <Button
+                variant="outline"
+                className="h-9 rounded-lg text-xs font-semibold text-rose-700"
+                disabled={isSaving}
+                onClick={() => setDiscardOpen(true)}
+              >
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Discard draft
+              </Button>
+            ) : null}
+            <Button
+              variant="outline"
+              className="h-9 rounded-lg border-slate-300 text-xs font-semibold"
+              disabled={isSaving}
+              onClick={() => void handleSave("Draft")}
+            >
+              Save draft
+            </Button>
+            <Button
+              className="h-9 rounded-lg bg-indigo-600 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+              disabled={isSaving}
+              onClick={() => void handleSave("Submitted")}
+            >
+              {isSaving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
+              {confirming ? "Submit anyway" : "Submit day to Head Office"}
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <DprBoqLinePickerDialog
@@ -1518,6 +1541,396 @@ function SiteEntryForm({
   );
 }
 
+/* ── The day at a glance, and the compact manpower, plant and diary cards (the user's mock-up) ── */
+
+/** "Nov" for "2026-11". */
+const dprMonthShort = (month: string): string => formatDprMonth(month).split(" ")[0] || month;
+
+/** One of the four figures over the day. */
+function KpiCard({
+  label,
+  value,
+  detail,
+  valueClassName,
+  info,
+  children,
+}: {
+  label: string;
+  value: string;
+  detail?: string;
+  valueClassName?: string;
+  info?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 rounded-xl border border-border/60 bg-card p-3 shadow-sm">
+      <div className="flex min-w-0 items-center gap-1">
+        <span className="truncate text-[11px] font-medium text-muted-foreground" title={label}>
+          {label}
+        </span>
+        {info ? <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip> : null}
+      </div>
+      <div className={cn("mt-0.5 truncate text-lg font-bold tabular-nums", valueClassName)}>{value}</div>
+      {detail ? (
+        <div className="truncate text-[11px] text-muted-foreground" title={detail}>
+          {detail}
+        </div>
+      ) : null}
+      {children}
+    </div>
+  );
+}
+
+/** A compact card: a small title with its help, a line under it, its actions on the right. */
+function CompactCard({
+  title,
+  subtitle,
+  info,
+  action,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  info: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="min-w-0 rounded-xl border border-border/60 bg-card p-3.5 shadow-sm">
+      <div className="mb-2.5 flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-1">
+            <h3 className="truncate text-xs font-bold">{title}</h3>
+            <InfoTip label={`About ${title.toLowerCase()}`}>{info}</InfoTip>
+          </div>
+          {subtitle ? <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p> : null}
+        </div>
+        {action ? <div className="flex flex-wrap items-center gap-1.5">{action}</div> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const SMALL_BUTTON =
+  "rounded-md border border-border/60 bg-muted/40 px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function RemoveRowButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="shrink-0 rounded p-1 text-muted-foreground hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <X className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** "Same as 25 Nov": the last day's rows, copied as new ones to adjust. */
+function CopyButton({ copyFrom }: { copyFrom: { date: string; onCopy: () => void } }) {
+  return (
+    <button
+      type="button"
+      onClick={copyFrom.onCopy}
+      className={cn(SMALL_BUTTON, "text-muted-foreground hover:text-foreground")}
+      title={`Copy what was entered on ${formatDisplayDate(copyFrom.date)}`}
+    >
+      Same as {dprShortDate(copyFrom.date)}
+    </button>
+  );
+}
+
+/** Who was on site, by trade: a trade from the configured list and its headcount per row. */
+function SiteManpowerCard({
+  rows,
+  editable,
+  trades,
+  onEdit,
+  onAdd,
+  onRemove,
+  copyFrom,
+}: {
+  rows: readonly CrewRow[];
+  editable: boolean;
+  trades: readonly string[];
+  onEdit: (id: string, patch: Partial<CrewRow>) => void;
+  onAdd: () => void;
+  onRemove: (id: string) => void;
+  copyFrom: { date: string; onCopy: () => void } | null;
+}) {
+  const headcount = rows.reduce((sum, row) => sum + (wholeHeadcount(row.count) ?? 0), 0);
+  return (
+    <CompactCard
+      title="Manpower on site"
+      subtitle={headcount > 0 ? `Headcount by trade · ${headcount} on site` : "Headcount by trade"}
+      info="Who was on site today, by trade, and how many of each — a whole number above zero. A day with work entered needs its manpower before it can be submitted. Head Office pushes it onto the DPR sheet: a sheet covering several days carries each trade's man-days, the daily headcounts added up."
+      action={
+        editable ? (
+          <>
+            {copyFrom ? <CopyButton copyFrom={copyFrom} /> : null}
+            <button type="button" onClick={onAdd} className={cn(SMALL_BUTTON, "text-indigo-700 hover:bg-indigo-50")}>
+              + Add trade
+            </button>
+          </>
+        ) : null
+      }
+    >
+      <fieldset disabled={!editable} className="min-w-0 space-y-1.5 text-xs">
+        {rows.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border/80 px-2.5 py-3 text-center text-[11px] text-muted-foreground">
+            {editable ? "Add each trade on site today." : "No manpower was entered for this day."}
+          </p>
+        ) : (
+          rows.map((row, index) => (
+            <div key={row.id} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border/40 bg-muted/30 px-2 py-1.5">
+              <div className="min-w-0 flex-1">
+                <DprConfiguredListPick
+                  className="h-7 bg-card text-xs font-medium"
+                  value={row.trade}
+                  options={trades}
+                  disabled={!editable}
+                  placeholder="Choose a trade"
+                  ariaLabel={`Trade, row ${index + 1}`}
+                  onChange={(trade) => onEdit(row.id, { trade })}
+                />
+              </div>
+              <Input
+                inputMode="numeric"
+                aria-label={`Headcount, row ${index + 1}`}
+                placeholder="0"
+                className="h-7 w-16 shrink-0 rounded-md bg-card px-2 text-right text-xs font-semibold tabular-nums"
+                value={row.count}
+                onChange={(event) => onEdit(row.id, { count: event.target.value })}
+              />
+              {editable ? <RemoveRowButton label={`Remove trade, row ${index + 1}`} onClick={() => onRemove(row.id)} /> : null}
+            </div>
+          ))
+        )}
+        {rows.length > 0 ? (
+          <div className="flex items-center justify-between px-2 pt-0.5 text-[11px] font-semibold text-muted-foreground">
+            <span>Total</span>
+            <span className="tabular-nums text-foreground">{headcount}</span>
+          </div>
+        ) : null}
+      </fieldset>
+    </CompactCard>
+  );
+}
+
+/** Plant on site: a machine from the configured list, units deployed, running and idle hours per row. */
+function SitePlantCard({
+  rows,
+  editable,
+  equipmentTypes,
+  onEdit,
+  onAdd,
+  onRemove,
+  copyFrom,
+}: {
+  rows: readonly PlantRow[];
+  editable: boolean;
+  equipmentTypes: readonly string[];
+  onEdit: (id: string, patch: Partial<PlantRow>) => void;
+  onAdd: () => void;
+  onRemove: (id: string) => void;
+  copyFrom: { date: string; onCopy: () => void } | null;
+}) {
+  const running = rows.reduce((sum, row) => sum + Math.max(0, typedQty(row.runningHours)), 0);
+  const named = rows.filter((row) => row.name.trim()).length;
+  const grid = "grid grid-cols-[minmax(0,1fr)_2.75rem_3.5rem_3.5rem_1.5rem] items-center gap-1.5";
+  return (
+    <CompactCard
+      title="Plant & equipment"
+      subtitle={
+        named > 0
+          ? `Machines & running hours · ${named} machine${named === 1 ? "" : "s"}, ${formatQtyAt(running, 2)} h`
+          : "Machines & running hours"
+      }
+      info="What was on site and how long it worked: units deployed (blank counts as one), running and idle hours — together no more than 24 a day for each unit. On a sheet covering several days, Head Office's push adds the hours up and takes the most units out on any day."
+      action={
+        editable ? (
+          <>
+            {copyFrom ? <CopyButton copyFrom={copyFrom} /> : null}
+            <button type="button" onClick={onAdd} className={cn(SMALL_BUTTON, "text-amber-700 hover:bg-amber-50")}>
+              + Add machine
+            </button>
+          </>
+        ) : null
+      }
+    >
+      <fieldset disabled={!editable} className="min-w-0 space-y-1.5 text-xs">
+        {rows.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border/80 px-2.5 py-3 text-center text-[11px] text-muted-foreground">
+            {editable ? "Add each machine used today." : "No plant was entered for this day."}
+          </p>
+        ) : (
+          <>
+            <div className={cn(grid, "px-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground")}>
+              <span>Machine</span>
+              <span className="text-right">Nos</span>
+              <span className="text-right">Run h</span>
+              <span className="text-right">Idle h</span>
+              <span />
+            </div>
+            {rows.map((row, index) => (
+              <div key={row.id} className={cn(grid, "rounded-lg border border-border/40 bg-muted/30 px-2 py-1.5")}>
+                <div className="min-w-0">
+                  <DprConfiguredListPick
+                    className="h-7 bg-card text-xs font-medium"
+                    value={row.name}
+                    options={equipmentTypes}
+                    disabled={!editable}
+                    placeholder="Choose a machine"
+                    ariaLabel={`Equipment, row ${index + 1}`}
+                    onChange={(name) => onEdit(row.id, { name })}
+                  />
+                </div>
+                <Input
+                  inputMode="numeric"
+                  aria-label={`Number deployed, row ${index + 1}`}
+                  placeholder="1"
+                  className="h-7 min-w-0 rounded-md bg-card px-1.5 text-right text-xs font-semibold tabular-nums"
+                  value={row.deployed}
+                  onChange={(event) => onEdit(row.id, { deployed: event.target.value })}
+                />
+                <Input
+                  inputMode="decimal"
+                  aria-label={`Running hours, row ${index + 1}`}
+                  placeholder="0"
+                  className="h-7 min-w-0 rounded-md bg-card px-1.5 text-right text-xs font-semibold tabular-nums"
+                  value={row.runningHours}
+                  onChange={(event) => onEdit(row.id, { runningHours: event.target.value })}
+                />
+                <Input
+                  inputMode="decimal"
+                  aria-label={`Idle hours, row ${index + 1}`}
+                  placeholder="0"
+                  className="h-7 min-w-0 rounded-md bg-card px-1.5 text-right text-xs font-semibold tabular-nums"
+                  value={row.idleHours}
+                  onChange={(event) => onEdit(row.id, { idleHours: event.target.value })}
+                />
+                {editable ? <RemoveRowButton label={`Remove equipment, row ${index + 1}`} onClick={() => onRemove(row.id)} /> : <span />}
+              </div>
+            ))}
+          </>
+        )}
+      </fieldset>
+    </CompactCard>
+  );
+}
+
+/** The weather (chosen from the fixed list), time lost and why, hindrances and the day's remark. */
+function SiteDiaryCard({
+  diary,
+  remarks,
+  editable,
+  weatherOptions,
+  shiftHours,
+  onDiary,
+  onRemarks,
+}: {
+  diary: DiaryText;
+  remarks: string;
+  editable: boolean;
+  weatherOptions: readonly string[];
+  shiftHours: number;
+  onDiary: (patch: Partial<DiaryText>) => void;
+  onRemarks: (next: string) => void;
+}) {
+  const options = [...weatherOptions];
+  if (diary.weather && !options.some((option) => option.toLowerCase() === diary.weather.toLowerCase())) {
+    options.push(diary.weather);
+  }
+  return (
+    <CompactCard
+      title="Weather & site diary"
+      info={`The day's site diary. Weather is optional — press the chosen one again to clear it. Time lost above zero needs a reason, up to the ${shiftHours}-hour shift. A day with no work needs a remark, a hindrance or time lost before it can be submitted. Head Office pushes all of it onto the DPR sheet with the day's work: over several days the time lost is added up, and the reasons and hindrances are listed by day.`}
+      action={
+        <div className="flex flex-wrap gap-1 text-[11px]" role="group" aria-label="Weather">
+          {options.map((option) => {
+            const look = dprWeatherLook(option);
+            const on = diary.weather.toLowerCase() === option.toLowerCase();
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={on}
+                disabled={!editable}
+                onClick={() => onDiary({ weather: on ? "" : option })}
+                title={on && editable ? `${option} — press again to clear` : option}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed",
+                  on
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                    : "border-border/60 text-muted-foreground hover:text-foreground disabled:opacity-60",
+                )}
+              >
+                <look.icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {option}
+              </button>
+            );
+          })}
+        </div>
+      }
+    >
+      <fieldset disabled={!editable} className="grid min-w-0 grid-cols-3 gap-2 text-xs">
+        <div className="min-w-0">
+          <label htmlFor="site-diary-lost" className="text-[10px] font-medium text-muted-foreground">
+            Lost hrs <span className="text-muted-foreground/70">(max {shiftHours})</span>
+          </label>
+          <Input
+            id="site-diary-lost"
+            inputMode="decimal"
+            placeholder="0"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs tabular-nums"
+            value={diary.lostTimeHours}
+            onChange={(event) => onDiary({ lostTimeHours: event.target.value })}
+          />
+        </div>
+        <div className="col-span-2 min-w-0">
+          <label htmlFor="site-diary-reason" className="text-[10px] font-medium text-muted-foreground">
+            Reason for time lost
+          </label>
+          <Input
+            id="site-diary-reason"
+            placeholder="Rain, power failure, material shortage…"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs"
+            value={diary.lostTimeReason}
+            onChange={(event) => onDiary({ lostTimeReason: event.target.value })}
+          />
+        </div>
+        <div className="col-span-3 min-w-0">
+          <label htmlFor="site-diary-hindrances" className="text-[10px] font-medium text-muted-foreground">
+            Hindrances / blockers
+          </label>
+          <Input
+            id="site-diary-hindrances"
+            placeholder="Material, access, drawings awaited…"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs"
+            value={diary.hindrances}
+            onChange={(event) => onDiary({ hindrances: event.target.value })}
+          />
+        </div>
+        <div className="col-span-3 min-w-0">
+          <label htmlFor="site-diary-remarks" className="text-[10px] font-medium text-muted-foreground">
+            Remark for the day
+          </label>
+          <Input
+            id="site-diary-remarks"
+            placeholder="General day remarks for the HO reviewer…"
+            className="mt-0.5 h-7 rounded-md px-2 text-xs"
+            value={remarks}
+            onChange={(event) => onRemarks(event.target.value)}
+          />
+        </div>
+      </fieldset>
+    </CompactCard>
+  );
+}
+
 /* ── The month's work: one table, a column per figure ──────────────────────────────────────── */
 
 /*
@@ -1544,6 +1957,9 @@ function WorkTable({
   onRemoveItem,
   collapsedIds,
   onToggleItem,
+  filter,
+  monthShort,
+  todayLabel,
 }: {
   cards: readonly ItemCardModel[];
   rows: RowsState;
@@ -1559,43 +1975,62 @@ function WorkTable({
   /** Items folded down to their own row. */
   collapsedIds: ReadonlySet<string>;
   onToggleItem: (boqItemId: string) => void;
+  /** The card's filter: items whose SL No, description, or one of their sub-items, matches. */
+  filter: string;
+  /** "Nov" — the target column's month. */
+  monthShort: string;
+  /** "26 Nov" — the day the Today column is for. */
+  todayLabel: string;
 }) {
+  const query = filter.trim().toLowerCase();
+  const shown = query
+    ? cards.filter(({ target: { item, tree } }) =>
+        [item.boqSlNo, item.erpSlNo, item.description, ...tree.ordered.map((node) => `${node.slNo} ${node.description}`)]
+          .join("\n")
+          .toLowerCase()
+          .includes(query),
+      )
+    : cards;
   const slWidth = dprSlNoColumnWidth(cards.map((card) => card.target.item.boqSlNo || card.target.item.erpSlNo));
+  if (shown.length === 0) {
+    return <p className="px-4 py-8 text-center text-sm text-muted-foreground">No item on this day matches “{filter.trim()}”.</p>;
+  }
   return (
-    <section className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
-      <div className="min-w-0 overflow-x-auto">
-        <Table className="min-w-[1070px] table-fixed">
-          <colgroup>
-            <col style={{ width: slWidth }} />
-            <col />
-            {/* Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off. */}
-            <col className="w-[114px]" />
-            <col className="w-[104px]" />
-            <col className="w-[104px]" />
-            <col className="w-[136px]" />
-            <col className="w-[104px]" />
-            <col className="w-[220px]" />
-          </colgroup>
-          <TableHeader>
-            <TableRow>
-              <TableHead>SL No</TableHead>
-              <TableHead>BOQ item / sub-item</TableHead>
-              <TableHead>Unit</TableHead>
-              <TableHead className="text-right" title="The month's target, or what a sub-item comes to on it">
-                Planned
-              </TableHead>
-              <TableHead className="text-right" title="Submitted on other days this month">
-                Done
-              </TableHead>
-              <TableHead className="text-right">Today</TableHead>
-              <TableHead className="text-right" title="Planned less done, today included">
-                Balance
-              </TableHead>
-              <TableHead>Remark</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {cards.map((card) => (
+    <div className="min-w-0 overflow-x-auto">
+      <Table className="min-w-[1120px] table-fixed">
+        <colgroup>
+          <col style={{ width: slWidth }} />
+          <col />
+          {/* Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off. */}
+          <col className="w-[104px]" />
+          <col className="w-[110px]" />
+          <col className="w-[104px]" />
+          <col className="w-[140px]" />
+          <col className="w-[104px]" />
+          <col className="w-[220px]" />
+        </colgroup>
+        <TableHeader>
+          <TableRow className="bg-muted/40 hover:bg-muted/40">
+            <TableHead className="text-[11px] uppercase tracking-wider">SL No</TableHead>
+            <TableHead className="text-[11px] uppercase tracking-wider">BOQ item / site sub-breakdown</TableHead>
+            <TableHead className="text-[11px] uppercase tracking-wider">Unit</TableHead>
+            <TableHead className="text-right text-[11px] uppercase tracking-wider" title="The month's target, or what a sub-item comes to on it">
+              {monthShort} target
+            </TableHead>
+            <TableHead className="text-right text-[11px] uppercase tracking-wider" title="Submitted on other days this month">
+              Prev done
+            </TableHead>
+            <TableHead className="bg-indigo-50/60 text-right text-[11px] uppercase tracking-wider text-indigo-900">
+              Today ({todayLabel})
+            </TableHead>
+            <TableHead className="text-right text-[11px] uppercase tracking-wider" title="Target less done, today included">
+              Balance
+            </TableHead>
+            <TableHead className="text-[11px] uppercase tracking-wider">Site remarks</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {shown.map((card) => (
               <ItemRows
                 key={card.target.item.id}
                 card={card}
@@ -1614,7 +2049,6 @@ function WorkTable({
           </TableBody>
         </Table>
       </div>
-    </section>
   );
 }
 
@@ -1698,8 +2132,11 @@ function ItemRows({
               </button>
             ) : null}
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-bold" title={item.description}>
-                {item.description || "BOQ line"}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">BOQ</span>
+                <span className="min-w-0 truncate text-[13px] font-bold" title={item.description}>
+                  {item.description || "BOQ line"}
+                </span>
               </span>
               {unplanned ? (
                 <span className="mt-0.5 block text-[11px] font-semibold text-amber-700 dark:text-amber-300">
@@ -1711,7 +2148,7 @@ function ItemRows({
                   {breakdownHref ? (
                     <Link
                       href={breakdownHref(item.id)}
-                      className="font-bold text-cyan-700 underline-offset-2 hover:underline"
+                      className="font-bold text-indigo-700 underline-offset-2 hover:underline"
                     >
                       Break it down
                     </Link>
@@ -1737,7 +2174,7 @@ function ItemRows({
                   <button
                     type="button"
                     onClick={onToggle}
-                    className="font-bold text-cyan-700 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="font-bold text-indigo-700 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     Show {tree.ordered.length} sub-item{tree.ordered.length === 1 ? "" : "s"}
                   </button>
@@ -1766,9 +2203,11 @@ function ItemRows({
         <TableCell className="text-right align-top tabular-nums">{qty(target.done, unit)}</TableCell>
         {hasBreakdown ? (
           <>
-            <TableCell className="text-right align-top font-extrabold tabular-nums">{qty(todayItem, unit)}</TableCell>
+            <TableCell className="bg-indigo-50/60 text-right align-top font-extrabold tabular-nums text-indigo-800">
+              {qty(todayItem, unit)}
+            </TableCell>
             <BalanceCell value={unplanned ? null : balance} unit={unit} qty={qty} />
-            <TableCell />
+            <TableCell className="align-top text-[11px] font-normal text-muted-foreground">Auto-summed from sub-items</TableCell>
           </>
         ) : (
           <>
@@ -1808,6 +2247,14 @@ function ItemRows({
                 className={cn("flex min-w-0 items-center gap-1.5 text-[12.5px]", node.isLeaf ? "font-medium" : "font-bold")}
                 style={{ paddingLeft: indentFor(node.depth) }}
               >
+                {/* A group reads "↳", a line the site enters on a dot — as the mock-up marks them. */}
+                {node.isLeaf ? (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500" aria-hidden="true" />
+                ) : (
+                  <span className="shrink-0 text-muted-foreground" aria-hidden="true">
+                    ↳
+                  </span>
+                )}
                 <span className="shrink-0 tabular-nums text-muted-foreground">{node.slNo}</span>
                 <span className="min-w-0 truncate" title={node.description}>
                   {node.description || "Sub-item"}
@@ -1828,7 +2275,7 @@ function ItemRows({
                 onEditRow={onEditRow}
               />
             ) : (
-              <TableCell className="text-right font-extrabold tabular-nums">{qty(today, nodeUnit)}</TableCell>
+              <TableCell className="bg-indigo-50/30 text-right font-extrabold tabular-nums">{qty(today, nodeUnit)}</TableCell>
             )}
             <BalanceCell value={unplanned ? null : planned - done - today} unit={nodeUnit} qty={qty} />
             {node.isLeaf ? (
@@ -1840,7 +2287,7 @@ function ItemRows({
                 onEditRow={onEditRow}
               />
             ) : (
-              <TableCell />
+              <TableCell className="text-[11px] text-muted-foreground">Sub-group total</TableCell>
             )}
           </TableRow>
         );
@@ -1869,14 +2316,17 @@ function TodayCell({
 }) {
   const typed = row?.qty ?? "";
   return (
-    <TableCell className="text-right">
+    <TableCell className="bg-indigo-50/40 text-right">
       {editable ? (
         <Input
           inputMode="decimal"
           autoComplete="off"
           aria-label={`Today on ${fieldLabel} (${unit || "qty"})`}
           placeholder="0"
-          className="h-8 rounded-lg text-right font-bold tabular-nums"
+          className={cn(
+            "h-8 rounded-lg bg-card text-right font-bold tabular-nums",
+            typed.trim() !== "" && "border-indigo-300",
+          )}
           value={typed}
           onChange={(event) => onEditRow(lineKey, { qty: event.target.value })}
         />

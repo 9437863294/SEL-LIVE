@@ -787,6 +787,165 @@ export function dprSiteReviewActions(
   };
 }
 
+/* ── Site entries as records (the site's log, after Record progress's) ──────────────────────── */
+
+/** An allowed action, or why not — the reason goes on the disabled button. */
+export interface DprSiteRecordAction {
+  allowed: boolean;
+  reason?: string;
+}
+
+const LOCKED_REASON: Record<Exclude<DprSiteStatus, "Draft" | "Returned">, string> = {
+  Submitted: "Sent to Head Office — locked while it is reviewed. Head Office can return it to the site.",
+  Approved: "Approved by Head Office — locked. Head Office can still return it to the site.",
+  Pushed: "On the DPR sheet — locked. Only Head Office can reopen it.",
+};
+
+/**
+ * What the site may do with an entry from its log: edit it while it is the site's — a draft, or a
+ * day Head Office returned — and delete a draft, which nothing has seen yet. Each with the reason
+ * when not.
+ */
+export function dprSiteRecordActions(
+  entry: Pick<DprSiteEntry, "status">,
+  access: { canRecord: boolean },
+): { edit: DprSiteRecordAction; remove: DprSiteRecordAction } {
+  const noRecord = "Entering site progress needs the Record action on Site progress.";
+  const editable = dprSiteEntryEditable(entry);
+  const edit: DprSiteRecordAction = !access.canRecord
+    ? { allowed: false, reason: noRecord }
+    : editable
+      ? { allowed: true }
+      : { allowed: false, reason: LOCKED_REASON[entry.status as keyof typeof LOCKED_REASON] };
+  const remove: DprSiteRecordAction = !access.canRecord
+    ? { allowed: false, reason: noRecord }
+    : entry.status === "Draft"
+      ? { allowed: true }
+      : {
+          allowed: false,
+          reason:
+            entry.status === "Returned"
+              ? "Head Office returned this day: correct it and submit it again rather than delete it."
+              : "Only a draft can be deleted.",
+        };
+  return { edit, remove };
+}
+
+/** Newest day first; on one day, scopes in their usual order. */
+export function sortDprSiteEntries<T extends Pick<DprSiteEntry, "date" | "scope" | "id">>(entries: readonly T[]): T[] {
+  const scopeOrder = (scope: DprScope) => {
+    const index = (["Civil", "Erection", "Supply"] as const).indexOf(scope);
+    return index < 0 ? 99 : index;
+  };
+  return [...entries].sort(
+    (a, b) => b.date.localeCompare(a.date) || scopeOrder(a.scope) - scopeOrder(b.scope) || a.id.localeCompare(b.id),
+  );
+}
+
+/** A day's entry at a glance — counts only: its lines are in different units, so never totalled. */
+export interface DprSiteEntryStats {
+  /** BOQ items entered on. */
+  items: number;
+  /** Lines with a figure, and those above zero. */
+  lines: number;
+  worked: number;
+  headcount: number;
+  trades: number;
+  machines: number;
+  runningHours: number;
+  lostHours: number;
+}
+
+export function dprSiteEntryStats(entry: DprSiteEntry): DprSiteEntryStats {
+  const lines = (entry.lines ?? []).filter(Boolean);
+  const manpower = (entry.manpower ?? []).filter((row) => row && dprNumber(row.count) > 0);
+  const equipment = (entry.equipment ?? []).filter((row) => row && String(row.name ?? "").trim());
+  return {
+    items: new Set(lines.map((line) => line.boqItemId)).size,
+    lines: lines.length,
+    worked: lines.filter((line) => dprNumber(line.qty) > 0).length,
+    headcount: manpower.reduce((sum, row) => sum + dprNumber(row.count), 0),
+    trades: new Set(manpower.map((row) => String(row.trade ?? "").trim().toLowerCase()).filter(Boolean)).size,
+    machines: equipment.length,
+    runningHours: tidy(equipment.reduce((sum, row) => sum + dprNumber(row.runningHours), 0)),
+    lostHours: dprNumber(entry.lostTimeHours),
+  };
+}
+
+/**
+ * Whether an entry answers a search: its day (as stored, dd-mm-yyyy, or the weekday), scope or
+ * status, an item's SL No or description, a remark or hindrance, or who entered it.
+ */
+export function dprSiteEntryMatches(
+  entry: DprSiteEntry,
+  search: string,
+  describe: (boqItemId: string) => { slNo?: string; description?: string } | undefined,
+): boolean {
+  const query = search.trim().toLowerCase();
+  if (!query) return true;
+  const parsed = parseIsoDate(entry.date);
+  const items = [...new Set((entry.lines ?? []).map((line) => line.boqItemId))].map((id) => describe(id));
+  const haystack = [
+    entry.date,
+    entry.date.split("-").reverse().join("-"),
+    parsed ? parsed.toLocaleDateString("en-IN", { weekday: "long" }) : "",
+    entry.scope,
+    entry.status,
+    entry.remarks ?? "",
+    entry.hindrances ?? "",
+    entry.preparedByName ?? "",
+    ...(entry.lines ?? []).map((line) => line.remarks ?? ""),
+    ...items.flatMap((item) => [item?.slNo ?? "", item?.description ?? ""]),
+  ]
+    .join("\n")
+    .toLowerCase();
+  return haystack.includes(query);
+}
+
+/** The breakdown in force for an item in a month, as a tree (an older breakdown read per unit). */
+export function dprSiteTreeFor(input: {
+  plans: readonly DprSitePlan[];
+  plan: Pick<DprPlan, "qtyInRange">;
+  boqItemId: string;
+  month: string;
+  itemUnit: string;
+}): DprSiteTree {
+  const resolved = resolveDprSitePlan(input.plans, input.boqItemId, input.month);
+  const nodes = dprSitePlanNodes(resolved.plan, (planMonth) =>
+    input.plan.qtyInRange(input.boqItemId, dprMonthRange(planMonth)),
+  );
+  return buildDprSiteTree(nodes, input.itemUnit);
+}
+
+/**
+ * A day's figures per BOQ item, in the item's unit: each line × what one unit of its sub-item is
+ * worth by the breakdown in force that month (a line on the item itself as it stands). Sub-items are
+ * in units of their own, so their figures are never simply added up. A sub-item no longer in the
+ * breakdown counts nothing.
+ */
+export function dprSiteEntryItemTotals(
+  entry: Pick<DprSiteEntry, "date" | "lines">,
+  input: { plans: readonly DprSitePlan[]; plan: Pick<DprPlan, "qtyInRange">; unitOf: (boqItemId: string) => string },
+): Map<string, number> {
+  const month = dprMonthOf(entry.date);
+  const trees = new Map<string, DprSiteTree>();
+  const totals = new Map<string, number>();
+  for (const line of entry.lines ?? []) {
+    if (!line?.boqItemId) continue;
+    let factor = 1;
+    if (line.nodeId) {
+      let tree = trees.get(line.boqItemId);
+      if (!tree) {
+        tree = dprSiteTreeFor({ ...input, boqItemId: line.boqItemId, month, itemUnit: input.unitOf(line.boqItemId) });
+        trees.set(line.boqItemId, tree);
+      }
+      factor = tree.nodes.get(line.nodeId)?.toItem ?? 0;
+    }
+    totals.set(line.boqItemId, tidy((totals.get(line.boqItemId) ?? 0) + dprNumber(line.qty) * factor));
+  }
+  return totals;
+}
+
 /** Whatever is stored, as an entry every screen can rely on. */
 export function sanitizeDprSiteEntry(raw: Record<string, unknown> & { id: string }): DprSiteEntry {
   const status = (DPR_SITE_STATUSES as readonly unknown[]).includes(raw.status) ? (raw.status as DprSiteStatus) : "Draft";
