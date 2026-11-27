@@ -23,7 +23,6 @@
 import { Fragment, useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  ArrowLeft,
   CalendarClock,
   Check,
   CheckCheck,
@@ -32,7 +31,6 @@ import {
   ClipboardCheck,
   ExternalLink,
   Eye,
-  Inbox,
   Loader2,
   Lock,
   RotateCcw,
@@ -86,8 +84,8 @@ import type { DprBoqItem, DprDataState } from "@/components/project-management/d
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import type { DprSitePushRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
 import {
+  DPR_TABS,
   DprMessages,
-  DprScopeTabs,
   dprHref,
   dprScopeTone,
   formatDisplayDate,
@@ -95,17 +93,26 @@ import {
   formatRangeCompact,
 } from "@/components/project-management/dpr/dpr-shell";
 import {
-  DprFigureRow,
-  DprFigureTile,
   DprReportCallout,
   DprReportCard,
   DprReportPill,
-  DprReportZero,
   DprSlNoPill,
   dprSlNoColumnWidth,
   type DprGradient,
 } from "@/components/project-management/dpr/reports-parts";
 import { DprSiteStatusBadge } from "@/components/project-management/dpr/site-shared";
+import {
+  DPR_SHEET_DIALOG,
+  DprCommandHeader,
+  DprHeaderBadge,
+  DprKpiCard,
+  DprPhoneCard,
+  DprPhoneList,
+  DprScopePills,
+  DprSheetHandle,
+  DprWorkCard,
+  type DprDayPill,
+} from "@/components/project-management/dpr/sheet-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -308,9 +315,8 @@ const LOG_STATUS_TEXT: Record<LogStatus, string> = {
 };
 /** Rows drawn at first, and added by each "Show more". */
 const LOG_PAGE_SIZE = 40;
-/** The filters in the card's header share the fields' height, so they line up on one line. */
-const FIELD_HEIGHT = "h-[var(--control-h,2.5rem)]";
-const LOG_COLOURS: DprGradient = ["#fb7185", "#e11d48"];
+const REVIEW_TAB = DPR_TABS.find((tab) => tab.key === "siteReview")!;
+const SCOPE_OPTIONS: ReadonlyArray<DprScope | "All"> = ["All", ...DPR_SCOPES];
 
 export function DprSiteReviewView({
   data,
@@ -349,13 +355,20 @@ export function DprSiteReviewView({
 
   if (data.isLoading || site.isLoading) {
     return (
-      <div className="space-y-4" aria-busy="true">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="min-w-0 space-y-4" aria-busy="true">
+        <DprCommandHeader
+          mappingId={mappingId}
+          icon={REVIEW_TAB.icon}
+          projectName={data.projectName}
+          pill={{ text: "Loading…", className: "bg-muted text-muted-foreground" }}
+          title={REVIEW_TAB.label}
+        />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, index) => (
-            <Skeleton key={index} className="h-24 w-full rounded-2xl" />
+            <Skeleton key={index} className="h-[74px] w-full rounded-xl" />
           ))}
         </div>
-        <Skeleton className="h-80 w-full rounded-2xl" />
+        <Skeleton className="h-80 w-full rounded-xl" />
       </div>
     );
   }
@@ -367,6 +380,7 @@ export function DprSiteReviewView({
       <ReviewLog
         data={data}
         site={site}
+        mappingId={mappingId}
         scope={logScope}
         onScope={onLogScope}
         onOpen={(batch) => onOpenWindow({ scope: batch.scope, day: batch.batchDay })}
@@ -378,37 +392,36 @@ export function DprSiteReviewView({
 
   return (
     <div className="min-w-0 space-y-4">
+      <DprCommandHeader
+        onBack={() => onOpenWindow(null)}
+        backLabel="All recording windows"
+        mappingId={mappingId}
+        icon={REVIEW_TAB.icon}
+        projectName={data.projectName}
+        pill={{ text: `${windowScope} · ${dayLabel(selected.batchDay)}`, className: "bg-sky-100 text-sky-800" }}
+        title={REVIEW_TAB.label}
+        badges={
+          <>
+            <DprHeaderBadge title={`${windowScope} is recorded ${scheduleText} (Daily Progress › Settings › Recording schedule).`}>
+              <CalendarClock className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Recorded {scheduleText}
+            </DprHeaderBadge>
+            <InfoTip label="How site entries are grouped">
+              Site staff enter every day. Their entries are reviewed in this scope&apos;s recording windows from Daily
+              Progress › Settings: a daily scope&apos;s window is the day itself; a weekly or specific-days scope&apos;s window
+              is every day since its previous recording day, and the window&apos;s total goes onto the sheet of the recording
+              day. Only submitted and approved entries count; drafts and entries returned to the site are left out until they
+              are submitted again.
+            </InfoTip>
+          </>
+        }
+      />
+
       {site.loadError ? (
-        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           {site.loadError}
         </div>
       ) : null}
-
-      {/* Back to the log book, and the window's scope and schedule. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="-ml-2 h-8 rounded-[10px] px-2.5 font-bold"
-          onClick={() => onOpenWindow(null)}
-        >
-          <ArrowLeft className="mr-1.5 h-4 w-4" aria-hidden="true" />
-          All recording windows
-        </Button>
-        <StatusBadge status={windowScope} tone={dprScopeTone(windowScope)} />
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          {windowScope} is recorded {scheduleText}
-          <InfoTip label="How site entries are grouped">
-            Site staff enter every day. Their entries are reviewed in this scope&apos;s recording windows from Daily
-            Progress › Settings: a daily scope&apos;s window is the day itself; a weekly or specific-days scope&apos;s window
-            is every day since its previous recording day, and the window&apos;s total goes onto the sheet of the recording
-            day. Only submitted and approved entries count; drafts and entries returned to the site are left out until they
-            are submitted again.
-          </InfoTip>
-        </span>
-      </div>
 
       <BatchDetail
         key={`${windowScope}|${selected.batchDay}`}
@@ -446,6 +459,7 @@ export function DprSiteReviewView({
 function ReviewLog({
   data,
   site,
+  mappingId,
   scope,
   onScope,
   onOpen,
@@ -454,6 +468,7 @@ function ReviewLog({
 }: {
   data: DprSiteReviewViewProps["data"];
   site: DprSiteReviewViewProps["site"];
+  mappingId: string;
   scope: DprScope | "All";
   onScope: (next: DprScope | "All") => void;
   onOpen: (batch: DprSiteBatch) => void;
@@ -499,220 +514,299 @@ function ReviewLog({
   const filtered = scope !== "All" || status !== "all";
   const shown = rows.slice(0, limit);
   const left = rows.length - shown.length;
+  const clearFilters = () => {
+    onScope("All");
+    setStatus("all");
+    setLimit(LOG_PAGE_SIZE);
+  };
+
+  /** The header's pill: what waits on Head Office. */
+  const pill: DprDayPill =
+    site.entries.length === 0
+      ? { text: "No site entries yet", className: "bg-muted text-muted-foreground" }
+      : readyWindows > 0
+        ? { text: `${readyWindows} ready to push`, className: "bg-fuchsia-100 text-fuchsia-800" }
+        : waitingEntries > 0
+          ? { text: `${waitingEntries} waiting for review`, className: "bg-amber-100 text-amber-800" }
+          : { text: "Nothing waiting", className: "bg-emerald-100 text-emerald-800" };
+
+  /** What a window covers, in words. */
+  const coversOf = (batch: DprSiteBatch) =>
+    batch.window.startDate === batch.window.endDate
+      ? batch.onSchedule
+        ? "Its own day"
+        : "Off the schedule: its own day"
+      : formatRangeCompact(batch.window.startDate, batch.window.endDate);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
+      <DprCommandHeader
+        mappingId={mappingId}
+        icon={REVIEW_TAB.icon}
+        projectName={data.projectName}
+        pill={pill}
+        title={REVIEW_TAB.label}
+        controls={
+          <DprScopePills
+            value={scope}
+            options={SCOPE_OPTIONS}
+            onChange={(next) => {
+              onScope(next);
+              setLimit(LOG_PAGE_SIZE);
+            }}
+            labelOf={(option) => (option === "All" ? "All scopes" : option)}
+          />
+        }
+      />
+
       {site.loadError ? (
-        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           {site.loadError}
         </div>
       ) : null}
 
-      <DprFigureRow>
-        <DprFigureTile
-          icon={Inbox}
-          colours={LOG_COLOURS}
+      {/* ── What waits on Head Office, at a glance ──────────────────────────────────────────── */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <DprKpiCard
           label="Waiting for review"
           value={String(waitingEntries)}
+          valueClassName={waitingEntries > 0 ? "text-amber-700 dark:text-amber-300" : undefined}
           detail={
-            waitingEntries === 0 ? "nothing to review" : `entr${waitingEntries === 1 ? "y" : "ies"} in ${waitingWindows} window${waitingWindows === 1 ? "" : "s"}`
+            waitingEntries === 0
+              ? "Nothing to review"
+              : `Entr${waitingEntries === 1 ? "y" : "ies"} in ${waitingWindows} window${waitingWindows === 1 ? "" : "s"}`
           }
         />
-        <DprFigureTile
-          icon={SendHorizontal}
-          colours={["#d946ef", "#a21caf"]}
+        <DprKpiCard
           label="Ready to push"
           value={String(readyWindows)}
-          detail={readyWindows === 0 ? "no window to push now" : `window${readyWindows === 1 ? "" : "s"} whose sheet day has come`}
+          valueClassName={readyWindows > 0 ? "text-fuchsia-700 dark:text-fuchsia-300" : undefined}
+          detail={readyWindows === 0 ? "No window to push now" : `Window${readyWindows === 1 ? "" : "s"} whose sheet day has come`}
         />
-        <DprFigureTile
-          icon={CheckCheck}
-          colours={["#6ee7b7", "#059669"]}
+        <DprKpiCard
           label="Pushed"
           value={String(pushedWindows)}
-          detail={pushedWindows === 0 ? "no sheet filled from site yet" : `sheet${pushedWindows === 1 ? "" : "s"} · ${submittedSheets} submitted`}
+          valueClassName="text-emerald-700 dark:text-emerald-300"
+          detail={pushedWindows === 0 ? "No sheet filled from site yet" : `Sheet${pushedWindows === 1 ? "" : "s"} · ${submittedSheets} submitted`}
         />
-        <DprFigureTile
-          icon={Undo2}
-          colours={["#fdba74", "#ea580c"]}
+        <DprKpiCard
           label="Returned to site"
           value={String(returned)}
-          detail={returned === 0 ? "none sent back" : "waiting for the site to send them again"}
+          valueClassName={returned > 0 ? "text-orange-700 dark:text-orange-300" : undefined}
+          detail={returned === 0 ? "None sent back" : "Waiting for the site to send them again"}
         />
-      </DprFigureRow>
+      </div>
 
-      <DprReportCard
-        icon={Inbox}
-        colours={LOG_COLOURS}
-        title="Recording windows"
-        subtitle="Each DPR sheet's window of site entries — open one to review and push it"
-        aside={
-          <>
-            <InfoTip label="About recording windows">
-              Site staff enter every day; Head Office reviews their entries window by window, as the main module records
-              each scope (Daily Progress › Settings): a daily scope&apos;s window is the day itself; a weekly or specific-days
-              scope&apos;s is every day since its previous recording day, totalled onto that day&apos;s DPR sheet. Open a window
-              to view, approve or return its days and push its totals onto the sheet. Only submitted and approved days count.
-            </InfoTip>
-            <DprScopeTabs
-              value={scope}
-              onChange={(next) => {
-                onScope(next);
-                setLimit(LOG_PAGE_SIZE);
-              }}
-              includeAll
-              asField
-            />
-            <Select
-              value={status}
-              onValueChange={(next) => {
-                setStatus(next as LogStatus);
-                setLimit(LOG_PAGE_SIZE);
-              }}
-            >
-              <SelectTrigger aria-label="Show" className={`${FIELD_HEIGHT} w-[11.5rem] text-left`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(LOG_STATUS_TEXT) as LogStatus[]).map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {LOG_STATUS_TEXT[option]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </>
+      {/* ── The windows: newest sheet day first ─────────────────────────────────────────────── */}
+      <DprWorkCard
+        title="Recording windows — newest first"
+        info={
+          <InfoTip label="About recording windows">
+            Site staff enter every day; Head Office reviews their entries window by window, as the main module records
+            each scope (Daily Progress › Settings): a daily scope&apos;s window is the day itself; a weekly or specific-days
+            scope&apos;s is every day since its previous recording day, totalled onto that day&apos;s DPR sheet. Open a window
+            to view, approve or return its days and push its totals onto the sheet. Only submitted and approved days count.
+          </InfoTip>
+        }
+        subtitle={`${rows.length} window${rows.length === 1 ? "" : "s"}${filtered ? ` of ${windows.length}` : ""} — open one to review and push it.`}
+        toolbar={
+          <Select
+            value={status}
+            onValueChange={(next) => {
+              setStatus(next as LogStatus);
+              setLimit(LOG_PAGE_SIZE);
+            }}
+          >
+            <SelectTrigger aria-label="Show" className="h-8 w-full rounded-lg text-left text-xs sm:w-[11.5rem]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(LOG_STATUS_TEXT) as LogStatus[]).map((option) => (
+                <SelectItem key={option} value={option}>
+                  {LOG_STATUS_TEXT[option]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         }
       >
         {site.entries.length === 0 ? (
-          <DprReportZero
-            icon={Inbox}
-            colours={LOG_COLOURS}
-            glow={["rgba(244, 63, 94, 0.25)", "rgba(217, 70, 239, 0.2)"]}
-            title="No site entries yet"
-            text="Site staff enter each day's work in Site daily entry. Their entries show here, window by window, for you to review and push onto the DPR sheet."
-          />
+          <div className="px-4 py-10 text-center">
+            <p className="text-sm font-semibold">No site entries yet</p>
+            <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
+              Site staff enter each day&apos;s work in Site daily entry. Their entries show here, window by window, for you
+              to review and push onto the DPR sheet.
+            </p>
+          </div>
         ) : rows.length === 0 ? (
           <div className="flex flex-col items-center gap-3 px-4 py-10 text-center text-sm text-muted-foreground">
             <span>No window matches these filters.</span>
             {filtered ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  onScope("All");
-                  setStatus("all");
-                }}
-              >
+              <Button size="sm" variant="outline" onClick={clearFilters}>
                 Clear filters
               </Button>
             ) : null}
           </div>
         ) : (
           <>
-            <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-full">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="whitespace-nowrap">SL No</TableHead>
-                  <TableHead className="whitespace-nowrap">Sheet day</TableHead>
-                  <TableHead className="whitespace-nowrap">Scope</TableHead>
-                  <TableHead className="whitespace-nowrap">Covers</TableHead>
-                  <TableHead className="whitespace-nowrap" title="The site's days in the window, by where they stand">
-                    Site entries
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap text-right" title="Submitted or approved days not pushed yet">
-                    Waiting
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap">DPR sheet</TableHead>
-                  <TableHead className="whitespace-nowrap">Last push</TableHead>
-                  <TableHead className="whitespace-nowrap text-right">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {shown.map((batch, index) => {
-                  const sheet = sheetOf(batch);
-                  const push = sheet?.sitePush ?? null;
-                  const covers =
-                    batch.window.startDate === batch.window.endDate
-                      ? batch.onSchedule
-                        ? "Its own day"
-                        : "Off the schedule: its own day"
-                      : formatRangeCompact(batch.window.startDate, batch.window.endDate);
-                  const pushedWhen = push ? stampText(push.pushedAt) : "";
-                  const canPushNow = ready(batch);
-                  const what = `the ${batch.scope} window of ${dayLabel(batch.batchDay)}`;
-                  return (
-                    <TableRow key={`${batch.scope}|${batch.batchDay}`} className="cursor-pointer" onClick={() => onOpen(batch)}>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <DprSlNoPill slNo={String(index + 1)} seed={`${batch.scope}${batch.batchDay}`} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm tabular-nums">
-                        <span className="font-bold">{dayLabel(batch.batchDay)}</span>
-                        {batch.batchDay === today ? (
-                          <span className="ml-1.5 text-xs text-muted-foreground">today</span>
-                        ) : batch.batchDay > today ? (
-                          <span className="ml-1.5 text-xs text-muted-foreground">still running</span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
+            {/* Phones: a card per window. */}
+            <DprPhoneList label="Recording windows">
+              {shown.map((batch, index) => {
+                const sheet = sheetOf(batch);
+                const push = sheet?.sitePush ?? null;
+                const pushedWhen = push ? stampText(push.pushedAt) : "";
+                const canPushNow = ready(batch) && canReview;
+                const what = `the ${batch.scope} window of ${dayLabel(batch.batchDay)}`;
+                return (
+                  <DprPhoneCard
+                    key={`${batch.scope}|${batch.batchDay}`}
+                    lead={<DprSlNoPill slNo={String(index + 1)} seed={`${batch.scope}${batch.batchDay}`} />}
+                    title={dayLabel(batch.batchDay)}
+                    hint={batch.batchDay === today ? "today" : batch.batchDay > today ? "still running" : undefined}
+                    aside={<MainSheetBadge main={sheet} />}
+                    meta={
+                      <>
                         <StatusBadge status={batch.scope} tone={dprScopeTone(batch.scope)} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{covers}</TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <span className="flex flex-wrap items-center gap-1">
-                          <span className="mr-1 text-sm font-bold tabular-nums">
-                            {batch.entries.length} day{batch.entries.length === 1 ? "" : "s"}
-                          </span>
-                          {batch.counts.Pushed > 0 ? <DprReportPill tone="success">{batch.counts.Pushed} pushed</DprReportPill> : null}
-                          {batch.counts.Returned > 0 ? <DprReportPill tone="danger">{batch.counts.Returned} returned</DprReportPill> : null}
-                          {batch.counts.Draft > 0 ? <DprReportPill tone="neutral">{batch.counts.Draft} draft</DprReportPill> : null}
-                        </span>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5 text-right">
-                        {batch.waiting > 0 ? (
-                          <DprReportPill tone="warning">{batch.waiting}</DprReportPill>
+                        <span className="text-[11px] text-muted-foreground">{coversOf(batch)}</span>
+                        {batch.counts.Returned > 0 ? <DprReportPill tone="danger">{batch.counts.Returned} returned</DprReportPill> : null}
+                        {batch.counts.Draft > 0 ? <DprReportPill tone="neutral">{batch.counts.Draft} draft</DprReportPill> : null}
+                      </>
+                    }
+                    figures={[
+                      { label: "Site days", value: String(batch.entries.length) },
+                      {
+                        label: "Waiting",
+                        value: batch.waiting > 0 ? String(batch.waiting) : "—",
+                        tone: batch.waiting > 0 ? "warning" : undefined,
+                      },
+                      {
+                        label: "Pushed",
+                        value: push ? `${push.pushCount}×` : batch.counts.Pushed > 0 ? `${batch.counts.Pushed} day${batch.counts.Pushed === 1 ? "" : "s"}` : "—",
+                        title: push ? [pushedWhen, push.pushedByName ? `by ${push.pushedByName}` : ""].filter(Boolean).join(" ") || undefined : undefined,
+                      },
+                    ]}
+                    actions={
+                      <Button
+                        size="sm"
+                        variant={canPushNow ? "default" : "outline"}
+                        className="h-8 rounded-lg px-3 text-xs font-semibold"
+                        aria-label={`${canPushNow ? "Review and push" : "Open"} ${what}`}
+                        onClick={() => onOpen(batch)}
+                      >
+                        {canPushNow ? (
+                          <SendHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                         ) : (
-                          <span className="text-sm text-muted-foreground">—</span>
+                          <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <MainSheetBadge main={sheet} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                        {push ? (
-                          <span title={push.pushedByName ? `By ${push.pushedByName}` : undefined}>
-                            <span className="font-semibold text-foreground">{push.pushCount}×</span>
-                            {pushedWhen ? ` · ${pushedWhen}` : ""}
-                            {push.pushedByName ? ` · ${push.pushedByName}` : ""}
+                        {canPushNow ? "Review & push" : "Open"}
+                      </Button>
+                    }
+                    onOpen={() => onOpen(batch)}
+                  />
+                );
+              })}
+            </DprPhoneList>
+
+            {/* From sm up: the table. */}
+            <div className="hidden sm:block">
+              <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-full">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="whitespace-nowrap">SL No</TableHead>
+                    <TableHead className="whitespace-nowrap">Sheet day</TableHead>
+                    <TableHead className="whitespace-nowrap">Scope</TableHead>
+                    <TableHead className="whitespace-nowrap">Covers</TableHead>
+                    <TableHead className="whitespace-nowrap" title="The site's days in the window, by where they stand">
+                      Site entries
+                    </TableHead>
+                    <TableHead className="whitespace-nowrap text-right" title="Submitted or approved days not pushed yet">
+                      Waiting
+                    </TableHead>
+                    <TableHead className="whitespace-nowrap">DPR sheet</TableHead>
+                    <TableHead className="whitespace-nowrap">Last push</TableHead>
+                    <TableHead className="whitespace-nowrap text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {shown.map((batch, index) => {
+                    const sheet = sheetOf(batch);
+                    const push = sheet?.sitePush ?? null;
+                    const pushedWhen = push ? stampText(push.pushedAt) : "";
+                    const canPushNow = ready(batch);
+                    const what = `the ${batch.scope} window of ${dayLabel(batch.batchDay)}`;
+                    return (
+                      <TableRow key={`${batch.scope}|${batch.batchDay}`} className="cursor-pointer" onClick={() => onOpen(batch)}>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <DprSlNoPill slNo={String(index + 1)} seed={`${batch.scope}${batch.batchDay}`} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm tabular-nums">
+                          <span className="font-bold">{dayLabel(batch.batchDay)}</span>
+                          {batch.batchDay === today ? (
+                            <span className="ml-1.5 text-xs text-muted-foreground">today</span>
+                          ) : batch.batchDay > today ? (
+                            <span className="ml-1.5 text-xs text-muted-foreground">still running</span>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <StatusBadge status={batch.scope} tone={dprScopeTone(batch.scope)} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{coversOf(batch)}</TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <span className="flex flex-wrap items-center gap-1">
+                            <span className="mr-1 text-sm font-bold tabular-nums">
+                              {batch.entries.length} day{batch.entries.length === 1 ? "" : "s"}
+                            </span>
+                            {batch.counts.Pushed > 0 ? <DprReportPill tone="success">{batch.counts.Pushed} pushed</DprReportPill> : null}
+                            {batch.counts.Returned > 0 ? <DprReportPill tone="danger">{batch.counts.Returned} returned</DprReportPill> : null}
+                            {batch.counts.Draft > 0 ? <DprReportPill tone="neutral">{batch.counts.Draft} draft</DprReportPill> : null}
                           </span>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5 text-right">
-                        <Button
-                          size="sm"
-                          variant={canPushNow && canReview ? "default" : "outline"}
-                          className="h-8 rounded-[10px] px-2.5 text-xs font-bold"
-                          aria-label={`${canPushNow && canReview ? "Review and push" : "Open"} ${what}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onOpen(batch);
-                          }}
-                        >
-                          {canPushNow && canReview ? (
-                            <SendHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5 text-right">
+                          {batch.waiting > 0 ? (
+                            <DprReportPill tone="warning">{batch.waiting}</DprReportPill>
                           ) : (
-                            <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            <span className="text-sm text-muted-foreground">—</span>
                           )}
-                          {canPushNow && canReview ? "Review & push" : "Open"}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <MainSheetBadge main={sheet} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                          {push ? (
+                            <span title={push.pushedByName ? `By ${push.pushedByName}` : undefined}>
+                              <span className="font-semibold text-foreground">{push.pushCount}×</span>
+                              {pushedWhen ? ` · ${pushedWhen}` : ""}
+                              {push.pushedByName ? ` · ${push.pushedByName}` : ""}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5 text-right">
+                          <Button
+                            size="sm"
+                            variant={canPushNow && canReview ? "default" : "outline"}
+                            className="h-8 rounded-[10px] px-2.5 text-xs font-bold"
+                            aria-label={`${canPushNow && canReview ? "Review and push" : "Open"} ${what}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onOpen(batch);
+                            }}
+                          >
+                            {canPushNow && canReview ? (
+                              <SendHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            {canPushNow && canReview ? "Review & push" : "Open"}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
             {left > 0 ? (
               <div className="flex justify-center border-t border-border/60 px-4 py-3">
                 <Button size="sm" variant="outline" onClick={() => setLimit((value) => value + LOG_PAGE_SIZE)}>
@@ -722,7 +816,7 @@ function ReviewLog({
             ) : null}
           </>
         )}
-      </DprReportCard>
+      </DprWorkCard>
     </div>
   );
 }
@@ -1610,7 +1704,10 @@ function SiteEntryDialog({
   return (
     <Dialog open={entry !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
       {entry ? (
-        <DialogContent size="lg" className="gap-4 overflow-y-auto">
+        <DialogContent size="lg" className={cn("gap-4 overflow-y-auto [&>*]:shrink-0", DPR_SHEET_DIALOG)}>
+          {/* Its boxes keep their height and the sheet scrolls: in the dialog's capped flex column an
+              overflow-hidden box would otherwise be squeezed, cutting its last rows off. */}
+          <DprSheetHandle />
           <DialogHeader>
             <DialogTitle>
               {entry.scope} site entry · {dayLabel(entry.date)}
@@ -1830,7 +1927,8 @@ function SendBackDialog({
   return (
     <Dialog open={target !== null} onOpenChange={(open) => (open ? undefined : close())}>
       {target ? (
-        <DialogContent size="md" className="gap-4">
+        <DialogContent size="md" className={cn("gap-4", DPR_SHEET_DIALOG)}>
+          <DprSheetHandle />
           <DialogHeader>
             <DialogTitle>{reopen ? "Reopen this pushed day for the site?" : "Return this day to the site?"}</DialogTitle>
             <DialogDescription>
@@ -1857,8 +1955,8 @@ function SendBackDialog({
               <p className="text-xs text-destructive">Give the site a reason.</p>
             ) : null}
           </div>
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="ghost" onClick={close} disabled={isSaving}>
+          <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:gap-0">
+            <Button variant="outline" onClick={close} disabled={isSaving}>
               Cancel
             </Button>
             <Button onClick={() => void submit()} disabled={isSaving}>

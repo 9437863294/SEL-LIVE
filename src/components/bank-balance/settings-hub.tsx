@@ -297,7 +297,6 @@ export function BankSettingsHub({ overview }: { overview: SettingsOverview | nul
         <div className="min-w-0">
           <p className={cn(heroStyles.muted, 'text-xs font-semibold uppercase tracking-[0.08em]')}>Bank Balance · Settings</p>
           <h1 className="my-0.5 text-2xl font-extrabold tracking-tight sm:text-[28px]">Bank Settings</h1>
-          <p className={heroStyles.muted}>Configure accounts, limits, rates, the entry forms and how the dashboard looks.</p>
         </div>
         <div className={cn(heroStyles.glass, 'col-span-2 flex items-center gap-3.5 rounded-[18px] py-3 pl-3 pr-5 xl:col-span-1')}>
           {health ? <HealthRing ok={health.ok} total={health.total} /> : <span className="h-[58px] w-[58px] animate-pulse rounded-full bg-white/20" />}

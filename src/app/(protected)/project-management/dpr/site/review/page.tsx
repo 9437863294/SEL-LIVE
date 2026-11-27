@@ -23,7 +23,6 @@ import { useDprSiteActions } from "@/components/project-management/dpr/use-dpr-s
 import { DPR_SITE_PATHS, useDprSitePermissions } from "@/components/project-management/dpr/site-shared";
 import { DprSiteReviewView } from "@/components/project-management/dpr/site-review-view";
 import {
-  DPR_TABS,
   DprAccessDenied,
   DprLoadingState,
   DprPageShell,
@@ -31,10 +30,7 @@ import {
   dprHref,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DprReportsHero } from "@/components/project-management/dpr/reports-hero";
 import { Card, CardContent } from "@/components/ui/card";
-
-const REVIEW_TAB = DPR_TABS.find((tab) => tab.key === "siteReview")!;
 
 export default function SiteReviewPage() {
   const router = useRouter();
@@ -99,14 +95,8 @@ export default function SiteReviewPage() {
 
   return (
     <DprPageShell>
-      <DprReportsHero
-        mappingId={data.mappingId}
-        projectName={data.projectName}
-        title={REVIEW_TAB.label}
-        description={REVIEW_TAB.description}
-        icon={REVIEW_TAB.icon}
-        band="rose"
-      />
+      {/* The view draws its own compact header (`sheet-parts.tsx`): the log's scope pills, or a
+          window's way back. */}
       {data.loadError ? (
         <Card className="border-destructive/40">
           <CardContent className="p-4 text-sm text-destructive">{data.loadError}</CardContent>

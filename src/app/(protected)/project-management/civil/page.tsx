@@ -616,10 +616,6 @@ export default function CivilPage() {
                 <h1 className="bg-gradient-to-r from-stone-600 via-orange-600 to-green-600 bg-clip-text text-2xl font-extrabold leading-tight tracking-tight text-transparent sm:text-3xl">
                   Civil
                 </h1>
-                <p className="text-sm text-muted-foreground">
-                  {mapping.projectName} · foundations, trenches and buildings, measured by joint
-                  measurement
-                </p>
               </div>
             </div>
 

@@ -40,7 +40,6 @@ export function RegisterHero({
   tone,
   eyebrow,
   title,
-  subtitle,
   actions,
   figures,
   loading,
@@ -48,7 +47,8 @@ export function RegisterHero({
   tone: RegisterTone;
   eyebrow: string;
   title: string;
-  subtitle: string;
+  /** Not shown (the user, 2026-11-27: headers keep the path and title, no purpose line). */
+  subtitle?: string;
   actions?: ReactNode;
   figures: HeroFigureSpec[];
   loading?: boolean;
@@ -60,7 +60,6 @@ export function RegisterHero({
         <div className="min-w-0 flex-1 basis-64">
           <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-white/80">Office Hub · {eyebrow}</div>
           <h1 className="mt-0.5 text-[23px] font-extrabold tracking-tight">{title}</h1>
-          <p className="text-[12.5px] text-white/90">{subtitle}</p>
         </div>
         {actions}
       </div>

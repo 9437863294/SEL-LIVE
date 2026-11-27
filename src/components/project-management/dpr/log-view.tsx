@@ -77,6 +77,8 @@ import {
   DprCompactCard,
   DprDayStrip,
   DprKpiCard,
+  DprPhoneCard,
+  DprPhoneList,
   DprRowFilter,
   DprScopePills,
   DprWorkCard,
@@ -308,6 +310,8 @@ export function DprLogView({
   return (
     <DprPageShell>
       <DprCommandHeader
+        mappingId={mappingId}
+        icon={LOG_TAB.icon}
         projectName={projectName}
         pill={pill}
         title={LOG_TAB.label}
@@ -466,10 +470,27 @@ export function DprLogView({
             </Button>
           </div>
         ) : (
-          // One line per sheet: short values, so the columns size to their content; a bounded height
-          // under a pinned header, and a narrow screen scrolls it sideways.
-          // Tighter cells than the app's default, so every column — the actions too — fits beside the
-          // sidebar on a laptop; a phone still scrolls the table sideways in its frame.
+          <>
+          {/* Phones: a card per sheet — the table would scroll sideways out of sight. */}
+          <DprPhoneList label="Sheets">
+            {shown.map((entry, index) => (
+              <SheetPhoneCard
+                key={entry.id}
+                entry={entry}
+                index={index}
+                rates={rates}
+                today={today}
+                access={access}
+                onOpen={onOpen}
+                onEdit={onEdit}
+                onDelete={setDeleting}
+              />
+            ))}
+          </DprPhoneList>
+          {/* From sm up: one line per sheet, short values, so the columns size to their content; a
+              bounded height under a pinned header. Tighter cells than the app's default, so every
+              column — the actions too — fits beside the sidebar on a laptop. */}
+          <div className="hidden sm:block">
           <Table
             stickyHeader
             containerClassName="max-h-[70vh]"
@@ -520,6 +541,8 @@ export function DprLogView({
               ))}
             </TableBody>
           </Table>
+          </div>
+          </>
         )}
       </DprWorkCard>
 
@@ -572,6 +595,120 @@ export function DprLogView({
 }
 
 /* ── One sheet ──────────────────────────────────────────────────────────────────────────────── */
+
+/** A sheet on a phone: its day and status, scope and BOQ lines, its counts, and its actions as icons. */
+function SheetPhoneCard({
+  entry,
+  index,
+  rates,
+  today,
+  access,
+  onOpen,
+  onEdit,
+  onDelete,
+}: {
+  entry: DprEntry;
+  index: number;
+  rates: ReturnType<typeof buildDprRateLookup>;
+  today: string;
+  access: DprRecordAccess;
+  onOpen: (entry: DprEntry) => void;
+  onEdit: (entry: DprEntry) => void;
+  onDelete: (entry: DprEntry) => void;
+}) {
+  const stats = dprLogSheetStats(entry);
+  const value = dprSheetValue(entry.lines, rates);
+  const label = dayLabel(entry.date);
+  const ago = daysBetween(entry.date, today);
+  const boqLines = dprRecordBoqLines(entry);
+  const hidden = boqLines.length - LINES_SHOWN;
+  const noCrew = stats.worked > 0 && stats.manpower === 0;
+  const what = `the ${entry.scope} sheet of ${label}`;
+  const editAction = dprRecordEditAction(entry, access);
+  const deleteAction = dprRecordDeleteAction(entry, access);
+  const reopenAndEdit = editAction.reopenFirst && editAction.allowed;
+  return (
+    <DprPhoneCard
+      lead={<DprSlNoPill slNo={String(index + 1)} seed={entry.id || entry.date} />}
+      title={label}
+      hint={ago === 0 ? "today" : ago === 1 ? "yesterday" : undefined}
+      aside={<StatePill state={dprProgressRecordState(entry)} />}
+      meta={
+        <>
+          <ScopeBadge scope={entry.scope} />
+          {boqLines.length === 0 ? (
+            <span className="text-[11px] text-muted-foreground">No lines</span>
+          ) : (
+            <span className="flex min-w-0 items-center gap-1">
+              {boqLines.slice(0, LINES_SHOWN).map((line) => (
+                <span key={line.key} title={`${line.slNo} — ${line.description || "No description"}`} className="inline-flex">
+                  <DprSlNoPill slNo={line.slNo} seed={line.key} />
+                </span>
+              ))}
+              {hidden > 0 ? <span className="text-[11px] font-bold text-muted-foreground">+{hidden}</span> : null}
+            </span>
+          )}
+        </>
+      }
+      figures={[
+        {
+          label: "Worked",
+          value: stats.lines === 0 ? "—" : `${stats.worked} of ${stats.lines}${stats.behind > 0 ? ` · ${stats.behind} behind` : ""}`,
+          tone: stats.behind > 0 ? "warning" : undefined,
+        },
+        {
+          label: "Value done",
+          value: value.priced > 0 ? formatDprValueCompact(value.actual) : "—",
+          title: value.priced > 0 ? `${formatDprValue(value.actual)} done of ${formatDprValue(value.planned)} planned` : undefined,
+        },
+        {
+          label: stats.lostHours > 0 ? "Crew · lost" : "Manpower",
+          value:
+            stats.lostHours > 0
+              ? `${formatQty(stats.manpower)} · ${formatQty(stats.lostHours)} h`
+              : stats.manpower > 0
+                ? formatQty(stats.manpower)
+                : noCrew
+                  ? "0"
+                  : "—",
+          tone: noCrew ? "warning" : stats.lostHours > 0 ? "danger" : undefined,
+          title: noCrew ? "Work recorded with no manpower" : undefined,
+        },
+      ]}
+      actions={
+        <>
+          <Button size="icon" variant="outline" className={ACTION_BUTTON} aria-label={`Open ${what}`} onClick={() => onOpen(entry)}>
+            <Eye className="h-4 w-4" aria-hidden="true" />
+          </Button>
+          {/* On a phone only what can be done shows: there is no hover to say why not. */}
+          {editAction.allowed ? (
+            <Button
+              size="icon"
+              variant="outline"
+              className={cn(ACTION_BUTTON, reopenAndEdit && "text-amber-700 hover:text-amber-800")}
+              aria-label={reopenAndEdit ? `Reopen and edit ${what}` : `Edit ${what}`}
+              onClick={() => onEdit(entry)}
+            >
+              {reopenAndEdit ? <Unlock className="h-4 w-4" aria-hidden="true" /> : <Pencil className="h-4 w-4" aria-hidden="true" />}
+            </Button>
+          ) : null}
+          {deleteAction.allowed ? (
+            <Button
+              size="icon"
+              variant="outline"
+              className={cn(ACTION_BUTTON, "text-destructive hover:bg-destructive/10 hover:text-destructive")}
+              aria-label={`Delete ${what}`}
+              onClick={() => onDelete(entry)}
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </>
+      }
+      onOpen={() => onOpen(entry)}
+    />
+  );
+}
 
 function SheetRow({
   entry,

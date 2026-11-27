@@ -20,6 +20,7 @@
  */
 
 import type { MouseEvent, ReactNode } from "react";
+import Link from "next/link";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -34,9 +35,10 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { DPR_SCOPES, parseIsoDate, type DprScope } from "@/lib/project-management-dpr";
+import { DPR_BASE_PATH, DPR_SCOPES, parseIsoDate, type DprScope } from "@/lib/project-management-dpr";
 import { dprShortDate } from "@/lib/project-management-dpr-plan";
-import { formatDisplayDate, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { dprHref, formatDisplayDate, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
 import type { DprGradient } from "@/components/project-management/dpr/reports-parts";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
@@ -159,13 +161,18 @@ export interface DprDayPill {
 }
 
 /**
- * The compact command header's frame: back, the project and its standing, the title on the left;
- * the page's controls in the middle; badges and actions on the right — and whatever sits under it
- * (the last 14 days). Sticky under the app's bar from lg up; on a phone it scrolls away.
+ * The compact command header's frame: the way back, the page's icon, where the page sits (Project
+ * Management › Daily Progress › the project) with its standing, and the title on the left; the
+ * page's controls in the middle; badges and actions on the right — and whatever sits under it (the
+ * last 14 days). Like the band, no description (the user, 2026-11-27: "just keep title and path …
+ * and keep icon and back button — for all pages"). Sticky under the app's bar from lg up; on a
+ * phone it scrolls away.
  */
 export function DprCommandHeader({
   onBack,
   backLabel,
+  mappingId,
+  icon: Icon,
   projectName,
   pill,
   title,
@@ -173,8 +180,13 @@ export function DprCommandHeader({
   badges,
   children,
 }: {
+  /** A way back inside the page (to a list, to a record); without it the arrow goes to Project Management. */
   onBack?: () => void;
   backLabel?: string;
+  /** The project's mapping id: the path's links, and the arrow to Project Management. */
+  mappingId?: string;
+  /** The page's icon, as the band shows it. */
+  icon?: LucideIcon;
   projectName: string;
   pill?: DprDayPill | null;
   title: string;
@@ -185,30 +197,75 @@ export function DprCommandHeader({
   /** Under the header's row: the last 14 days. */
   children?: ReactNode;
 }) {
+  // Out of Daily Progress, as the band's arrow goes: it follows history, else Project Management.
+  const leave = useBackNavigation(dprHref("/project-management", mappingId ?? ""), {
+    fallbackLabel: "Project Management",
+  });
   return (
     <header className="z-20 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm lg:sticky lg:top-[calc(var(--app-header-offset,4rem)+0.5rem)]">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:px-4">
-        <div className="flex min-w-0 items-center gap-3">
+      {/* On a phone everything tightens: the back button is an arrow, and the controls take the
+          full width, a row each, instead of each wrapping onto a row of its own at its own width. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           {onBack ? (
             <>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium"
+                className="h-8 shrink-0 rounded-lg px-2 text-xs font-medium sm:px-2.5"
                 onClick={onBack}
+                aria-label={backLabel}
+                title={backLabel}
               >
-                <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                {backLabel}
+                <ArrowLeft className="h-3.5 w-3.5 sm:mr-1" aria-hidden="true" />
+                <span className="hidden sm:inline">{backLabel}</span>
               </Button>
               <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
             </>
+          ) : mappingId ? (
+            <Link
+              href={leave.href}
+              onClick={leave.onClick}
+              aria-label={leave.label}
+              title={leave.label}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          ) : null}
+          {Icon ? (
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 sm:h-9 sm:w-9"
+              aria-hidden="true"
+            >
+              <Icon className="h-4 w-4" />
+            </span>
           ) : null}
           <div className="min-w-0">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
-                {projectName}
-              </span>
+              {/* Where the page sits; on a phone without "Project Management", so the project shows. */}
+              <nav aria-label="Breadcrumb" className="min-w-0 truncate text-[11px] font-semibold text-muted-foreground">
+                <span className="hidden sm:inline">
+                  {mappingId !== undefined ? (
+                    <Link href="/project-management" className="hover:text-foreground hover:underline">
+                      Project Management
+                    </Link>
+                  ) : (
+                    "Project Management"
+                  )}
+                  {" / "}
+                </span>
+                {mappingId ? (
+                  <Link href={dprHref(DPR_BASE_PATH, mappingId)} className="hover:text-foreground hover:underline">
+                    Daily Progress
+                  </Link>
+                ) : (
+                  "Daily Progress"
+                )}
+                {" / "}
+                <span className="uppercase tracking-wider text-indigo-600">{projectName || "Project"}</span>
+              </nav>
               {pill ? (
                 <span
                   className={cn("whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold", pill.className)}
@@ -221,7 +278,7 @@ export function DprCommandHeader({
             <h1 className="text-sm font-bold">{title}</h1>
           </div>
         </div>
-        {controls ? <div className="flex flex-wrap items-center gap-2">{controls}</div> : null}
+        {controls ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{controls}</div> : null}
         {badges ? <div className="flex flex-wrap items-center gap-2">{badges}</div> : null}
       </div>
       {children}
@@ -242,7 +299,12 @@ export function DprScopePills<S extends string>({
   labelOf?: (option: S) => string;
 }) {
   return (
-    <div className="inline-flex rounded-lg border border-border/60 bg-muted p-0.5 text-xs font-medium" role="group" aria-label="Scope">
+    // On a phone a full-width bar of equal parts; from sm up, as wide as its words.
+    <div
+      className="grid w-full auto-cols-fr grid-flow-col rounded-lg border border-border/60 bg-muted p-0.5 text-xs font-medium sm:inline-flex sm:w-auto"
+      role="group"
+      aria-label="Scope"
+    >
       {options.map((option) => (
         <button
           key={option}
@@ -250,7 +312,7 @@ export function DprScopePills<S extends string>({
           aria-pressed={option === value}
           onClick={() => onChange(option)}
           className={cn(
-            "whitespace-nowrap rounded-md px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "whitespace-nowrap rounded-md px-2 py-1.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3 sm:py-1",
             option === value ? "bg-card font-semibold text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -287,11 +349,12 @@ export function DprDateStepper({
   jump?: { label: string; date: string; title?: string } | null;
 }) {
   return (
-    <>
-      <div className="inline-flex items-center rounded-lg border border-border/60 bg-card text-xs">
+    // On a phone the stepper fills its row (the date box takes what the arrows leave).
+    <div className="flex w-full items-center gap-2 sm:w-auto">
+      <div className="flex flex-1 items-center rounded-lg border border-border/60 bg-card text-xs sm:inline-flex sm:flex-none">
         <button
           type="button"
-          className="rounded-l-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+          className="rounded-l-lg px-3 py-2 text-muted-foreground hover:bg-muted/50 disabled:opacity-40 sm:px-2.5 sm:py-1.5"
           aria-label={previousLabel}
           title={previous ? `${previousLabel}: ${formatDisplayDate(previous)}` : previousLabel}
           disabled={!previous}
@@ -303,14 +366,14 @@ export function DprDateStepper({
           id={dateId}
           type="date"
           aria-label="Day"
-          className="h-7 border-x border-border/60 bg-transparent px-2 font-semibold tabular-nums outline-none"
+          className="h-8 min-w-0 flex-1 border-x border-border/60 bg-transparent px-2 text-center font-semibold tabular-nums outline-none sm:h-7 sm:flex-none"
           value={date}
           max={max}
           onChange={(event) => onDate(event.target.value)}
         />
         <button
           type="button"
-          className="rounded-r-lg px-2.5 py-1.5 text-muted-foreground hover:bg-muted/50 disabled:opacity-40"
+          className="rounded-r-lg px-3 py-2 text-muted-foreground hover:bg-muted/50 disabled:opacity-40 sm:px-2.5 sm:py-1.5"
           aria-label={nextLabel}
           title={next ? `${nextLabel}: ${formatDisplayDate(next)}` : nextLabel}
           disabled={!next}
@@ -322,14 +385,67 @@ export function DprDateStepper({
       {jump && jump.date !== date ? (
         <button
           type="button"
-          className="rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           title={jump.title}
           onClick={() => onDate(jump.date)}
         >
           {jump.label}
         </button>
       ) : null}
-    </>
+    </div>
+  );
+}
+
+/** ‹ a month › — the same stepper, for a page that works a month at a time. */
+export function DprMonthStepper({
+  label,
+  onPrevious,
+  onNext,
+  jump,
+}: {
+  /** "Nov 2026". */
+  label: string;
+  onPrevious: () => void;
+  onNext: () => void;
+  /** Back to the current month, shown while another is open. */
+  jump?: { label: string; onClick: () => void } | null;
+}) {
+  return (
+    <div className="flex w-full items-center gap-2 sm:w-auto">
+      <div className="flex flex-1 items-center rounded-lg border border-border/60 bg-card text-xs sm:inline-flex sm:flex-none">
+        <button
+          type="button"
+          className="rounded-l-lg px-3 py-2 text-muted-foreground hover:bg-muted/50 sm:px-2.5 sm:py-1.5"
+          aria-label="Previous month"
+          onClick={onPrevious}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <span
+          className="flex h-8 min-w-[6.5rem] flex-1 items-center justify-center border-x border-border/60 px-2 font-semibold tabular-nums sm:h-7 sm:flex-none"
+          aria-live="polite"
+        >
+          {label}
+        </span>
+        <button
+          type="button"
+          className="rounded-r-lg px-3 py-2 text-muted-foreground hover:bg-muted/50 sm:px-2.5 sm:py-1.5"
+          aria-label="Next month"
+          onClick={onNext}
+        >
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      {jump ? (
+        <button
+          type="button"
+          className="shrink-0 rounded text-xs font-semibold text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={jump.onClick}
+        >
+          {jump.label}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -337,6 +453,8 @@ export function DprDateStepper({
 export function DprDayHeader({
   onBack,
   backLabel,
+  mappingId,
+  icon,
   projectName,
   pill,
   title,
@@ -356,6 +474,9 @@ export function DprDayHeader({
 }: {
   onBack?: () => void;
   backLabel?: string;
+  /** The path's links, and the arrow out when there is no `onBack`. */
+  mappingId?: string;
+  icon?: LucideIcon;
   projectName: string;
   pill: DprDayPill;
   title: string;
@@ -383,6 +504,8 @@ export function DprDayHeader({
     <DprCommandHeader
       onBack={onBack}
       backLabel={backLabel}
+      mappingId={mappingId}
+      icon={icon}
       projectName={projectName}
       pill={pill}
       title={title}
@@ -471,8 +594,9 @@ export function DprDayStrip({
   return (
     <div className="border-t border-border/60 bg-muted/30 px-3 py-1.5 sm:px-4">
       <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-        <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">Last 14 days:</span>
-        <div className="flex items-center gap-1">
+        {/* On a phone the days need the width more than the words do. */}
+        <span className="hidden shrink-0 text-[11px] font-semibold text-muted-foreground sm:inline">Last 14 days:</span>
+        <div className="flex items-center gap-1" role="group" aria-label="Last 14 days">
           {days.map(({ day, dot, statusText }) => {
             const parsed = parseIsoDate(day);
             const isSelected = day === selected;
@@ -485,7 +609,7 @@ export function DprDayStrip({
                 title={`${formatDisplayDate(day)} · ${statusText}`}
                 onClick={() => onSelect(day)}
                 className={cn(
-                  "flex min-w-[44px] shrink-0 flex-col items-center rounded-lg border px-2 py-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex min-w-[40px] shrink-0 flex-col items-center rounded-lg border px-1.5 py-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[44px] sm:px-2",
                   isSelected
                     ? "keep-light border-indigo-600 bg-indigo-600 font-bold text-white shadow-sm"
                     : "border-border/60 bg-card hover:border-foreground/30",
@@ -530,16 +654,21 @@ export function DprKpiCard({
   children?: ReactNode;
 }) {
   return (
-    <div className="min-w-0 rounded-xl border border-border/60 bg-card p-3 shadow-sm">
+    // Lighter on a phone, two to a row: a smaller figure, and the line under it on two lines
+    // rather than cut short.
+    <div className="min-w-0 rounded-xl border border-border/60 bg-card p-2.5 shadow-sm sm:p-3">
       <div className="flex min-w-0 items-center gap-1">
-        <span className="truncate text-[11px] font-medium text-muted-foreground" title={label}>
+        <span className="truncate text-[10.5px] font-medium text-muted-foreground sm:text-[11px]" title={label}>
           {label}
         </span>
         {info ? <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip> : null}
       </div>
-      <div className={cn("mt-0.5 truncate text-lg font-bold tabular-nums", valueClassName)}>{value}</div>
+      <div className={cn("mt-0.5 truncate text-base font-bold tabular-nums sm:text-lg", valueClassName)}>{value}</div>
       {detail ? (
-        <div className="truncate text-[11px] text-muted-foreground" title={detail}>
+        <div
+          className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground sm:line-clamp-none sm:truncate sm:text-[11px]"
+          title={detail}
+        >
           {detail}
         </div>
       ) : null}
@@ -573,13 +702,13 @@ export function DprWorkCard({
 }) {
   return (
     <section className="min-w-0 overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-4 py-2.5">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 sm:px-4 sm:py-2.5">
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <h2 className="truncate text-sm font-bold">{title}</h2>
             {info}
           </div>
-          {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
+          {subtitle ? <p className="text-[11px] text-muted-foreground sm:text-xs">{subtitle}</p> : null}
         </div>
         {toolbar ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{toolbar}</div> : null}
       </div>
@@ -653,9 +782,29 @@ export const DPR_TODAY_HEAD = "bg-indigo-50/60 text-indigo-900";
 export const DPR_TODAY_CELL = "bg-indigo-50/40";
 
 /** The tag on a BOQ line's own row. */
-export function DprBoqTag() {
-  return <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">BOQ</span>;
+export function DprBoqTag({ className }: { className?: string }) {
+  return (
+    <span className={cn("shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800", className)}>
+      BOQ
+    </span>
+  );
 }
+
+/**
+ * On a phone the work table keeps its item column in view while the figures scroll sideways beside
+ * it (the user kept the day's entry a table, 2026-11-26; on 2026-11-27 its phone layout "is not
+ * good" — the Today box was off-screen behind the item's columns): a narrower column, pinned to the
+ * left, opaque, with a rule on its right; the table as wide as its columns. From sm up, nothing
+ * changes. The tints repeat a row's own background on the pinned cell, which must be opaque.
+ */
+export const DPR_PIN_TABLE = "max-sm:min-w-0";
+export const DPR_PIN_COL = "max-sm:w-[11.5rem]";
+export const DPR_PIN_CELL = "max-sm:sticky max-sm:left-0 max-sm:z-[1] max-sm:border-r max-sm:border-border/60 max-sm:bg-card";
+export const DPR_PIN_HEAD = "max-sm:sticky max-sm:left-0 max-sm:z-[2] max-sm:border-r max-sm:border-border/60 max-sm:bg-card max-sm:bg-gradient-to-r max-sm:from-muted/40 max-sm:to-muted/40";
+/** Over a BOQ line's row (bg-muted/30). */
+export const DPR_PIN_TINT = "max-sm:bg-gradient-to-r max-sm:from-muted/30 max-sm:to-muted/30";
+/** Over a sub-group's row (bg-muted/10). */
+export const DPR_PIN_TINT_SOFT = "max-sm:bg-gradient-to-r max-sm:from-muted/10 max-sm:to-muted/10";
 
 /** The day's standing and its actions, pinned to the bottom. The phone tab bar steps aside for it. */
 export function DprStatusBar({
@@ -671,9 +820,10 @@ export function DprStatusBar({
   return (
     <div
       data-floating-nav="hide"
-      className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur"
+      className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-card/95 px-3 py-2 shadow-lg backdrop-blur sm:gap-3 sm:px-4 sm:py-2.5"
     >
-      <div className="min-w-0 flex-1 basis-[16rem] text-xs text-muted-foreground">
+      {/* On a phone the line keeps to two lines and the buttons share the row equally. */}
+      <div className="line-clamp-2 min-w-0 flex-1 basis-[16rem] text-[11px] text-muted-foreground sm:line-clamp-none sm:text-xs">
         <span className="font-semibold text-foreground">Status:</span> {status}
         {dirty ? (
           <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
@@ -681,9 +831,113 @@ export function DprStatusBar({
           </span>
         ) : null}
       </div>
-      {children ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{children}</div> : null}
+      {children ? (
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto max-sm:[&>*]:flex-1">{children}</div>
+      ) : null}
     </div>
   );
+}
+
+/* ── On a phone: a list's rows as cards, and dialogs as sheets ──────────────────────────────── */
+
+/**
+ * A list's row on a phone (below sm), where its table would scroll sideways out of sight: what it
+ * is and when on top, where it stands on the right, a line of tags, a strip of small figures, and
+ * its actions. A tap anywhere but on a control opens it, as a click on the table's row does.
+ */
+export function DprPhoneCard({
+  lead,
+  title,
+  hint,
+  aside,
+  meta,
+  figures,
+  actions,
+  onOpen,
+}: {
+  /** Before the title: the row's SL No. */
+  lead?: ReactNode;
+  title: ReactNode;
+  /** Beside the title, muted: "yesterday". */
+  hint?: ReactNode;
+  /** Top right: the status. */
+  aside?: ReactNode;
+  /** Under the title: the scope, the BOQ lines… */
+  meta?: ReactNode;
+  figures?: ReadonlyArray<{ label: string; value: ReactNode; title?: string; tone?: "danger" | "warning" }>;
+  actions?: ReactNode;
+  onOpen?: () => void;
+}) {
+  return (
+    <li
+      className={cn("px-3 py-2.5", onOpen && "cursor-pointer active:bg-muted/40")}
+      onClick={
+        onOpen
+          ? (event) => {
+              if (dprIsRowOwnClick(event)) onOpen();
+            }
+          : undefined
+      }
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        {lead ? <div className="shrink-0 pt-px">{lead}</div> : null}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate text-[13px] font-semibold">{title}</span>
+            {hint ? <span className="shrink-0 text-[11px] text-muted-foreground">{hint}</span> : null}
+          </div>
+          {meta ? <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">{meta}</div> : null}
+        </div>
+        {aside ? <div className="shrink-0">{aside}</div> : null}
+      </div>
+      {/* The figures in a strip, the actions beside it — one row, so a card stays short. */}
+      {(figures && figures.length > 0) || actions ? (
+        <div className="mt-2 flex items-center gap-2">
+          {figures && figures.length > 0 ? (
+            <dl className="grid min-w-0 flex-1 grid-cols-3 gap-x-2 gap-y-1 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px]">
+              {figures.map((figure) => (
+                <div key={figure.label} className="min-w-0">
+                  <dt className="truncate text-muted-foreground">{figure.label}</dt>
+                  <dd
+                    className={cn(
+                      "truncate font-semibold tabular-nums",
+                      figure.tone === "danger" && "text-rose-700 dark:text-rose-300",
+                      figure.tone === "warning" && "text-amber-700 dark:text-amber-300",
+                    )}
+                    title={figure.title}
+                  >
+                    {figure.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <span className="flex-1" />
+          )}
+          {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** The phone list the cards sit in, inside the work card — its table shows from sm up. */
+export function DprPhoneList({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <ul className="divide-y divide-border/60 sm:hidden" aria-label={label}>
+      {children}
+    </ul>
+  );
+}
+
+/**
+ * A dialog as a sheet on a phone: it rises from the bottom with a rounded top and a grab handle,
+ * fields and buttons a thumb can hit (`.sel-sheet-dialog` in globals.css, as the trip screens use);
+ * from sm up it stays the centred dialog. Put the class on `DialogContent`, the handle first inside.
+ */
+export const DPR_SHEET_DIALOG = "sel-sheet-dialog";
+export function DprSheetHandle() {
+  return <div className="sel-sheet-handle" aria-hidden="true" />;
 }
 
 /* ── The compact cards: manpower, plant & equipment, weather & site diary ───────────────────── */

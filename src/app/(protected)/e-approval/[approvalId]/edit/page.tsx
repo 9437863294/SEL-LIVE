@@ -214,9 +214,18 @@ export default function EditEApprovalPage() {
         }
       />
 
-      {request.status === 'Returned' && request.returnReason && (
-        <div className="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs text-orange-900">
-          <span className="font-semibold">Returned:</span> {request.returnReason}
+      {/* The header carries no description, so what a correction costs is said here. */}
+      {request.status === 'Returned' && (
+        <div className="space-y-1 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs text-orange-900">
+          {request.returnReason && (
+            <p>
+              <span className="font-semibold">Returned:</span> {request.returnReason}
+            </p>
+          )}
+          <p>
+            Changing the subject, proposal, amount, department, project or attachments supersedes the approvals already
+            given. Save, then resubmit from the approval screen.
+          </p>
         </div>
       )}
 

@@ -825,12 +825,25 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
               <ArrowLeft className="h-5 w-5" />
             </Link>
           </Button>
-          <div className={cn("hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br shadow-sm sm:flex", theme.gradient)}>
-            <HardHat className="h-5 w-5 text-white" />
+          <div
+            className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br shadow-sm sm:h-10 sm:w-10", theme.gradient)}
+            aria-hidden="true"
+          >
+            <HardHat className="h-4 w-4 text-white sm:h-5 sm:w-5" />
           </div>
+          {/* Path and title only — no description (the user, 2026-11-27). */}
           <div className="min-w-0">
+            <nav aria-label="Breadcrumb" className="truncate text-xs font-medium text-muted-foreground">
+              <Link
+                href={`/project-management?project=${encodeURIComponent(mappingId)}`}
+                className="hover:text-foreground hover:underline"
+              >
+                Project Management
+              </Link>
+              {" / "}
+              <span>{mapping.projectName}</span>
+            </nav>
             <h1 className="truncate text-xl font-bold sm:text-2xl">{scope} Execution</h1>
-            <p className="text-sm text-muted-foreground">{theme.description} for {mapping.projectName}.</p>
           </div>
         </div>
         {/* Phones: the two sub-registers share the first row, refresh and export go icon-only

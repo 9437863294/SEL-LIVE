@@ -343,7 +343,6 @@ export default function PrintingSetupPage() {
         </span>
         <div className="min-w-0">
           <h1 className="text-[22px] font-extrabold">Printing Setup</h1>
-          <p className="text-[12.5px] text-muted-foreground">Page, margins, letterhead, content and footer for the printed payment checklist, with a live preview</p>
         </div>
         <span className="flex-1" />
         <span className="text-[11.5px] font-bold text-slate-600">Applies to</span>

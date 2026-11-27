@@ -29,7 +29,7 @@ import {
   useDprSiteActions,
   type DprSiteEntrySaveRequest,
 } from "@/components/project-management/dpr/use-dpr-site-actions";
-import { DPR_SITE_PATHS, useDprSitePermissions } from "@/components/project-management/dpr/site-shared";
+import { DPR_SITE_PATHS, DPR_SITE_STATUS_TEXT, useDprSitePermissions } from "@/components/project-management/dpr/site-shared";
 import { DprSiteEntryView } from "@/components/project-management/dpr/site-entry-view";
 import { SiteEntryRecordList, SiteEntryRecordView } from "@/components/project-management/dpr/site-entry-records";
 import {
@@ -41,7 +41,7 @@ import {
   dprHref,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DprReportsHero } from "@/components/project-management/dpr/reports-hero";
+import { DprCommandHeader } from "@/components/project-management/dpr/sheet-parts";
 import { Card, CardContent } from "@/components/ui/card";
 
 type ViewId = "records" | "entry";
@@ -169,14 +169,21 @@ export default function SiteDailyEntryPage() {
   if (view === "records") {
     return (
       <DprPageShell>
-        <DprReportsHero
-          mappingId={mappingId}
-          projectName={data.projectName}
-          title={SITE_ENTRY_TAB.label}
-          description="Every day the site entered, with the BOQ items on it. Open one to see it, or edit it while it is the site's."
-          icon={SITE_ENTRY_TAB.icon}
-          band="cyan"
-        />
+        {/* The list draws its own compact header (scope pills, Enter site progress); a day open
+            has this one over its own way back. */}
+        {recordId ? (
+          <DprCommandHeader
+            mappingId={mappingId}
+            icon={SITE_ENTRY_TAB.icon}
+            projectName={data.projectName}
+            pill={
+              openRecord
+                ? { text: `${openRecord.scope} · ${DPR_SITE_STATUS_TEXT[openRecord.status]}`, className: "bg-sky-100 text-sky-800" }
+                : null
+            }
+            title={SITE_ENTRY_TAB.label}
+          />
+        ) : null}
         {data.loadError || site.loadError ? (
           <Card className="border-destructive/40">
             <CardContent className="p-4 text-sm text-destructive">{site.loadError || data.loadError}</CardContent>
@@ -204,6 +211,7 @@ export default function SiteDailyEntryPage() {
           <SiteEntryRecordList
             data={data}
             site={site}
+            mappingId={mappingId}
             access={{ canRecord: perms.canRecord }}
             onOpen={(entry) => showRecord(entry.id)}
             onEdit={(entry) => openForm({ scope: entry.scope, date: entry.date }, entry.id)}

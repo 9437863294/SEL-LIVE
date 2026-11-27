@@ -857,9 +857,6 @@ export default function AllExpensesPage() {
             <div className="min-w-0">
               <p className={cx.eyebrow}>Expenses · All departments</p>
               <h1 className={cx.title}>Consolidated Expenses</h1>
-              <p className={cx.subtitle}>
-                All departments combined · {plural(filtered.length, 'request')} · {formatInr(figures.total, 0)}
-              </p>
             </div>
           </div>
           <div className={cx.heroActions}>

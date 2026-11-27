@@ -108,6 +108,12 @@ import {
 } from "@/components/project-management/dpr/reports-parts";
 import { dprSiteBreakdownHref } from "@/components/project-management/dpr/site-breakdown-editor";
 import {
+  DPR_PIN_CELL,
+  DPR_PIN_COL,
+  DPR_PIN_HEAD,
+  DPR_PIN_TABLE,
+  DPR_PIN_TINT,
+  DPR_PIN_TINT_SOFT,
   DprBoqTag,
   DprCompactDiaryCard,
   DprCompactManpowerCard,
@@ -417,6 +423,8 @@ export function DprSiteEntryView({
           and the breakdown — the last 14 days under it. ──────────────────────────────────────── */}
       <DprDayHeader
         onBack={onBack}
+        mappingId={mappingId}
+        icon={tab.icon}
         backLabel={backLabel}
         projectName={data.projectName}
         pill={statusPill}
@@ -443,7 +451,8 @@ export function DprSiteEntryView({
               <Button asChild variant="outline" size="sm" className="h-8 rounded-lg px-3 text-xs font-semibold">
                 <Link href={targetsHref}>
                   <Split className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                  Manage sub-item breakdown
+                  <span className="sm:hidden">Breakdown</span>
+                  <span className="hidden sm:inline">Manage sub-item breakdown</span>
                 </Link>
               </Button>
             ) : null}
@@ -1332,7 +1341,10 @@ function SiteEntryForm({
           <>
             {dirty ? (
               <Button variant="outline" className="h-9 rounded-lg text-xs font-semibold" disabled={isSaving} onClick={discardChanges}>
-                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Undo changes
+                {/* Short words on a phone, so the bar's buttons share one row. */}
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                <span className="sm:hidden">Undo</span>
+                <span className="hidden sm:inline">Undo changes</span>
               </Button>
             ) : null}
             {status === "Draft" && entry ? (
@@ -1342,7 +1354,9 @@ function SiteEntryForm({
                 disabled={isSaving}
                 onClick={() => setDiscardOpen(true)}
               >
-                <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Discard draft
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                <span className="sm:hidden">Discard</span>
+                <span className="hidden sm:inline">Discard draft</span>
               </Button>
             ) : null}
             <Button
@@ -1359,7 +1373,14 @@ function SiteEntryForm({
               onClick={() => void handleSave("Submitted")}
             >
               {isSaving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Send className="mr-1.5 h-3.5 w-3.5" />}
-              {confirming ? "Submit anyway" : "Submit day to Head Office"}
+              {confirming ? (
+                "Submit anyway"
+              ) : (
+                <>
+                  <span className="sm:hidden">Submit to HO</span>
+                  <span className="hidden sm:inline">Submit day to Head Office</span>
+                </>
+              )}
             </Button>
           </>
         ) : null}
@@ -1486,10 +1507,11 @@ function WorkTable({
   }
   return (
     <div className="min-w-0 overflow-x-auto">
-      <Table className="min-w-[1120px] table-fixed">
+      {/* On a phone the item column stays pinned while the figures scroll beside it (DPR_PIN_*). */}
+      <Table className={cn("min-w-[1120px] table-fixed", DPR_PIN_TABLE)}>
         <colgroup>
           <col style={{ width: slWidth }} />
-          <col />
+          <col className={DPR_PIN_COL} />
           {/* Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off. */}
           <col className="w-[104px]" />
           <col className="w-[110px]" />
@@ -1501,7 +1523,9 @@ function WorkTable({
         <TableHeader>
           <TableRow className="bg-muted/40 hover:bg-muted/40">
             <TableHead className="text-[11px] uppercase tracking-wider">SL No</TableHead>
-            <TableHead className="text-[11px] uppercase tracking-wider">BOQ item / site sub-breakdown</TableHead>
+            <TableHead className={cn("text-[11px] uppercase tracking-wider", DPR_PIN_HEAD)}>
+              BOQ item / site sub-breakdown
+            </TableHead>
             <TableHead className="text-[11px] uppercase tracking-wider">Unit</TableHead>
             <TableHead className="text-right text-[11px] uppercase tracking-wider" title="The month's target, or what a sub-item comes to on it">
               {monthShort} target
@@ -1616,7 +1640,7 @@ function ItemRows({
         <TableCell className="align-top">
           <DprSlNoPill slNo={item.boqSlNo || item.erpSlNo || ""} seed={item.id} />
         </TableCell>
-        <TableCell className="align-top">
+        <TableCell className={cn("align-top", DPR_PIN_CELL, DPR_PIN_TINT)}>
           <span className="flex min-w-0 items-start gap-1.5">
             {hasBreakdown ? (
               // Opens or folds its sub-items (so does a click on the row); a folded item keeps its
@@ -1638,7 +1662,8 @@ function ItemRows({
             ) : null}
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1.5">
-                <DprBoqTag />
+                {/* The SL No pill already marks the item: on a phone the pinned column needs the room. */}
+                <DprBoqTag className="max-sm:hidden" />
                 <span className="min-w-0 truncate text-[13px] font-bold" title={item.description}>
                   {item.description || "BOQ line"}
                 </span>
@@ -1747,7 +1772,7 @@ function ItemRows({
         return (
           <TableRow key={node.id} className={cn(!node.isLeaf && "bg-muted/10")}>
             <TableCell />
-            <TableCell>
+            <TableCell className={cn(DPR_PIN_CELL, !node.isLeaf && DPR_PIN_TINT_SOFT)}>
               <span
                 className={cn("flex min-w-0 items-center gap-1.5 text-[12.5px]", node.isLeaf ? "font-medium" : "font-bold")}
                 style={{ paddingLeft: indentFor(node.depth) }}

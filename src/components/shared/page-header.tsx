@@ -3,7 +3,8 @@
 /**
  * The app's standard headers — one look for every module, on a phone and on a desktop.
  *
- * - `PageHeader`: the top of every page. Back, icon, title, a line of explanation, actions.
+ * - `PageHeader`: the top of every page. Back, icon, path, title, actions — and no line of
+ *   explanation under the title (the user, 2026-11-27); help goes behind an `InfoTip`.
  * - `SectionHeader`: a titled block inside a page ("Line items", "Approval history").
  * - `ModuleMobileHeader`: the module's own card at the top of a phone screen, where the desktop
  *   has the sidebar's brand header.
@@ -92,7 +93,10 @@ function Crumbs({ items }: { items: HeaderCrumb[] }) {
 
 export interface PageHeaderProps {
   title: ReactNode;
-  /** One or two lines on what the page is for. Clamped to two lines on a phone. */
+  /**
+   * Not shown (the user, 2026-11-27: a header is back, icon, path and title — nothing else). Kept
+   * so the pages that pass one need no change. A warning a page must show goes in its body.
+   */
   description?: ReactNode;
   icon?: LucideIcon;
   /** Recolours the icon tile (a page with its own palette); leave it off to follow the user's accent. */
@@ -127,7 +131,6 @@ export interface PageHeaderProps {
 /** The top of every page. See the file comment for the layout rules. */
 export function PageHeader({
   title,
-  description,
   icon,
   iconClassName,
   eyebrow,
@@ -180,11 +183,6 @@ export function PageHeader({
               </h1>
               {badge}
             </div>
-            {description && (
-              <div className="mt-1 line-clamp-2 max-w-3xl text-xs leading-relaxed text-muted-foreground sm:line-clamp-none sm:text-sm">
-                {description}
-              </div>
-            )}
             {/* Facts belong to the title, so they sit under it — above the actions on a phone. */}
             {isMetaList(meta) ? (
               meta.length > 0 && (

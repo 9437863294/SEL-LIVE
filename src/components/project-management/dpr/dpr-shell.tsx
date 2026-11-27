@@ -643,7 +643,6 @@ export function DprHeader({
   mappingId,
   projectName,
   title,
-  description,
   actions,
 }: {
   active: DprTabKey;
@@ -651,6 +650,7 @@ export function DprHeader({
   projectName: string;
   /** Defaults to the screen's title. */
   title?: string;
+  /** Not shown (the user, 2026-11-27: title, path, icon and back button only — no description). */
   description?: string;
   actions?: ReactNode;
 }) {
@@ -658,7 +658,6 @@ export function DprHeader({
   return (
     <PageHeader
       title={title ?? tab.label}
-      description={description ?? tab.description}
       icon={tab.icon}
       breadcrumbs={[
         { label: "Project Management", href: "/project-management" },

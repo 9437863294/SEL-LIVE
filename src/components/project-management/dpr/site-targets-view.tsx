@@ -16,9 +16,9 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, ListTree, Split, Target, TriangleAlert } from "lucide-react";
+import { Split } from "lucide-react";
 import type { DprScope } from "@/lib/project-management-dpr";
-import { DPR_BASE_PATH } from "@/lib/project-management-dpr";
+import { DPR_BASE_PATH, DPR_SCOPES } from "@/lib/project-management-dpr";
 import type { DprSettings } from "@/lib/project-management-dpr-plan";
 import {
   buildDprSiteTargets,
@@ -34,26 +34,26 @@ import type { DprBoqItem, DprDataState } from "@/components/project-management/d
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import { dprSiteBreakdownHref } from "@/components/project-management/dpr/site-breakdown-editor";
 import {
-  DprScopeTabs,
+  DPR_TABS,
   dprHref,
   dprScopeTone,
   formatPct,
   formatQtyAt,
 } from "@/components/project-management/dpr/dpr-shell";
 import { breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
+import { DprReportPill, DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
 import {
-  DprFigureTile,
-  DprReportCard,
-  DprReportPill,
-  DprReportZero,
-  DprSlNoPill,
-  dprSlNoColumnWidth,
-} from "@/components/project-management/dpr/reports-parts";
+  DprCommandHeader,
+  DprKpiCard,
+  DprMonthStepper,
+  DprScopePills,
+  DprWorkCard,
+  type DprDayPill,
+} from "@/components/project-management/dpr/sheet-parts";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -64,6 +64,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+
+const TARGETS_TAB = DPR_TABS.find((tab) => tab.key === "siteTargets")!;
+const SCOPE_OPTIONS: ReadonlyArray<DprScope | "All"> = ["All", ...DPR_SCOPES];
 
 type TargetStateKind = "none" | "ok" | "check" | "fix" | "orphan";
 
@@ -247,23 +250,45 @@ export function DprSiteTargetsView({
           .filter(Boolean)
           .join(" · ");
 
+  const loading = data.isLoading || site.isLoading;
+  const currentMonth = dprMonthOf(today);
+  /** The header's pill: whether anything needs a planner's hand this month. */
+  const pill: DprDayPill = loading
+    ? { text: "Loading…", className: "bg-muted text-muted-foreground" }
+    : targets.length === 0
+      ? { text: `Nothing projected for ${monthText}`, className: "bg-muted text-muted-foreground" }
+      : summary.blocking > 0
+        ? { text: `${summary.blocking} to fix`, className: "bg-rose-100 text-rose-800" }
+        : summary.partial > 0
+          ? { text: `${summary.partial} to check`, className: "bg-amber-100 text-amber-800" }
+          : { text: `${summary.brokenDown} of ${targets.length} broken down`, className: "bg-emerald-100 text-emerald-800" };
+
   return (
     <div className="min-w-0 space-y-4">
-      <Card className="border-border/60">
-        <CardContent className="p-4">
-          {/* Month and scope on one line at their own height; they wrap only when narrow. */}
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1.5">
-              <Label>Month</Label>
-              <MonthStepper month={month} today={today} onChange={(next) => onChange({ month: next })} />
-            </div>
-            <div className="min-w-0 max-w-full space-y-1.5 overflow-x-auto">
-              <Label>Scope</Label>
-              <DprScopeTabs value={scope} onChange={(next) => onChange({ scope: next })} includeAll asField />
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {/* The compact header (`sheet-parts.tsx`): the month and the scope. */}
+      <DprCommandHeader
+        mappingId={mappingId}
+        icon={TARGETS_TAB.icon}
+        projectName={data.projectName}
+        pill={pill}
+        title={TARGETS_TAB.label}
+        controls={
+          <>
+            <DprMonthStepper
+              label={monthText}
+              onPrevious={() => onChange({ month: shiftDprMonth(month, -1) })}
+              onNext={() => onChange({ month: shiftDprMonth(month, 1) })}
+              jump={month !== currentMonth ? { label: "This month", onClick: () => onChange({ month: currentMonth }) } : null}
+            />
+            <DprScopePills
+              value={scope}
+              options={SCOPE_OPTIONS}
+              onChange={(next) => onChange({ scope: next })}
+              labelOf={(option) => (option === "All" ? "All scopes" : option)}
+            />
+          </>
+        }
+      />
 
       {site.loadError ? (
         <Card className="border-destructive/40">
@@ -271,48 +296,44 @@ export function DprSiteTargetsView({
         </Card>
       ) : null}
 
-      {data.isLoading || site.isLoading ? (
+      {loading ? (
         <div className="space-y-4" aria-busy="true">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
             {Array.from({ length: 3 }).map((_, index) => (
-              <Skeleton key={index} className="h-20 w-full" />
+              <Skeleton key={index} className="h-[74px] w-full rounded-xl" />
             ))}
           </div>
-          <Skeleton className="h-80 w-full" />
+          <Skeleton className="h-80 w-full rounded-xl" />
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <DprFigureTile
-              icon={Target}
-              colours={["#8b5cf6", "#6d28d9"]}
-              label="Targets"
-              value={summary.projected}
-              detail={`Projected for ${monthText}`}
-            />
-            <DprFigureTile
-              icon={Split}
-              colours={["#10b981", "#047857"]}
+          {/* Three to a row at every width: short figures, so they fit a phone too. */}
+          <section className="grid grid-cols-3 gap-2 sm:gap-3">
+            <DprKpiCard label="Targets" value={String(summary.projected)} detail={`Projected for ${monthText}`} />
+            <DprKpiCard
               label="Broken down"
               value={`${summary.brokenDown} / ${targets.length}`}
+              valueClassName="text-emerald-700 dark:text-emerald-300"
               detail={`${summary.subItems} sub-item${summary.subItems === 1 ? "" : "s"} in all`}
             />
-            <DprFigureTile
-              icon={TriangleAlert}
-              colours={["#f97316", "#c2410c"]}
+            <DprKpiCard
               label="Need attention"
-              value={summary.blocking + summary.partial}
+              value={String(summary.blocking + summary.partial)}
+              valueClassName={
+                summary.blocking > 0
+                  ? "text-rose-700 dark:text-rose-300"
+                  : summary.partial > 0
+                    ? "text-amber-700 dark:text-amber-300"
+                    : undefined
+              }
               detail={attentionDetail}
-              alert={summary.blocking > 0 ? "danger" : summary.partial > 0 ? "warning" : undefined}
             />
           </section>
 
-          <DprReportCard
-            icon={ListTree}
-            colours={["#8b5cf6", "#6d28d9"]}
+          <DprWorkCard
             title={`Targets for ${monthText}`}
             subtitle={`${targets.length} BOQ item${targets.length === 1 ? "" : "s"}${scope === "All" ? "" : ` · ${scope}`}`}
-            aside={
+            info={
               <InfoTip label="How site targets work">
                 A BOQ item&apos;s target is what Projections plan for it in the month, whatever period they were set
                 at. Break it down into sub-items (and sub-items of those) for the site to record its daily work
@@ -323,20 +344,16 @@ export function DprSiteTargetsView({
             }
           >
             {targets.length === 0 ? (
-              <div>
-                <DprReportZero
-                  icon={Target}
-                  colours={["#8b5cf6", "#6d28d9"]}
-                  glow={["rgba(139, 92, 246, 0.35)", "rgba(16, 185, 129, 0.3)"]}
-                  title={`Nothing projected for ${monthText}`}
-                  text="A BOQ item appears here once Projections plan work for it in the month. Its projection for the month is its target, and its breakdown divides that."
-                />
+              <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+                <p className="text-sm font-semibold">Nothing projected for {monthText}</p>
+                <p className="max-w-md text-xs text-muted-foreground">
+                  A BOQ item appears here once Projections plan work for it in the month. Its projection for the month is
+                  its target, and its breakdown divides that.
+                </p>
                 {canViewMain ? (
-                  <div className="-mt-6 flex justify-center pb-6">
-                    <Button asChild variant="outline" size="sm">
-                      <Link href={dprHref(`${DPR_BASE_PATH}/targets`, mappingId)}>Open Projections</Link>
-                    </Button>
-                  </div>
+                  <Button asChild variant="outline" size="sm" className="mt-1">
+                    <Link href={dprHref(`${DPR_BASE_PATH}/targets`, mappingId)}>Open Projections</Link>
+                  </Button>
                 ) : null}
               </div>
             ) : (
@@ -441,43 +458,41 @@ export function DprSiteTargetsView({
                   </Table>
                 </div>
 
-                {/* Phones: a card per item. */}
+                {/* Phones (and tablets): a light card per item — the item, its figures in a strip,
+                    where its breakdown stands and the way to it. */}
                 <ul className="divide-y divide-border/60 md:hidden">
                   {targets.map((target) => {
                     const { item } = target;
                     const state = states.get(item.id);
                     const broken = target.tree.ordered.length > 0;
                     return (
-                      <li key={item.id} className="space-y-2.5 px-4 py-3">
+                      <li key={item.id} className="px-3 py-2.5">
                         <div className="flex items-start gap-2">
-                          <DprSlNoPill slNo={item.boqSlNo || item.erpSlNo || ""} seed={item.id} className="mt-0.5 shrink-0" />
-                          <span className="line-clamp-2 min-w-0 flex-1 text-sm font-semibold" title={breakdownTitle(item)}>
+                          <DprSlNoPill slNo={item.boqSlNo || item.erpSlNo || ""} seed={item.id} className="mt-px shrink-0" />
+                          <span className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-snug" title={breakdownTitle(item)}>
                             {item.description || "BOQ item"}
                           </span>
-                          <CarriedOver from={target.inheritedFrom} />
                           {scope === "All" ? (
                             <StatusBadge status={item.scope} tone={dprScopeTone(item.scope)} className="shrink-0" />
                           ) : null}
                         </div>
-                        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                        <dl className="mt-2 grid grid-cols-3 gap-x-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px]">
                           <CardFigure label="Target" value={`${qty(target.target, item.unit)} ${item.unit}`} danger={!(target.target > 0)} />
                           <CardFigure label="Sub-items" value={broken ? String(target.allocation.subItems) : "—"} />
-                          <CardFigure
-                            label="Done this month"
-                            value={`${qty(target.done, item.unit)} ${item.unit} · ${donePct(target)}`}
-                          />
+                          <CardFigure label="Done" value={`${qty(target.done, item.unit)} · ${donePct(target)}`} />
                         </dl>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          {state ? (
-                            <span title={state.detail}>
-                              <DprReportPill tone={state.tone}>{state.label}</DprReportPill>
-                            </span>
-                          ) : (
-                            <span />
-                          )}
-                          <Button asChild variant="outline" size="sm">
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex min-w-0 flex-wrap items-center gap-1">
+                            {state ? (
+                              <span title={state.detail}>
+                                <DprReportPill tone={state.tone}>{state.label}</DprReportPill>
+                              </span>
+                            ) : null}
+                            <CarriedOver from={target.inheritedFrom} />
+                          </span>
+                          <Button asChild variant="outline" size="sm" className="h-8 rounded-lg px-3 text-xs font-semibold">
                             <Link href={breakdownHref(target)}>
-                              <Split className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                              <Split className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
                               {actionLabel(target)}
                             </Link>
                           </Button>
@@ -488,50 +503,10 @@ export function DprSiteTargetsView({
                 </ul>
               </>
             )}
-          </DprReportCard>
+          </DprWorkCard>
         </>
       )}
 
-    </div>
-  );
-}
-
-/** Back a month, the month, on a month; and a way back to this month from any other. */
-function MonthStepper({ month, today, onChange }: { month: string; today: string; onChange: (next: string) => void }) {
-  const current = dprMonthOf(today);
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <Button
-        type="button"
-        variant="outline"
-        size="icon"
-        className="h-[var(--control-h,2.5rem)] w-[var(--control-h,2.5rem)]"
-        aria-label="Previous month"
-        onClick={() => onChange(shiftDprMonth(month, -1))}
-      >
-        <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-      </Button>
-      <div
-        className="flex h-[var(--control-h,2.5rem)] min-w-[7.5rem] items-center justify-center rounded-md border border-input bg-background px-3 text-sm font-bold tabular-nums"
-        aria-live="polite"
-      >
-        {formatDprMonth(month)}
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="icon"
-        className="h-[var(--control-h,2.5rem)] w-[var(--control-h,2.5rem)]"
-        aria-label="Next month"
-        onClick={() => onChange(shiftDprMonth(month, 1))}
-      >
-        <ChevronRight className="h-4 w-4" aria-hidden="true" />
-      </Button>
-      {month !== current ? (
-        <Button type="button" variant="ghost" size="sm" onClick={() => onChange(current)}>
-          This month
-        </Button>
-      ) : null}
     </div>
   );
 }

@@ -183,6 +183,8 @@ export default function DprLogPage() {
       <DprPageShell>
         {/* The log's compact header (`sheet-parts.tsx`), naming the sheet open. */}
         <DprCommandHeader
+          mappingId={mappingId}
+          icon={LOG_TAB.icon}
           projectName={data.projectName}
           pill={
             openRecord

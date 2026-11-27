@@ -21,8 +21,6 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
-  CalendarDays,
-  ClipboardList,
   ExternalLink,
   Eye,
   History,
@@ -31,13 +29,12 @@ import {
   NotebookPen,
   Pencil,
   Plus,
-  Search,
   SendHorizontal,
   Trash2,
   Truck,
   Users,
 } from "lucide-react";
-import { daysInRange, dprNumber, type DprScope } from "@/lib/project-management-dpr";
+import { DPR_SCOPES, daysInRange, dprNumber, type DprScope } from "@/lib/project-management-dpr";
 import {
   DPR_SITE_STATUSES,
   dprMonthOf,
@@ -55,7 +52,7 @@ import {
 import type { DprBoqItem, DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import {
-  DprScopeTabs,
+  DPR_TABS,
   dprScopeTone,
   formatDisplayDate,
   formatQty,
@@ -75,11 +72,20 @@ import {
   type DprGradient,
 } from "@/components/project-management/dpr/reports-parts";
 import { DPR_SITE_STATUS_TEXT, DprSiteStatusBadge } from "@/components/project-management/dpr/site-shared";
+import {
+  DprCommandHeader,
+  DprKpiCard,
+  DprPhoneCard,
+  DprPhoneList,
+  DprRowFilter,
+  DprScopePills,
+  DprWorkCard,
+  type DprDayPill,
+} from "@/components/project-management/dpr/sheet-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -95,13 +101,14 @@ const PREVIEW_COUNT = 3;
 /** Rows drawn at first, and added by each "Show more". */
 const PAGE_SIZE = 40;
 const ACTION_BUTTON = "h-8 rounded-[10px] px-2.5 text-xs font-bold";
-/** The filters in the card's header share the fields' height, so they line up on one line. */
-const FIELD_HEIGHT = "h-[var(--control-h,2.5rem)]";
 /** A white-text gradient button, as Record progress draws a record's actions. */
 const GRADIENT_BUTTON =
   "keep-light h-9 rounded-[11px] border-0 px-3.5 text-[12.5px] font-extrabold text-white hover:brightness-105 disabled:opacity-50";
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+const SITE_ENTRY_TAB = DPR_TABS.find((tab) => tab.key === "siteEntry")!;
+const SCOPE_OPTIONS: ReadonlyArray<DprScope | "All"> = ["All", ...DPR_SCOPES];
 
 /** "Sat 21 Nov 2026": the day of the week matters on a site log. */
 const dayLabel = (isoDate: string): string => {
@@ -137,8 +144,10 @@ const itemsOf = (entry: DprSiteEntry, items: ReadonlyMap<string, DprBoqItem>, or
 /* ── The log ────────────────────────────────────────────────────────────────────────────────── */
 
 export interface SiteEntryRecordListProps {
-  data: Pick<DprDataState, "boqItems" | "isLoading">;
+  data: Pick<DprDataState, "boqItems" | "isLoading" | "projectName">;
   site: Pick<DprSiteDataState, "entries" | "isLoading">;
+  /** The project, for the header's path and its way back to Project Management. */
+  mappingId?: string;
   /** Site Progress › Record: may enter, edit and delete the site's days. */
   access: { canRecord: boolean };
   onOpen: (entry: DprSiteEntry) => void;
@@ -155,6 +164,7 @@ export interface SiteEntryRecordListProps {
 export function SiteEntryRecordList({
   data,
   site,
+  mappingId,
   access,
   onOpen,
   onEdit,
@@ -241,70 +251,134 @@ export function SiteEntryRecordList({
     }
   };
 
+  /** The header's pill: where the days shown stand. */
+  const pill: DprDayPill = isLoading
+    ? { text: "Loading…", className: "bg-muted text-muted-foreground" }
+    : site.entries.length === 0
+      ? { text: "Nothing entered yet", className: "bg-muted text-muted-foreground" }
+      : figures.returned > 0
+        ? { text: `${plural(figures.returned, "day")} returned to the site`, className: "bg-orange-100 text-orange-800" }
+        : figures.drafts > 0
+          ? { text: `${plural(figures.drafts, "draft")} not sent`, className: "bg-amber-100 text-amber-800" }
+          : figures.waiting > 0
+            ? { text: `${figures.waiting} waiting for HO`, className: "bg-sky-100 text-sky-800" }
+            : { text: "All sent to Head Office", className: "bg-emerald-100 text-emerald-800" };
+
+  /** What a day's row says about it, for both the table and the phone card. */
+  const describeDay = (entry: DprSiteEntry) => {
+    const stats = dprSiteEntryStats(entry);
+    const day = dayLabel(entry.date);
+    const ago = agoText(entry.date, today);
+    const hint = ago === "today" || ago === "yesterday" ? ago : null;
+    const dayItems = itemsOf(entry, items, order);
+    const slNos = dayItems.map(({ item }) => item?.boqSlNo || item?.erpSlNo || "?");
+    const fullList = dayItems
+      .map(({ item }) => `${item?.boqSlNo || item?.erpSlNo || "—"} ${item?.description ?? "A BOQ line no longer in the register"}`)
+      .join("\n");
+    const trades = (entry.manpower ?? []).map((row) => `${row.trade} ${formatQty(dprNumber(row.count))}`).join(", ");
+    const plant = (entry.equipment ?? [])
+      .map((row) => `${row.name}: ${formatQty(dprNumber(row.runningHours))} h running`)
+      .join("\n");
+    const what = `the ${entry.scope} site entry of ${day}`;
+    return { stats, day, hint, dayItems, slNos, fullList, trades, plant, what, actions: dprSiteRecordActions(entry, access) };
+  };
+
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
+      <DprCommandHeader
+        mappingId={mappingId}
+        icon={SITE_ENTRY_TAB.icon}
+        projectName={data.projectName}
+        pill={pill}
+        title={SITE_ENTRY_TAB.label}
+        controls={
+          <DprScopePills
+            value={scope}
+            options={SCOPE_OPTIONS}
+            onChange={changeScope}
+            labelOf={(option) => (option === "All" ? "All scopes" : option)}
+          />
+        }
+        badges={
+          access.canRecord ? (
+            <Button
+              size="sm"
+              className="h-8 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+              onClick={onEnterDay}
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              Enter site progress
+            </Button>
+          ) : null
+        }
+      />
+
+      {/* ── The days shown, at a glance ────────────────────────────────────────────────────── */}
       {!isLoading ? (
-        <DprFigureRow>
-          <DprFigureTile
-            icon={ClipboardList}
-            colours={LIST_COLOURS}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <DprKpiCard
             label="Entries"
             value={String(records.length)}
             detail={
               records.length === 0
-                ? "none in this view"
+                ? "None in this view"
                 : figures.waiting > 0
                   ? `${figures.waiting} waiting for Head Office`
                   : figures.drafts > 0
                     ? `${plural(figures.drafts, "draft")} not submitted`
-                    : "all sent to Head Office"
+                    : "All sent to Head Office"
             }
           />
-          <DprFigureTile
-            icon={CalendarDays}
-            colours={["#93c5fd", "#2563eb"]}
+          <DprKpiCard
             label="Period"
             value={figures.period}
-            valueClassName="text-xl"
             detail={figures.days > 0 ? `${plural(figures.days, "day")} with an entry` : "No entries"}
           />
-          <DprFigureTile
-            icon={SendHorizontal}
-            colours={["#6ee7b7", "#059669"]}
+          <DprKpiCard
             label="Pushed to DPR"
             value={String(figures.pushed)}
+            valueClassName="text-emerald-700 dark:text-emerald-300"
             detail={
               figures.returned > 0
                 ? `${figures.approved} approved · ${figures.returned} returned to the site`
                 : `${figures.approved} approved, waiting to be pushed`
             }
           />
-          <DprFigureTile
-            icon={Users}
-            colours={["#fcd34d", "#d97706"]}
+          <DprKpiCard
             label="Manpower"
             value={formatQty(figures.manDays)}
-            detail={figures.lostHours > 0 ? `man-days · ${formatQty(figures.lostHours)} h lost` : "man-days"}
+            valueClassName="text-indigo-700 dark:text-indigo-300"
+            detail={figures.lostHours > 0 ? `Man-days · ${formatQty(figures.lostHours)} h lost` : "Man-days"}
           />
-        </DprFigureRow>
+        </div>
       ) : null}
 
-      <DprReportCard
-        icon={ClipboardList}
-        colours={LIST_COLOURS}
-        title="Site entries"
-        subtitle="Each day's site entry for a scope, with the BOQ items entered on it"
-        aside={
+      {/* ── The days: newest first ──────────────────────────────────────────────────────────── */}
+      <DprWorkCard
+        title="Site entries — newest first"
+        info={
+          <InfoTip label="About site entries">
+            One entry per scope per day — what the site entered on Site daily entry. Open it to see its work, manpower,
+            plant and diary. Edit opens it in the daily form while it is the site&apos;s: a draft, or a day Head Office
+            returned. Once submitted it is locked while Head Office reviews it; Head Office can return it to the site,
+            and pushes it onto the DPR sheet. Only a draft can be deleted.
+          </InfoTip>
+        }
+        subtitle={
+          isLoading
+            ? "Loading…"
+            : `${plural(records.length, "entry", "entries")}${filtered ? ` of ${site.entries.length}` : ""} — a tap on one opens it.`
+        }
+        toolbar={
           <>
-            <InfoTip label="About site entries">
-              One entry per scope per day — what the site entered on Site daily entry. Open it to see its work, manpower,
-              plant and diary. Edit opens it in the daily form while it is the site&apos;s: a draft, or a day Head Office
-              returned. Once submitted it is locked while Head Office reviews it; Head Office can return it to the site,
-              and pushes it onto the DPR sheet. Only a draft can be deleted.
-            </InfoTip>
-            <DprScopeTabs value={scope} onChange={changeScope} includeAll asField />
+            <DprRowFilter
+              value={search}
+              onChange={changeSearch}
+              ariaLabel="Search site entries"
+              placeholder="Search date, SL No, item…"
+            />
             <Select value={status} onValueChange={(next) => changeStatus(next as DprSiteStatus | "All")}>
-              <SelectTrigger aria-label="Status" className={`${FIELD_HEIGHT} w-[10rem] text-left`}>
+              <SelectTrigger aria-label="Status" className="h-8 w-full rounded-lg text-left text-xs sm:w-[10rem]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -316,25 +390,6 @@ export function SiteEntryRecordList({
                 ))}
               </SelectContent>
             </Select>
-            <div className="relative w-full sm:w-[14rem]">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                aria-label="Search site entries"
-                placeholder="Search date, SL No, item…"
-                className={`${FIELD_HEIGHT} pl-8`}
-                value={search}
-                onChange={(event) => changeSearch(event.target.value)}
-              />
-            </div>
-            {access.canRecord ? (
-              <Button className={FIELD_HEIGHT} onClick={onEnterDay}>
-                <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                Enter site progress
-              </Button>
-            ) : null}
           </>
         }
       >
@@ -345,20 +400,15 @@ export function SiteEntryRecordList({
             ))}
           </div>
         ) : site.entries.length === 0 ? (
-          <div>
-            <DprReportZero
-              icon={ClipboardList}
-              colours={LIST_COLOURS}
-              glow={["rgba(103, 232, 249, 0.55)", "rgba(147, 197, 253, 0.5)"]}
-              title="No site progress entered yet"
-              text="Each day's site entry for a scope shows here once it is saved — as a draft or sent to Head Office."
-            />
+          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+            <p className="text-sm font-semibold">No site progress entered yet</p>
+            <p className="max-w-md text-xs text-muted-foreground">
+              Each day&apos;s site entry for a scope shows here once it is saved — as a draft or sent to Head Office.
+            </p>
             {access.canRecord ? (
-              <div className="flex justify-center pb-8">
-                <Button onClick={onEnterDay}>
-                  <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> Enter site progress
-                </Button>
-              </div>
+              <Button size="sm" className="mt-1" onClick={onEnterDay}>
+                <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" /> Enter site progress
+              </Button>
             ) : null}
           </div>
         ) : records.length === 0 ? (
@@ -372,160 +422,227 @@ export function SiteEntryRecordList({
           </div>
         ) : (
           <>
-            {/* One line per day, all of it inside the table: a bounded height under a pinned header,
-                and a narrow screen scrolls it sideways. */}
-            <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-full">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="whitespace-nowrap">SL No</TableHead>
-                  <TableHead className="whitespace-nowrap">Date</TableHead>
-                  <TableHead className="whitespace-nowrap">Scope</TableHead>
-                  <TableHead className="whitespace-nowrap">BOQ items</TableHead>
-                  <TableHead className="whitespace-nowrap" title="Lines with a figure above zero, of the lines entered">
-                    Worked
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap text-right" title="Headcount across every trade">
-                    Manpower
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap text-right" title="Machines on site, and their running hours">
-                    Plant
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap">Status</TableHead>
-                  <TableHead className="whitespace-nowrap">Entered by</TableHead>
-                  <TableHead className="whitespace-nowrap text-right">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {shown.map((entry, index) => {
-                  const stats = dprSiteEntryStats(entry);
-                  const day = dayLabel(entry.date);
-                  const ago = agoText(entry.date, today);
-                  const hint = ago === "today" || ago === "yesterday" ? ago : null;
-                  const dayItems = itemsOf(entry, items, order);
-                  const slNos = dayItems.map(({ item }) => item?.boqSlNo || item?.erpSlNo || "?");
-                  const preview = `${slNos.slice(0, PREVIEW_COUNT).join(" · ")}${
-                    slNos.length > PREVIEW_COUNT ? ` +${slNos.length - PREVIEW_COUNT}` : ""
-                  }`;
-                  const fullList = dayItems
-                    .map(({ item }) => `${item?.boqSlNo || item?.erpSlNo || "—"} ${item?.description ?? "A BOQ line no longer in the register"}`)
-                    .join("\n");
-                  const trades = (entry.manpower ?? []).map((row) => `${row.trade} ${formatQty(dprNumber(row.count))}`).join(", ");
-                  const plant = (entry.equipment ?? [])
-                    .map((row) => `${row.name}: ${formatQty(dprNumber(row.runningHours))} h running`)
-                    .join("\n");
-                  const what = `the ${entry.scope} site entry of ${day}`;
-                  const actions = dprSiteRecordActions(entry, access);
-                  return (
-                    <TableRow key={entry.id} className="cursor-pointer" onClick={() => onOpen(entry)}>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <DprSlNoPill slNo={String(index + 1)} seed={entry.id || entry.date} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm tabular-nums" title={day}>
-                        <span className="font-bold">{day}</span>
-                        {hint ? <span className="ml-1.5 text-xs text-muted-foreground">{hint}</span> : null}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
+            {/* Phones: a card per day. */}
+            <DprPhoneList label="Site entries">
+              {shown.map((entry, index) => {
+                const row = describeDay(entry);
+                return (
+                  <DprPhoneCard
+                    key={entry.id}
+                    lead={<DprSlNoPill slNo={String(index + 1)} seed={entry.id || entry.date} />}
+                    title={row.day}
+                    hint={row.hint}
+                    aside={<DprSiteStatusBadge status={entry.status} />}
+                    meta={
+                      <>
                         <ScopeBadge scope={entry.scope} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm" title={fullList || undefined}>
-                        {stats.items === 0 ? (
-                          <span className="text-muted-foreground">No work entered</span>
+                        {row.slNos.length === 0 ? (
+                          <span className="text-[11px] text-muted-foreground">No work entered</span>
                         ) : (
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            <span className="shrink-0 font-extrabold tabular-nums">{plural(stats.items, "item")}</span>
-                            <span className="block max-w-[220px] truncate text-xs tabular-nums text-muted-foreground">
-                              {preview}
-                            </span>
+                          <span className="flex min-w-0 items-center gap-1" title={row.fullList || undefined}>
+                            {row.dayItems.slice(0, PREVIEW_COUNT).map(({ id, item }) => (
+                              <DprSlNoPill key={id} slNo={item?.boqSlNo || item?.erpSlNo || "?"} seed={id} />
+                            ))}
+                            {row.slNos.length > PREVIEW_COUNT ? (
+                              <span className="text-[11px] font-bold text-muted-foreground">+{row.slNos.length - PREVIEW_COUNT}</span>
+                            ) : null}
                           </span>
                         )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm tabular-nums">
-                        {stats.lines === 0 ? (
-                          <span className="text-muted-foreground">—</span>
-                        ) : (
-                          <>
-                            <span className="font-bold">{stats.worked}</span>
-                            <span className="text-muted-foreground"> of {stats.lines}</span>
-                          </>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-right text-sm tabular-nums" title={trades || undefined}>
-                        {stats.headcount > 0 ? (
-                          <span className="font-bold">{formatQty(stats.headcount)}</span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-right text-sm tabular-nums" title={plant || undefined}>
-                        {stats.machines > 0 ? (
-                          <>
-                            <span className="font-bold">{stats.machines}</span>
-                            <span className="text-xs text-muted-foreground"> · {formatQty(stats.runningHours)} h</span>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <DprSiteStatusBadge status={entry.status} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm" title={entry.preparedByName || undefined}>
-                        <span className="block max-w-[160px] truncate">{entry.preparedByName || "—"}</span>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                      </>
+                    }
+                    figures={[
+                      { label: "Worked", value: row.stats.lines === 0 ? "—" : `${row.stats.worked} of ${row.stats.lines}` },
+                      { label: "Manpower", value: row.stats.headcount > 0 ? formatQty(row.stats.headcount) : "—", title: row.trades || undefined },
+                      {
+                        label: "Plant",
+                        value: row.stats.machines > 0 ? `${row.stats.machines} · ${formatQty(row.stats.runningHours)} h` : "—",
+                        title: row.plant || undefined,
+                      },
+                    ]}
+                    actions={
+                      <>
+                        <Button
+                          size="icon"
+                          variant="outline"
+                          className="h-8 w-8 rounded-lg"
+                          aria-label={`Open ${row.what}`}
+                          onClick={() => onOpen(entry)}
+                        >
+                          <Eye className="h-4 w-4" aria-hidden="true" />
+                        </Button>
+                        {/* On a phone only what can be done shows: there is no hover to say why not. */}
+                        {row.actions.edit.allowed ? (
                           <Button
-                            size="sm"
+                            size="icon"
                             variant="outline"
-                            className={ACTION_BUTTON}
-                            aria-label={`Open ${what}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onOpen(entry);
-                            }}
+                            className="h-8 w-8 rounded-lg"
+                            aria-label={`Edit ${row.what}`}
+                            onClick={() => onEdit(entry)}
                           >
-                            <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                            Open
+                            <Pencil className="h-4 w-4" aria-hidden="true" />
                           </Button>
-                          {/* A disabled button takes no pointer events, so its reason sits on a wrapper. */}
-                          <span className="inline-flex" title={actions.edit.reason ?? `Edit ${what}`}>
+                        ) : null}
+                        {row.actions.remove.allowed ? (
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8 rounded-lg text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Delete ${row.what}`}
+                            onClick={() => setDeleting(entry)}
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </Button>
+                        ) : null}
+                      </>
+                    }
+                    onOpen={() => onOpen(entry)}
+                  />
+                );
+              })}
+            </DprPhoneList>
+
+            {/* From sm up: one line per day, all of it inside the table — a bounded height under a
+                pinned header, and a narrower screen scrolls it sideways. */}
+            <div className="hidden sm:block">
+              <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-full">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="whitespace-nowrap">SL No</TableHead>
+                    <TableHead className="whitespace-nowrap">Date</TableHead>
+                    <TableHead className="whitespace-nowrap">Scope</TableHead>
+                    <TableHead className="whitespace-nowrap">BOQ items</TableHead>
+                    <TableHead className="whitespace-nowrap" title="Lines with a figure above zero, of the lines entered">
+                      Worked
+                    </TableHead>
+                    <TableHead className="whitespace-nowrap text-right" title="Headcount across every trade">
+                      Manpower
+                    </TableHead>
+                    <TableHead className="whitespace-nowrap text-right" title="Machines on site, and their running hours">
+                      Plant
+                    </TableHead>
+                    <TableHead className="whitespace-nowrap">Status</TableHead>
+                    <TableHead className="whitespace-nowrap">Entered by</TableHead>
+                    <TableHead className="whitespace-nowrap text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {shown.map((entry, index) => {
+                    const row = describeDay(entry);
+                    const preview = `${row.slNos.slice(0, PREVIEW_COUNT).join(" · ")}${
+                      row.slNos.length > PREVIEW_COUNT ? ` +${row.slNos.length - PREVIEW_COUNT}` : ""
+                    }`;
+                    return (
+                      <TableRow key={entry.id} className="cursor-pointer" onClick={() => onOpen(entry)}>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <DprSlNoPill slNo={String(index + 1)} seed={entry.id || entry.date} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm tabular-nums" title={row.day}>
+                          <span className="font-bold">{row.day}</span>
+                          {row.hint ? <span className="ml-1.5 text-xs text-muted-foreground">{row.hint}</span> : null}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <ScopeBadge scope={entry.scope} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm" title={row.fullList || undefined}>
+                          {row.stats.items === 0 ? (
+                            <span className="text-muted-foreground">No work entered</span>
+                          ) : (
+                            <span className="flex min-w-0 items-baseline gap-2">
+                              <span className="shrink-0 font-extrabold tabular-nums">{plural(row.stats.items, "item")}</span>
+                              <span className="block max-w-[220px] truncate text-xs tabular-nums text-muted-foreground">
+                                {preview}
+                              </span>
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm tabular-nums">
+                          {row.stats.lines === 0 ? (
+                            <span className="text-muted-foreground">—</span>
+                          ) : (
+                            <>
+                              <span className="font-bold">{row.stats.worked}</span>
+                              <span className="text-muted-foreground"> of {row.stats.lines}</span>
+                            </>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right text-sm tabular-nums" title={row.trades || undefined}>
+                          {row.stats.headcount > 0 ? (
+                            <span className="font-bold">{formatQty(row.stats.headcount)}</span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right text-sm tabular-nums" title={row.plant || undefined}>
+                          {row.stats.machines > 0 ? (
+                            <>
+                              <span className="font-bold">{row.stats.machines}</span>
+                              <span className="text-xs text-muted-foreground"> · {formatQty(row.stats.runningHours)} h</span>
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <DprSiteStatusBadge status={entry.status} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm" title={entry.preparedByName || undefined}>
+                          <span className="block max-w-[160px] truncate">{entry.preparedByName || "—"}</span>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-1.5 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
                             <Button
                               size="sm"
                               variant="outline"
                               className={ACTION_BUTTON}
-                              aria-label={`Edit ${what}`}
-                              disabled={!actions.edit.allowed}
+                              aria-label={`Open ${row.what}`}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                onEdit(entry);
+                                onOpen(entry);
                               }}
                             >
-                              <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                              Edit
+                              <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                              Open
                             </Button>
-                          </span>
-                          <span className="inline-flex" title={actions.remove.reason ?? `Delete ${what}`}>
-                            <Button
-                              size="icon"
-                              variant="outline"
-                              className="h-8 w-8 rounded-[10px] text-destructive hover:bg-destructive/10 hover:text-destructive"
-                              aria-label={`Delete ${what}`}
-                              disabled={!actions.remove.allowed}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setDeleting(entry);
-                              }}
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            </Button>
-                          </span>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                            {/* A disabled button takes no pointer events, so its reason sits on a wrapper. */}
+                            <span className="inline-flex" title={row.actions.edit.reason ?? `Edit ${row.what}`}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className={ACTION_BUTTON}
+                                aria-label={`Edit ${row.what}`}
+                                disabled={!row.actions.edit.allowed}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onEdit(entry);
+                                }}
+                              >
+                                <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                                Edit
+                              </Button>
+                            </span>
+                            <span className="inline-flex" title={row.actions.remove.reason ?? `Delete ${row.what}`}>
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8 rounded-[10px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                aria-label={`Delete ${row.what}`}
+                                disabled={!row.actions.remove.allowed}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setDeleting(entry);
+                                }}
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              </Button>
+                            </span>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
             {left > 0 ? (
               <div className="flex justify-center border-t border-border/60 px-4 py-3">
                 <Button size="sm" variant="outline" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
@@ -535,7 +652,7 @@ export function SiteEntryRecordList({
             ) : null}
           </>
         )}
-      </DprReportCard>
+      </DprWorkCard>
 
       <ConfirmDialog
         open={Boolean(deleting)}

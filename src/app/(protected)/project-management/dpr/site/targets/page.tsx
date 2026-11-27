@@ -20,7 +20,6 @@ import { useDprSiteData } from "@/components/project-management/dpr/use-dpr-site
 import { DPR_SITE_PATHS, useDprSitePermissions } from "@/components/project-management/dpr/site-shared";
 import { DprSiteTargetsView } from "@/components/project-management/dpr/site-targets-view";
 import {
-  DPR_TABS,
   DprAccessDenied,
   DprLoadingState,
   DprPageShell,
@@ -28,10 +27,7 @@ import {
   dprHref,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DprReportsHero } from "@/components/project-management/dpr/reports-hero";
 import { Card, CardContent } from "@/components/ui/card";
-
-const TAB = DPR_TABS.find((tab) => tab.key === "siteTargets")!;
 
 export default function SiteTargetsPage() {
   const router = useRouter();
@@ -80,14 +76,7 @@ export default function SiteTargetsPage() {
 
   return (
     <DprPageShell>
-      <DprReportsHero
-        mappingId={data.mappingId}
-        projectName={data.projectName}
-        title={TAB.label}
-        description={TAB.description}
-        icon={TAB.icon}
-        band="violet"
-      />
+      {/* The view draws its own compact header: the month stepper and the scope pills. */}
       {data.loadError ? (
         <Card className="border-destructive/40">
           <CardContent className="p-4 text-sm text-destructive">{data.loadError}</CardContent>

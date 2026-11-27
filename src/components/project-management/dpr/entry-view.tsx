@@ -113,6 +113,7 @@ import {
 import type { DprBoqItem, DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import { DprCompletedLines } from "@/components/project-management/dpr/entry-completed-lines";
 import {
+  DPR_TABS,
   DprBoqPicker,
   DprMessages,
   DprPageShell,
@@ -124,6 +125,12 @@ import {
 import { breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import { DprReportCallout, DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
 import {
+  DPR_PIN_CELL,
+  DPR_PIN_COL,
+  DPR_PIN_HEAD,
+  DPR_PIN_TABLE,
+  DPR_PIN_TINT,
+  DPR_PIN_TINT_SOFT,
   DPR_SHEET_DAY_DOT,
   DPR_TABLE_HEAD,
   DPR_TODAY_CELL,
@@ -277,6 +284,8 @@ interface Messages {
   errors: string[];
   warnings: string[];
 }
+
+const RECORD_TAB = DPR_TABS.find((tab) => tab.key === "record")!;
 
 /** The header's pill: where the sheet stands. */
 const STATUS_PILL = {
@@ -878,6 +887,8 @@ export function DprEntryView({
     <DprPageShell>
       <DprDayHeader
         onBack={onBack}
+        mappingId={mappingId}
+        icon={RECORD_TAB.icon}
         backLabel={backLabel}
         projectName={projectName}
         pill={{ ...STATUS_PILL[statusKey], title: lockedBy ? `Submitted by ${lockedBy}` : undefined }}
@@ -1210,7 +1221,9 @@ export function DprEntryView({
                 disabled={isSaving}
                 onClick={() => loadForDate()}
               >
-                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Discard changes
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                <span className="sm:hidden">Discard</span>
+                <span className="hidden sm:inline">Discard changes</span>
               </Button>
             ) : null}
             <Button
@@ -1323,11 +1336,12 @@ function SheetTable({
     return <p className="px-4 py-8 text-center text-sm text-muted-foreground">No line on this sheet matches “{filter.trim()}”.</p>;
   }
   return (
-    <Table stickyHeader containerClassName="max-h-[70vh]" className="min-w-[1120px] table-fixed">
+    // On a phone the BOQ line column stays pinned while the figures scroll beside it (DPR_PIN_*).
+    <Table stickyHeader containerClassName="max-h-[70vh]" className={cn("min-w-[1120px] table-fixed", DPR_PIN_TABLE)}>
       <colgroup>
         {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
         <col style={{ width: slWidth }} />
-        <col />
+        <col className={DPR_PIN_COL} />
         {/* Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off. */}
         <col className="w-[96px]" />
         <col className="w-[104px]" />
@@ -1340,7 +1354,7 @@ function SheetTable({
       <TableHeader>
         <TableRow className="bg-muted/40 hover:bg-muted/40">
           <TableHead className={DPR_TABLE_HEAD}>SL No</TableHead>
-          <TableHead className={DPR_TABLE_HEAD}>BOQ line / sub-item</TableHead>
+          <TableHead className={cn(DPR_TABLE_HEAD, DPR_PIN_HEAD)}>BOQ line / sub-item</TableHead>
           <TableHead className={DPR_TABLE_HEAD}>Unit</TableHead>
           <TableHead className={cn(DPR_TABLE_HEAD, "text-right")} title={plannedTitle}>
             Planned
@@ -1592,10 +1606,10 @@ function LeafRow({ node, row, ctx }: { node: DprBreakdownNode; row: RowState; ct
       <TableCell className={cn("truncate py-1.5", ownLine && "align-top")}>
         {ownLine ? <DprSlNoPill slNo={item?.boqSlNo || node.slNo} seed={node.id} /> : null}
       </TableCell>
-      <TableCell className="py-1.5">
+      <TableCell className={cn("py-1.5", DPR_PIN_CELL, ownLine && DPR_PIN_TINT)}>
         {ownLine ? (
           <span className="flex min-w-0 items-center gap-1.5" title={item?.description}>
-            <DprBoqTag />
+            <DprBoqTag className="max-sm:hidden" />
             <span className="min-w-0 truncate text-[13px] font-bold">{item?.description || node.description || "BOQ line"}</span>
           </span>
         ) : (
@@ -1655,7 +1669,7 @@ function GroupRow({
     return (
       <TableRow className="bg-muted/10">
         <TableCell />
-        <TableCell className="py-1.5">
+        <TableCell className={cn("py-1.5", DPR_PIN_CELL, DPR_PIN_TINT_SOFT)}>
           <span
             className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-bold"
             style={{ paddingLeft: indentFor(node.depth) }}
@@ -1696,7 +1710,7 @@ function GroupRow({
       <TableCell className="align-top">
         <DprSlNoPill slNo={node.slNo} seed={node.id} />
       </TableCell>
-      <TableCell className="align-top">
+      <TableCell className={cn("align-top", DPR_PIN_CELL, DPR_PIN_TINT)}>
         <span className="flex min-w-0 items-start gap-1.5">
           <button
             type="button"
@@ -1710,7 +1724,7 @@ function GroupRow({
           </button>
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
-              <DprBoqTag />
+              <DprBoqTag className="max-sm:hidden" />
               <span className="min-w-0 truncate text-[13px] font-bold" title={node.description}>
                 {node.description || "BOQ line"}
               </span>
@@ -1770,7 +1784,7 @@ function LooseRow({ row, index, ctx }: { row: RowState; index: number; ctx: Shee
       <TableCell className="truncate py-1.5">
         {item ? <DprSlNoPill slNo={item.boqSlNo} seed={item.id} /> : <span className="text-muted-foreground">—</span>}
       </TableCell>
-      <TableCell className="py-1.5">
+      <TableCell className={cn("py-1.5", DPR_PIN_CELL)}>
         <DprBoqPicker
           compact
           showSlNo={false}

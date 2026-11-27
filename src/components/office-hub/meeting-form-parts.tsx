@@ -220,7 +220,6 @@ const PRIORITY_TEXT: Record<OfficeHubPriority, string> = {
 
 export function MeetingHero({
   eyebrow,
-  subtitle,
   backHref,
   title,
   onTitleChange,
@@ -236,7 +235,6 @@ export function MeetingHero({
   autoFocus,
 }: {
   eyebrow: string;
-  subtitle?: string;
   backHref: string;
   title: string;
   onTitleChange: (next: string) => void;
@@ -267,7 +265,6 @@ export function MeetingHero({
             Back
           </Link>
         </div>
-        {subtitle && <p className="mt-1 text-xs text-violet-100/90">{subtitle}</p>}
 
         <input
           id="oh-title"

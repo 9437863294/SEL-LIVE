@@ -986,7 +986,6 @@ function NewPaymentForm() {
           </span>
           <div className="min-w-0 flex-1 basis-72">
             <h1 className="text-2xl font-extrabold tracking-tight">New payment voucher</h1>
-            <p className={heroStyles.muted}>One voucher per cheque, e-cheque or transfer batch. Pay one or many requisitions, in full or in part.</p>
           </div>
           <div className={cn(heroStyles.glass, 'flex min-w-[130px] flex-1 flex-col rounded-2xl px-4 py-2.5 sm:flex-none')} title="The number this voucher should get. The final one is taken when it is issued.">
             <span className={cn(heroStyles.muted, 'text-[11.5px] font-semibold')}>Next voucher no.</span>

@@ -280,6 +280,10 @@ export function MeetingForm({
   isSeriesMember?: boolean;
   /** The hero's small line, e.g. "Office Hub · Schedule a meeting". */
   eyebrow?: string;
+  /**
+   * A line on the When card in place of its usual hint — the edit page's "Currently … Changing the
+   * date, time or place notifies every participant." The hero carries no description.
+   */
   subtitle?: string;
   backHref?: string;
   /** Shown between the hero and the cards: where a follow-up or template came from. */
@@ -713,7 +717,6 @@ export function MeetingForm({
     >
       <MeetingHero
         eyebrow={eyebrow ?? (mode === 'create' ? 'Office Hub · Schedule a meeting' : 'Office Hub · Edit meeting')}
-        subtitle={subtitle}
         backHref={
           backHref ?? (meetingId ? `${OFFICE_HUB_BASE_PATH}/meetings/${meetingId}` : `${OFFICE_HUB_BASE_PATH}/meetings`)
         }
@@ -760,7 +763,7 @@ export function MeetingForm({
             icon={Clock}
             tone="violet"
             title="When"
-            description="Pick a day and time; see who’s free"
+            description={subtitle ?? 'Pick a day and time; see who’s free'}
             aside={
               <Select value={draft.timeZone} onValueChange={(next) => set('timeZone', next)}>
                 <SelectTrigger

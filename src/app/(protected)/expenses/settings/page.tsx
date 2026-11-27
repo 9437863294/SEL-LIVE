@@ -559,7 +559,6 @@ export default function ExpensesSettingsPage() {
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-[0.08em] opacity-75">Expenses · Settings</p>
             <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight sm:text-[28px]">Expenses Settings</h1>
-            <p className="mt-0.5 text-sm opacity-85">Masters, controls and access for the Expenses module</p>
           </div>
           {checked.length > 0 ? (
             <div className="flex items-center gap-3 rounded-2xl border border-white/20 bg-white/10 py-2.5 pl-2.5 pr-4 backdrop-blur">

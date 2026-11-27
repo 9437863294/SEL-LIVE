@@ -78,9 +78,11 @@ export function DprFigureTile({
 }) {
   const tone = alert ? ALERT_TILE[alert] : null;
   return (
+    // On a phone, two to a row and light (the user, 2026-11-27: "heavy size cards and letters"): no
+    // icon chip, a smaller figure, and the line under it on up to two lines.
     <div
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-2xl border bg-card p-4 shadow-sm",
+        "flex min-w-0 items-center gap-3 rounded-xl border bg-card p-2.5 shadow-sm sm:rounded-2xl sm:p-4",
         tone ? tone.box : "border-border/60",
       )}
       style={tone ? undefined : corner(rgbOf(colours[1]))}
@@ -88,21 +90,23 @@ export function DprFigureTile({
       <DprGradientChip
         icon={icon}
         colours={colours}
-        className="h-[46px] w-[46px] rounded-[15px] shadow-md"
+        className="hidden h-[46px] w-[46px] rounded-[15px] shadow-md sm:flex"
         iconClassName="h-[21px] w-[21px]"
       />
       <div className="min-w-0">
-        <small className="block text-[11.5px] font-bold uppercase tracking-wide text-muted-foreground">{label}</small>
+        <small className="block truncate text-[10px] font-bold uppercase tracking-wide text-muted-foreground sm:text-[11.5px]">
+          {label}
+        </small>
         <b
           className={cn(
-            "block truncate text-[28px] font-extrabold leading-tight tracking-tight",
+            "block truncate text-lg font-extrabold leading-tight tracking-tight sm:text-[28px]",
             tone?.value,
             valueClassName,
           )}
         >
           {value}
         </b>
-        <span className="block truncate text-xs font-semibold text-muted-foreground">
+        <span className="line-clamp-2 text-[10.5px] font-semibold leading-snug text-muted-foreground sm:line-clamp-none sm:block sm:truncate sm:text-xs">
           {tone ? (
             <AlertTriangle className={cn("mr-1 inline h-3 w-3 align-[-1px]", tone.icon)} aria-label="Needs attention" />
           ) : null}
@@ -113,12 +117,12 @@ export function DprFigureTile({
   );
 }
 
-/** The row of figure tiles: four across on a wide screen, two on a tablet, one on a phone. */
+/** The row of figure tiles: four across on a wide screen, two on a tablet and on a phone. */
 export function DprFigureRow({ children, columns = 4 }: { children: ReactNode; columns?: 2 | 4 }) {
   return (
     <section
       className={cn(
-        "grid grid-cols-1 gap-3 sm:grid-cols-2",
+        "grid grid-cols-2 gap-2 sm:gap-3",
         columns === 4 ? "xl:grid-cols-4" : "",
       )}
     >

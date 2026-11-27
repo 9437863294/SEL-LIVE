@@ -473,9 +473,6 @@ export default function SupplyPage() {
                   <h1 className="bg-gradient-to-r from-sky-700 via-indigo-600 to-violet-600 bg-clip-text text-2xl font-extrabold leading-tight tracking-tight text-transparent sm:text-3xl">
                     Supply
                   </h1>
-                  <p className="truncate text-sm text-muted-foreground">
-                    {mapping.projectName} · from BOQ through to client acceptance
-                  </p>
                 </div>
               </div>
             </div>

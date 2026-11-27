@@ -171,7 +171,6 @@ function ChooserHeader() {
         <ShieldHalf className="h-6 w-6" />
       </span>
       <h1 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">Insurance</h1>
-      <p className="mt-1 text-sm text-muted-foreground sm:text-base">Choose where you want to go</p>
     </div>
   );
 }

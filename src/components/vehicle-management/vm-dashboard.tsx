@@ -165,20 +165,20 @@ export function VmSyncStatus({ isLoading, partial, updatedAt }: { isLoading: boo
 }
 
 /**
- * The page's header card: the page icon in the accent, title and purpose, sync status and actions
- * on the right, and the alert strip (`children`) across the bottom.
+ * The page's header card: the page icon in the accent, the title, sync status and actions on the
+ * right, and the alert strip (`children`) across the bottom.
  */
 export function VmPageHero({
   icon: Icon,
   title,
-  description,
   status,
   actions,
   children,
 }: {
   icon: LucideIcon;
   title: string;
-  description: ReactNode;
+  /** Not shown (the user, 2026-11-27: headers keep icon and title, no purpose line). */
+  description?: ReactNode;
   status?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
@@ -191,7 +191,6 @@ export function VmPageHero({
         </span>
         <div className="min-w-0 flex-1 basis-60">
           <h1 className="text-xl font-extrabold tracking-tight sm:text-[22px]">{title}</h1>
-          <p className="mt-0.5 text-[13px] text-muted-foreground">{description}</p>
         </div>
         {(status || actions) && (
           <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:ml-auto sm:w-auto sm:justify-end">

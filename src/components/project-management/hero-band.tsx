@@ -3,9 +3,13 @@
 /**
  * The headline band of the Project Management screens, from the user's mock-ups
  * (`sel-dpr-reports-colour`, `sel-projections-colour`, `sel-dpr-register-log-settings`,
- * `sel-pm-projects-settings`): a gradient band carrying the back arrow, where the page sits, the
- * title and its line, the page's actions, and an optional row under them (view tabs, a search,
+ * `sel-pm-projects-settings`): a gradient band carrying the back arrow, the page's icon, where the
+ * page sits and its title, the page's actions, and an optional row under them (view tabs, a search,
  * quick links).
+ *
+ * No description line, on any page (the user, 2026-11-27: "don't keep descriptions, just keep title
+ * and path, nothing else, and keep icon and back button — for all pages"). Callers may still pass
+ * `description`; it is not shown. On a phone the band is tighter: a smaller icon and title.
  *
  * It carries `keep-light`, so the dark-compat layer leaves its white text and translucent chips
  * alone; it reads the same in both themes. Colours are plain rgba — no color-mix(), which Chrome 109
@@ -107,7 +111,6 @@ export function HeroBand({
   icon: Icon,
   crumbs,
   title,
-  description,
   actions,
   children,
   band = "violet",
@@ -119,6 +122,7 @@ export function HeroBand({
   /** Where the page sits, nearest last; a `href` makes one a link. */
   crumbs?: readonly HeroCrumb[];
   title: string;
+  /** Not shown any more (the user, 2026-11-27): kept so callers that pass one need no change. */
   description?: ReactNode;
   actions?: ReactNode;
   /** A row under the title: view tabs, quick links. */
@@ -129,29 +133,29 @@ export function HeroBand({
   return (
     <section
       className={cn(
-        "keep-light relative overflow-hidden rounded-3xl px-4 pb-4 pt-4 text-white shadow-sm sm:px-6 sm:pb-5 sm:pt-5",
+        "keep-light relative overflow-hidden rounded-2xl px-3 pb-3 pt-3 text-white shadow-sm sm:rounded-3xl sm:px-6 sm:pb-5 sm:pt-5",
         className,
       )}
       style={{ backgroundImage: HERO_BANDS[band].join(", ") }}
     >
       <div className="pointer-events-none absolute inset-0" style={DOTS} aria-hidden="true" />
-      <div className="relative flex flex-wrap items-center gap-3">
+      <div className="relative flex flex-wrap items-center gap-2.5 sm:gap-3">
         {back ? (
           <Link
             href={back.href}
             onClick={back.onClick}
             aria-label={back.label}
             title={back.label}
-            className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border border-white/25 bg-white/10 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/25 bg-white/10 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:h-[38px] sm:w-[38px]"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           </Link>
         ) : null}
         <span
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-white/30 bg-white/15"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/30 bg-white/15 sm:h-11 sm:w-11 sm:rounded-2xl"
           aria-hidden="true"
         >
-          <Icon className="h-5 w-5" />
+          <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
         </span>
         <div className="min-w-0 flex-1 basis-[16rem]">
           {crumbs?.length ? (
@@ -170,8 +174,7 @@ export function HeroBand({
               ))}
             </nav>
           ) : null}
-          <h1 className="mt-px text-2xl font-extrabold leading-tight tracking-tight">{title}</h1>
-          {description ? <p className="max-w-[720px] text-[12.5px] text-indigo-100">{description}</p> : null}
+          <h1 className="mt-px text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{title}</h1>
         </div>
         {actions ? <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">{actions}</div> : null}
       </div>

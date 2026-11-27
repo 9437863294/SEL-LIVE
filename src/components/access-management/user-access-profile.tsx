@@ -284,11 +284,6 @@ export function UserAccessProfile({
             <h1 className="break-words text-lg font-semibold tracking-tight text-slate-800 sm:text-xl">
               {user.name || user.email}
             </h1>
-            {/* The page does not scroll, so this subtitle would cost a row of the panel below it on
-                a phone — and the name plus the tab strip already say what the screen is. */}
-            <p className="hidden text-sm text-muted-foreground sm:block">
-              Access profile · everything this user can do, and why
-            </p>
           </div>
         </div>
         {/*
