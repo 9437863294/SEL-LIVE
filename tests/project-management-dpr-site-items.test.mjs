@@ -232,3 +232,34 @@ test('a day lists each item with its tree: every sub-item its share of the month
   assert.deepEqual(day[2].leaves.map((leaf) => [leaf.key, leaf.planned]), [['stone', 40]]);
   assert.deepEqual(day[1].leaves.map((leaf) => [leaf.key, leaf.planned]), [['pit', 4]]);
 });
+
+test('an item may be linked to a BOQ line: stored safely, named by its SL No, flagged but never refused', () => {
+  // No link, or one without a BOQ line id, reads as none; a stored one is kept, trimmed.
+  assert.equal(items.sanitizeDprSiteItem({ id: 'x', scope: 'Civil', slNo: '1' }).boqLink, null);
+  assert.equal(items.sanitizeDprSiteBoqLink({ boqSlNo: '7.2' }), null);
+  assert.deepEqual(
+    items.sanitizeDprSiteItem({ id: 'x', boqLink: { boqItemId: 'b7', boqSlNo: ' 7.2 ', description: ' GI strip ', unit: 'Rmt' } }).boqLink,
+    { boqItemId: 'b7', boqSlNo: '7.2', description: 'GI strip', unit: 'Rmt' },
+  );
+  // A link copies what the line says, its ERP SL No standing in when it has no BOQ one.
+  const link = items.dprSiteBoqLinkOf({ id: 'b7', boqSlNo: '', erpSlNo: 'E-12', description: 'GI strip 50x6', unit: 'Rmt' });
+  assert.deepEqual(link, { boqItemId: 'b7', boqSlNo: 'E-12', description: 'GI strip 50x6', unit: 'Rmt' });
+  assert.equal(items.dprSiteBoqLinkLabel(link), 'BOQ E-12');
+
+  const linked = [
+    { id: 'road', scope: 'Civil', slNo: '1', boqLink: link },
+    { id: 'pit', scope: 'Civil', slNo: '2', boqLink: null },
+  ];
+  // The same line on another site item, a unit of its own, a line gone from the BOQ: each a word, no more.
+  assert.deepEqual(items.dprSiteBoqLinkWarnings({ link: null, unit: 'Rmt', items: linked }), []);
+  assert.deepEqual(items.dprSiteBoqLinkWarnings({ link, unit: 'rmt', items: linked, itemId: 'road', boqLineIds: new Set(['b7']) }), []);
+  const warnings = items.dprSiteBoqLinkWarnings({ link, unit: 'Nos', items: linked, itemId: 'pit', boqLineIds: new Set(['b1']) });
+  assert.equal(warnings.length, 3);
+  assert.match(warnings[0], /BOQ E-12 is no longer in the project's BOQ/);
+  assert.match(warnings[1], /measured in Rmt and this item in Nos/);
+  assert.match(warnings[2], /also linked to Civil 1/);
+  // A BOQ not loaded (or empty) says nothing about lines gone.
+  assert.deepEqual(items.dprSiteBoqLinkWarnings({ link, unit: 'Rmt', items: [], boqLineIds: new Set() }), []);
+  // The link is no part of the item's own checks.
+  assert.deepEqual(items.checkDprSiteItem({ draft: draft({ boqLink: link, unit: 'Nos' }), editing: null, items: [], settings }).errors, []);
+});

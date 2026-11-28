@@ -89,6 +89,9 @@ export default function SiteItemsAddPage() {
       <DprSiteItemsAdd
         data={register}
         site={site}
+        // The project's own BOQ (the main register, not the site's), to link an item to a line if wished.
+        boqLines={data.boqLines}
+        boqLoading={data.isLoading}
         initialScope={scope ?? "Civil"}
         initialPaste={searchParams?.get("paste") === "1"}
         month={dprMonthOf(today)}

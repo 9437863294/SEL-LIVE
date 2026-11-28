@@ -4,7 +4,8 @@
  * The writes of Site progress, shared by its screens:
  *
  *  - **Items** (Break Down): add several of the site's own main items at once (`dprSiteItems`), each
- *    with its sub-items, in one batch; change or delete one. A change of SL No or description is carried onto the
+ *    with its sub-items, in one batch; change one — on the Edit item page, with its sub-items, in one
+ *    batch — or delete one. A change of SL No or description is carried onto the
  *    projections, which keep a copy. A delete takes the item's sub-items with it, and is refused while
  *    projections or entered work stand on it or under it (`dprSiteItemRemoval`, checked again here).
  *  - **Sub-items** (Break Down): an item's whole breakdown — sub-items to any depth, each per unit of
@@ -41,6 +42,7 @@ import {
   DPR_SITE_ITEM_COLLECTION,
   DPR_SITE_TARGET_COLLECTION,
   dprSiteItemRemoval,
+  sanitizeDprSiteBoqLink,
   type DprSiteItem,
   type DprSiteItemDraft,
   type DprSiteItemUse,
@@ -58,6 +60,11 @@ export interface DprSiteItemSaveRequest {
   existing: DprSiteItem | null;
   /** The site's projections, to carry a new SL No or description onto the item's. */
   targets: readonly DprTarget[];
+  /**
+   * An edited item's whole breakdown, as the Edit item page checked it, written in the same batch.
+   * Left out, its sub-items stay as stored.
+   */
+  nodes?: readonly DprSiteNode[];
 }
 
 export interface DprSiteBreakdownSaveRequest {
@@ -208,7 +215,7 @@ export function useDprSiteActions({
   /* ── Items and sub-items ────────────────────────────────────────────────────────────────── */
 
   const saveItem = useCallback(
-    async ({ draft, existing, targets }: DprSiteItemSaveRequest): Promise<boolean> => {
+    async ({ draft, existing, targets, nodes }: DprSiteItemSaveRequest): Promise<boolean> => {
       if (!globalProjectId || !user || !canBreakDown) return false;
       const fields = {
         scope: draft.scope,
@@ -217,7 +224,10 @@ export function useDprSiteActions({
         unit: draft.unit.trim(),
         qty: Number(draft.qty) || 0,
         remarks: draft.remarks.trim(),
+        // The BOQ link, when the draft speaks of it (null clears it); left out, it stays as stored.
+        ...(draft.boqLink !== undefined ? { boqLink: sanitizeDprSiteBoqLink(draft.boqLink) } : {}),
       };
+      const withNodes = Boolean(existing) && nodes !== undefined;
       try {
         const batch = writeBatch(db);
         if (existing) {
@@ -227,6 +237,17 @@ export function useDprSiteActions({
           });
           if (fields.slNo !== existing.slNo || fields.description !== existing.description) {
             carryOntoTargets(batch, globalProjectId, targets, existing.id, fields);
+          }
+          // The item and its sub-items together: both saved, or neither.
+          if (nodes !== undefined) {
+            batch.set(doc(db, "projects", globalProjectId, DPR_SITE_BREAKDOWN_COLLECTION, existing.id), {
+              itemId: existing.id,
+              scope: fields.scope,
+              /** Each quantity is for one unit of its parent (the item, or the sub-item above). */
+              basis: "perUnit",
+              nodes: storedNodes(nodes),
+              ...who("updated"),
+            });
           }
         } else {
           batch.set(doc(collection(db, "projects", globalProjectId, DPR_SITE_ITEM_COLLECTION)), {
@@ -240,10 +261,15 @@ export function useDprSiteActions({
           scope: fields.scope,
           slNo: fields.slNo,
           description: fields.description,
+          ...(withNodes ? { subItems: nodes?.length ?? 0 } : {}),
+          ...(fields.boqLink !== undefined ? { boqLink: fields.boqLink?.boqSlNo ?? null } : {}),
         });
+        const subItemsText = withNodes
+          ? ` · ${nodes?.length ? `${nodes.length} sub-item${nodes.length === 1 ? "" : "s"}` : "no sub-items"}`
+          : "";
         toast({
           title: existing ? "Item saved" : "Item added",
-          description: `${fields.scope} · ${fields.slNo} ${fields.description}`,
+          description: `${fields.scope} · ${fields.slNo} ${fields.description}${subItemsText}`,
         });
         await reloadSite();
         return true;
@@ -271,6 +297,7 @@ export function useDprSiteActions({
             unit: draft.unit.trim(),
             qty: Number(draft.qty) || 0,
             remarks: String(draft.remarks ?? "").trim(),
+            boqLink: sanitizeDprSiteBoqLink(draft.boqLink ?? null),
             ...who("created"),
             ...who("updated"),
           });

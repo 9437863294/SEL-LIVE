@@ -6,7 +6,7 @@
  *
  *  - **Main items** are typed by hand: a scope, an SL No, a description, a unit, and — if known — the
  *    whole quantity of work. Projections (`dprSiteTargets`, set as the main module's Projections
- *    are) go on them.
+ *    are) go on them. Each may be linked to a BOQ line, for reference only (`DprSiteBoqLink`).
  *  - **Sub-items** are the item's own, kept from month to month (`dprSiteItemBreakdowns`, one record
  *    per item): sub-items, and sub-items of those, to any depth, each with its quantity for ONE unit
  *    of its parent and a share of it — the breakdown the site's daily entry has always worked on
@@ -16,7 +16,8 @@
  *    (`buildDprSiteBreakdown`): quantities per unit turned into the item's, the shares as worked out.
  *    The site's daily figures go on its lowest level.
  *
- * Nothing here reaches the main module: no sheet, dashboard or report reads these records.
+ * Nothing here reaches the main module: no sheet, dashboard or report reads these records, and a
+ * BOQ link carries nothing either way.
  *
  * Pure — no Firebase, no React — so it is tested with `node --experimental-strip-types --test`.
  */
@@ -71,6 +72,8 @@ export interface DprSiteItem {
   /** The whole quantity of work in its unit; 0 when it was not given. */
   qty: number;
   remarks?: string;
+  /** The BOQ line it is linked to, if any — for reference only (`DprSiteBoqLink`). */
+  boqLink?: DprSiteBoqLink | null;
   createdAt?: unknown;
   createdBy?: string;
   createdByName?: string;
@@ -81,7 +84,22 @@ export interface DprSiteItem {
 
 export type DprSiteItemDraft = Pick<DprSiteItem, "scope" | "slNo" | "description" | "unit" | "qty"> & {
   remarks: string;
+  /** Left out: the stored link stays as it is. Null: no link. */
+  boqLink?: DprSiteBoqLink | null;
 };
+
+/**
+ * The BOQ line a site item is linked to, if any (the user, 2026-11-28, of the site's items: "keep
+ * this as optional as link with boq item"). A reference only: the item keeps its own SL No, unit,
+ * sub-items, projections and entries, and nothing flows between it and the BOQ line. The line's SL
+ * No, description and unit are copied in, so the link reads the same when the BOQ is not loaded.
+ */
+export interface DprSiteBoqLink {
+  boqItemId: string;
+  boqSlNo: string;
+  description: string;
+  unit: string;
+}
 
 /** An item's sub-items: the breakdown's nodes, quantities per one unit of each parent. */
 export interface DprSiteItemBreakdown {
@@ -109,7 +127,65 @@ export function sanitizeDprSiteItem(raw: Record<string, unknown> & { id: string 
     unit: text(raw.unit),
     qty: Math.max(0, dprNumber(raw.qty)),
     remarks: text(raw.remarks),
+    boqLink: sanitizeDprSiteBoqLink(raw.boqLink),
   };
+}
+
+/* ── An optional link to a BOQ line ─────────────────────────────────────────────────────────── */
+
+/** A link as stored: one without a BOQ line id is no link. */
+export function sanitizeDprSiteBoqLink(raw: unknown): DprSiteBoqLink | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const boqItemId = text(value.boqItemId);
+  if (!boqItemId) return null;
+  return { boqItemId, boqSlNo: text(value.boqSlNo), description: text(value.description), unit: text(value.unit) };
+}
+
+/** A link to this BOQ line, with what it says copied in (its ERP SL No when it has no BOQ one). */
+export function dprSiteBoqLinkOf(line: Pick<DprBoqLike, "id" | "boqSlNo" | "erpSlNo" | "description" | "unit">): DprSiteBoqLink {
+  return {
+    boqItemId: line.id,
+    boqSlNo: text(line.boqSlNo) || text(line.erpSlNo),
+    description: text(line.description),
+    unit: text(line.unit),
+  };
+}
+
+/** "BOQ 7.2" — a link as the screens name it. */
+export const dprSiteBoqLinkLabel = (link: Pick<DprSiteBoqLink, "boqSlNo">): string => `BOQ ${link.boqSlNo || "line"}`;
+
+/**
+ * What is worth a word about a link — none of it stops a save: the BOQ line is gone from the BOQ (once
+ * the BOQ is loaded), it is measured in another unit (nothing is converted), or another site item is
+ * linked to it too (a BOQ line may well be split across site items, so this is only flagged).
+ */
+export function dprSiteBoqLinkWarnings(input: {
+  link: DprSiteBoqLink | null | undefined;
+  /** The site item's unit as typed. */
+  unit: string;
+  /** The site's items (and, on the Add page, the rows above): the one checked is left out by `itemId`. */
+  items: readonly Pick<DprSiteItem, "id" | "scope" | "slNo" | "boqLink">[];
+  itemId?: string | null;
+  /** The BOQ's line ids, once loaded; null or none skips the "gone" check. */
+  boqLineIds?: ReadonlySet<string> | null;
+}): string[] {
+  const { link } = input;
+  if (!link) return [];
+  const warnings: string[] = [];
+  const label = dprSiteBoqLinkLabel(link);
+  const unit = input.unit.trim();
+  if (input.boqLineIds && input.boqLineIds.size > 0 && !input.boqLineIds.has(link.boqItemId)) {
+    warnings.push(`${label} is no longer in the project's BOQ. Link another line, or remove the link.`);
+  }
+  if (unit && link.unit && !unitSame(unit, link.unit)) {
+    warnings.push(`${label} is measured in ${link.unit} and this item in ${unit}. The link is for reference: nothing is converted.`);
+  }
+  const others = input.items.filter((item) => item.id !== input.itemId && item.boqLink?.boqItemId === link.boqItemId);
+  if (others.length > 0) {
+    warnings.push(`${label} is also linked to ${others.map((item) => `${item.scope} ${item.slNo}`).join(", ")}.`);
+  }
+  return warnings;
 }
 
 export function sanitizeDprSiteItemBreakdown(raw: Record<string, unknown> & { id: string }): DprSiteItemBreakdown {

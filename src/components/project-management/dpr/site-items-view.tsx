@@ -9,7 +9,9 @@
  *  - **Main items** have a scope, an SL No (unique in the scope), a description, a unit and — if
  *    known — their whole quantity. They are added on a page of their own, several at once, each with
  *    its sub-items (`site-items-add.tsx`; the user, 2026-11-27: "this should be in a new page where
- *    i can add multiple items and also able to add subitems over there"); changed here, in a dialog.
+ *    i can add multiple items and also able to add subitems over there"), and changed on one laid
+ *    out the same, with its sub-items (`site-item-edit.tsx`; 2026-11-28: "make edit also a page like
+ *    add").
  *    The site's projections go on them.
  *  - **Sub-items** are each item's own, to any depth, added on the item's page ("Sub-items" on its
  *    row — `site-breakdown-editor.tsx`), each per ONE unit of its parent. They show here under their
@@ -27,6 +29,7 @@ import {
   ChevronsUpDown,
   ClipboardPaste,
   CornerDownRight,
+  Link2,
   ListPlus,
   ListTree,
   Pencil,
@@ -37,48 +40,25 @@ import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
 import { indexDprSiteProgress } from "@/lib/project-management-dpr-site";
 import {
-  DPR_SITE_ITEM_LIMITS,
-  checkDprSiteItem,
+  dprSiteBoqLinkLabel,
   dprSiteItemLabel,
   dprSiteItemRemoval,
   dprSiteItemUses,
   dprSiteSubtreeUse,
   rollUpDprSiteFigures,
-  type DprSiteItem,
-  type DprSiteItemDraft,
   type DprSiteItemUse,
 } from "@/lib/project-management-dpr-site-items";
 import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import type { DprSiteItemDeleteRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
-import { DprMessages, dprScopeTone, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
+import { dprScopeTone, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
 import { DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
-import {
-  DPR_SHEET_DIALOG,
-  DprKpiCard,
-  DprRowFilter,
-  DprScopePills,
-  DprSheetHandle,
-  DprWorkCard,
-} from "@/components/project-management/dpr/sheet-parts";
+import { DprKpiCard, DprRowFilter, DprScopePills, DprWorkCard } from "@/components/project-management/dpr/sheet-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 const SCOPE_OPTIONS: ReadonlyArray<DprScope | "All"> = ["All", ...DPR_SCOPES];
@@ -90,11 +70,6 @@ const indentFor = (depth: number): number => Math.min(depth, 12) * 14;
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** A typed quantity: blank is 0; anything else as a number, NaN when it is not one. */
-const readQty = (text: string): number => {
-  const cleaned = text.replace(/,/g, "").trim();
-  return cleaned === "" ? 0 : Number(cleaned);
-};
 const pathOf = (node: DprBreakdownNode): string =>
   [...node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()), dprSiteItemLabel(node)].join(" › ");
 
@@ -104,10 +79,10 @@ export interface DprSiteItemsViewProps {
   site: Pick<DprSiteDataState, "items" | "targets" | "entries" | "isLoading">;
   scope: DprScope | "All";
   onScope: (next: DprScope | "All") => void;
-  /** Site progress › Break Down: may add, change and delete items (and their sub-items, on their page). */
+  /** Site progress › Break Down: may add, change and delete items (and their sub-items, on their pages). */
   canBreakDown: boolean;
-  /** An item changed; resolves true once saved (the page reloads the site's records). */
-  onSaveItem: (draft: DprSiteItemDraft, existing: DprSiteItem) => Promise<boolean>;
+  /** Opens the Edit item page — the item and its sub-items, laid out as Add items. */
+  onEditItem: (itemId: string) => void;
   /** Opens the Add items page — several items at once, each with its sub-items. */
   onAddItems: () => void;
   /** The same page, with a list from Excel to paste. */
@@ -123,7 +98,7 @@ export function DprSiteItemsView({
   scope,
   onScope,
   canBreakDown,
-  onSaveItem,
+  onEditItem,
   onAddItems,
   onPasteItems,
   onDeleteItem,
@@ -131,12 +106,14 @@ export function DprSiteItemsView({
 }: DprSiteItemsViewProps) {
   const tree = register.siteTree;
   const [search, setSearch] = useState("");
-  /** The item being changed, in the dialog. */
-  const [editing, setEditing] = useState<DprSiteItem | null>(null);
   const [deleting, setDeleting] = useState<DprBreakdownNode | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  /** Items and sub-items folded down to their own row. */
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * Items and sub-items opened to show what is under them. Everything starts folded — only the main
+   * items show (the user, 2026-11-28: "all the items should be in collapsed mode") — and each opens a
+   * level at a time; held as what is open, so items loaded later arrive folded too.
+   */
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
   const uses = useMemo(() => dprSiteItemUses({ targets: site.targets, entries: site.entries }), [site.targets, site.entries]);
   const subtreeUseOf = (id: string): DprSiteItemUse => dprSiteSubtreeUse(tree, id, uses);
@@ -155,7 +132,10 @@ export function DprSiteItemsView({
     if (query) {
       const keep = new Set<string>();
       for (const node of inScope) {
-        if (`${node.slNo} ${node.description} ${node.unit}`.toLowerCase().includes(query)) {
+        // An item is found by its BOQ link too ("BOQ 7.2", or the line's words).
+        const link = node.depth === 0 ? itemById.get(node.id)?.boqLink : null;
+        const linkText = link ? ` ${dprSiteBoqLinkLabel(link)} ${link.description}` : "";
+        if (`${node.slNo} ${node.description} ${node.unit}${linkText}`.toLowerCase().includes(query)) {
           keep.add(node.id);
           let parentId = node.parentId;
           while (parentId) {
@@ -168,19 +148,19 @@ export function DprSiteItemsView({
     }
     const hidden = new Set<string>();
     for (const node of inScope) {
-      if (node.parentId && (hidden.has(node.parentId) || collapsed.has(node.parentId))) hidden.add(node.id);
+      if (node.parentId && (hidden.has(node.parentId) || !expanded.has(node.parentId))) hidden.add(node.id);
     }
     return inScope.filter((node) => !hidden.has(node.id));
-  }, [inScope, search, collapsed, tree]);
+  }, [inScope, search, expanded, tree, itemById]);
 
   const toggle = (id: string) =>
-    setCollapsed((previous) => {
+    setExpanded((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  const anyCollapsed = groups.some((node) => collapsed.has(node.id));
+  const anyExpanded = groups.some((node) => expanded.has(node.id));
 
   const planned = roots.filter((node) => (uses.get(node.id)?.projections ?? 0) > 0).length;
   const subCount = inScope.length - roots.length;
@@ -251,8 +231,7 @@ export function DprSiteItemsView({
               title={`Edit ${itemSl}`}
               onClick={(event) => {
                 event.stopPropagation();
-                const found = itemById.get(node.id);
-                if (found) setEditing(found);
+                onEditItem(node.id);
               }}
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -282,8 +261,9 @@ export function DprSiteItemsView({
 
   /** The item column: the fold arrow, the level marker, the name, and how many lie below. */
   const nameCell = (node: DprBreakdownNode, indent: number) => {
-    const folded = collapsed.has(node.id) && !search.trim();
+    const folded = !expanded.has(node.id) && !search.trim();
     const below = tree.descendantIds(node.id).length;
+    const link = node.depth === 0 ? itemById.get(node.id)?.boqLink : null;
     return (
       <span className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: indent }}>
         {!node.isLeaf ? (
@@ -310,6 +290,17 @@ export function DprSiteItemsView({
         {!node.isLeaf ? (
           <span className="shrink-0 whitespace-nowrap rounded-full bg-indigo-50 px-1.5 py-px text-[10.5px] font-bold text-indigo-700">
             {plural(below, "sub-item")}
+          </span>
+        ) : null}
+        {link ? (
+          // Its optional BOQ link, for reference: the line's SL No, the rest on hover.
+          <span
+            data-boq-link
+            className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-indigo-200 bg-card px-1.5 py-px text-[10.5px] font-bold text-indigo-700"
+            title={`Linked to ${dprSiteBoqLinkLabel(link)} · ${link.description}${link.unit ? ` (${link.unit})` : ""}`}
+          >
+            <Link2 className="h-3 w-3" aria-hidden="true" />
+            {dprSiteBoqLinkLabel(link)}
           </span>
         ) : null}
       </span>
@@ -357,7 +348,8 @@ export function DprSiteItemsView({
         title="The site's items"
         info={
           <InfoTip label="About the site's items">
-            The site&apos;s own items, kept apart from the BOQ. Projections go on the items. Each item can hold sub-items,
+            The site&apos;s own items, kept apart from the BOQ — each can be linked to a BOQ line if you wish, for
+            reference only (the chip beside its name). Projections go on the items. Each item can hold sub-items,
             and any sub-item its own, as deep as the work needs — open them with the sub-items button on the item&apos;s
             row. A sub-item&apos;s quantity is for one unit of its parent. The site enters its daily work on the lowest
             level; everything above follows it by each sub-item&apos;s share. An item with projections or work on it or
@@ -376,10 +368,10 @@ export function DprSiteItemsView({
                 variant="outline"
                 size="sm"
                 className="h-8 rounded-lg px-2.5 text-xs font-semibold"
-                onClick={() => setCollapsed(anyCollapsed ? new Set() : new Set(groups.map((node) => node.id)))}
+                onClick={() => setExpanded(anyExpanded ? new Set() : new Set(groups.map((node) => node.id)))}
               >
-                {anyCollapsed ? <ChevronsUpDown className="mr-1 h-3.5 w-3.5" /> : <ChevronsDownUp className="mr-1 h-3.5 w-3.5" />}
-                {anyCollapsed ? "Expand all" : "Collapse all"}
+                {anyExpanded ? <ChevronsDownUp className="mr-1 h-3.5 w-3.5" /> : <ChevronsUpDown className="mr-1 h-3.5 w-3.5" />}
+                {anyExpanded ? "Collapse all" : "Expand all"}
               </Button>
             ) : null}
             {canBreakDown ? (
@@ -578,15 +570,6 @@ export function DprSiteItemsView({
         )}
       </DprWorkCard>
 
-      <ItemDialog
-        editing={editing}
-        onClose={() => setEditing(null)}
-        items={site.items}
-        tree={tree}
-        settings={register.settings}
-        uses={uses}
-        onSaveItem={onSaveItem}
-      />
       <ConfirmDialog
         open={Boolean(deleting)}
         onOpenChange={(open) => (!open ? setDeleting(null) : undefined)}
@@ -604,166 +587,5 @@ export function DprSiteItemsView({
         onConfirm={handleDelete}
       />
     </div>
-  );
-}
-
-/* ── Changing an item ───────────────────────────────────────────────────────────────────────── */
-
-interface ItemDialogProps {
-  /** The item changed; null: closed. */
-  editing: DprSiteItem | null;
-  onClose: () => void;
-  items: readonly DprSiteItem[];
-  tree: DprSiteRegister["siteTree"];
-  settings: DprSiteRegister["settings"];
-  uses: ReadonlyMap<string, DprSiteItemUse>;
-  onSaveItem: DprSiteItemsViewProps["onSaveItem"];
-}
-
-function ItemDialog(props: ItemDialogProps) {
-  const { editing, onClose } = props;
-  return (
-    <Dialog open={editing !== null} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent size="md" className={cn("gap-4", DPR_SHEET_DIALOG)}>
-        <DprSheetHandle />
-        {/* Keyed, so each opening starts afresh; Cancel drops what was typed. */}
-        {editing ? <ItemForm key={editing.id} {...props} existing={editing} /> : null}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function ItemForm({ existing, onClose, items, tree, settings, uses, onSaveItem }: ItemDialogProps & { existing: DprSiteItem }) {
-  const [scope, setScope] = useState<DprScope>(existing.scope);
-  const [slNo, setSlNo] = useState(existing.slNo);
-  const [description, setDescription] = useState(existing.description);
-  const [unit, setUnit] = useState(existing.unit);
-  const [qtyText, setQtyText] = useState(existing.qty > 0 ? String(existing.qty) : "");
-  const [remarks, setRemarks] = useState(existing.remarks ?? "");
-  const [attempted, setAttempted] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-
-  const units = useMemo(
-    () => [...new Set(tree.ordered.map((candidate) => candidate.unit).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
-    [tree],
-  );
-  const ownUse = dprSiteSubtreeUse(tree, existing.id, uses);
-  const draft: DprSiteItemDraft = { scope, slNo, description, unit, qty: readQty(qtyText), remarks };
-  const check = checkDprSiteItem({ draft, editing: existing, items, settings, use: ownUse });
-  const locked = ownUse.projections > 0 || ownUse.recordedDays > 0;
-
-  const save = async () => {
-    setAttempted(true);
-    if (check.errors.length > 0) return;
-    setIsSaving(true);
-    try {
-      if (await onSaveItem(draft, existing)) onClose();
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Edit item {existing.slNo}</DialogTitle>
-        <DialogDescription>Changes reach its projections and the site&apos;s entries straight away.</DialogDescription>
-      </DialogHeader>
-      <DialogBody className="space-y-3">
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="site-item-scope">Scope</Label>
-            <Select value={scope} onValueChange={(next) => setScope(next as DprScope)} disabled={locked}>
-              <SelectTrigger id="site-item-scope" className="text-left">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {DPR_SCOPES.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {option}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="site-item-slno">SL No</Label>
-            <Input id="site-item-slno" value={slNo} maxLength={DPR_SITE_ITEM_LIMITS.slNo} onChange={(event) => setSlNo(event.target.value)} />
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="site-item-description">Item</Label>
-          <Textarea
-            id="site-item-description"
-            rows={2}
-            value={description}
-            maxLength={DPR_SITE_ITEM_LIMITS.description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="site-item-unit">Unit</Label>
-            <Input
-              id="site-item-unit"
-              value={unit}
-              list="site-item-units"
-              maxLength={DPR_SITE_ITEM_LIMITS.unit}
-              placeholder="Rmt, Cum, Nos…"
-              disabled={locked}
-              onChange={(event) => setUnit(event.target.value)}
-            />
-            <datalist id="site-item-units">
-              {units.map((option) => (
-                <option key={option} value={option} />
-              ))}
-            </datalist>
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex h-5 items-center gap-1.5">
-              <Label htmlFor="site-item-qty">Quantity</Label>
-              <InfoTip label="About the quantity">
-                The whole quantity of work in the item&apos;s unit, if known. Its sub-items are entered per unit of it, so they
-                need none of their own.
-              </InfoTip>
-            </div>
-            <Input
-              id="site-item-qty"
-              inputMode="decimal"
-              value={qtyText}
-              placeholder="Optional"
-              className="text-right tabular-nums"
-              onChange={(event) => setQtyText(event.target.value)}
-            />
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="site-item-remarks">Remarks</Label>
-          <Input
-            id="site-item-remarks"
-            value={remarks}
-            maxLength={DPR_SITE_ITEM_LIMITS.remarks}
-            placeholder="Optional"
-            onChange={(event) => setRemarks(event.target.value)}
-          />
-        </div>
-        {locked ? (
-          <p className="text-xs text-muted-foreground">It has projections or work on it or under it, so its unit and scope stay as they are.</p>
-        ) : null}
-        {attempted && (check.errors.length > 0 || check.warnings.length > 0) ? (
-          <DprMessages errors={check.errors} warnings={check.warnings} errorTitle="Fix these first" />
-        ) : !attempted && check.warnings.length > 0 ? (
-          <DprMessages errors={[]} warnings={check.warnings} />
-        ) : null}
-      </DialogBody>
-      <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:gap-0">
-        <Button variant="outline" onClick={onClose} disabled={isSaving}>
-          Cancel
-        </Button>
-        <Button onClick={() => void save()} disabled={isSaving}>
-          Save
-        </Button>
-      </DialogFooter>
-    </>
   );
 }

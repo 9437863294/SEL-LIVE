@@ -12,8 +12,9 @@
  *    site's main items and write the site's projections (`dprSiteTargets`), never the main module's.
  *  - **Items** (`view=items`, `scope`): the site's own items with their sub-items beneath, to any
  *    depth (`DprSiteItemsView`; the user, 2026-11-27: "it should never stop"). Items are added on a
- *    page of their own, several at once with their sub-items (`targets/add`); an item's sub-items
- *    are changed on its own page (`targets/breakdown?item=`). It replaced the month-by-month
+ *    page of their own, several at once with their sub-items (`targets/add`), and edited on one laid
+ *    out the same (`targets/edit?item=`); an item's sub-items also have their own page, with the
+ *    month's figures (`targets/breakdown?item=`). It replaced the month-by-month
  *    breakdown the same day; an old `view=breakdown` link lands here.
  *
  * Site progress › Break Down sets all of it; View reads it. This page resolves the project and the
@@ -38,6 +39,7 @@ import { useDprSiteRegister } from "@/components/project-management/dpr/use-dpr-
 import { useDprSiteActions } from "@/components/project-management/dpr/use-dpr-site-actions";
 import { DPR_SITE_PATHS, useDprSitePermissions } from "@/components/project-management/dpr/site-shared";
 import { DprSiteItemsView } from "@/components/project-management/dpr/site-items-view";
+import { dprSiteItemEditHref } from "@/components/project-management/dpr/site-item-edit";
 import {
   DPR_TABS,
   DprAccessDenied,
@@ -98,7 +100,7 @@ export default function SiteTargetsPage() {
   const data = useDprData(mappingIdParam, permissions.canView);
   const site = useDprSiteData(data.globalProjectId, permissions.canView);
   const register = useDprSiteRegister(data, site);
-  const { saveItem, deleteItem } = useDprSiteActions({
+  const { deleteItem } = useDprSiteActions({
     globalProjectId: data.globalProjectId,
     projectName: data.projectName,
     reloadSite: site.reload,
@@ -297,7 +299,7 @@ export default function SiteTargetsPage() {
           scope={scope}
           onScope={(next) => navigate({ scope: next })}
           canBreakDown={permissions.canBreakDown}
-          onSaveItem={(draft, existing) => saveItem({ draft, existing, targets: site.targets })}
+          onEditItem={(itemId) => router.push(dprSiteItemEditHref(mappingId, { itemId, ...(scope !== "All" ? { scope } : {}) }))}
           onAddItems={() => router.push(addItemsHref(false))}
           onPasteItems={() => router.push(addItemsHref(true))}
           onDeleteItem={deleteItem}

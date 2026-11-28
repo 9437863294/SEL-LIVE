@@ -6,7 +6,9 @@
  * add multiple items and also able to add subitems over there").
  *
  *  - **Rows.** One card per new item: SL No (blank takes the next free number in the scope), the
- *    item, its unit, its whole quantity if known, remarks. "Add another item" adds a row; a list
+ *    item, its unit, its whole quantity if known, remarks — and, optionally, a BOQ line it is linked
+ *    to for reference (`SiteBoqLinkField`; the user, 2026-11-28: "keep this as optional as link
+ *    with boq item"), which fills whatever of those is still blank. "Add another item" adds a row; a list
  *    pasted from Excel adds rows too. A blank row is left out when saving.
  *  - **Sub-items** under each item, in the rows the user drew for them (`SiteSubItemRows`): each per
  *    ONE unit of its parent, its unit and share, "+" for one under it, to any depth.
@@ -21,27 +23,29 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
-import { ArrowLeft, CheckCircle2, ClipboardPaste, ListTree, Loader2, Lock, PencilLine, Plus, Save, Trash2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ClipboardPaste, Loader2, Lock, PencilLine, Plus, Save } from "lucide-react";
 import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
 import { buildDprSiteTree, checkDprSitePlan, type DprSiteTree } from "@/lib/project-management-dpr-site";
 import {
-  DPR_SITE_ITEM_LIMITS,
   checkDprSiteItem,
+  dprSiteBoqLinkOf,
+  dprSiteBoqLinkWarnings,
   dprSiteItemLabel,
   findDprSiteMatches,
   readDprSitePastedRows,
+  type DprSiteBoqLink,
   type DprSiteItem,
   type DprSiteItemDraft,
 } from "@/lib/project-management-dpr-site-items";
 import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import type { DprSiteNewItem } from "@/components/project-management/dpr/use-dpr-site-actions";
-import { DprMessages } from "@/components/project-management/dpr/dpr-shell";
 import { DprGradientChip } from "@/components/project-management/dpr/reports-parts";
 import { DPR_SHEET_DIALOG, DprScopePills, DprSheetHandle } from "@/components/project-management/dpr/sheet-parts";
+import { SiteItemCard, siteItemFieldId } from "@/components/project-management/dpr/site-item-card";
+import { SiteBoqLinkField, fillFromBoqLine, type SiteBoqLine } from "@/components/project-management/dpr/site-boq-link";
 import {
-  SiteSubItemRows,
   addNodeDraft,
   draftToNode,
   removeNodeDrafts,
@@ -61,7 +65,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
@@ -70,7 +73,7 @@ import { cn } from "@/lib/utils";
 /** One save is one batch: an item and its sub-items are two writes, and a batch takes 500. */
 const MAX_ITEMS_PER_SAVE = 200;
 const NO_RECORDS: ReadonlySet<string> = new Set();
-const FIELD_LABEL = "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground";
+const UNITS_LIST_ID = "site-new-item-units";
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -84,6 +87,8 @@ interface ItemRow {
   qty: string;
   remarks: string;
   nodes: NodeDraft[];
+  /** The BOQ line it is linked to, if any — for reference only. */
+  boqLink: DprSiteBoqLink | null;
   /** "Add as new item" was chosen over an item of the same name already there. */
   confirmedNew: boolean;
 }
@@ -96,11 +101,12 @@ const blankRow = (): ItemRow => ({
   qty: "",
   remarks: "",
   nodes: [],
+  boqLink: null,
   confirmedNew: false,
 });
 
 const isBlank = (row: ItemRow): boolean =>
-  row.slNo === null && !row.description.trim() && !row.unit.trim() && !row.qty.trim() && !row.remarks.trim() && row.nodes.length === 0;
+  row.slNo === null && !row.description.trim() && !row.unit.trim() && !row.qty.trim() && !row.remarks.trim() && row.nodes.length === 0 && !row.boqLink;
 
 /** A typed quantity: blank is 0; anything else as a number, NaN when it is not one. */
 const readQty = (text: string): number => {
@@ -109,7 +115,8 @@ const readQty = (text: string): number => {
 };
 
 const normalName = (value: string): string => value.toLowerCase().replace(/\s+/g, " ").trim();
-const itemInputId = (key: string) => `site-new-item-description-${key}`;
+/** A row's card: its id, and its boxes' (`siteItemFieldId`). */
+const cardId = (key: string) => `site-new-item-${key}`;
 
 /** A row read for the checks and the save. */
 interface RowModel {
@@ -130,6 +137,9 @@ export interface DprSiteItemsAddProps {
   /** The site's register (`useDprSiteRegister`): the items already there (for "already added?") and unit precision. */
   data: Pick<DprSiteRegister, "settings" | "decimalsFor" | "isLoading" | "siteTree">;
   site: Pick<DprSiteDataState, "items" | "isLoading" | "loadError">;
+  /** The project's BOQ lines (`useDprData().boqLines`), to link an item to one — optional. */
+  boqLines: readonly SiteBoqLine[];
+  boqLoading?: boolean;
   /** The scope the new items go into as the page opens. */
   initialScope: DprScope;
   /** The paste dialog opens with the page (the list's "Paste from Excel"). */
@@ -149,6 +159,8 @@ export interface DprSiteItemsAddProps {
 export function DprSiteItemsAdd({
   data,
   site,
+  boqLines,
+  boqLoading = false,
   initialScope,
   initialPaste = false,
   month,
@@ -183,6 +195,7 @@ export function DprSiteItemsAdd({
       return String(whole.length > 0 ? Math.max(...whole) + 1 : 1);
     };
     const namesAbove = new Map<string, number>();
+    const boqLineIds = boqLines.length > 0 ? new Set(boqLines.map((line) => line.id)) : null;
     return rows.map((row, index) => {
       const blank = isBlank(row);
       const slNo = row.slNo ?? nextWhole();
@@ -193,6 +206,7 @@ export function DprSiteItemsAdd({
         unit: row.unit,
         qty: readQty(row.qty),
         remarks: row.remarks,
+        boqLink: row.boqLink,
       };
       const nodes = row.nodes.map(draftToNode);
       const tree = buildDprSiteTree(nodes, row.unit.trim());
@@ -211,7 +225,11 @@ export function DprSiteItemsAdd({
           recorded: NO_RECORDS,
         });
         errors.push(...itemCheck.errors, ...plan.errors);
-        warnings.push(...itemCheck.warnings, ...plan.warnings);
+        warnings.push(
+          ...itemCheck.warnings,
+          ...plan.warnings,
+          ...dprSiteBoqLinkWarnings({ link: row.boqLink, unit: row.unit, items: known, itemId: `new-${row.key}`, boqLineIds }),
+        );
         if (matches.exact.length > 0 && !row.confirmedNew) {
           errors.push("This name is already added: open it, or choose Add as new item.");
         }
@@ -219,11 +237,19 @@ export function DprSiteItemsAdd({
         const above = name ? namesAbove.get(name) : undefined;
         if (above !== undefined) warnings.push(`Item ${above} on this page has the same name.`);
         if (name && above === undefined) namesAbove.set(name, index + 1);
-        known.push({ id: `new-${row.key}`, scope, slNo, description: row.description.trim(), unit: row.unit.trim(), qty: 0 });
+        known.push({
+          id: `new-${row.key}`,
+          scope,
+          slNo,
+          description: row.description.trim(),
+          unit: row.unit.trim(),
+          qty: 0,
+          boqLink: row.boqLink,
+        });
       }
       return { row, blank, slNo, draft, tree, draftById, exact: matches.exact, similar: matches.similar, errors, warnings };
     });
-  }, [rows, scope, site.items, siteTree, settings, month]);
+  }, [rows, scope, site.items, siteTree, settings, month, boqLines]);
 
   const filled = models.filter((model) => !model.blank);
   const withErrors = filled.filter((model) => model.errors.length > 0);
@@ -255,7 +281,7 @@ export function DprSiteItemsAdd({
     setRows((previous) => previous.map((row) => (row.key === key ? { ...row, nodes: change(row.nodes) } : row)));
   const addRow = () => {
     const row = blankRow();
-    focusId.current = itemInputId(row.key);
+    focusId.current = siteItemFieldId(cardId(row.key), "description");
     setRows((previous) => [...previous, row]);
   };
   const removeRow = (key: string) =>
@@ -281,7 +307,7 @@ export function DprSiteItemsAdd({
     setAttempted(true);
     if (withErrors.length > 0 || tooMany) {
       const first = withErrors[0];
-      if (first) document.getElementById(`site-new-item-${first.row.key}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      if (first) document.getElementById(cardId(first.row.key))?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
     setSaving(true);
@@ -373,8 +399,9 @@ export function DprSiteItemsAdd({
         <InfoTip label="About adding items">
           Every item on this page goes into the scope chosen here. An SL No left blank takes the next free number in it. Each
           item can have sub-items, and each sub-item its own, as deep as the work needs: their quantity is for ONE unit of
-          the item or sub-item above (a 100 m road&apos;s layers are 1 m per metre). Blank rows are left out. Nothing is
-          saved until Save.
+          the item or sub-item above (a 100 m road&apos;s layers are 1 m per metre). An item can be linked to a BOQ line, if
+          you wish — for reference only; linking fills in whatever of its name, unit and quantity is still blank. Blank
+          rows are left out. Nothing is saved until Save.
         </InfoTip>
         <Button type="button" variant="outline" size="sm" className="ml-auto h-8 rounded-lg px-3 text-xs font-semibold" onClick={() => setPasteOpen(true)}>
           <ClipboardPaste className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
@@ -383,24 +410,73 @@ export function DprSiteItemsAdd({
       </section>
 
       <ol className="space-y-3" aria-label="Items to add">
-        {models.map((model, index) => (
-          <ItemCard
-            key={model.row.key}
-            model={model}
-            index={index}
-            scope={scope}
-            units={units}
-            showErrors={attempted}
-            decimalsFor={decimalsFor}
-            onEdit={(patch) => editRow(model.row.key, patch)}
-            onRemove={() => removeRow(model.row.key)}
-            onAddNode={(parentId) => addNode(model.row.key, parentId)}
-            onRemoveNode={(id) => editNodes(model.row.key, (nodes) => removeNodeDrafts(nodes, model.tree, id))}
-            onEditNode={(id, patch) => editNodes(model.row.key, (nodes) => nodes.map((node) => (node.id === id ? { ...node, ...patch } : node)))}
-            onOpenItem={(itemId) => requestLeave(() => onOpenItem(itemId))}
-          />
-        ))}
+        {models.map((model, index) => {
+          const { row } = model;
+          return (
+            <li key={row.key} className="min-w-0">
+              <SiteItemCard
+                idBase={cardId(row.key)}
+                label={`Item ${index + 1}`}
+                values={{ slNo: row.slNo ?? "", description: row.description, unit: row.unit, qty: row.qty, remarks: row.remarks }}
+                slNoPlaceholder={model.slNo}
+                unitsListId={UNITS_LIST_ID}
+                tree={model.tree}
+                draftById={model.draftById}
+                decimalsFor={decimalsFor}
+                errors={model.errors}
+                warnings={model.warnings}
+                showErrors={attempted}
+                blank={model.blank}
+                onEdit={(patch) =>
+                  editRow(row.key, {
+                    ...patch,
+                    // A blank SL No takes the next free number; a new name asks "already added?" again.
+                    ...(patch.slNo !== undefined ? { slNo: patch.slNo.trim() ? patch.slNo : null } : {}),
+                    ...(patch.description !== undefined ? { confirmedNew: false } : {}),
+                  })
+                }
+                onRemove={() => removeRow(row.key)}
+                onAddNode={(parentId) => addNode(row.key, parentId)}
+                onRemoveNode={(id) => editNodes(row.key, (nodes) => removeNodeDrafts(nodes, model.tree, id))}
+                onEditNode={(id, patch) => editNodes(row.key, (nodes) => nodes.map((node) => (node.id === id ? { ...node, ...patch } : node)))}
+                linkRow={
+                  <SiteBoqLinkField
+                    link={row.boqLink}
+                    scope={scope}
+                    boqLines={boqLines}
+                    boqLoading={boqLoading}
+                    label={`Item ${index + 1}`}
+                    onChange={(line) =>
+                      editRow(
+                        row.key,
+                        line
+                          ? (() => {
+                              // What is still blank comes from the BOQ line; a new name asks "already added?" again.
+                              const filledIn = fillFromBoqLine(row, line);
+                              return {
+                                ...filledIn,
+                                boqLink: dprSiteBoqLinkOf(line),
+                                ...(filledIn.description !== undefined ? { confirmedNew: false } : {}),
+                              };
+                            })()
+                          : { boqLink: null },
+                      )
+                    }
+                  />
+                }
+                notice={
+                  <AlreadyAdded model={model} scope={scope} onAddNew={() => editRow(row.key, { confirmedNew: true })} onOpenItem={(itemId) => requestLeave(() => onOpenItem(itemId))} />
+                }
+              />
+            </li>
+          );
+        })}
       </ol>
+      <datalist id={UNITS_LIST_ID}>
+        {units.map((option) => (
+          <option key={option} value={option} />
+        ))}
+      </datalist>
       <Button type="button" variant="outline" className="h-11 w-full rounded-2xl border-dashed font-bold" onClick={addRow}>
         <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
         Add another item
@@ -466,215 +542,52 @@ function BackButton({ onBack }: { onBack: () => void }) {
   );
 }
 
-/* ── One new item ───────────────────────────────────────────────────────────────────────────── */
+/* ── Already added? ───────────────────────────────────────────────────────────────────────── */
 
-function ItemCard({
+/** A name the scope already has asks first — open that item, or add a new one; similar names are offered. */
+function AlreadyAdded({
   model,
-  index,
   scope,
-  units,
-  showErrors,
-  decimalsFor,
-  onEdit,
-  onRemove,
-  onAddNode,
-  onRemoveNode,
-  onEditNode,
+  onAddNew,
   onOpenItem,
 }: {
   model: RowModel;
-  index: number;
   scope: DprScope;
-  units: readonly string[];
-  /** Save was tried: the errors show. */
-  showErrors: boolean;
-  decimalsFor: (unit: string) => number;
-  onEdit: (patch: Partial<ItemRow>) => void;
-  onRemove: () => void;
-  onAddNode: (parentId: string | null) => void;
-  onRemoveNode: (id: string) => void;
-  onEditNode: (id: string, patch: Partial<NodeDraft>) => void;
+  onAddNew: () => void;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { row, tree, slNo } = model;
-  const unit = row.unit.trim();
-  const label = `Item ${index + 1}`;
-  const failing = showErrors && model.errors.length > 0;
-  const idFor = (field: string) => `site-new-item-${field}-${row.key}`;
-  return (
-    <li
-      id={`site-new-item-${row.key}`}
-      className={cn("min-w-0 rounded-2xl border bg-card shadow-sm", failing ? "border-rose-300" : "border-border/60")}
-    >
-      <div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2 px-4 pt-3 pb-3 xl:flex-nowrap">
-        <div className="w-20 shrink-0">
-          <label htmlFor={idFor("slno")} className={FIELD_LABEL}>
-            SL No
-          </label>
-          <Input
-            id={idFor("slno")}
-            aria-label={`${label}: SL No (blank: ${slNo})`}
-            value={row.slNo ?? ""}
-            placeholder={slNo}
-            maxLength={DPR_SITE_ITEM_LIMITS.slNo}
-            className="h-9 tabular-nums"
-            onChange={(event) => onEdit({ slNo: event.target.value.trim() ? event.target.value : null })}
-          />
-        </div>
-        <div className="min-w-0 flex-1 basis-[calc(100%-6.5rem)] sm:basis-[16rem]">
-          <label htmlFor={itemInputId(row.key)} className={FIELD_LABEL}>
-            Item
-          </label>
-          <Input
-            id={itemInputId(row.key)}
-            aria-label={`${label}: description`}
-            value={row.description}
-            maxLength={DPR_SITE_ITEM_LIMITS.description}
-            placeholder="e.g. Approach road with GSB and WMM"
-            className="h-9"
-            onChange={(event) => onEdit({ description: event.target.value, confirmedNew: false })}
-          />
-        </div>
-        <div className="w-28 shrink-0">
-          <label htmlFor={idFor("unit")} className={FIELD_LABEL}>
-            Unit
-          </label>
-          <Input
-            id={idFor("unit")}
-            aria-label={`${label}: unit`}
-            value={row.unit}
-            list="site-new-item-units"
-            maxLength={DPR_SITE_ITEM_LIMITS.unit}
-            placeholder="Rmt, Cum…"
-            className="h-9"
-            onChange={(event) => onEdit({ unit: event.target.value })}
-          />
-          {index === 0 ? (
-            <datalist id="site-new-item-units">
-              {units.map((option) => (
-                <option key={option} value={option} />
-              ))}
-            </datalist>
-          ) : null}
-        </div>
-        <div className="w-28 shrink-0">
-          <label htmlFor={idFor("qty")} className={FIELD_LABEL}>
-            Quantity
-          </label>
-          <Input
-            id={idFor("qty")}
-            aria-label={`${label}: whole quantity (optional)`}
-            inputMode="decimal"
-            value={row.qty}
-            placeholder="Optional"
-            className="h-9 text-right tabular-nums"
-            onChange={(event) => onEdit({ qty: event.target.value })}
-          />
-        </div>
-        <div className="min-w-0 flex-1 basis-[calc(100%-3rem)] sm:basis-[12rem] xl:max-w-[16rem]">
-          <label htmlFor={idFor("remarks")} className={FIELD_LABEL}>
-            Remarks
-          </label>
-          <Input
-            id={idFor("remarks")}
-            aria-label={`${label}: remarks`}
-            value={row.remarks}
-            maxLength={DPR_SITE_ITEM_LIMITS.remarks}
-            placeholder="Optional"
-            className="h-9"
-            onChange={(event) => onEdit({ remarks: event.target.value })}
-          />
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-9 w-9 shrink-0 text-rose-600 hover:text-rose-700"
-          aria-label={`Remove ${label.toLowerCase()}`}
-          title={`Remove ${label.toLowerCase()} from the page`}
-          onClick={onRemove}
-        >
-          <Trash2 className="h-4 w-4" aria-hidden="true" />
+  const { row } = model;
+  if (row.confirmedNew) return null;
+  if (model.exact.length > 0) {
+    return (
+      <div className="mx-4 mb-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        <p className="font-bold">
+          “{row.description.trim()}” is already added in {scope}. Open it to work on its sub-items, or add a new item.
+        </p>
+        <ul className="space-y-1.5">
+          {model.exact.map((match) => (
+            <MatchRow key={match.id} node={match} onOpen={() => onOpenItem(match.boqItemId)} />
+          ))}
+        </ul>
+        <Button type="button" size="sm" variant="outline" className="h-8 bg-card text-xs" onClick={onAddNew}>
+          <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Add as new item
         </Button>
       </div>
-
-      {/* Already added: the same name asks first; similar names are offered. */}
-      {model.exact.length > 0 && !row.confirmedNew ? (
-        <div className="mx-4 mb-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          <p className="font-bold">
-            “{row.description.trim()}” is already added in {scope}. Open it to work on its sub-items, or add a new item.
-          </p>
-          <ul className="space-y-1.5">
-            {model.exact.map((match) => (
-              <MatchRow key={match.id} node={match} onOpen={() => onOpenItem(match.boqItemId)} />
-            ))}
-          </ul>
-          <Button type="button" size="sm" variant="outline" className="h-8 bg-card text-xs" onClick={() => onEdit({ confirmedNew: true })}>
-            <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Add as new item
-          </Button>
-        </div>
-      ) : model.similar.length > 0 && !row.confirmedNew ? (
-        <div className="mx-4 mb-3 space-y-1.5 rounded-xl border border-border/60 bg-muted/30 p-3 text-xs">
-          <p className="font-semibold text-muted-foreground">Already added with a similar name — open one to work on its sub-items:</p>
-          <ul className="space-y-1.5">
-            {model.similar.map((match) => (
-              <MatchRow key={match.id} node={match} onOpen={() => onOpenItem(match.boqItemId)} />
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {/* Its sub-items, in the rows of the sub-items page. */}
-      <div className="border-t border-border/60">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2">
-          <ListTree className="h-4 w-4 shrink-0 text-violet-600" aria-hidden="true" />
-          <span className="text-sm font-semibold">Sub-items</span>
-          <span className="min-w-0 truncate text-xs text-muted-foreground">
-            {tree.ordered.length === 0
-              ? "None — the site records against the item"
-              : `${plural(tree.ordered.length, "sub-item")} · per 1 ${unit || "unit"} of the item`}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="ml-auto h-8 rounded-lg px-2.5 text-xs font-semibold"
-            aria-label={`${label}: add a sub-item`}
-            onClick={() => onAddNode(null)}
-          >
-            <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            Add sub-item
-          </Button>
-        </div>
-        {tree.ordered.length > 0 ? (
-          <div className="min-w-0 border-t border-border/60">
-            <SiteSubItemRows
-              tree={tree}
-              draftById={model.draftById}
-              itemUnit={unit}
-              canEdit
-              decimalsFor={decimalsFor}
-              onAdd={onAddNode}
-              onRemove={onRemoveNode}
-              onEdit={onEditNode}
-              labelPrefix={`${label}, `}
-            />
-          </div>
-        ) : null}
+    );
+  }
+  if (model.similar.length > 0) {
+    return (
+      <div className="mx-4 mb-3 space-y-1.5 rounded-xl border border-border/60 bg-muted/30 p-3 text-xs">
+        <p className="font-semibold text-muted-foreground">Already added with a similar name — open one to work on its sub-items:</p>
+        <ul className="space-y-1.5">
+          {model.similar.map((match) => (
+            <MatchRow key={match.id} node={match} onOpen={() => onOpenItem(match.boqItemId)} />
+          ))}
+        </ul>
       </div>
-
-      {(failing || model.warnings.length > 0) && !model.blank ? (
-        <div className="border-t border-border/60 px-4 py-3">
-          <DprMessages
-            errors={failing ? model.errors : []}
-            warnings={model.warnings}
-            errorTitle={`Fix these in ${label.toLowerCase()}`}
-            warningTitle="Worth checking — these do not stop a save"
-          />
-        </div>
-      ) : null}
-    </li>
-  );
+    );
+  }
+  return null;
 }
 
 /** An item or sub-item already added, with the way to its item's sub-items. */
