@@ -37,7 +37,7 @@ const GROUPS: Array<{ id: string; label?: string; keys: DprTabKey[]; site?: bool
   { id: "home", keys: ["dashboard"] },
   { id: "work", label: "Daily work", keys: ["record", "projections", "breakdown"] },
   { id: "review", label: "Review", keys: ["log", "reports"] },
-  { id: "site", label: "Site progress", keys: ["siteEntry", "siteTargets"], site: true },
+  { id: "site", label: "Site progress", keys: ["siteEntry", "siteTargets", "siteReports"], site: true },
   { id: "setup", keys: ["settings"] },
 ];
 
@@ -117,6 +117,7 @@ function DprModuleFrame({
     : [
         tab("siteEntry", "Today", { emphasized: true, exact: true, ariaLabel: "Enter today's site progress" }),
         tab("siteTargets", "Targets"),
+        tab("siteReports", "Reports"),
       ];
 
   return (

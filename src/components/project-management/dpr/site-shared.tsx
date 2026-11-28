@@ -19,6 +19,7 @@ import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
 export const DPR_SITE_PATHS = {
   entry: DPR_SITE_BASE_PATH,
   targets: `${DPR_SITE_BASE_PATH}/targets`,
+  reports: `${DPR_SITE_BASE_PATH}/reports`,
 } as const;
 
 export interface DprSitePermissions {
@@ -34,6 +35,8 @@ export interface DprSitePermissions {
   canBreakDown: boolean;
   /** Site progress › Reopen: reopen a submitted day; enter a day past the backdating limit. */
   canReopen: boolean;
+  /** Site progress › Export: take a report's figures away as a CSV file. */
+  canExport: boolean;
   /** DPR › View: the main Daily Progress screens. */
   canViewMain: boolean;
 }
@@ -47,6 +50,7 @@ export function useDprSitePermissions(): DprSitePermissions {
     canRecord: allowed("Record"),
     canBreakDown: allowed("Break Down"),
     canReopen: allowed("Reopen"),
+    canExport: allowed("Export"),
     canViewMain: allowed("View", DPR_PERMISSION_RESOURCE),
   };
 }

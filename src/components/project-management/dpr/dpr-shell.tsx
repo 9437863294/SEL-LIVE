@@ -535,7 +535,8 @@ export type DprTabKey =
   | "reports"
   | "settings"
   | "siteEntry"
-  | "siteTargets";
+  | "siteTargets"
+  | "siteReports";
 
 export const DPR_TABS: ReadonlyArray<{
   key: DprTabKey;
@@ -628,6 +629,16 @@ export const DPR_TABS: ReadonlyArray<{
     description:
       "The site's own items, their projections, and each month's breakdown into sub-items for the site to record against.",
   },
+  {
+    key: "siteReports",
+    tone: "rose",
+    label: "Site reports",
+    navLabel: "Reports",
+    path: `${DPR_BASE_PATH}/site/reports`,
+    icon: FileBarChart2,
+    description:
+      "The site's progress item by item, plan against actual, day by day, manpower, plant, delays and recording, for the period and scope you choose.",
+  },
 ];
 
 /** A DPR path with the project carried along, plus any extra query parameters. */
@@ -683,6 +694,16 @@ export function DprHeader({
 export const formatQtyAt = (value: number, decimals: number): string =>
   new Intl.NumberFormat("en-IN", { maximumFractionDigits: decimals }).format(
     Math.round(value * 10 ** decimals) / 10 ** decimals,
+  );
+
+/**
+ * A quantity at exactly `decimals` places — "0.70", "1.00", "1,200.50". Site progress shows its
+ * figures so (the user, 2026-11-28: "keep 2 decimals", then "it should show 0.70"). A rounded -0
+ * reads 0.00.
+ */
+export const formatQtyFixed = (value: number, decimals: number): string =>
+  new Intl.NumberFormat("en-IN", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(
+    Math.round(value * 10 ** decimals) / 10 ** decimals || 0,
   );
 
 /** One headline figure with its label and, optionally, a line on how it was worked out. */

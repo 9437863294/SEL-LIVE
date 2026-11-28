@@ -44,24 +44,25 @@ import {
   Split,
   Target,
 } from "lucide-react";
-import type { DprSettings } from "@/lib/project-management-dpr-plan";
+import { dprUnitOptions, type DprSettings } from "@/lib/project-management-dpr-plan";
 import {
   buildDprSiteTree,
   checkDprSitePlan,
   dprMonthRange,
   dprSiteItemValue,
+  dprSiteQtyDecimals,
   dprSiteRollUp,
   formatDprMonth,
   indexDprSiteProgress,
   type DprSiteNode,
   type DprSiteProgressIndex,
 } from "@/lib/project-management-dpr-site";
-import { dprSiteItemLine, type DprSiteItem } from "@/lib/project-management-dpr-site-items";
+import { dprSiteItemLine, dprSiteUnitWarnings, type DprSiteItem } from "@/lib/project-management-dpr-site-items";
 import type { DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import type { DprSiteBreakdownSaveRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
 import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
-import { DprMessages, dprHref, dprScopeTone, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
+import { DprMessages, dprHref, dprScopeTone, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import {
   SiteSubItemRows,
   addNodeDraft,
@@ -88,6 +89,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 const BREAKDOWN_COLOURS = ["#8b5cf6", "#6d28d9"] as const;
+const UNITS_LIST_ID = "site-breakdown-units";
 /** Where an item's sub-items open: `?project=&item=` (and a month for the figures, this month without one). */
 export const dprSiteBreakdownHref = (mappingId: string, { itemId, month }: { itemId: string; month?: string }): string =>
   dprHref(`${DPR_SITE_PATHS.targets}/breakdown`, mappingId, { item: itemId, ...(month ? { month } : {}) });
@@ -109,7 +111,9 @@ export interface DprSiteBreakdownEditorProps {
 }
 
 export function DprSiteBreakdownEditor({ data, site, month, itemId, canBreakDown, onSave, onBack }: DprSiteBreakdownEditorProps) {
-  const { plan, settings, decimalsFor } = data;
+  const { plan, settings } = data;
+  // Site figures: 2 decimals in every unit, so parts of a unit show (0.7 Nos, not 1).
+  const decimalsFor = dprSiteQtyDecimals;
   const item = useMemo(() => site.items.find((candidate) => candidate.id === itemId) ?? null, [site.items, itemId]);
   /** Its sub-items as stored, per unit of each parent; none yet is an empty list. */
   const storedNodes = useMemo(
@@ -220,7 +224,7 @@ function BreakdownForm({
   /** Its sub-items as stored, per unit of each parent. */
   storedNodes: readonly DprSiteNode[];
   month: string;
-  settings: Pick<DprSettings, "wholeNumberUnits">;
+  settings: Pick<DprSettings, "wholeNumberUnits" | "units">;
   decimalsFor: (unit: string) => number;
   /** Counted site progress, line by line. */
   progress: DprSiteProgressIndex;
@@ -240,7 +244,7 @@ function BreakdownForm({
 
   const unit = item.unit || "";
   const decimals = decimalsFor(unit);
-  const fmt = (value: number) => formatQtyAt(value, decimals);
+  const fmt = (value: number) => formatQtyFixed(value, decimals);
   const monthRange = useMemo(() => dprMonthRange(month), [month]);
   const monthText = formatDprMonth(month);
   const itemSlNo = item.boqSlNo || item.erpSlNo || "";
@@ -249,6 +253,9 @@ function BreakdownForm({
   // Each sub-item's unit (its own or its parent's), its share, and its quantity per unit of the item.
   const tree = useMemo(() => buildDprSiteTree(nodes, unit), [nodes, unit]);
   const draftById = useMemo(() => new Map(drafts.map((draft) => [draft.id, draft])), [drafts]);
+  /** The units offered: Settings' list (Daily Progress › Settings › Lists), then any other this item already uses. */
+  const units = useMemo(() => dprUnitOptions(settings, [unit, ...tree.ordered.map((node) => node.unit)]), [settings, unit, tree]);
+  const unitWarnings = useMemo(() => dprSiteUnitWarnings(drafts.map((draft) => draft.unit), settings), [drafts, settings]);
   /** Done this month per sub-item, in its unit: a leaf's own, a parent's followed from its children. */
   const doneByNode = useMemo(
     () => dprSiteRollUp(tree, (node) => progress.line(node.id, monthRange)),
@@ -464,10 +471,17 @@ function BreakdownForm({
                 recorded={recordedIds}
                 figures={{ target, monthText, done: doneByNode }}
                 decimalsFor={decimalsFor}
+                unitsListId={UNITS_LIST_ID}
+                unitOptions={units}
                 onAdd={addNode}
                 onRemove={removeNode}
                 onEdit={editNode}
               />
+              <datalist id={UNITS_LIST_ID}>
+                {units.map((option) => (
+                  <option key={option} value={option} />
+                ))}
+              </datalist>
             </>
           )}
         </div>
@@ -483,7 +497,7 @@ function BreakdownForm({
 
       <DprMessages
         errors={check.errors}
-        warnings={check.warnings}
+        warnings={[...check.warnings, ...unitWarnings]}
         errorTitle={canBreakDown ? "Fix these before saving" : "These sub-items need fixing"}
         warningTitle={canBreakDown ? "Worth checking — these do not stop a save" : "Worth checking"}
       />

@@ -66,6 +66,20 @@ export const DPR_SITE_ENTRY_COLLECTION = "dprSiteDayEntries";
  * and breakdowns) and Reopen (reopen a submitted day for a correction).
  */
 export const DPR_SITE_PERMISSION_RESOURCE = "Project Management.Site Progress";
+
+/**
+ * Site figures take 2 decimals in every unit — whole-number units (Nos, Each…) included (the user,
+ * 2026-11-28: "if its completed below 1 qty its not showing how much, like .2 or .31", then "keep 2
+ * decimals"). The site's sub-items are shares of ONE unit of their parent, so work is often part of
+ * a unit: an item whose 70% sub-item is done stands at 0.7 Nos, not 1, and a sub-item can be 0.31
+ * done. The site enters such figures and every site screen shows them; a whole number still shows
+ * whole. The projections are planned as before, and a sub-item's quantity per unit of its parent
+ * keeps its own finer precision (it defines the work; it is not work done).
+ */
+export const DPR_SITE_QTY_DECIMALS = 2;
+
+/** The site rule as a `decimalsFor(unit)`, for the screens that take one: the same two places in every unit. */
+export const dprSiteQtyDecimals: (unit?: string) => number = () => DPR_SITE_QTY_DECIMALS;
 export const DPR_SITE_BASE_PATH = "/project-management/dpr/site";
 
 /** Levels of sub-items below an item: no limit (the user, 2026-11-27: "it should never stop"). */
@@ -1206,7 +1220,8 @@ export function checkDprSiteEntry(input: {
       errors.push(`${leaf.label}: enter a number, zero or more.`);
       continue;
     }
-    const decimals = dprUnitDecimals(leaf.unit, settings);
+    // Part of a unit is real site work (0.31 of a Nos sub-item): any unit takes 2 decimals here.
+    const decimals = DPR_SITE_QTY_DECIMALS;
     if (!fitsUnitPrecision(qty, decimals)) errors.push(`${leaf.label}: ${precisionMessage(leaf.unit, decimals)}`);
     if (qty > 0) anyWork = true;
     if (leaf.planned > 0 && leaf.doneBefore + qty > leaf.planned + EPSILON) {

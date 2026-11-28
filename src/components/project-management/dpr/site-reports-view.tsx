@@ -1,0 +1,1099 @@
+"use client";
+
+/**
+ * Site progress › Reports — the site's own reports (the user, 2026-11-28, of the site's data:
+ * "where is report, if not available make all the possible reports"), over the site's own items,
+ * sub-items, projections and daily entries only. Each is scoped to Civil, Erection, Supply or all of
+ * them and read over whatever period the picker is set to; counted work is submitted work.
+ *
+ *  - **Item progress**: every item, and under it its sub-items to any depth (folded, as on the items
+ *    page) — planned, done, variance, achievement, done to date against the whole quantity, balance,
+ *    days worked (`buildDprSiteProgressReport`).
+ *  - **Plan vs actual**: the period's plan against the work, bucket by bucket, as a share of the plan
+ *    — unit-free, each item counting equally (the main module's chart, without money: site items
+ *    carry no rate).
+ *  - **Day by day**: what was done on each day recorded, line by line (`buildDprSiteDailyRegister`).
+ *  - **Manpower**, **Plant**, **Delays**: the site diary — trades and man-days, machines and their
+ *    hours, time lost, weather and hindrances (the main module's builders over the site's days).
+ *  - **Recording**: each recording day submitted, left as a draft or missing, with who prepared it
+ *    (`buildDprSiteRecordingStatus`).
+ *
+ * Export (Site progress › Export) takes the open report as CSV. Props only — the page
+ * (`dpr/site/reports/page.tsx`) checks access and loads the records — so a probe can render it with
+ * fabricated data.
+ */
+
+import { useMemo, useState, type ReactNode } from "react";
+import Link from "next/link";
+import {
+  Activity,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ClipboardCheck,
+  CloudSun,
+  CornerDownRight,
+  Download,
+  FileClock,
+  LineChart as LineChartIcon,
+  ListChecks,
+  TrendingDown,
+  Truck,
+  Users,
+} from "lucide-react";
+import {
+  DPR_SCOPES,
+  buildDprEquipmentSummary,
+  buildDprHindrances,
+  buildDprLostTime,
+  dprToCsv,
+  type DprScope,
+} from "@/lib/project-management-dpr";
+import {
+  buildDprShareToDate,
+  buildDprShareTrend,
+  dprCalendar,
+  dprShortDate,
+  isValidRange,
+} from "@/lib/project-management-dpr-plan";
+import { dprExpectedDaysIn, dprScheduleIsDaily, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
+import { buildDprManpowerReport, dprTradeOrder } from "@/lib/project-management-dpr-reports";
+import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
+import {
+  buildDprSiteDailyRegister,
+  buildDprSiteProgressReport,
+  buildDprSiteRecordingStatus,
+  type DprSiteDayState,
+  type DprSiteProgressRow,
+} from "@/lib/project-management-dpr-site-reports";
+import { dprSiteQtyDecimals } from "@/lib/project-management-dpr-site";
+import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
+import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
+import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
+import { DPR_HERO_PRIMARY, DprReportsHero, type DprReportTab } from "@/components/project-management/dpr/reports-hero";
+import { DprManpowerView } from "@/components/project-management/dpr/reports-manpower";
+import { DprShareTrendView } from "@/components/project-management/dpr/reports-trend";
+import { DprDelaysView, DprPlantView } from "@/components/project-management/dpr/reports-plant-delays";
+import {
+  DprFigureRow,
+  DprFigureTile,
+  DprReportCard,
+  DprReportPill,
+  DprReportZero,
+  DprSlNoPill,
+  dprSlNoColumnWidth,
+} from "@/components/project-management/dpr/reports-parts";
+import {
+  DPR_FIELD_ACCENTS,
+  DPR_TABS,
+  DprFieldLabel,
+  DprPageShell,
+  DprPeriodPicker,
+  DprScopeTabs,
+  defaultPeriodSelection,
+  dprHref,
+  dprScopeTone,
+  formatDisplayDate,
+  formatPct,
+  formatQtyFixed,
+  formatRangeCompact,
+  resolvePeriodRange,
+  resolveTrendGranularity,
+  type DprPeriodSelection,
+} from "@/components/project-management/dpr/dpr-shell";
+import { InfoTip } from "@/components/shared/info-tip";
+import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
+
+export type DprSiteReportView = "progress" | "trend" | "daily" | "manpower" | "plant" | "delays" | "recording";
+
+/** The seven reports, as tabs in the headline band. */
+const VIEWS: readonly DprReportTab<DprSiteReportView>[] = [
+  { id: "progress", label: "Item progress", icon: Activity, colours: ["#6ee7b7", "#059669"] },
+  { id: "trend", label: "Plan vs actual", icon: LineChartIcon, colours: ["#93c5fd", "#2563eb"] },
+  { id: "daily", label: "Day by day", icon: CalendarDays, colours: ["#67e8f9", "#0891b2"] },
+  { id: "manpower", label: "Manpower", icon: Users, colours: ["#c4b5fd", "#7c3aed"] },
+  { id: "plant", label: "Plant", icon: Truck, colours: ["#fcd34d", "#d97706"] },
+  { id: "delays", label: "Delays", icon: CloudSun, colours: ["#fda4af", "#e11d48"] },
+  { id: "recording", label: "Recording", icon: ClipboardCheck, colours: ["#a5b4fc", "#4f46e5"] },
+];
+
+const SLUG: Record<DprSiteReportView, string> = {
+  progress: "item-progress",
+  trend: "plan-vs-actual",
+  daily: "day-by-day",
+  manpower: "manpower",
+  plant: "plant",
+  delays: "delays",
+  recording: "recording",
+};
+
+const REPORTS_TAB = DPR_TABS.find((tab) => tab.key === "siteReports")!;
+
+const PERIOD_WORDS = {
+  Day: { choice: "daily", noun: "day" },
+  Week: { choice: "weekly", noun: "week" },
+  Month: { choice: "monthly", noun: "month" },
+  Custom: { choice: "custom range", noun: "period" },
+} as const;
+
+/** Every table: bounded height under a pinned header; a narrow screen scrolls it sideways in its own box. */
+const TABLE_PROPS = { stickyHeader: true, containerClassName: "max-h-[65vh]" } as const;
+const lineCell = "truncate text-sm";
+const numberCell = "truncate text-right text-sm tabular-nums";
+/** Indentation per level; past twelve levels the rows stop moving right (the SL No still says where). */
+const indentFor = (depth: number): number => Math.min(depth, 12) * 14;
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+const round = (value: number, places = 3) => Math.round(value * 10 ** places) / 10 ** places;
+const pathOf = (node: DprBreakdownNode): string =>
+  [...node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()), `${node.slNo} ${node.description}`.trim()].join(" › ");
+
+const DAY_STATE: Record<DprSiteDayState, { tone: StatusTone; text: string }> = {
+  Submitted: { tone: "success", text: "Submitted" },
+  Draft: { tone: "warning", text: "Draft" },
+  Missing: { tone: "danger", text: "Missing" },
+};
+
+export interface DprSiteReportsViewProps {
+  /** The site register (`useDprSiteRegister`): the site's items as lines, its plan, its days as sheets, its tree. */
+  register: Pick<
+    DprSiteRegister,
+    "projectName" | "settings" | "plan" | "boqItems" | "entries" | "siteTree" | "decimalsFor" | "isLoading"
+  >;
+  /** Site progress's own records (`useDprSiteData`). */
+  site: Pick<DprSiteDataState, "items" | "entries" | "isLoading" | "loadError">;
+  mappingId: string;
+  /** Site progress › Export. */
+  canExport: boolean;
+  /** "2026-11-28", fixed for the life of the screen. */
+  today: string;
+  initialView?: DprSiteReportView;
+}
+
+export function DprSiteReportsView({ register, site, mappingId, canExport, today, initialView = "progress" }: DprSiteReportsViewProps) {
+  const { projectName, settings, plan, siteTree: tree } = register;
+  // Site figures: 2 decimals in every unit, so parts of a unit show (0.7 Nos, not 1).
+  const decimalsFor = dprSiteQtyDecimals;
+  const [view, setView] = useState<DprSiteReportView>(initialView);
+  const [scope, setScope] = useState<DprScope | "All">("All");
+  const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Month"));
+
+  const range = useMemo(() => resolvePeriodRange(period), [period]);
+  const scopeFilter = scope === "All" ? undefined : scope;
+  const validRange = isValidRange(range);
+  const calendar = useMemo(() => dprCalendar(settings), [settings]);
+  /** The scopes read: the one chosen, or every scope the site has items in. */
+  const scopes = useMemo(
+    () => (scopeFilter ? [scopeFilter] : DPR_SCOPES.filter((candidate) => site.items.some((item) => item.scope === candidate))),
+    [scopeFilter, site.items],
+  );
+  const allDaily = scopes.every((candidate) => dprScheduleIsDaily(dprScopeScheduleOf(settings.recordingSchedule, candidate)));
+  const dayNoun = allDaily ? "working day" : "recording day";
+  /** Days any scope shown was due up to today — each day once, whichever scopes were due on it. */
+  const daysDueSoFar = useMemo(
+    () => (validRange ? dprExpectedDaysIn(settings.recordingSchedule, scopes, calendar, range).filter((date) => date <= today).length : 0),
+    [validRange, settings.recordingSchedule, scopes, calendar, range, today],
+  );
+
+  const progress = useMemo(
+    () => buildDprSiteProgressReport({ tree, items: site.items, entries: site.entries, plan, range, scope: scopeFilter }),
+    [tree, site.items, site.entries, plan, range, scopeFilter],
+  );
+  const daily = useMemo(
+    () => buildDprSiteDailyRegister({ tree, entries: site.entries, range, scope: scopeFilter }),
+    [tree, site.entries, range, scopeFilter],
+  );
+  const recording = useMemo(
+    () =>
+      buildDprSiteRecordingStatus({
+        entries: site.entries,
+        scopes,
+        range,
+        expectedDates: (candidate) => (validRange ? dprExpectedDaysIn(settings.recordingSchedule, [candidate], calendar, range) : []),
+        today,
+      }),
+    [site.entries, scopes, range, validRange, settings.recordingSchedule, calendar, today],
+  );
+
+  // Plan vs actual, manpower, plant and delays: the main module's builders over the site's days as sheets.
+  const granularity = resolveTrendGranularity(period, range);
+  const trend = useMemo(
+    () => buildDprShareTrend({ items: register.boqItems, entries: register.entries, plan, range, periodType: granularity, scope: scopeFilter }),
+    [register.boqItems, register.entries, plan, range, granularity, scopeFilter],
+  );
+  const dailyTrend = useMemo(
+    () => buildDprShareTrend({ items: register.boqItems, entries: register.entries, plan, range, periodType: "Day", scope: scopeFilter }),
+    [register.boqItems, register.entries, plan, range, scopeFilter],
+  );
+  const shareToDate = useMemo(
+    () => buildDprShareToDate({ items: register.boqItems, entries: register.entries, plan, range, scope: scopeFilter, settings, today }),
+    [register.boqItems, register.entries, plan, range, scopeFilter, settings, today],
+  );
+  const manpower = useMemo(
+    () =>
+      buildDprManpowerReport(register.entries, {
+        scope: scopeFilter,
+        range,
+        calendar: {
+          isWorkingDay: calendar.isWorkingDay,
+          workingDays: (startDate, endDate) => dprExpectedDaysIn(settings.recordingSchedule, scopes, calendar, { startDate, endDate }),
+        },
+        today,
+      }),
+    [register.entries, scopeFilter, range, calendar, settings.recordingSchedule, scopes, today],
+  );
+  const tradeOrder = useMemo(() => dprTradeOrder(register.entries, settings.trades), [register.entries, settings.trades]);
+  const equipment = useMemo(() => buildDprEquipmentSummary(register.entries, { scope: scopeFilter, range }), [register.entries, scopeFilter, range]);
+  const lostTime = useMemo(() => buildDprLostTime(register.entries, { scope: scopeFilter, range }), [register.entries, scopeFilter, range]);
+  const hindrances = useMemo(() => buildDprHindrances(register.entries, { scope: scopeFilter, range }), [register.entries, scopeFilter, range]);
+
+  const scopeLabel = scope === "All" ? "All scopes" : scope;
+  const periodLabel = validRange ? formatRangeCompact(range.startDate, range.endDate) : "—";
+  const periodWords = PERIOD_WORDS[period.choice];
+  const loading = register.isLoading || site.isLoading;
+
+  /* ── The open report as CSV ─────────────────────────────────────────────────────────────── */
+
+  const csvFor = (): { headers: string[]; rows: Array<Array<string | number>> } => {
+    const qty = (value: number | null) => (value === null ? "" : round(value, 2));
+    const pct = (value: number | null) => (value === null ? "" : round(value, 2));
+    switch (view) {
+      case "trend":
+        return {
+          headers: [`${granularity} starting`, "Label", "Planned % of period plan", "Actual % of period plan"],
+          rows: trend.points.map((point) => [point.bucketStart, point.label, pct(point.plannedPct), pct(point.actualPct)]),
+        };
+      case "daily":
+        return {
+          headers: ["Scope", "SL No", "Item / sub-item", "Parent", "Unit", "Total", ...daily.dates],
+          rows: daily.rows
+            .filter((row) => row.total !== 0)
+            .map((row) => [
+              row.node.scope,
+              row.node.slNo,
+              row.node.description,
+              row.node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()).join(" › "),
+              row.node.unit,
+              qty(row.total),
+              ...daily.dates.map((date) => (row.byDate.has(date) ? qty(row.byDate.get(date) ?? 0) : "")),
+            ]),
+        };
+      case "manpower":
+        return {
+          headers: ["Trade", "Man-days", "Days", "Peak", "Avg per day", "Share %"],
+          rows: [
+            ...manpower.rows.map((row) => [row.trade, qty(row.manDays), row.days, qty(row.peak), qty(row.avgPerDay), pct(row.sharePct)]),
+            ...(manpower.rows.length > 0 ? [["Total", qty(manpower.totalManDays), "", "", "", 100]] : []),
+          ],
+        };
+      case "plant":
+        return {
+          headers: ["Equipment", "Days", "Running hrs", "Idle hrs", "Utilisation %"],
+          rows: equipment.map((row) => [row.name, row.deployedDays, qty(row.runningHours), qty(row.idleHours), pct(row.utilisationPct)]),
+        };
+      case "delays":
+        return {
+          headers: ["Date", "Scope", "Kind", "Hours lost", "Weather", "Detail"],
+          rows: [
+            ...lostTime.map((row) => [row.date, row.scope, "Lost time", qty(row.hours), row.weather, row.reason]),
+            ...hindrances.map((row) => [row.date, row.scope, "Hindrance", "", "", row.hindrances.replace(/\s*\n+\s*/g, " · ")]),
+          ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        };
+      case "recording":
+        return {
+          headers: ["Date", "Scope", "Status", "Recording day", "Lines entered", "Manpower", "Hours lost", "Prepared by"],
+          rows: recording.rows.map((row) => [
+            row.date,
+            row.scope,
+            row.state,
+            row.expected ? "Yes" : "No",
+            row.lines,
+            row.manpower,
+            qty(row.lostTimeHours),
+            row.entry?.preparedByName ?? "",
+          ]),
+        };
+      default:
+        return {
+          headers: [
+            "Scope",
+            "SL No",
+            "Level",
+            "Item / sub-item",
+            "Parent",
+            "Unit",
+            "Planned",
+            "Done",
+            "Variance",
+            "Achievement %",
+            "To date",
+            "Whole qty",
+            "% done",
+            "Balance",
+            "Days worked",
+            "Last worked",
+          ],
+          rows: progress.rows.map((row) => [
+            row.node.scope,
+            row.node.slNo,
+            row.node.depth === 0 ? "Item" : `Sub-item (level ${row.node.depth})`,
+            row.node.description,
+            row.node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()).join(" › "),
+            row.node.unit,
+            qty(row.plannedQty),
+            qty(row.doneQty),
+            qty(row.varianceQty),
+            pct(row.achievementPct),
+            qty(row.toDateQty),
+            qty(row.totalQty),
+            pct(row.progressPct),
+            qty(row.balanceQty),
+            row.workedDays,
+            row.lastWorkedDate,
+          ]),
+        };
+    }
+  };
+  const exportRows = csvFor();
+  const downloadCsv = () => {
+    const blob = new Blob([dprToCsv(exportRows.headers, exportRows.rows)], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${projectName || "project"}-site-${SLUG[view]}-${scope.toLowerCase()}-${range.startDate}-to-${range.endDate}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <DprPageShell>
+      <DprReportsHero
+        mappingId={mappingId}
+        projectName={projectName}
+        title={REPORTS_TAB.label}
+        description={REPORTS_TAB.description}
+        icon={REPORTS_TAB.icon}
+        tabs={VIEWS}
+        active={view}
+        onTabChange={setView}
+        band="violet"
+        inlineActions
+        actions={
+          canExport ? (
+            // Icon-only on a phone, so it sits beside the title instead of on a row of its own.
+            <Button
+              onClick={downloadCsv}
+              disabled={exportRows.rows.length === 0}
+              className={cn(DPR_HERO_PRIMARY, "max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0")}
+              aria-label="Export CSV"
+              title="Export CSV"
+            >
+              <Download className="h-4 w-4 sm:mr-2" aria-hidden="true" />
+              <span className="max-sm:hidden">Export CSV</span>
+            </Button>
+          ) : undefined
+        }
+      />
+
+      <Card className="rounded-[20px] border-border/60 shadow-sm">
+        <CardContent className="p-3 sm:p-4">
+          {/* Scope and period on one line; on a phone the labels stay for screen readers only. */}
+          <div className="flex flex-wrap items-end gap-2 sm:gap-3.5">
+            <div className="space-y-1.5 max-sm:w-full max-sm:space-y-0">
+              <DprFieldLabel accent={DPR_FIELD_ACCENTS.scope} className="max-sm:sr-only">
+                Scope
+              </DprFieldLabel>
+              <DprScopeTabs value={scope} onChange={setScope} includeAll asField fill />
+            </div>
+            <DprPeriodPicker value={period} onChange={setPeriod} settings={settings} inline decorated stepper />
+          </div>
+        </CardContent>
+      </Card>
+
+      {site.loadError ? (
+        <Card className="border-destructive/40">
+          <CardContent className="p-4 text-sm text-destructive">{site.loadError}</CardContent>
+        </Card>
+      ) : loading ? (
+        <Card className="border-border/60" aria-busy="true">
+          <CardContent className="space-y-2 p-4">
+            {Array.from({ length: 5 }).map((_, index) => (
+              <div key={index} className="h-12 animate-pulse rounded bg-muted/50" />
+            ))}
+          </CardContent>
+        </Card>
+      ) : view === "progress" ? (
+        <ProgressReport
+          rows={progress.rows}
+          summary={progress.summary}
+          showScopes={scope === "All"}
+          decimalsFor={decimalsFor}
+          subtitle={`${scopeLabel} · ${periodLabel}`}
+          periodNoun={periodWords.noun}
+          daysExpected={daysDueSoFar}
+          dayNoun={dayNoun}
+          hasItems={site.items.length > 0}
+          itemsHref={dprHref(DPR_SITE_PATHS.targets, mappingId, { view: "items" })}
+        />
+      ) : view === "trend" ? (
+        <DprShareTrendView
+          points={trend.points}
+          daily={dailyTrend.points}
+          basis={trend.basis}
+          granularity={granularity}
+          range={range}
+          today={today}
+          periodNoun={periodWords.noun}
+          toDate={shareToDate}
+          unpriced
+        />
+      ) : view === "daily" ? (
+        <DailyReport
+          dates={daily.dates}
+          rows={daily.rows}
+          showScopes={scope === "All"}
+          decimalsFor={decimalsFor}
+          subtitle={`${scopeLabel} · ${periodLabel}`}
+          periodNoun={periodWords.noun}
+        />
+      ) : view === "manpower" ? (
+        <DprManpowerView
+          report={manpower}
+          tradeOrder={tradeOrder}
+          mappingId={mappingId}
+          scope={scope}
+          scopeLabel={scopeLabel}
+          periodLabel={periodLabel}
+          periodChoiceLabel={periodWords.choice}
+          periodNoun={periodWords.noun}
+          dayNoun={dayNoun}
+          entryHref={(date) => dprHref(DPR_SITE_PATHS.entry, mappingId, scope === "All" ? { date } : { date, scope })}
+        />
+      ) : view === "plant" ? (
+        <DprPlantView rows={equipment} subtitle="Machines on the site's daily entries, with their utilisation" />
+      ) : view === "delays" ? (
+        <DprDelaysView lostTime={lostTime} hindrances={hindrances} periodNoun={periodWords.noun} />
+      ) : (
+        <RecordingReport
+          rows={recording.rows}
+          summary={recording.summary}
+          showScopes={scope === "All"}
+          scopeCount={scopes.length}
+          subtitle={`${scopeLabel} · ${periodLabel}`}
+          periodNoun={periodWords.noun}
+          dayNoun={dayNoun}
+          dayHref={(row) =>
+            row.entry
+              ? dprHref(DPR_SITE_PATHS.entry, mappingId, { entry: row.entry.id })
+              : dprHref(DPR_SITE_PATHS.entry, mappingId, { scope: row.scope, date: row.date })
+          }
+        />
+      )}
+    </DprPageShell>
+  );
+}
+
+/* ── Folding a tree of rows ─────────────────────────────────────────────────────────────────── */
+
+/**
+ * Items and sub-items opened to show what is under them. Everything starts folded — the main items
+ * only, as on the items page (the user, 2026-11-28: "all the items should be in collapsed mode").
+ */
+function useFold(nodes: readonly DprBreakdownNode[]) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const groups = nodes.filter((node) => !node.isLeaf);
+  const shownIds = useMemo(() => {
+    const ids = new Set(nodes.map((node) => node.id));
+    const hidden = new Set<string>();
+    for (const node of nodes) {
+      if (node.parentId && ids.has(node.parentId) && (hidden.has(node.parentId) || !expanded.has(node.parentId))) hidden.add(node.id);
+    }
+    return new Set(nodes.filter((node) => !hidden.has(node.id)).map((node) => node.id));
+  }, [nodes, expanded]);
+  const anyExpanded = groups.some((node) => expanded.has(node.id));
+  return {
+    isShown: (id: string) => shownIds.has(id),
+    isOpen: (id: string) => expanded.has(id),
+    toggle: (id: string) =>
+      setExpanded((previous) => {
+        const next = new Set(previous);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }),
+    hasGroups: groups.length > 0,
+    anyExpanded,
+    toggleAll: () => setExpanded(anyExpanded ? new Set() : new Set(groups.map((node) => node.id))),
+  };
+}
+
+type Fold = ReturnType<typeof useFold>;
+
+function FoldAllButton({ fold }: { fold: Fold }) {
+  if (!fold.hasGroups) return null;
+  return (
+    <Button type="button" variant="outline" size="sm" className="h-8 rounded-lg px-2.5 text-xs font-semibold" onClick={fold.toggleAll}>
+      {fold.anyExpanded ? <ChevronsDownUp className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> : <ChevronsUpDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />}
+      {fold.anyExpanded ? "Collapse all" : "Expand all"}
+    </Button>
+  );
+}
+
+/** The SL No cell: the item's coloured pill; a sub-item's number, quieter. */
+function SlNoCell({ node }: { node: DprBreakdownNode }) {
+  return node.depth === 0 ? (
+    <DprSlNoPill slNo={node.slNo} seed={node.id} />
+  ) : (
+    <span className="block truncate text-xs font-semibold tabular-nums text-muted-foreground" title={node.slNo}>
+      {node.slNo}
+    </span>
+  );
+}
+
+/** The name cell: the fold arrow, the level marker, the name. */
+function NameCell({ node, fold, badge }: { node: DprBreakdownNode; fold: Fold; badge?: ReactNode }) {
+  const open = fold.isOpen(node.id);
+  return (
+    <span className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: indentFor(node.depth) }}>
+      {!node.isLeaf ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            fold.toggle(node.id);
+          }}
+          aria-expanded={open}
+          aria-label={`${open ? "Hide" : "Show"} what is under ${node.slNo || "it"}`}
+          className="-ml-1 shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {open ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+        </button>
+      ) : node.depth > 0 ? (
+        <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      ) : (
+        <span className="w-4 shrink-0" aria-hidden="true" />
+      )}
+      <span className={cn("min-w-0 truncate", node.depth === 0 ? "font-bold" : !node.isLeaf ? "font-semibold" : "")} title={pathOf(node)}>
+        {node.description || "—"}
+      </span>
+      {badge}
+    </span>
+  );
+}
+
+function AchievementBadge({ pct }: { pct: number | null }) {
+  if (pct === null) return <span className="text-muted-foreground">—</span>;
+  return (
+    <StatusBadge status="Achievement" tone={pct >= 100 ? "success" : pct >= 75 ? "warning" : "danger"}>
+      {formatPct(pct)}
+    </StatusBadge>
+  );
+}
+
+/* ── Item progress ──────────────────────────────────────────────────────────────────────────── */
+
+function ProgressReport({
+  rows,
+  summary,
+  showScopes,
+  decimalsFor,
+  subtitle,
+  periodNoun,
+  daysExpected,
+  dayNoun,
+  hasItems,
+  itemsHref,
+}: {
+  rows: readonly DprSiteProgressRow[];
+  summary: ReturnType<typeof buildDprSiteProgressReport>["summary"];
+  showScopes: boolean;
+  decimalsFor: (unit: string) => number;
+  subtitle: string;
+  periodNoun: string;
+  daysExpected: number;
+  dayNoun: string;
+  hasItems: boolean;
+  itemsHref: string;
+}) {
+  const nodes = useMemo(() => rows.map((row) => row.node), [rows]);
+  const fold = useFold(nodes);
+  const shown = rows.filter((row) => fold.isShown(row.node.id));
+  const slNoWidth = dprSlNoColumnWidth(shown.map((row) => row.node.slNo));
+  // The fixed columns, and at least 300px for the item's name: a narrower screen scrolls the table in its box.
+  const minWidth = slNoWidth + 300 + (showScopes ? 92 : 0) + 64 + 96 * 3 + 84 + 100 + 100 + 76 + 96 + 60 + 84;
+
+  if (!hasItems || rows.length === 0) {
+    return (
+      <DprReportCard icon={Activity} colours={["#6ee7b7", "#059669"]} title="Item progress">
+        <DprReportZero
+          icon={ListChecks}
+          colours={["#6ee7b7", "#059669"]}
+          glow={["rgba(110, 231, 183, 0.5)", "rgba(147, 197, 253, 0.45)"]}
+          title={hasItems ? "No items in this scope" : "No items yet"}
+          text={hasItems ? "Choose another scope, or add items to this one." : "Add the site's items, set their projections, and their progress shows here."}
+        />
+        {!hasItems ? (
+          <div className="-mt-4 flex justify-center pb-6">
+            <Button asChild size="sm" variant="outline">
+              <Link href={itemsHref}>Go to Items &amp; sub-items</Link>
+            </Button>
+          </div>
+        ) : null}
+      </DprReportCard>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <DprFigureRow>
+        <DprFigureTile
+          icon={Activity}
+          colours={["#6ee7b7", "#059669"]}
+          label="Items worked"
+          value={`${summary.worked} / ${summary.items}`}
+          detail={`${summary.planned} planned · ${summary.completed} complete`}
+        />
+        <DprFigureTile
+          icon={CheckCircle2}
+          colours={["#86efac", "#16a34a"]}
+          label="On plan"
+          value={summary.onPlan}
+          valueClassName="text-emerald-600"
+          detail={summary.planned > 0 ? `of ${plural(summary.planned, "planned item")}` : "nothing planned"}
+        />
+        <DprFigureTile
+          icon={TrendingDown}
+          colours={["#fda4af", "#e11d48"]}
+          label="Behind plan"
+          value={summary.behind}
+          alert={summary.behind > 0 ? "danger" : undefined}
+          detail={summary.unplanned > 0 ? `${plural(summary.unplanned, "item")} worked without a plan` : "planned items short of it"}
+        />
+        <DprFigureTile
+          icon={CalendarDays}
+          colours={["#67e8f9", "#0891b2"]}
+          label="Days worked"
+          value={summary.daysWorked}
+          detail={`of ${plural(daysExpected, dayNoun)} so far this ${periodNoun}`}
+        />
+      </DprFigureRow>
+
+      <DprReportCard
+        icon={Activity}
+        colours={["#6ee7b7", "#059669"]}
+        title="Progress by item"
+        subtitle={subtitle}
+        aside={
+          <span className="flex flex-wrap items-center gap-2">
+            <FoldAllButton fold={fold} />
+            <InfoTip label="About item progress">
+              Planned is what the item&apos;s projections put in the period; a sub-item&apos;s is its share by its quantity per
+              unit of the item. Done is submitted site work in the period — every parent follows its sub-items by their share,
+              as on the daily entry. To date is everything submitted up to the period&apos;s end, against the item&apos;s whole
+              quantity where one is given. Drafts do not count. Each figure is in its own row&apos;s unit.
+            </InfoTip>
+          </span>
+        }
+      >
+        <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
+          <colgroup>
+            <col style={{ width: slNoWidth }} />
+            <col />
+            {showScopes ? <col className="w-[92px]" /> : null}
+            <col className="w-[64px]" />
+            <col className="w-[96px]" />
+            <col className="w-[96px]" />
+            <col className="w-[96px]" />
+            <col className="w-[84px]" />
+            <col className="w-[100px]" />
+            <col className="w-[100px]" />
+            <col className="w-[76px]" />
+            <col className="w-[96px]" />
+            <col className="w-[60px]" />
+            <col className="w-[84px]" />
+          </colgroup>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="truncate">SL No</TableHead>
+              <TableHead className="truncate">Item / sub-item</TableHead>
+              {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
+              <TableHead className="truncate">Unit</TableHead>
+              <TableHead className="truncate text-right" title="Projected for the period">
+                Planned
+              </TableHead>
+              <TableHead className="truncate text-right" title="Submitted work in the period">
+                Done
+              </TableHead>
+              <TableHead className="truncate text-right" title="Done less planned">
+                Variance
+              </TableHead>
+              <TableHead className="truncate text-right" title="Achievement: done ÷ planned">
+                Ach.
+              </TableHead>
+              <TableHead className="truncate text-right" title="Everything submitted up to the period's end">
+                To date
+              </TableHead>
+              <TableHead className="truncate text-right" title="The item's whole quantity, carried down to its sub-items">
+                Whole qty
+              </TableHead>
+              <TableHead className="truncate text-right" title="To date ÷ whole quantity">
+                % done
+              </TableHead>
+              <TableHead className="truncate text-right" title="Whole quantity less to date">
+                Balance
+              </TableHead>
+              <TableHead className="truncate text-right" title="Days worked in the period">
+                Days
+              </TableHead>
+              <TableHead className="truncate" title="The last day worked in the period">
+                Last day
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {shown.map((row) => {
+              const { node } = row;
+              const qty = (value: number) => formatQtyFixed(value, decimalsFor(node.unit));
+              const variance = `${row.varianceQty > 0 ? "+" : ""}${qty(row.varianceQty)}`;
+              const strong = node.depth === 0;
+              return (
+                <TableRow
+                  key={node.id}
+                  className={cn(strong && "border-t-2 border-border/60 bg-muted/20", !node.isLeaf && "cursor-pointer")}
+                  onClick={!node.isLeaf ? () => fold.toggle(node.id) : undefined}
+                >
+                  <TableCell className="py-1.5">
+                    <SlNoCell node={node} />
+                  </TableCell>
+                  <TableCell className="text-sm">
+                    <NameCell node={node} fold={fold} />
+                  </TableCell>
+                  {showScopes ? (
+                    <TableCell className="py-1.5">{strong ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}</TableCell>
+                  ) : null}
+                  <TableCell className={lineCell} title={node.unit}>
+                    {node.unit || "—"}
+                  </TableCell>
+                  <TableCell className={numberCell}>{row.plannedQty ? qty(row.plannedQty) : <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className={cn(numberCell, strong ? "font-bold" : "font-medium")}>{qty(row.doneQty)}</TableCell>
+                  <TableCell
+                    className={cn(numberCell, row.varianceQty < 0 ? "text-destructive" : row.varianceQty > 0 ? "text-emerald-600" : "")}
+                    title={variance}
+                  >
+                    {row.plannedQty || row.doneQty ? variance : <span className="text-muted-foreground">—</span>}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap text-right">
+                    <AchievementBadge pct={row.achievementPct} />
+                  </TableCell>
+                  <TableCell className={numberCell}>{qty(row.toDateQty)}</TableCell>
+                  <TableCell className={numberCell}>{row.totalQty === null ? <span className="text-muted-foreground">—</span> : qty(row.totalQty)}</TableCell>
+                  <TableCell className={numberCell}>{formatPct(row.progressPct)}</TableCell>
+                  <TableCell className={numberCell}>{row.balanceQty === null ? <span className="text-muted-foreground">—</span> : qty(row.balanceQty)}</TableCell>
+                  <TableCell className={numberCell}>{row.workedDays || "—"}</TableCell>
+                  <TableCell className={cn(lineCell, "tabular-nums")} title={row.lastWorkedDate ? formatDisplayDate(row.lastWorkedDate) : undefined}>
+                    {row.lastWorkedDate ? dprShortDate(row.lastWorkedDate) : "—"}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </DprReportCard>
+    </div>
+  );
+}
+
+/* ── Day by day ─────────────────────────────────────────────────────────────────────────────── */
+
+function DailyReport({
+  dates,
+  rows,
+  showScopes,
+  decimalsFor,
+  subtitle,
+  periodNoun,
+}: {
+  dates: readonly string[];
+  rows: ReturnType<typeof buildDprSiteDailyRegister>["rows"];
+  showScopes: boolean;
+  decimalsFor: (unit: string) => number;
+  subtitle: string;
+  periodNoun: string;
+}) {
+  /** Only what was worked (and the items above it), unless every line is asked for. */
+  const [everyLine, setEveryLine] = useState(false);
+  const listed = useMemo(() => (everyLine ? rows : rows.filter((row) => row.total !== 0)), [rows, everyLine]);
+  const nodes = useMemo(() => listed.map((row) => row.node), [listed]);
+  const fold = useFold(nodes);
+  const shown = listed.filter((row) => fold.isShown(row.node.id));
+  const slNoWidth = dprSlNoColumnWidth(shown.map((row) => row.node.slNo));
+  const fixed = 380 + (showScopes ? 92 : 0) + 64 + 96;
+
+  if (dates.length === 0) {
+    return (
+      <DprReportCard icon={CalendarDays} colours={["#67e8f9", "#0891b2"]} title="Day by day">
+        <DprReportZero
+          icon={CalendarDays}
+          colours={["#67e8f9", "#0891b2"]}
+          glow={["rgba(103, 232, 249, 0.5)", "rgba(165, 180, 252, 0.45)"]}
+          title={`Nothing submitted this ${periodNoun}`}
+          text="Each day the site submits shows here as a column, with what was done on every item and sub-item."
+        />
+      </DprReportCard>
+    );
+  }
+
+  return (
+    <DprReportCard
+      icon={CalendarDays}
+      colours={["#67e8f9", "#0891b2"]}
+      title="Day by day"
+      subtitle={`${subtitle} · ${plural(dates.length, "day")} submitted`}
+      aside={
+        <span className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-pressed={everyLine}
+            className="h-8 rounded-lg px-2.5 text-xs font-semibold"
+            onClick={() => setEveryLine((previous) => !previous)}
+          >
+            {everyLine ? "Worked lines only" : "Every line"}
+          </Button>
+          <FoldAllButton fold={fold} />
+          <InfoTip label="About day by day">
+            One column per day the site submitted in the period; drafts are left out. A parent&apos;s day is its sub-items&apos;
+            work that day, by their share. Each figure is in its own row&apos;s unit.
+          </InfoTip>
+        </span>
+      }
+    >
+      <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth: fixed + dates.length * 76 }}>
+        <colgroup>
+          <col style={{ width: slNoWidth }} />
+          <col className="w-[260px]" />
+          {showScopes ? <col className="w-[92px]" /> : null}
+          <col className="w-[64px]" />
+          <col className="w-[96px]" />
+          {dates.map((date) => (
+            <col key={date} className="w-[76px]" />
+          ))}
+        </colgroup>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="truncate">SL No</TableHead>
+            <TableHead className="truncate">Item / sub-item</TableHead>
+            {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
+            <TableHead className="truncate">Unit</TableHead>
+            <TableHead className="truncate text-right" title={`Everything done this ${periodNoun}`}>
+              Total
+            </TableHead>
+            {dates.map((date) => (
+              <TableHead key={date} className="truncate text-right tabular-nums" title={formatDisplayDate(date)}>
+                {dprShortDate(date)}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {shown.map((row) => {
+            const { node } = row;
+            const qty = (value: number) => formatQtyFixed(value, decimalsFor(node.unit));
+            const strong = node.depth === 0;
+            return (
+              <TableRow
+                key={node.id}
+                className={cn(strong && "border-t-2 border-border/60 bg-muted/20", !node.isLeaf && "cursor-pointer")}
+                onClick={!node.isLeaf ? () => fold.toggle(node.id) : undefined}
+              >
+                <TableCell className="py-1.5">
+                  <SlNoCell node={node} />
+                </TableCell>
+                <TableCell className="text-sm">
+                  <NameCell node={node} fold={fold} />
+                </TableCell>
+                {showScopes ? (
+                  <TableCell className="py-1.5">{strong ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}</TableCell>
+                ) : null}
+                <TableCell className={lineCell} title={node.unit}>
+                  {node.unit || "—"}
+                </TableCell>
+                <TableCell className={cn(numberCell, "font-bold")}>{row.total ? qty(row.total) : <span className="text-muted-foreground">—</span>}</TableCell>
+                {dates.map((date) => {
+                  const value = row.byDate.get(date);
+                  return (
+                    <TableCell key={date} className={cn(numberCell, strong && "font-semibold")}>
+                      {value ? qty(value) : <span className="text-muted-foreground/60">·</span>}
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </DprReportCard>
+  );
+}
+
+/* ── Recording ──────────────────────────────────────────────────────────────────────────────── */
+
+function RecordingReport({
+  rows,
+  summary,
+  showScopes,
+  scopeCount,
+  subtitle,
+  periodNoun,
+  dayNoun,
+  dayHref,
+}: {
+  rows: ReturnType<typeof buildDprSiteRecordingStatus>["rows"];
+  /** How many scopes are read: each owes its own entry on a recording day. */
+  scopeCount: number;
+  summary: ReturnType<typeof buildDprSiteRecordingStatus>["summary"];
+  showScopes: boolean;
+  subtitle: string;
+  periodNoun: string;
+  dayNoun: string;
+  /** The day's entry to open, or — missing — the daily entry for that day. */
+  dayHref: (row: ReturnType<typeof buildDprSiteRecordingStatus>["rows"][number]) => string;
+}) {
+  return (
+    <div className="space-y-4">
+      <DprFigureRow>
+        <DprFigureTile
+          icon={CalendarDays}
+          colours={["#a5b4fc", "#4f46e5"]}
+          label="Entries due"
+          value={summary.expected}
+          detail={scopeCount > 1 ? `one per scope per ${dayNoun}, to today` : `one per ${dayNoun}, up to today`}
+        />
+        <DprFigureTile
+          icon={CheckCircle2}
+          colours={["#6ee7b7", "#059669"]}
+          label="Submitted"
+          value={summary.submitted}
+          valueClassName="text-emerald-600"
+          detail={summary.extra > 0 ? `${plural(summary.extra, "day")} beyond the ${dayNoun}s` : "counted in every report"}
+        />
+        <DprFigureTile
+          icon={FileClock}
+          colours={["#fcd34d", "#d97706"]}
+          label="Drafts"
+          value={summary.drafts}
+          alert={summary.drafts > 0 ? "warning" : undefined}
+          detail="entered, not submitted: not counted yet"
+        />
+        <DprFigureTile
+          icon={TrendingDown}
+          colours={["#fda4af", "#e11d48"]}
+          label="Missing"
+          value={summary.missing}
+          alert={summary.missing > 0 ? "danger" : undefined}
+          detail={`entries due with none made`}
+        />
+      </DprFigureRow>
+
+      <DprReportCard
+        icon={ClipboardCheck}
+        colours={["#a5b4fc", "#4f46e5"]}
+        title="Recording by day"
+        subtitle={subtitle}
+        aside={
+          <span className="flex flex-wrap items-center gap-2">
+            {summary.missing > 0 ? <DprReportPill tone="danger">{summary.missing} missing</DprReportPill> : null}
+            <InfoTip label="About recording">
+              Every {dayNoun} of each scope up to today (Daily Progress › Settings sets which days are), and every day the
+              site entered anyway. Submitted days count in the reports; drafts do not until they are submitted. Open a day to
+              see it, or enter a missing one.
+            </InfoTip>
+          </span>
+        }
+      >
+        {rows.length === 0 ? (
+          <DprReportZero
+            icon={ClipboardCheck}
+            colours={["#a5b4fc", "#4f46e5"]}
+            glow={["rgba(165, 180, 252, 0.55)", "rgba(110, 231, 183, 0.4)"]}
+            title={`No ${dayNoun}s yet this ${periodNoun}`}
+            text="Days due and days entered show here as the period runs."
+          />
+        ) : (
+          <Table {...TABLE_PROPS} className={cn("table-fixed", showScopes ? "min-w-[860px]" : "min-w-[768px]")}>
+            <colgroup>
+              <col className="w-[120px]" />
+              {showScopes ? <col className="w-[92px]" /> : null}
+              <col className="w-[112px]" />
+              <col className="w-[88px]" />
+              <col className="w-[96px]" />
+              <col className="w-[88px]" />
+              <col />
+              <col className="w-[92px]" />
+            </colgroup>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="truncate">Date</TableHead>
+                {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
+                <TableHead className="truncate">Status</TableHead>
+                <TableHead className="truncate text-right" title="Lines with a quantity entered">
+                  Lines
+                </TableHead>
+                <TableHead className="truncate text-right" title="Headcount entered, all trades">
+                  Manpower
+                </TableHead>
+                <TableHead className="truncate text-right">Hours lost</TableHead>
+                <TableHead className="truncate">Prepared by</TableHead>
+                <TableHead>
+                  <span className="sr-only">Open</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => {
+                const state = DAY_STATE[row.state];
+                return (
+                  <TableRow key={`${row.scope}-${row.date}`}>
+                    <TableCell className={cn(lineCell, "tabular-nums")} title={formatDisplayDate(row.date)}>
+                      {formatDisplayDate(row.date)}
+                      {!row.expected ? <span className="ml-1 text-[11px] text-muted-foreground">(extra)</span> : null}
+                    </TableCell>
+                    {showScopes ? (
+                      <TableCell className="py-1.5">
+                        <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
+                      </TableCell>
+                    ) : null}
+                    <TableCell className="py-1.5">
+                      <StatusBadge status={state.text} tone={state.tone} />
+                    </TableCell>
+                    <TableCell className={numberCell}>{row.entry ? row.lines : "—"}</TableCell>
+                    <TableCell className={numberCell}>{row.entry ? row.manpower : "—"}</TableCell>
+                    <TableCell className={numberCell}>{row.lostTimeHours ? row.lostTimeHours : "—"}</TableCell>
+                    <TableCell className={lineCell} title={row.entry?.preparedByName}>
+                      {row.entry?.preparedByName || "—"}
+                    </TableCell>
+                    <TableCell className="py-1.5 text-right">
+                      <Button asChild size="sm" variant={row.entry ? "outline" : "default"} className="h-7 rounded-md px-2.5 text-xs">
+                        <Link href={dayHref(row)} aria-label={`${row.entry ? "Open" : "Enter"} ${row.scope} ${formatDisplayDate(row.date)}`}>
+                          {row.entry ? "Open" : "Enter"}
+                        </Link>
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </DprReportCard>
+    </div>
+  );
+}

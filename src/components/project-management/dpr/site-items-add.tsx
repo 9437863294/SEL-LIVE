@@ -25,13 +25,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { ArrowLeft, CheckCircle2, ClipboardPaste, Loader2, Lock, PencilLine, Plus, Save } from "lucide-react";
 import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
+import { dprUnitOptions } from "@/lib/project-management-dpr-plan";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
-import { buildDprSiteTree, checkDprSitePlan, type DprSiteTree } from "@/lib/project-management-dpr-site";
+import { buildDprSiteTree, checkDprSitePlan, dprSiteQtyDecimals, type DprSiteTree } from "@/lib/project-management-dpr-site";
 import {
   checkDprSiteItem,
   dprSiteBoqLinkOf,
   dprSiteBoqLinkWarnings,
   dprSiteItemLabel,
+  dprSiteUnitWarnings,
   findDprSiteMatches,
   readDprSitePastedRows,
   type DprSiteBoqLink,
@@ -169,7 +171,9 @@ export function DprSiteItemsAdd({
   onBack,
   onOpenItem,
 }: DprSiteItemsAddProps) {
-  const { settings, decimalsFor, siteTree } = data;
+  const { settings, siteTree } = data;
+  // Site figures: 2 decimals in every unit (`dprSiteQtyDecimals`).
+  const decimalsFor = dprSiteQtyDecimals;
   const [scope, setScope] = useState<DprScope>(initialScope);
   const [rows, setRows] = useState<ItemRow[]>(() => [blankRow()]);
   const [attempted, setAttempted] = useState(false);
@@ -180,10 +184,8 @@ export function DprSiteItemsAdd({
   /** A box to take the focus once it is on screen: a new row's item, or a new sub-item's description. */
   const focusId = useRef<string | null>(null);
 
-  const units = useMemo(
-    () => [...new Set(siteTree.ordered.map((node) => node.unit).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
-    [siteTree],
-  );
+  /** The units offered: Settings' list (Daily Progress › Settings › Lists), then any other already in use. */
+  const units = useMemo(() => dprUnitOptions(settings, siteTree.ordered.map((node) => node.unit)), [settings, siteTree]);
 
   /** Every row read in turn: each SL No checked against the items there and the rows above it. */
   const models = useMemo<RowModel[]>(() => {
@@ -229,6 +231,7 @@ export function DprSiteItemsAdd({
           ...itemCheck.warnings,
           ...plan.warnings,
           ...dprSiteBoqLinkWarnings({ link: row.boqLink, unit: row.unit, items: known, itemId: `new-${row.key}`, boqLineIds }),
+          ...dprSiteUnitWarnings([row.unit, ...row.nodes.map((node) => node.unit)], settings),
         );
         if (matches.exact.length > 0 && !row.confirmedNew) {
           errors.push("This name is already added: open it, or choose Add as new item.");
@@ -420,6 +423,7 @@ export function DprSiteItemsAdd({
                 values={{ slNo: row.slNo ?? "", description: row.description, unit: row.unit, qty: row.qty, remarks: row.remarks }}
                 slNoPlaceholder={model.slNo}
                 unitsListId={UNITS_LIST_ID}
+                unitOptions={units}
                 tree={model.tree}
                 draftById={model.draftById}
                 decimalsFor={decimalsFor}

@@ -13,12 +13,13 @@
  */
 
 import { CornerDownRight, Lock, Plus, Trash2 } from "lucide-react";
+import { dprCanonicalUnit } from "@/lib/project-management-dpr-plan";
 import {
   dprSiteDescendantIds,
   type DprSiteNode,
   type DprSiteTree,
 } from "@/lib/project-management-dpr-site";
-import { formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
+import { formatQtyAt, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -143,6 +144,10 @@ export interface SiteSubItemRowsProps {
     done: ReadonlyMap<string, number>;
   } | null;
   decimalsFor: (unit: string) => number;
+  /** A `<datalist>` of the units to offer in the unit boxes (`dprUnitOptions`), rendered by the page. */
+  unitsListId?: string;
+  /** The same units, so one typed in another case takes the list's spelling ("nos" → "Nos"). */
+  unitOptions?: readonly string[];
   onAdd: (parentId: string) => void;
   onRemove: (id: string) => void;
   onEdit: (id: string, patch: Partial<NodeDraft>) => void;
@@ -159,12 +164,14 @@ export function SiteSubItemRows({
   recorded,
   figures,
   decimalsFor,
+  unitsListId,
+  unitOptions,
   onAdd,
   onRemove,
   onEdit,
   labelPrefix = "",
 }: SiteSubItemRowsProps) {
-  const fmtIn = (value: number, nodeUnit: string) => formatQtyAt(value, decimalsFor(nodeUnit));
+  const fmtIn = (value: number, nodeUnit: string) => formatQtyFixed(value, decimalsFor(nodeUnit));
   const slNoWidth = Math.max(40, Math.min(96, 16 + Math.ceil(Math.max(0, ...tree.ordered.map((node) => node.slNo.length)) * 7.4)));
   const isRecorded = (id: string) => recorded?.has(id) ?? false;
   /** It, or any sub-item under it, has site progress recorded: it stays. */
@@ -284,9 +291,17 @@ export function SiteSubItemRows({
                     aria-label={`${name(node.slNo)}: its unit (blank uses ${parentUnit || "its parent's"})`}
                     placeholder={parentUnit || "Unit"}
                     value={draft?.unit ?? ""}
+                    list={unitsListId}
                     maxLength={20}
                     className="h-9 min-w-0"
                     onChange={(event) => onEdit(node.id, { unit: event.target.value })}
+                    // "nos" takes the list's "Nos" on leaving the box.
+                    onBlur={() => {
+                      const typed = draft?.unit ?? "";
+                      if (!unitOptions || !typed.trim()) return;
+                      const canonical = dprCanonicalUnit(typed.trim(), unitOptions);
+                      if (canonical !== typed) onEdit(node.id, { unit: canonical });
+                    }}
                   />
                 ) : (
                   <span className="block truncate text-sm text-muted-foreground" title={node.unit}>

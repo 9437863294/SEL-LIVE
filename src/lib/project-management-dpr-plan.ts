@@ -97,6 +97,12 @@ export interface DprSettings {
   shiftHours: number;
   /** An actual above this multiple of the day's plan asks the recorder to confirm it. */
   spikeMultiple: number;
+  /**
+   * The units work is measured in, offered wherever a unit is typed — Site progress's items and
+   * sub-items (the user, 2026-11-28: "why the units are not pre-define in the settings"). A unit
+   * typed in another case or spacing takes the list's spelling ("nos" → "Nos").
+   */
+  units: string[];
   /** Units counted in whole numbers. Every other unit takes up to three decimals. */
   wholeNumberUnits: string[];
   /** The fixed list a sheet's weather is chosen from. */
@@ -129,6 +135,7 @@ export const defaultDprSettings = (): DprSettings => ({
   backdateDays: 2,
   shiftHours: 8,
   spikeMultiple: 3,
+  units: ["Nos", "Rmt", "Sqm", "Cum", "MT", "Kg", "Km", "Ltr", "Set", "Pair", "Each", "Pcs", "Lot", "LS", "Bags"],
   wholeNumberUnits: ["Nos", "No", "Each", "Set", "Pair", "Pcs"],
   weatherOptions: ["Clear", "Cloudy", "Rain", "Hot"],
   trades: [
@@ -239,6 +246,7 @@ export function sanitizeDprSettings(raw: unknown): DprSettings {
     }),
     shiftHours: readNumber(source.shiftHours, { min: 1, max: 24, fallback: defaults.shiftHours }),
     spikeMultiple: readNumber(source.spikeMultiple, { min: 1, max: 100, fallback: defaults.spikeMultiple }),
+    units: readList(source.units, defaults.units),
     wholeNumberUnits: readList(source.wholeNumberUnits, defaults.wholeNumberUnits),
     // The sheet requires a weather, so an emptied list falls back rather than blocking every submit.
     weatherOptions: weatherOptions.length > 0 ? weatherOptions : defaults.weatherOptions,
@@ -292,6 +300,34 @@ const unitKey = (unit: unknown): string =>
   String(unit ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
+
+/**
+ * The units to offer where one is typed: the Settings list first, in its order, then any other unit
+ * already in use — each once, whatever its case or spacing.
+ */
+export function dprUnitOptions(settings: Pick<DprSettings, "units">, inUse: Iterable<string> = []): string[] {
+  const seen = new Set<string>();
+  const options: string[] = [];
+  for (const unit of [...settings.units, ...inUse]) {
+    const text = String(unit ?? "").trim();
+    const key = unitKey(text);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    options.push(text);
+  }
+  return options;
+}
+
+/** A typed unit in the list's own spelling when it is one of them ("nos" → "Nos", "cu.m" → "Cum"); else as typed. */
+export function dprCanonicalUnit(typed: string, options: readonly string[]): string {
+  const key = unitKey(typed);
+  if (!key) return typed;
+  return options.find((option) => unitKey(option) === key) ?? typed;
+}
+
+/** Whether a unit is in the list (any case or spacing). */
+export const dprUnitInList = (unit: string, options: readonly string[]): boolean =>
+  Boolean(unitKey(unit)) && options.some((option) => unitKey(option) === unitKey(unit));
 
 /** 0 for a unit counted in whole numbers, otherwise three. */
 export function dprUnitDecimals(

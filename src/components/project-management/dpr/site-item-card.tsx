@@ -13,6 +13,7 @@
 
 import type { ReactNode } from "react";
 import { ListTree, Lock, Plus, Trash2 } from "lucide-react";
+import { dprCanonicalUnit } from "@/lib/project-management-dpr-plan";
 import type { DprSiteTree } from "@/lib/project-management-dpr-site";
 import { DPR_SITE_ITEM_LIMITS } from "@/lib/project-management-dpr-site-items";
 import { DprMessages } from "@/components/project-management/dpr/dpr-shell";
@@ -48,8 +49,10 @@ export interface SiteItemCardProps {
   slNoPlaceholder?: string;
   /** Why the unit cannot change, when it cannot (projections or work stand on the item). */
   unitLocked?: string | null;
-  /** A `<datalist>` of the units in use, rendered once by the page. */
+  /** A `<datalist>` of the units to offer (`dprUnitOptions`: Settings' list, then those in use), rendered once by the page. */
   unitsListId: string;
+  /** The same units, so one typed in another case takes the list's spelling ("nos" → "Nos"). */
+  unitOptions?: readonly string[];
   tree: DprSiteTree;
   draftById: ReadonlyMap<string, NodeDraft>;
   /** Sub-items the site recorded against: no delete, no split, no unit change. */
@@ -82,6 +85,7 @@ export function SiteItemCard({
   slNoPlaceholder,
   unitLocked,
   unitsListId,
+  unitOptions,
   tree,
   draftById,
   recorded,
@@ -151,6 +155,12 @@ export function SiteItemCard({
               className="h-9"
               disabled={Boolean(unitLocked)}
               onChange={(event) => onEdit({ unit: event.target.value })}
+              // "nos" takes the list's "Nos" on leaving the box.
+              onBlur={() => {
+                if (!unitOptions) return;
+                const canonical = dprCanonicalUnit(values.unit.trim(), unitOptions);
+                if (canonical !== values.unit) onEdit({ unit: canonical });
+              }}
             />
           </span>
         </div>
@@ -231,6 +241,8 @@ export function SiteItemCard({
               canEdit
               recorded={recorded}
               decimalsFor={decimalsFor}
+              unitsListId={unitsListId}
+              unitOptions={unitOptions}
               onAdd={onAddNode}
               onRemove={onRemoveNode}
               onEdit={onEditNode}

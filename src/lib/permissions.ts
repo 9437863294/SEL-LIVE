@@ -810,8 +810,9 @@ export const permissionModules = {
     // employee's daily entry; "Break Down" keeps the site's items, sets their projections and splits
     // a month's targets into sub-items (planners and site leads); "Reopen" reopens a submitted day
     // for a correction and may enter a day past the backdating limit. (Head Office's "Review" went
-    // with Review & push on 2026-11-27.)
-    "Site Progress": ["View", "Record", "Break Down", "Reopen"],
+    // with Review & push on 2026-11-27.) The site's Reports open with View; "Export" takes their
+    // figures away as a CSV file, as DPR's own Export does.
+    "Site Progress": ["View", "Record", "Break Down", "Reopen", "Export"],
     // Tower-wise execution hosted inside Erection: the seven construction activities per tower, their
     // photographic evidence, and the reporting engine over both (see
     // src/lib/project-management-tower-progress.ts). "Verify Progress" is deliberately separate from

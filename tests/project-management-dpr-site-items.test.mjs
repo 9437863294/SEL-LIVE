@@ -263,3 +263,52 @@ test('an item may be linked to a BOQ line: stored safely, named by its SL No, fl
   // The link is no part of the item's own checks.
   assert.deepEqual(items.checkDprSiteItem({ draft: draft({ boqLink: link, unit: 'Nos' }), editing: null, items: [], settings }).errors, []);
 });
+
+test("an item split 70/30 stands at 0.7 when only the 70% sub-item is done, and shows it — not 1", () => {
+  // The user's case (2026-11-28): x, 1 Nos, split into a (70%, with a1) and b (30%, with b1), each 1 per Nos.
+  const xTree = items.buildDprSiteBreakdown(
+    [{ id: 'x', scope: 'Civil', slNo: '1', description: 'x', unit: 'nos', qty: 1 }],
+    [
+      {
+        itemId: 'x',
+        nodes: [
+          node('a', null, 'a', 1, { order: 0, share: 70 }),
+          node('b', null, 'b', 1, { order: 1, share: 30 }),
+          node('a1', 'a', 'a1', 1),
+          node('b1', 'b', 'b1', 1),
+        ],
+      },
+    ],
+  );
+  const rolled = items.rollUpDprSiteFigures(xTree, (id) => ({ a1: 1 })[id] ?? 0);
+  assert.equal(Math.round(rolled.get('x') * 1e6) / 1e6, 0.7);
+  assert.equal(rolled.get('a'), 1);
+  assert.equal(rolled.get('b') ?? 0, 0);
+  // A whole-number unit no longer rounds a site figure away: 2 decimals in every unit ("keep 2 decimals").
+  assert.equal(site.DPR_SITE_QTY_DECIMALS, 2);
+  assert.equal(site.dprSiteQtyDecimals('nos'), 2);
+  assert.equal(site.dprSiteQtyDecimals('Cum'), 2);
+  // As the screens show it (`formatQtyFixed`): exactly two places — "it should show 0.70".
+  const places = site.dprSiteQtyDecimals();
+  const show = (value) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: places, maximumFractionDigits: places }).format(value);
+  assert.deepEqual([show(0.7), show(0.31), show(1 / 3), show(1)], ['0.70', '0.31', '0.33', '1.00']);
+});
+
+test('units come from Settings: offered first, matched in any case, a unit outside the list noted, not refused', async () => {
+  const plan = await import('../src/lib/project-management-dpr-plan.ts');
+  // Every project starts with a list; one that saved its own keeps it.
+  assert.ok(plan.defaultDprSettings().units.includes('Rmt'));
+  assert.deepEqual(plan.sanitizeDprSettings({ units: [' Cum ', 'cum', 'Rmt'] }).units, ['Cum', 'Rmt']);
+  assert.deepEqual(plan.sanitizeDprSettings({}).units, plan.defaultDprSettings().units);
+  // Offered: the list in its order, then units in use that it lacks — each once, whatever the case.
+  assert.deepEqual(plan.dprUnitOptions({ units: ['Nos', 'Rmt', 'Cum'] }, ['nos', 'Mtr', 'cu.m', '']), ['Nos', 'Rmt', 'Cum', 'Mtr']);
+  // Typed in another case or spacing, a unit takes the list's spelling; another stays as typed.
+  assert.equal(plan.dprCanonicalUnit('nos', ['Nos', 'Rmt']), 'Nos');
+  assert.equal(plan.dprCanonicalUnit('cu.m', ['Cum']), 'Cum');
+  assert.equal(plan.dprCanonicalUnit('Mtr', ['Nos', 'Rmt']), 'Mtr');
+  // A unit outside the list is a word, once per unit; an emptied list says nothing.
+  assert.deepEqual(items.dprSiteUnitWarnings(['nos', 'Rmt', '', 'Mtr', 'mtr', 'Brass'], { units: ['Nos', 'Rmt'] }), [
+    'Mtr and Brass are not in the units list (Daily Progress › Settings › Lists). Pick from the list, or add them there.',
+  ]);
+  assert.deepEqual(items.dprSiteUnitWarnings(['Mtr'], { units: [] }), []);
+});

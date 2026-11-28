@@ -66,6 +66,7 @@ import {
   dprMonthRange,
   dprSiteEntryEditable,
   dprSiteLineKey,
+  dprSiteQtyDecimals,
   formatDprMonth,
   indexDprSiteProgress,
   type DprSiteEntry,
@@ -93,6 +94,7 @@ import {
   dprHref,
   formatDisplayDate,
   formatQtyAt,
+  formatQtyFixed,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
 import {
@@ -560,7 +562,8 @@ function SiteEntryForm({
   const [isReopening, setIsReopening] = useState(false);
   const messagesRef = useRef<HTMLDivElement>(null);
 
-  const { decimalsFor } = data;
+  // Site figures: 2 decimals in every unit, so parts of a unit show (0.7 Nos, not 1).
+  const decimalsFor = dprSiteQtyDecimals;
   const future = validDate && date > today;
   const editableStatus = dprSiteEntryEditable(entry);
   const editable = canRecord && editableStatus && validDate && !future;
@@ -922,7 +925,7 @@ function SiteEntryForm({
 
   /* ── Render ───────────────────────────────────────────────────────────────────────────────── */
 
-  const qty = (value: number, unit: string) => formatQtyAt(value, decimalsFor(unit));
+  const qty = (value: number, unit: string) => formatQtyFixed(value, decimalsFor(unit));
   const monthText = formatDprMonth(month);
   const targetsHref = dprHref(DPR_SITE_PATHS.targets, mappingId, { view: "items", scope });
 

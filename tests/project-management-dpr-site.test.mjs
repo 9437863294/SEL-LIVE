@@ -602,19 +602,22 @@ test('the day must have come and be within the backdating limit, unless someone 
   assert.deepEqual(entryCheck({ date: '2026-11-18', remarks: 'x', canRecordAnyDate: true }).errors, []);
 });
 
-test('figures are numbers at the unit precision; passing the month plan is flagged, not refused', () => {
+test('figures are numbers to 2 decimals in any unit; passing the month plan is flagged, not refused', () => {
   const bad = entryCheck({
     rows: [
       { key: 'pcc~a1', qty: '-1', remarks: '' },
-      { key: 'pit', qty: '1.5', remarks: '' },
+      { key: 'pit', qty: '1.234', remarks: '' },
       { key: 'gone', qty: '2', remarks: '' },
     ],
   });
   assert.deepEqual(bad.errors, [
     '2.2 › 1.1 Leg A: enter a number, zero or more.',
-    '5: Nos is counted in whole numbers.',
+    '5: Use at most 2 decimals for Nos.',
     "A line on this entry is no longer in the month's breakdown. Clear its figure.",
   ]);
+  // Part of a unit is real site work, even in a whole-number unit (the user, 2026-11-28: ".2 or .31").
+  assert.deepEqual(entryCheck({ rows: [{ key: 'pit', qty: '0.31', remarks: '' }] }).errors, []);
+  assert.deepEqual(entryCheck({ rows: [{ key: 'pit', qty: '1.5', remarks: '' }] }).errors, []);
   const over = entryCheck({ rows: [{ key: 'pcc~a1', qty: '1', remarks: '' }, { key: 'pit', qty: '1', remarks: '' }] });
   assert.deepEqual(over.errors, []);
   assert.deepEqual(over.warnings, [

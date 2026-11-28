@@ -33,6 +33,7 @@ import {
 } from "./project-management-dpr.ts";
 import {
   dprUnitDecimals,
+  dprUnitInList,
   fitsUnitPrecision,
   precisionMessage,
   type DprPlan,
@@ -468,6 +469,25 @@ export function checkDprSiteItem(input: {
   return { errors, warnings };
 }
 
+/**
+ * Units typed on an item or its sub-items that are not in Daily Progress › Settings › Lists › Units
+ * (any case or spacing matches): a word, never a stop. A project that emptied the list types freely.
+ */
+export function dprSiteUnitWarnings(typed: Iterable<string>, settings: Pick<DprSettings, "units">): string[] {
+  if (settings.units.length === 0) return [];
+  const missing: string[] = [];
+  for (const unit of typed) {
+    const text = String(unit ?? "").trim();
+    if (!text || dprUnitInList(text, settings.units) || dprUnitInList(text, missing)) continue;
+    missing.push(text);
+  }
+  if (missing.length === 0) return [];
+  const names = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`;
+  return [
+    `${names} ${missing.length === 1 ? "is" : "are"} not in the units list (Daily Progress › Settings › Lists). Pick from the list, or add ${missing.length === 1 ? "it" : "them"} there.`,
+  ];
+}
+
 /** The next whole SL No for a new main item in a scope: one past the highest whole number used, or 1. */
 export function nextDprSiteItemSlNo(items: readonly Pick<DprSiteItem, "scope" | "slNo">[], scope: DprScope): string {
   const whole = items
@@ -571,7 +591,13 @@ export function dprSiteEntriesAsSheets(
       })),
       manpower: entry.manpower ?? [],
       equipment: entry.equipment ?? [],
+      // The rest of the site diary, for the site's reports (delays: weather, time lost, hindrances).
+      weather: entry.weather ?? "",
+      lostTimeHours: dprNumber(entry.lostTimeHours),
+      lostTimeReason: entry.lostTimeReason ?? "",
+      hindrances: entry.hindrances ?? "",
       remarks: entry.remarks ?? "",
+      preparedByName: entry.preparedByName ?? "",
     } satisfies DprEntry;
   });
 }

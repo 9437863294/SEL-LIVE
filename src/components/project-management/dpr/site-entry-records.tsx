@@ -36,6 +36,7 @@ import {
   DPR_SITE_STATUSES,
   dprSiteEntryMatches,
   dprSiteEntryStats,
+  DPR_SITE_QTY_DECIMALS,
   dprSiteRecordActions,
   sortDprSiteEntries,
   type DprSiteEntry,
@@ -50,7 +51,7 @@ import {
   dprScopeTone,
   formatDisplayDate,
   formatQty,
-  formatQtyAt,
+  formatQtyFixed,
   formatRangeCompact,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
@@ -943,7 +944,7 @@ function RecordBody({
                     </TableCell>
                     <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell>
                     <TableCell className="text-right text-sm font-extrabold tabular-nums">
-                      {formatQtyAt(totals.get(id) ?? 0, data.decimalsFor(unit))}
+                      {formatQtyFixed(totals.get(id) ?? 0, DPR_SITE_QTY_DECIMALS)}
                     </TableCell>
                     <TableCell className="truncate text-sm" title={itemRemark || undefined}>
                       {itemRemark || <span className="text-muted-foreground">{subLines.length > 0 ? "" : "—"}</span>}
@@ -978,7 +979,7 @@ function RecordBody({
                               {lineUnit || "—"}
                             </TableCell>
                             <TableCell className="text-right text-sm font-semibold tabular-nums">
-                              {formatQtyAt(dprNumber(line.qty), data.decimalsFor(lineUnit))}
+                              {formatQtyFixed(dprNumber(line.qty), DPR_SITE_QTY_DECIMALS)}
                             </TableCell>
                             <TableCell className="truncate text-sm" title={line.remarks || undefined}>
                               {line.remarks || <span className="text-muted-foreground">—</span>}

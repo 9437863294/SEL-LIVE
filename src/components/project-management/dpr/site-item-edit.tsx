@@ -23,11 +23,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { ArrowLeft, CheckCircle2, CircleDashed, Loader2, Lock, PencilLine, Save, Target } from "lucide-react";
 import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
-import type { DprSettings } from "@/lib/project-management-dpr-plan";
+import { dprUnitOptions, type DprSettings } from "@/lib/project-management-dpr-plan";
 import {
   buildDprSiteTree,
   checkDprSitePlan,
   dprMonthRange,
+  dprSiteQtyDecimals,
   indexDprSiteProgress,
   type DprSiteNode,
 } from "@/lib/project-management-dpr-site";
@@ -38,6 +39,7 @@ import {
   dprSiteItemLabel,
   dprSiteItemUses,
   dprSiteSubtreeUse,
+  dprSiteUnitWarnings,
   findDprSiteMatches,
   type DprSiteBoqLink,
   type DprSiteItem,
@@ -149,7 +151,9 @@ export function DprSiteItemEdit({
   onSave,
   onBack,
 }: DprSiteItemEditProps) {
-  const { plan, settings, decimalsFor, siteTree } = data;
+  const { plan, settings, siteTree } = data;
+  // Site figures: 2 decimals in every unit (`dprSiteQtyDecimals`).
+  const decimalsFor = dprSiteQtyDecimals;
   const item = useMemo(() => site.items.find((candidate) => candidate.id === itemId) ?? null, [site.items, itemId]);
   const storedNodes = useMemo(
     () => site.breakdowns.find((breakdown) => breakdown.itemId === itemId)?.nodes ?? [],
@@ -275,7 +279,7 @@ function EditForm({
   /** The item's target for the month, from the site's projections; 0 when none is set. */
   target: number;
   month: string;
-  settings: Pick<DprSettings, "wholeNumberUnits">;
+  settings: Pick<DprSettings, "wholeNumberUnits" | "units">;
   decimalsFor: (unit: string) => number;
   boqLines: readonly SiteBoqLine[];
   boqLoading: boolean;
@@ -298,10 +302,8 @@ function EditForm({
 
   const locked = use.projections > 0 || use.recordedDays > 0;
   const unit = values.unit.trim();
-  const units = useMemo(
-    () => [...new Set(siteTree.ordered.map((node) => node.unit).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
-    [siteTree],
-  );
+  /** The units offered: Settings' list (Daily Progress › Settings › Lists), then any other already in use. */
+  const units = useMemo(() => dprUnitOptions(settings, siteTree.ordered.map((node) => node.unit)), [settings, siteTree]);
 
   const nodes = useMemo(() => drafts.map(draftToNode), [drafts]);
   const tree = useMemo(() => buildDprSiteTree(nodes, unit), [nodes, unit]);
@@ -346,6 +348,7 @@ function EditForm({
     ...itemCheck.warnings,
     ...planCheck.warnings,
     ...dprSiteBoqLinkWarnings({ link: boqLink, unit: values.unit, items, itemId: item.id, boqLineIds }),
+    ...dprSiteUnitWarnings([values.unit, ...drafts.map((node) => node.unit)], settings),
     ...(sameName.length > 0
       ? [`${scope} already has ${sameName.length === 1 ? "one" : "some"} by this name: ${sameName.map((node) => dprSiteItemLabel(node)).join(", ")}.`]
       : []),
@@ -474,6 +477,7 @@ function EditForm({
         values={values}
         unitLocked={locked ? `It has ${inUseText(use)} in ${item.unit || "its unit"}, so its unit stays.` : null}
         unitsListId={UNITS_LIST_ID}
+        unitOptions={units}
         tree={tree}
         draftById={draftById}
         recorded={recorded}

@@ -38,7 +38,7 @@ import {
 } from "lucide-react";
 import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
-import { indexDprSiteProgress } from "@/lib/project-management-dpr-site";
+import { DPR_SITE_QTY_DECIMALS, indexDprSiteProgress } from "@/lib/project-management-dpr-site";
 import {
   dprSiteBoqLinkLabel,
   dprSiteItemLabel,
@@ -51,7 +51,7 @@ import {
 import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import type { DprSiteItemDeleteRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
-import { dprScopeTone, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
+import { dprScopeTone, formatQtyAt, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import { DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
 import { DprKpiCard, DprRowFilter, DprScopePills, DprWorkCard } from "@/components/project-management/dpr/sheet-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
@@ -167,7 +167,8 @@ export function DprSiteItemsView({
   const loading = register.isLoading || site.isLoading;
   const slNoWidth = dprSlNoColumnWidth(shown.map((node) => node.slNo));
 
-  const qty = (value: number, unit: string) => formatQtyAt(value, register.decimalsFor(unit));
+  // Site figures: 2 decimals in every unit, so parts of a unit show (0.7 Nos, not 1).
+  const qty = (value: number, unit: string) => formatQtyFixed(value, DPR_SITE_QTY_DECIMALS);
   const shareText = (node: DprBreakdownNode): string => `${Math.round(node.weight * 10000) / 100}%`;
   /** A sub-item's quantity for one unit of its parent (in the tree both are the item's share). */
   const perUnitOf = (node: DprBreakdownNode): { value: string; per: string } | null => {

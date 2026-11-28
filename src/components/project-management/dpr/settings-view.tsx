@@ -35,6 +35,7 @@ import {
   Percent,
   Plus,
   RotateCcw,
+  Ruler,
   Save,
   SlidersHorizontal,
   TrendingUp,
@@ -158,7 +159,7 @@ const AREA_FIELDS: Record<DprSettingsArea, ReadonlyArray<keyof DprSettings>> = {
   schedule: ["recordingSchedule"],
   calendar: ["weeklyOff", "holidays", "startDate", "endDate"],
   limits: ["tolerancePct", "backdateDays", "shiftHours", "spikeMultiple"],
-  lists: ["weatherOptions", "wholeNumberUnits", "trades", "equipmentTypes"],
+  lists: ["weatherOptions", "units", "wholeNumberUnits", "trades", "equipmentTypes"],
   boq: [],
 };
 
@@ -172,6 +173,7 @@ interface SettingsForm {
   backdateDays: string;
   shiftHours: string;
   spikeMultiple: string;
+  units: string[];
   wholeNumberUnits: string[];
   weatherOptions: string[];
   trades: string[];
@@ -190,6 +192,7 @@ const toForm = (settings: DprSettings): SettingsForm => ({
   backdateDays: String(settings.backdateDays),
   shiftHours: String(settings.shiftHours),
   spikeMultiple: String(settings.spikeMultiple),
+  units: [...settings.units],
   wholeNumberUnits: [...settings.wholeNumberUnits],
   weatherOptions: [...settings.weatherOptions],
   trades: [...settings.trades],
@@ -318,7 +321,7 @@ const LIMITS: ReadonlyArray<{
 
 // Locations and agencies left the daily sheet on 2026-11-21 (user: "not required"), so their lists
 // are no longer edited here; whatever a project saved is kept as it was.
-type ListKey = "weatherOptions" | "wholeNumberUnits" | "trades" | "equipmentTypes";
+type ListKey = "weatherOptions" | "units" | "wholeNumberUnits" | "trades" | "equipmentTypes";
 
 const LISTS: ReadonlyArray<{
   key: ListKey;
@@ -329,6 +332,8 @@ const LISTS: ReadonlyArray<{
   icon: LucideIcon;
 }> = [
   { key: "weatherOptions", id: "dpr-weather", label: "Weather options", placeholder: "Add a weather option", tone: "sky", icon: CloudSun },
+  // Offered wherever a unit is typed (Site progress's items and sub-items); a unit typed in another case takes this spelling.
+  { key: "units", id: "dpr-units", label: "Units", placeholder: "Add a unit (Rmt, Cum…)", tone: "emerald", icon: Ruler },
   { key: "wholeNumberUnits", id: "dpr-whole-units", label: "Units counted in whole numbers", placeholder: "Add a unit (Nos, Set…)", tone: "violet", icon: Hash },
   { key: "trades", id: "dpr-trades", label: "Trades (manpower)", placeholder: "Add a trade (Mason, Fitter…)", tone: "blue", icon: Users },
   { key: "equipmentTypes", id: "dpr-equipment-types", label: "Plant and equipment", placeholder: "Add equipment (Excavator, Crane…)", tone: "amber", icon: Truck },

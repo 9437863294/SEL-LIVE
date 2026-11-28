@@ -111,6 +111,16 @@ interface ShareTrendProps {
    * scope recorded weekly is not behind mid-week.
    */
   toDate?: DprToDateReading | null;
+  /**
+   * Nothing here carries a rate (Site progress's own items): the chart says each line counts
+   * equally, without a word about BOQ rates.
+   */
+  unpriced?: boolean;
+}
+
+/** The share-of-plan chart alone, without the money view (Site progress, whose items carry no rate). */
+export function DprShareTrendView(props: ShareTrendProps) {
+  return <ShareTrend {...props} />;
 }
 
 export function DprTrendView({
@@ -175,7 +185,7 @@ export function DprTrendView({
 }
 
 /** The unit-free view: each bucket as a share of the period plan. */
-function ShareTrend({ points, daily, basis, granularity, range, today, periodNoun, toDate: scheduled }: ShareTrendProps) {
+function ShareTrend({ points, daily, basis, granularity, range, today, periodNoun, toDate: scheduled, unpriced = false }: ShareTrendProps) {
   const { resolvedMode } = useTheme();
   const colours = COLOURS[resolvedMode === "dark" ? "dark" : "light"];
 
@@ -226,7 +236,11 @@ function ShareTrend({ points, daily, basis, granularity, range, today, periodNou
 
   const cutoffLabel = dprShortDate(figures.cutoff);
   const behind = figures.gap > 0.05;
-  const basisText = basis === "value" ? "weighted by BOQ value" : "averaged across each line’s own percentage";
+  const basisText = unpriced
+    ? "averaged across each item’s own percentage"
+    : basis === "value"
+      ? "weighted by BOQ value"
+      : "averaged across each line’s own percentage";
 
   return (
     <div className="space-y-4">
@@ -280,11 +294,9 @@ function ShareTrend({ points, daily, basis, granularity, range, today, periodNou
               </span>
             ) : null}
             <InfoTip label="About this chart">
-              A bar is that {granularity.toLowerCase()}’s planned or actual quantity as a percentage of
-              everything planned for the whole period, line by line, so lines in different units are
-              never added together. When every planned line has a BOQ rate the lines are weighted by
-              value; otherwise each line counts equally. The planned bars add up to 100% across the
-              period.
+              {unpriced
+                ? `A bar is that ${granularity.toLowerCase()}’s planned or actual quantity as a percentage of everything planned for the whole period, item by item, so items in different units are never added together. Each item counts equally. The planned bars add up to 100% across the period.`
+                : `A bar is that ${granularity.toLowerCase()}’s planned or actual quantity as a percentage of everything planned for the whole period, line by line, so lines in different units are never added together. When every planned line has a BOQ rate the lines are weighted by value; otherwise each line counts equally. The planned bars add up to 100% across the period.`}
             </InfoTip>
           </span>
         }

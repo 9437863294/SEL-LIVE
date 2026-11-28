@@ -116,6 +116,7 @@ export function DprManpowerView({
   periodChoiceLabel,
   periodNoun,
   dayNoun = "working day",
+  entryHref,
 }: {
   report: DprManpowerReport;
   /** Every trade in the register, in colour order (`dprTradeOrder`). */
@@ -131,6 +132,8 @@ export function DprManpowerView({
   periodNoun: string;
   /** "working day", or "recording day" when a scope shown is not recorded daily (Settings). */
   dayNoun?: string;
+  /** Where a day missing its manpower is entered; the DPR's Record progress without it (Site progress passes its own). */
+  entryHref?: (date: string) => string;
 }) {
   const { resolvedMode } = useTheme();
   const dark = resolvedMode === "dark";
@@ -227,8 +230,9 @@ export function DprManpowerView({
               recordedWorking={recordedWorking}
               periodNoun={periodNoun}
               dayNoun={dayNoun}
-              entryHref={(date) =>
-                dprHref(`${DPR_BASE_PATH}/entry`, mappingId, scope === "All" ? { date } : { date, scope })
+              entryHref={
+                entryHref ??
+                ((date) => dprHref(`${DPR_BASE_PATH}/entry`, mappingId, scope === "All" ? { date } : { date, scope }))
               }
             />
           </div>
