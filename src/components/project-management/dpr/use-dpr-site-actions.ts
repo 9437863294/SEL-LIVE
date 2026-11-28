@@ -1,72 +1,84 @@
 "use client";
 
 /**
- * The writes of Site progress, shared by its three screens:
+ * The writes of Site progress, shared by its screens:
  *
- *  - **Breakdowns** (Break Down): save a month's breakdown of a BOQ item, or clear it.
- *  - **Site entries** (Record): save a day as a draft or submit it to Head Office; discard a draft.
- *    A submitted, approved or pushed entry is locked for the site — the save re-reads it first, so a
- *    screen left open cannot overwrite an entry Head Office has already acted on.
- *  - **Review** (Review): approve days, return one to the site with a reason, and push a window's
- *    totals onto the main sheet for its scope and recording day. The push is one transaction: it
- *    re-reads the main sheet and the window's entries, and refuses if the sheet was submitted or the
- *    entries changed since the screen worked the totals out.
- *  - **Reopen** (Reopen): send a pushed entry back to the site for correction, with a reason.
+ *  - **Items** (Break Down): add several of the site's own main items at once (`dprSiteItems`), each
+ *    with its sub-items, in one batch; change or delete one. A change of SL No or description is carried onto the
+ *    projections, which keep a copy. A delete takes the item's sub-items with it, and is refused while
+ *    projections or entered work stand on it or under it (`dprSiteItemRemoval`, checked again here).
+ *  - **Sub-items** (Break Down): an item's whole breakdown — sub-items to any depth, each per unit of
+ *    its parent — saved as one record (`dprSiteItemBreakdowns/{itemId}`), as the editor checked it.
+ *  - **Site entries** (Record): save a day as a draft or submit it; discard a draft. A submitted day
+ *    is locked — the save re-reads it first, so a screen left open cannot overwrite it.
+ *  - **Reopen** (Reopen): make a submitted day a draft again, for a correction.
+ *
+ * The site's projections are written by the shared Projections screens (`projections-shared.tsx`,
+ * to `dprSiteTargets` for this register). Nothing here touches the main module's records.
  *
  * Each write is logged to the user's activity, toasts its outcome and reloads what it changed.
  */
 
 import { useCallback } from "react";
-import {
-  deleteDoc,
-  doc,
-  getDoc,
-  runTransaction,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  writeBatch,
-} from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
-import {
-  DPR_ENTRY_COLLECTION,
-  type DprEntry,
-  type DprLine,
-  type DprEquipmentLine,
-  type DprManpowerLine,
-  type DprScope,
-} from "@/lib/project-management-dpr";
+import type { DprEquipmentLine, DprManpowerLine, DprScope, DprTarget } from "@/lib/project-management-dpr";
 import {
   DPR_SITE_ENTRY_COLLECTION,
-  DPR_SITE_PLAN_COLLECTION,
-  dprSiteEntryCounts,
   dprSiteEntryEditable,
   dprSiteEntryId,
   dprSiteLineKey,
-  dprSitePlanId,
-  formatDprMonth,
   type DprSiteEntry,
   type DprSiteLine,
-  type DprSitePlan,
-  type DprSitePlanDraft,
-  type DprSitePush,
+  type DprSiteNode,
   type DprSiteStatus,
 } from "@/lib/project-management-dpr-site";
+import {
+  DPR_SITE_BREAKDOWN_COLLECTION,
+  DPR_SITE_ITEM_COLLECTION,
+  DPR_SITE_TARGET_COLLECTION,
+  dprSiteItemRemoval,
+  type DprSiteItem,
+  type DprSiteItemDraft,
+  type DprSiteItemUse,
+} from "@/lib/project-management-dpr-site-items";
 import { formatDisplayDate } from "@/components/project-management/dpr/dpr-shell";
 
 export interface DprSiteAccess {
   canRecord: boolean;
   canBreakDown: boolean;
-  canReview: boolean;
   canReopen: boolean;
 }
 
-export interface DprSitePlanSaveRequest {
-  draft: DprSitePlanDraft;
-  existing: DprSitePlan | null;
+export interface DprSiteItemSaveRequest {
+  draft: DprSiteItemDraft;
+  existing: DprSiteItem | null;
+  /** The site's projections, to carry a new SL No or description onto the item's. */
+  targets: readonly DprTarget[];
+}
+
+export interface DprSiteBreakdownSaveRequest {
+  /** The main item the sub-items belong to. */
+  item: Pick<DprSiteItem, "id" | "scope" | "slNo" | "description">;
+  /** Its whole breakdown as the editor checked it; none clears it. */
+  nodes: readonly DprSiteNode[];
+}
+
+/** A new item from the Add items page, with the sub-items typed under it (none is fine). */
+export interface DprSiteNewItem {
+  draft: DprSiteItemDraft;
+  nodes: readonly DprSiteNode[];
+}
+
+export interface DprSiteItemDeleteRequest {
+  item: Pick<DprSiteItem, "id" | "scope" | "slNo" | "description">;
+  /** How many sub-items go with it. */
+  subItems: number;
+  /** What stands on it and under it. */
+  use: DprSiteItemUse;
 }
 
 export interface DprSiteEntrySaveRequest {
@@ -82,39 +94,20 @@ export interface DprSiteEntrySaveRequest {
   lostTimeReason: string;
   hindrances: string;
   remarks: string;
-  status: "Draft" | "Submitted";
+  status: DprSiteStatus;
   existing: DprSiteEntry | null;
 }
 
-export interface DprSitePushRequest {
-  scope: DprScope;
-  batchDay: string;
-  push: DprSitePush;
-  /** The main sheet the push was worked out against (null: none yet). */
-  main: DprEntry | null;
-}
-
-/** Which month's breakdown of which item to clear. */
-export interface DprSitePlanClearRequest {
-  month: string;
-  scope: DprScope;
-  boqItemId: string;
-}
-
 export interface DprSiteActions {
-  savePlan: (request: DprSitePlanSaveRequest) => Promise<boolean>;
-  /**
-   * Clear an item's breakdown from a month on: the month gets a breakdown of its own with no
-   * sub-items, so an earlier month's no longer carries over into it (or later ones). Nothing is
-   * deleted — an earlier month's breakdown, and the days entered against it, stay as they were.
-   */
-  deletePlan: (request: DprSitePlanClearRequest) => Promise<boolean>;
+  saveItem: (request: DprSiteItemSaveRequest) => Promise<boolean>;
+  /** New items, each with its sub-items, in one batch: all or none. */
+  addItems: (items: readonly DprSiteNewItem[]) => Promise<boolean>;
+  deleteItem: (request: DprSiteItemDeleteRequest) => Promise<boolean>;
+  saveBreakdown: (request: DprSiteBreakdownSaveRequest) => Promise<boolean>;
   saveEntry: (request: DprSiteEntrySaveRequest) => Promise<boolean>;
   deleteEntry: (entry: DprSiteEntry) => Promise<boolean>;
-  approveEntries: (entries: readonly DprSiteEntry[]) => Promise<boolean>;
-  returnEntry: (entry: DprSiteEntry, reason: string) => Promise<boolean>;
-  reopenEntry: (entry: DprSiteEntry, reason: string) => Promise<boolean>;
-  pushWindow: (request: DprSitePushRequest) => Promise<boolean>;
+  /** A submitted day back to a draft (the Reopen action). */
+  reopenEntry: (entry: DprSiteEntry) => Promise<boolean>;
 }
 
 /** A refusal worded for the user, as opposed to a failure of the write itself. */
@@ -124,28 +117,60 @@ class SiteWriteRefused extends Error {}
 const defined = <T extends object>(value: T): T =>
   Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
 
-const cleanLines = (lines: readonly DprLine[]): DprLine[] => lines.map((line) => defined({ ...line }));
+/** A share as stored: a percent above 0, else null (blank shares are worked out). */
+const shareOf = (value: number | null): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+
+/** Sub-items as stored: every field there, none undefined (Firestore refuses it). */
+const storedNodes = (nodes: readonly DprSiteNode[]) =>
+  nodes.map((node, index) => ({
+    id: node.id,
+    parentId: node.parentId || null,
+    description: String(node.description ?? "").trim(),
+    qty: Number(node.qty) || 0,
+    unit: String(node.unit ?? "").trim(),
+    share: shareOf(node.share ?? null),
+    order: Number.isFinite(node.order) ? node.order : index,
+  }));
+
+/** "1 Approach road" — an item as toasts and the log name it. */
+const itemLabel = (item: Pick<DprSiteItem, "slNo" | "description">): string =>
+  `${item.slNo} ${item.description}`.trim() || "The item";
+
+/** Projections keep a copy of what they plan's SL No and description; keep it current. */
+function carryOntoTargets(
+  batch: ReturnType<typeof writeBatch>,
+  globalProjectId: string,
+  targets: readonly DprTarget[],
+  id: string,
+  fields: { slNo: string; description: string },
+) {
+  for (const target of targets) {
+    if (target.boqItemId !== id) continue;
+    batch.update(doc(db, "projects", globalProjectId, DPR_SITE_TARGET_COLLECTION, target.id), {
+      boqSlNo: fields.slNo,
+      description: fields.description,
+    });
+  }
+}
 
 export function useDprSiteActions({
   globalProjectId,
   projectName,
   reloadSite,
-  reloadMain,
   access,
 }: {
   globalProjectId: string;
   projectName: string;
   reloadSite: () => Promise<void>;
-  /** The main register, which a push changes. */
-  reloadMain: () => Promise<void>;
   access: DprSiteAccess;
 }): DprSiteActions {
   const { user } = useAuth();
   const { toast } = useToast();
-  const { canRecord, canBreakDown, canReview, canReopen } = access;
+  const { canRecord, canBreakDown, canReopen } = access;
 
   const who = useCallback(
-    (prefix: "created" | "updated" | "submitted" | "approved" | "returned" | "reopened" | "pushed") => ({
+    (prefix: "created" | "updated" | "submitted" | "reopened") => ({
       [`${prefix}At`]: serverTimestamp(),
       [`${prefix}By`]: user?.id ?? "",
       [`${prefix}ByName`]: user?.name ?? "",
@@ -180,73 +205,150 @@ export function useDprSiteActions({
     [toast],
   );
 
-  /* ── Breakdowns ─────────────────────────────────────────────────────────────────────────── */
+  /* ── Items and sub-items ────────────────────────────────────────────────────────────────── */
 
-  const savePlan = useCallback(
-    async ({ draft, existing }: DprSitePlanSaveRequest): Promise<boolean> => {
+  const saveItem = useCallback(
+    async ({ draft, existing, targets }: DprSiteItemSaveRequest): Promise<boolean> => {
       if (!globalProjectId || !user || !canBreakDown) return false;
-      const ref = doc(db, "projects", globalProjectId, DPR_SITE_PLAN_COLLECTION, dprSitePlanId(draft.month, draft.boqItemId));
+      const fields = {
+        scope: draft.scope,
+        slNo: draft.slNo.trim(),
+        description: draft.description.trim(),
+        unit: draft.unit.trim(),
+        qty: Number(draft.qty) || 0,
+        remarks: draft.remarks.trim(),
+      };
       try {
-        // Always the month's own record, even with no sub-items: an empty one means "no breakdown
-        // from this month on", so an earlier month's stops carrying over (resolveDprSitePlan).
-        await setDoc(
-          ref,
-          {
-            month: draft.month,
-            scope: draft.scope,
-            boqItemId: draft.boqItemId,
-            // Quantities per one unit of the parent (0: a parent left blank covers all of its parent);
-            // each sub-item's own unit, blank for the parent's; its share in percent, null when blank.
-            basis: "perUnit",
-            nodes: draft.nodes.map((node, index) => ({
-              id: node.id,
-              parentId: node.parentId ?? null,
-              description: node.description.trim(),
-              qty: Number(node.qty) || 0,
-              unit: String(node.unit ?? "").trim(),
-              share: typeof node.share === "number" && Number.isFinite(node.share) && node.share > 0 ? node.share : null,
-              order: Number.isFinite(node.order) ? node.order : index,
-            })),
+        const batch = writeBatch(db);
+        if (existing) {
+          batch.update(doc(db, "projects", globalProjectId, DPR_SITE_ITEM_COLLECTION, existing.id), {
+            ...fields,
             ...who("updated"),
-            ...(existing ? {} : who("created")),
-          },
-          { merge: true },
-        );
-        log("Save Site Progress Breakdown", {
-          month: draft.month,
-          scope: draft.scope,
-          boqItemId: draft.boqItemId,
-          subItems: draft.nodes.length,
+          });
+          if (fields.slNo !== existing.slNo || fields.description !== existing.description) {
+            carryOntoTargets(batch, globalProjectId, targets, existing.id, fields);
+          }
+        } else {
+          batch.set(doc(collection(db, "projects", globalProjectId, DPR_SITE_ITEM_COLLECTION)), {
+            ...fields,
+            ...who("created"),
+            ...who("updated"),
+          });
+        }
+        await batch.commit();
+        log(existing ? "Edit Site Progress Item" : "Add Site Progress Item", {
+          scope: fields.scope,
+          slNo: fields.slNo,
+          description: fields.description,
         });
         toast({
-          title: draft.nodes.length === 0 ? "Breakdown cleared" : "Breakdown saved",
-          description: `${formatDprMonth(draft.month)} · ${draft.nodes.length} sub-item${draft.nodes.length === 1 ? "" : "s"}.`,
+          title: existing ? "Item saved" : "Item added",
+          description: `${fields.scope} · ${fields.slNo} ${fields.description}`,
         });
         await reloadSite();
         return true;
       } catch (error) {
-        fail("Breakdown not saved", error, "The breakdown could not be saved.");
+        fail("Item not saved", error, "The item could not be saved.");
         return false;
       }
     },
     [globalProjectId, user, canBreakDown, who, log, toast, reloadSite, fail],
   );
 
-  const deletePlan = useCallback(
-    async (plan: DprSitePlanClearRequest): Promise<boolean> => {
-      if (!globalProjectId || !user || !canBreakDown) return false;
+  /** New items — as the Add items page checked them — each with its sub-items, in one batch: all or none. */
+  const addItems = useCallback(
+    async (newItems: readonly DprSiteNewItem[]): Promise<boolean> => {
+      if (!globalProjectId || !user || !canBreakDown || newItems.length === 0) return false;
       try {
-        await setDoc(
-          doc(db, "projects", globalProjectId, DPR_SITE_PLAN_COLLECTION, dprSitePlanId(plan.month, plan.boqItemId)),
-          { month: plan.month, scope: plan.scope, boqItemId: plan.boqItemId, nodes: [], ...who("updated") },
-          { merge: true },
-        );
-        log("Clear Site Progress Breakdown", { month: plan.month, scope: plan.scope, boqItemId: plan.boqItemId });
-        toast({ title: "Breakdown cleared", description: `${formatDprMonth(plan.month)} on, until it is broken down again.` });
+        const batch = writeBatch(db);
+        let subItems = 0;
+        for (const { draft, nodes } of newItems) {
+          const ref = doc(collection(db, "projects", globalProjectId, DPR_SITE_ITEM_COLLECTION));
+          batch.set(ref, {
+            scope: draft.scope,
+            slNo: draft.slNo.trim(),
+            description: draft.description.trim(),
+            unit: draft.unit.trim(),
+            qty: Number(draft.qty) || 0,
+            remarks: String(draft.remarks ?? "").trim(),
+            ...who("created"),
+            ...who("updated"),
+          });
+          if (nodes.length === 0) continue;
+          subItems += nodes.length;
+          batch.set(doc(db, "projects", globalProjectId, DPR_SITE_BREAKDOWN_COLLECTION, ref.id), {
+            itemId: ref.id,
+            scope: draft.scope,
+            /** Each quantity is for one unit of its parent (the item, or the sub-item above). */
+            basis: "perUnit",
+            nodes: storedNodes(nodes),
+            ...who("updated"),
+          });
+        }
+        await batch.commit();
+        const scopes = [...new Set(newItems.map(({ draft }) => draft.scope))];
+        log("Add Site Progress Items", { scopes, items: newItems.length, subItems });
+        toast({
+          title: `${newItems.length} item${newItems.length === 1 ? "" : "s"} added`,
+          description: `${subItems > 0 ? `With ${subItems} sub-item${subItems === 1 ? "" : "s"}, in` : "In"} ${scopes.join(", ")}.`,
+        });
         await reloadSite();
         return true;
       } catch (error) {
-        fail("Breakdown not cleared", error, "The breakdown could not be cleared.");
+        fail("Nothing added", error, "The list could not be added. Nothing was saved.");
+        return false;
+      }
+    },
+    [globalProjectId, user, canBreakDown, who, log, toast, reloadSite, fail],
+  );
+
+  const deleteItem = useCallback(
+    async ({ item, subItems, use }: DprSiteItemDeleteRequest): Promise<boolean> => {
+      if (!globalProjectId || !user || !canBreakDown) return false;
+      try {
+        const removal = dprSiteItemRemoval(use);
+        if (!removal.allowed) throw new SiteWriteRefused(removal.reason ?? "It cannot be deleted.");
+        const batch = writeBatch(db);
+        batch.delete(doc(db, "projects", globalProjectId, DPR_SITE_ITEM_COLLECTION, item.id));
+        // Its sub-items are one record, deleted with it (deleting a record that is not there is fine).
+        batch.delete(doc(db, "projects", globalProjectId, DPR_SITE_BREAKDOWN_COLLECTION, item.id));
+        await batch.commit();
+        log("Delete Site Progress Item", { scope: item.scope, label: itemLabel(item), subItemsDeleted: subItems });
+        toast({
+          title: "Item deleted",
+          description: `${itemLabel(item)}${subItems > 0 ? `, with its ${subItems} sub-item${subItems === 1 ? "" : "s"}` : ""}.`,
+        });
+        await reloadSite();
+        return true;
+      } catch (error) {
+        fail("Not deleted", error, "It could not be deleted.");
+        return false;
+      }
+    },
+    [globalProjectId, user, canBreakDown, log, toast, reloadSite, fail],
+  );
+
+  const saveBreakdown = useCallback(
+    async ({ item, nodes }: DprSiteBreakdownSaveRequest): Promise<boolean> => {
+      if (!globalProjectId || !user || !canBreakDown) return false;
+      try {
+        await setDoc(doc(db, "projects", globalProjectId, DPR_SITE_BREAKDOWN_COLLECTION, item.id), {
+          itemId: item.id,
+          scope: item.scope,
+          /** Each quantity is for one unit of its parent (the item, or the sub-item above). */
+          basis: "perUnit",
+          nodes: storedNodes(nodes),
+          ...who("updated"),
+        });
+        log("Save Site Progress Sub-items", { scope: item.scope, item: itemLabel(item), subItems: nodes.length });
+        toast({
+          title: nodes.length > 0 ? "Sub-items saved" : "Sub-items cleared",
+          description: `${itemLabel(item)}: ${nodes.length} sub-item${nodes.length === 1 ? "" : "s"}.`,
+        });
+        await reloadSite();
+        return true;
+      } catch (error) {
+        fail("Sub-items not saved", error, "The sub-items could not be saved.");
         return false;
       }
     },
@@ -278,7 +380,7 @@ export function useDprSiteActions({
         const storedStatus = stored.exists() ? (stored.data().status as DprSiteStatus | undefined) : undefined;
         if (stored.exists() && !dprSiteEntryEditable({ status: storedStatus ?? "Draft" })) {
           throw new SiteWriteRefused(
-            `This day is already ${String(storedStatus ?? "submitted").toLowerCase()}, so it can no longer be changed here.`,
+            "This day was submitted meanwhile, so it can no longer be changed here. Someone with Reopen can reopen it.",
           );
         }
         await setDoc(
@@ -331,7 +433,7 @@ export function useDprSiteActions({
           lines: lines.length,
         });
         toast({
-          title: status === "Submitted" ? "Sent to Head Office" : "Draft saved",
+          title: status === "Submitted" ? "Day submitted" : "Draft saved",
           description: `${scope} site progress for ${formatDisplayDate(date)}.`,
         });
         await reloadSite();
@@ -362,159 +464,26 @@ export function useDprSiteActions({
     [globalProjectId, user, canRecord, log, toast, reloadSite, fail],
   );
 
-  /* ── Review ─────────────────────────────────────────────────────────────────────────────── */
-
-  const approveEntries = useCallback(
-    async (entries: readonly DprSiteEntry[]): Promise<boolean> => {
-      const waiting = entries.filter((entry) => entry.status === "Submitted");
-      if (!globalProjectId || !user || !canReview || waiting.length === 0) return false;
-      try {
-        const batch = writeBatch(db);
-        for (const entry of waiting) {
-          batch.update(doc(db, "projects", globalProjectId, DPR_SITE_ENTRY_COLLECTION, entry.id), {
-            status: "Approved",
-            ...who("approved"),
-            ...who("updated"),
-          });
-        }
-        await batch.commit();
-        log("Approve Site Progress", { scope: waiting[0].scope, dates: waiting.map((entry) => entry.date) });
-        toast({
-          title: waiting.length === 1 ? "Day approved" : `${waiting.length} days approved`,
-          description: "They go onto the main sheet with their window's push.",
-        });
-        await reloadSite();
-        return true;
-      } catch (error) {
-        fail("Not approved", error, "The site progress could not be approved.");
-        return false;
-      }
-    },
-    [globalProjectId, user, canReview, who, log, toast, reloadSite, fail],
-  );
-
-  const sendBack = useCallback(
-    async (entry: DprSiteEntry, reason: string, mode: "return" | "reopen"): Promise<boolean> => {
-      const allowed =
-        mode === "return"
-          ? canReview && (entry.status === "Submitted" || entry.status === "Approved")
-          : canReopen && entry.status === "Pushed";
-      if (!globalProjectId || !user || !allowed || !reason.trim()) return false;
+  const reopenEntry = useCallback(
+    async (entry: DprSiteEntry): Promise<boolean> => {
+      if (!globalProjectId || !user || !canReopen || entry.status !== "Submitted") return false;
       try {
         await updateDoc(doc(db, "projects", globalProjectId, DPR_SITE_ENTRY_COLLECTION, entry.id), {
-          status: "Returned",
-          returnReason: reason.trim(),
-          ...who(mode === "return" ? "returned" : "reopened"),
+          status: "Draft",
+          ...who("reopened"),
           ...who("updated"),
         });
-        log(mode === "return" ? "Return Site Progress" : "Reopen Site Progress", {
-          scope: entry.scope,
-          date: entry.date,
-          reason: reason.trim(),
-        });
-        toast({
-          title: mode === "return" ? "Returned to the site" : "Reopened for the site",
-          description: `${entry.scope} · ${formatDisplayDate(entry.date)}.`,
-        });
+        log("Reopen Site Progress", { scope: entry.scope, date: entry.date });
+        toast({ title: "Day reopened", description: `${entry.scope} · ${formatDisplayDate(entry.date)} is a draft again.` });
         await reloadSite();
         return true;
       } catch (error) {
-        fail(mode === "return" ? "Not returned" : "Not reopened", error, "The entry could not be sent back to the site.");
+        fail("Not reopened", error, "The day could not be reopened.");
         return false;
       }
     },
-    [globalProjectId, user, canReview, canReopen, who, log, toast, reloadSite, fail],
+    [globalProjectId, user, canReopen, who, log, toast, reloadSite, fail],
   );
 
-  const returnEntry = useCallback(
-    (entry: DprSiteEntry, reason: string) => sendBack(entry, reason, "return"),
-    [sendBack],
-  );
-  const reopenEntry = useCallback(
-    (entry: DprSiteEntry, reason: string) => sendBack(entry, reason, "reopen"),
-    [sendBack],
-  );
-
-  const pushWindow = useCallback(
-    async ({ scope, batchDay, push, main }: DprSitePushRequest): Promise<boolean> => {
-      if (!globalProjectId || !user || !canReview || push.errors.length > 0) return false;
-      const mainRef = doc(db, "projects", globalProjectId, DPR_ENTRY_COLLECTION, main?.id ?? `${scope}-${batchDay}`);
-      const entryRefs = push.entryIds.map((id) => doc(db, "projects", globalProjectId, DPR_SITE_ENTRY_COLLECTION, id));
-      try {
-        await runTransaction(db, async (transaction) => {
-          const mainSnapshot = await transaction.get(mainRef);
-          const entrySnapshots = await Promise.all(entryRefs.map((ref) => transaction.get(ref)));
-          if (mainSnapshot.exists() && mainSnapshot.data().status === "Submitted") {
-            throw new SiteWriteRefused(
-              `The ${scope} sheet for ${formatDisplayDate(batchDay)} was submitted meanwhile. Reopen it in Record progress, then push again.`,
-            );
-          }
-          if (!main && mainSnapshot.exists()) {
-            throw new SiteWriteRefused("A sheet for this day was started meanwhile. Open the window again to see it, then push.");
-          }
-          if (entrySnapshots.some((snapshot) => !snapshot.exists() || !dprSiteEntryCounts({ status: snapshot.data().status }))) {
-            throw new SiteWriteRefused("The window's site entries changed meanwhile. Check it again, then push.");
-          }
-          const pushed = who("pushed");
-          transaction.set(
-            mainRef,
-            {
-              scope,
-              date: batchDay,
-              status: "Draft",
-              lines: cleanLines(push.lines),
-              // The site's manpower, plant and diary, or the sheet's own where Head Office typed them
-              // (the push decides, field by field).
-              manpower: push.manpower.map((row, index) => defined({ ...row, id: row.id || `m${index}` })),
-              equipment: push.equipment.map((row, index) => defined({ ...row, id: row.id || `e${index}` })),
-              weather: push.weather,
-              lostTimeHours: push.lostTimeHours,
-              lostTimeReason: push.lostTimeReason,
-              hindrances: push.hindrances,
-              remarks: push.remarks,
-              sitePush: { ...push.trace, ...pushed },
-              ...who("updated"),
-              ...(mainSnapshot.exists()
-                ? {}
-                : {
-                    preparedByName: user.name ?? "",
-                    ...who("created"),
-                  }),
-            },
-            { merge: true },
-          );
-          entrySnapshots.forEach((snapshot, index) => {
-            const wasApproved = snapshot.data()?.status !== "Submitted";
-            transaction.update(entryRefs[index], {
-              status: "Pushed",
-              pushedTo: mainRef.id,
-              ...pushed,
-              ...(wasApproved ? {} : who("approved")),
-              ...who("updated"),
-            });
-          });
-        });
-        log("Push Site Progress", {
-          scope,
-          date: batchDay,
-          window: `${push.trace.window.startDate}…${push.trace.window.endDate}`,
-          lines: push.trace.lines.length,
-          entries: push.entryIds.length,
-        });
-        toast({
-          title: "Pushed to the main sheet",
-          description: `${scope} sheet for ${formatDisplayDate(batchDay)}, as a draft. Complete and submit it in Record progress.`,
-        });
-        await Promise.all([reloadSite(), reloadMain()]);
-        return true;
-      } catch (error) {
-        fail("Not pushed", error, "The window could not be pushed to the main sheet.");
-        await Promise.all([reloadSite(), reloadMain()]);
-        return false;
-      }
-    },
-    [globalProjectId, user, canReview, who, log, toast, reloadSite, reloadMain, fail],
-  );
-
-  return { savePlan, deletePlan, saveEntry, deleteEntry, approveEntries, returnEntry, reopenEntry, pushWindow };
+  return { saveItem, addItems, deleteItem, saveBreakdown, saveEntry, deleteEntry, reopenEntry };
 }

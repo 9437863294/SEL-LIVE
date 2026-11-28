@@ -229,7 +229,8 @@ test('quantities are per unit, so sub-items may add up to more than one: a road�
   }));
   assert.deepEqual(planCheck({ nodes: layers }), { errors: [], warnings: [] });
   const noTarget = planCheck({ target: 0 });
-  assert.deepEqual(noTarget.errors, ['2.2 has nothing projected in Nov 2026. Set its projection for the month first.']);
+  // An item is broken down before it is planned: no projection yet is no error.
+  assert.deepEqual(noTarget.errors, []);
   assert.deepEqual(planCheck({ nodes: [{ id: 'z', parentId: null, description: 'Shuttering', qty: 0, order: 0 }] }).errors, [
     '1: enter its quantity per 1 Cum of 2.2, more than zero.',
   ]);
@@ -394,7 +395,7 @@ test('a sub-item that comes to too little on the month’s target to record is f
   ]);
 });
 
-test('new shares or quantities re-count what was recorded this month, and say so', () => {
+test('new shares or quantities re-count what was recorded, and say so', () => {
   const layers = ['Earthwork', 'GSB'].map((description, index) => ({
     id: `r${index}`,
     parentId: null,
@@ -410,13 +411,13 @@ test('new shares or quantities re-count what was recorded this month, and say so
   });
   assert.deepEqual(reweighted.errors, []);
   assert.deepEqual(reweighted.warnings, [
-    'Site progress already recorded this month on 1 Earthwork will count differently toward 2.2 under the new quantities and shares. Days already pushed to the DPR sheet stay as they were pushed.',
+    'Site progress already recorded on 1 Earthwork will count differently toward 2.2 under the new quantities and shares.',
   ]);
   // Nothing changed for what was recorded: no word.
   assert.deepEqual(planCheck({ nodes: layers, stored: layers, recorded: new Set(['r0']) }).warnings, []);
 });
 
-test('each sub-item needs a description and a quantity at its unit, within four levels', () => {
+test('each sub-item needs a description and a quantity at its unit, at any depth', () => {
   const pits = site.checkDprSitePlan({
     nodes: [{ id: 'p', parentId: null, description: '', qty: 1.5, order: 0 }],
     target: 4,
@@ -436,7 +437,8 @@ test('each sub-item needs a description and a quantity at its unit, within four 
     order: 0,
   }));
   const deep = planCheck({ nodes: chain, target: 1 });
-  assert.deepEqual(deep.errors, ['1.1.1.1.1: sub-items go at most 4 levels below the BOQ item.']);
+  // Five levels, and as many more as the work needs (the user: "it should never stop").
+  assert.deepEqual(deep.errors, []);
 });
 
 test('a sub-item the site recorded against can be neither split nor deleted', () => {
@@ -446,7 +448,7 @@ test('a sub-item the site recorded against can be neither split nor deleted', ()
   });
   assert.equal(
     split.errors.includes(
-      '2 Tower AP-13: site progress is already recorded against it this month, so it cannot be split into sub-items. Add the new work beside it instead.',
+      '2 Tower AP-13: site progress is already recorded against it, so it cannot be split into sub-items. Add the new work beside it instead.',
     ),
     true,
   );
@@ -455,14 +457,14 @@ test('a sub-item the site recorded against can be neither split nor deleted', ()
     stored: nodes,
     recorded: new Set(['a2']),
   });
-  assert.deepEqual(deleted.errors, ['1.2 Leg B: site progress is recorded against it this month, so it cannot be deleted.']);
+  assert.deepEqual(deleted.errors, ['1.2 Leg B: site progress is recorded against it, so it cannot be deleted.']);
   const reunited = planCheck({
     nodes: nodes.map((node) => (node.id === 'a1' ? { ...node, unit: 'MT' } : node)),
     stored: nodes,
     recorded: new Set(['a1']),
   });
   assert.equal(
-    reunited.errors.includes('1.1 Leg A: site progress is recorded against it in Cum this month, so its unit cannot change.'),
+    reunited.errors.includes('1.1 Leg A: site progress is recorded against it in Cum, so its unit cannot change.'),
     true,
   );
 });
@@ -472,7 +474,7 @@ test('work entered on the item before it was broken down is flagged, not lost', 
   assert.deepEqual(errors, []);
   assert.equal(
     warnings.at(-1),
-    "1.5 Cum was entered on 2.2 itself this month, before it had sub-items. It stays in the item's total but under no sub-item.",
+    "1.5 Cum was entered on 2.2 itself, before it had sub-items. It stays in the item's total but under no sub-item.",
   );
 });
 
@@ -482,7 +484,7 @@ test('the month targets are inherited from the projections, whatever period they
   const progress = site.indexDprSiteProgress([
     entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1]]),
     entry('Civil', '2026-11-17', 'Draft', [['pcc', 'a1', 5]]),
-    entry('Civil', '2026-10-31', 'Pushed', [['pcc', '', 9]]),
+    entry('Civil', '2026-10-31', 'Submitted', [['pcc', '', 9]]),
   ]);
   const targets = site.buildDprSiteTargets({
     items,
@@ -590,12 +592,12 @@ test('plant and time lost follow the DPR sheet’s own rules', () => {
   assert.deepEqual(entryCheck({ remarks: 'x', lostTimeHours: '2', lostTimeReason: 'Power cut' }).errors, []);
 });
 
-test('the day must have come and be within the backdating limit, unless HO enters it', () => {
+test('the day must have come and be within the backdating limit, unless someone with Reopen enters it', () => {
   assert.deepEqual(entryCheck({ date: '2026-11-24', remarks: 'x' }).errors, [
     'Work cannot be entered for a day that has not come yet.',
   ]);
   assert.deepEqual(entryCheck({ date: '2026-11-18', remarks: 'x' }).errors, [
-    'This day is more than 2 days back. Ask a Head Office reviewer to enter it.',
+    'This day is more than 2 days back. Ask someone with Reopen on Site progress to enter it.',
   ]);
   assert.deepEqual(entryCheck({ date: '2026-11-18', remarks: 'x', canRecordAnyDate: true }).errors, []);
 });
@@ -642,19 +644,16 @@ test('manpower rows need a trade and a whole headcount; work submitted needs man
   assert.deepEqual(entryCheck({ remarks: 'Rain all day', manpower: [] }).errors, []);
 });
 
-test('only the site can change a draft or a returned entry; HO acts on the rest', () => {
+test('a draft is the site’s to change; a submitted day is locked until it is reopened', () => {
   assert.equal(site.dprSiteEntryEditable(null), true);
-  assert.equal(site.dprSiteEntryEditable({ status: 'Returned' }), true);
+  assert.equal(site.dprSiteEntryEditable({ status: 'Draft' }), true);
   assert.equal(site.dprSiteEntryEditable({ status: 'Submitted' }), false);
-  assert.equal(site.dprSiteEntryEditable({ status: 'Pushed' }), false);
-  const access = { canReview: true, canReopen: false };
-  assert.deepEqual(site.dprSiteReviewActions({ status: 'Submitted' }, access), { approve: true, returnToSite: true, reopen: false });
-  assert.deepEqual(site.dprSiteReviewActions({ status: 'Approved' }, access), { approve: false, returnToSite: true, reopen: false });
-  assert.deepEqual(site.dprSiteReviewActions({ status: 'Pushed' }, access), { approve: false, returnToSite: false, reopen: false });
-  assert.deepEqual(site.dprSiteReviewActions({ status: 'Pushed' }, { canReview: true, canReopen: true }).reopen, true);
+  assert.equal(site.dprSiteEntryCounts({ status: 'Submitted' }), true);
+  assert.equal(site.dprSiteEntryCounts({ status: 'Draft' }), false);
+  // Head Office's review is gone: a day is a draft or submitted, nothing else.
+  assert.deepEqual([...site.DPR_SITE_STATUSES], ['Draft', 'Submitted']);
+  assert.equal(site.sanitizeDprSiteEntry({ id: 'x', scope: 'Civil', date: '2026-11-20', status: 'Pushed' }).status, 'Draft');
 });
-
-/* ── Windows ────────────────────────────────────────────────────────────────────────────────── */
 
 const crew = (...rows) => ({ manpower: rows.map(([trade, count], index) => ({ id: `m${index}`, trade, count })) });
 
@@ -662,7 +661,7 @@ test('the site log: newest first, counts per day, search, and what the site may 
   const list = [
     entry('Erection', '2026-11-22', 'Submitted', [['twr', '', 3]]),
     entry('Civil', '2026-11-22', 'Draft', [['pcc', 'a1', 1]]),
-    entry('Civil', '2026-11-23', 'Pushed', [['pcc', 'b', 1]]),
+    entry('Civil', '2026-11-23', 'Submitted', [['pcc', 'b', 1]]),
   ];
   assert.deepEqual(site.sortDprSiteEntries(list).map((item) => item.id), [
     'Civil-2026-11-23',
@@ -695,15 +694,17 @@ test('the site log: newest first, counts per day, search, and what the site may 
   assert.equal(site.dprSiteEntryMatches(day, 'shuttering', describe), true);
   assert.equal(site.dprSiteEntryMatches(day, 'blockwork', describe), false);
 
-  // The site edits its drafts and returned days, and deletes only drafts.
-  const can = { canRecord: true };
-  assert.deepEqual(site.dprSiteRecordActions({ status: 'Draft' }, can), { edit: { allowed: true }, remove: { allowed: true } });
-  assert.deepEqual(site.dprSiteRecordActions({ status: 'Returned' }, can).edit, { allowed: true });
-  assert.equal(site.dprSiteRecordActions({ status: 'Returned' }, can).remove.allowed, false);
-  assert.equal(
-    site.dprSiteRecordActions({ status: 'Pushed' }, can).edit.reason,
-    'On the DPR sheet — locked. Only Head Office can reopen it.',
-  );
+  // A draft is edited and deleted; a submitted day is locked, and reopened with the Reopen action.
+  const can = { canRecord: true, canReopen: false };
+  const draft = site.dprSiteRecordActions({ status: 'Draft' }, can);
+  assert.deepEqual(draft.edit, { allowed: true });
+  assert.deepEqual(draft.remove, { allowed: true });
+  assert.equal(draft.reopen.allowed, false);
+  const submitted = site.dprSiteRecordActions({ status: 'Submitted' }, can);
+  assert.equal(submitted.edit.reason, 'Submitted — locked. Someone with Reopen on Site progress can reopen it for a correction.');
+  assert.equal(submitted.remove.reason, 'Only a draft can be deleted.');
+  assert.equal(submitted.reopen.reason, 'Reopening a submitted day needs the Reopen action on Site progress.');
+  assert.deepEqual(site.dprSiteRecordActions({ status: 'Submitted' }, { canRecord: false, canReopen: true }).reopen, { allowed: true });
   assert.equal(site.dprSiteRecordActions({ status: 'Draft' }, { canRecord: false }).edit.allowed, false);
 });
 
@@ -721,411 +722,4 @@ test('a day’s figures per item are in the item’s unit, by the breakdown in f
     ['pcc', 1.5],
     ['exc', 2],
   ]);
-});
-const windowEntries = [
-  entry('Civil', '2026-11-15', 'Submitted', [['pcc', 'a1', 0.5]], crew(['Mason', 4])),
-  entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1], ['pcc', 'a2', 0.5, 'Shuttering short']], crew(['Mason', 6], ['Helper', 8])),
-  entry('Civil', '2026-11-17', 'Approved', [['pcc', 'a1', 1], ['exc', '', 2]], { remarks: 'Pump broke down at noon', ...crew(['mason', 6]) }),
-  entry('Civil', '2026-11-18', 'Draft', [['pcc', 'a1', 5]], crew(['Mason', 10])),
-  entry('Civil', '2026-11-21', 'Submitted', [['exc', '', 1]], crew(['Helper', 3])),
-  entry('Civil', '2026-11-23', 'Submitted', [['pcc', 'b', 1]], crew(['Mason', 2])),
-  entry('Erection', '2026-11-22', 'Submitted', [['twr', '', 3]], crew(['Rigger', 6])),
-  entry('Erection', '2026-11-23', 'Submitted', [['twr', '', 2]], crew(['Rigger', 5], ['Fitter', 2])),
-];
-
-test('site entries group into the main module’s recording windows', () => {
-  const civil = site.buildDprSiteBatches({ entries: windowEntries, scope: 'Civil', settings, alsoDays: ['2026-12-05'] });
-  assert.deepEqual(
-    civil.map((batch) => [batch.batchDay, batch.window.startDate, batch.entries.map((item) => item.date.slice(8)).join(',')]),
-    [
-      ['2026-12-05', '2026-11-29', ''],
-      // A weekly Saturday sheet covers Sunday to Saturday: Sunday's work is on it too.
-      ['2026-11-28', '2026-11-22', '23'],
-      ['2026-11-21', '2026-11-15', '15,16,17,18,21'],
-    ],
-  );
-  assert.deepEqual(civil[2].counts, { Draft: 1, Submitted: 3, Approved: 1, Returned: 0, Pushed: 0 });
-  assert.equal(civil[2].waiting, 4);
-
-  // A daily scope: each day its own sheet, a Sunday's work on a sheet of its own.
-  const erection = site.buildDprSiteBatches({ entries: windowEntries, scope: 'Erection', settings });
-  assert.deepEqual(
-    erection.map((batch) => [batch.batchDay, batch.onSchedule, batch.window.startDate === batch.window.endDate]),
-    [
-      ['2026-11-23', true, true],
-      ['2026-11-22', false, true],
-    ],
-  );
-});
-
-/* ── Pushing ────────────────────────────────────────────────────────────────────────────────── */
-
-const civilWindow = windowEntries.filter((item) => item.scope === 'Civil' && item.date <= '2026-11-21');
-const labels = { 'pcc~a1': '1.1 Leg A', 'pcc~a2': '1.2 Leg B' };
-const push = (overrides = {}) => {
-  let next = 0;
-  return site.buildDprSitePush({
-    scope: 'Civil',
-    batchDay: '2026-11-21',
-    window: { startDate: '2026-11-15', endDate: '2026-11-21' },
-    entries: civilWindow,
-    items: itemMap,
-    plan,
-    actuals: indexDprActuals([]),
-    settings,
-    main: null,
-    adjustments: new Map(),
-    today: '2026-11-23',
-    newLineId: () => `new${(next += 1)}`,
-    lineLabel: (key) => labels[key] ?? '',
-    ...overrides,
-  });
-};
-
-test('a push sums the window per BOQ item and starts the sheet a fresh one would be', () => {
-  const result = push();
-  assert.deepEqual(result.errors, []);
-  assert.equal(result.createsSheet, true);
-  assert.deepEqual(
-    result.lines.map((line) => [line.boqItemId, line.plannedQty, line.actualEntered ? line.actualQty : '', line.remarks]),
-    [
-      // The site's week, summed: 0.5 + 1.5 + 1 on PCC, the draft's 5 left out.
-      ['pcc', 6, 3, '16 Nov · 1.2 Leg B: Shuttering short'],
-      ['exc', 0, 3, ''],
-      // Planned in the window, nothing reported: on the sheet, blank, for HO to fill or explain.
-      ['blk', 6, '', ''],
-    ],
-  );
-  assert.equal(result.remarks, '17 Nov: Pump broke down at noon');
-  assert.deepEqual(result.entryIds, ['Civil-2026-11-15', 'Civil-2026-11-16', 'Civil-2026-11-17', 'Civil-2026-11-21']);
-  assert.deepEqual(result.trace.lines[0], {
-    boqItemId: 'pcc',
-    siteQty: 3,
-    pushedQty: 3,
-    note: '',
-    days: [
-      { date: '2026-11-15', qty: 0.5 },
-      { date: '2026-11-16', qty: 1.5 },
-      { date: '2026-11-17', qty: 1 },
-    ],
-    remarks: '16 Nov · 1.2 Leg B: Shuttering short',
-  });
-  assert.equal(result.trace.pushCount, 1);
-  assert.deepEqual(result.warnings, [
-    'No site entry for 19 Nov, 20 Nov.',
-    '1 site entry in this window is not submitted (18 Nov draft) and is left out.',
-  ]);
-});
-
-test('HO may push its own figure for an item, with a reason', () => {
-  const unexplained = push({ adjustments: new Map([['pcc', { qty: '2.5', note: '' }]]) });
-  assert.deepEqual(unexplained.errors, ["2.2: give a reason for pushing 2.5 Cum in place of the site's 3."]);
-  const explained = push({ adjustments: new Map([['pcc', { qty: '2.5', note: 'Leg B measured short' }]]) });
-  assert.deepEqual(explained.errors, []);
-  assert.equal(explained.lines[0].actualQty, 2.5);
-  assert.deepEqual([explained.trace.lines[0].siteQty, explained.trace.lines[0].pushedQty, explained.trace.lines[0].note], [3, 2.5, 'Leg B measured short']);
-  // The same figure as the site's is not an adjustment and needs no reason.
-  assert.deepEqual(push({ adjustments: new Map([['pcc', { qty: '3', note: '' }]]) }).errors, []);
-});
-
-test('a submitted main sheet, or a window whose day has not come, cannot be pushed', () => {
-  const locked = push({ main: { id: 'Civil-2026-11-21', scope: 'Civil', date: '2026-11-21', status: 'Submitted', lines: [], manpower: [], equipment: [] } });
-  assert.deepEqual(locked.errors, [
-    'The Civil sheet for 21 Nov is submitted and locked. Reopen it in Record progress, then push again.',
-  ]);
-  const early = push({ batchDay: '2026-11-28', window: { startDate: '2026-11-22', endDate: '2026-11-28' }, entries: [] });
-  assert.deepEqual(early.errors, [
-    "This window's sheet is dated 28 Nov. Push once that day has come.",
-    'Nothing to push yet: no site entry in this window has been submitted.',
-  ]);
-});
-
-test('pushing into a draft keeps its other lines and the remarks HO typed', () => {
-  const main = {
-    id: 'Civil-2026-11-21',
-    scope: 'Civil',
-    date: '2026-11-21',
-    status: 'Draft',
-    lines: [
-      { id: 'L1', boqItemId: 'pcc', boqSlNo: '2.2', description: 'PCC M10', unit: 'Cum', plannedQty: 6, actualQty: 9, actualEntered: true, remarks: 'Checked by HO' },
-      { id: 'L2', boqItemId: 'blk', boqSlNo: '4.1', description: 'Blockwork', unit: 'Cum', plannedQty: 6, actualQty: 4, actualEntered: true, remarks: '' },
-    ],
-    manpower: [{ id: 'm', trade: 'Mason', count: 4 }],
-    equipment: [],
-    remarks: 'HO note',
-  };
-  const result = push({ main });
-  assert.equal(result.createsSheet, false);
-  assert.deepEqual(
-    result.lines.map((line) => [line.id, line.boqItemId, line.actualQty, line.remarks]),
-    [
-      ['L1', 'pcc', 3, 'Checked by HO'],
-      ['L2', 'blk', 4, ''],
-      ['new1', 'exc', 3, ''],
-    ],
-  );
-  assert.equal(result.remarks, 'HO note');
-  // The manpower HO typed stays too, and the push says so.
-  assert.deepEqual(result.manpower, [{ id: 'm', trade: 'Mason', count: 4 }]);
-  assert.equal(result.manpowerFromSite, false);
-  assert.equal(result.trace.manpowerKept, true);
-  assert.equal(
-    result.warnings.includes(
-      "The sheet already has manpower that Head Office typed, so the site's is not put on it. Compare the two in Record progress.",
-    ),
-    true,
-  );
-});
-
-test('the site’s manpower goes on the sheet: man-days over a week, the headcount on a day', () => {
-  const week = push();
-  // Mason 4 + 6 + 6 (one day spelt "mason") and Helper 8 + 3; the draft's 10 masons left out.
-  assert.deepEqual(week.manpower.map((row) => [row.trade, row.count]), [['Mason', 16], ['Helper', 11]]);
-  assert.equal(week.manpowerFromSite, true);
-  assert.deepEqual(week.trace.manpower[0], {
-    trade: 'Mason',
-    days: [
-      { date: '2026-11-15', count: 4 },
-      { date: '2026-11-16', count: 6 },
-      { date: '2026-11-17', count: 6 },
-    ],
-    pushed: 16,
-  });
-
-  const day = push({
-    scope: 'Erection',
-    batchDay: '2026-11-23',
-    window: { startDate: '2026-11-23', endDate: '2026-11-23' },
-    entries: windowEntries.filter((item) => item.scope === 'Erection' && item.date === '2026-11-23'),
-  });
-  assert.deepEqual(day.manpower.map((row) => [row.trade, row.count]), [['Rigger', 5], ['Fitter', 2]]);
-});
-
-test('the last push’s manpower is replaced, and cleared when the site’s drops out', () => {
-  const lastPush = {
-    window: { startDate: '2026-11-15', endDate: '2026-11-21' },
-    siteEntryIds: ['Civil-2026-11-16'],
-    lines: [],
-    manpower: [{ trade: 'Mason', days: [{ date: '2026-11-16', count: 6 }], pushed: 6 }],
-    remarks: '',
-    pushCount: 1,
-  };
-  const main = {
-    id: 'Civil-2026-11-21',
-    scope: 'Civil',
-    date: '2026-11-21',
-    status: 'Draft',
-    lines: [],
-    manpower: [{ id: 'old', trade: 'Mason', count: 6 }],
-    equipment: [],
-    sitePush: lastPush,
-  };
-  assert.deepEqual(push({ main }).manpower.map((row) => [row.trade, row.count]), [['Mason', 16], ['Helper', 11]]);
-  const dropped = push({ main, entries: [entry('Civil', '2026-11-16', 'Returned', [['pcc', 'a1', 1]], crew(['Mason', 6]))] });
-  assert.deepEqual(dropped.manpower, []);
-  // Work pushed with no manpower from the site at all is worth a word before the sheet is submitted.
-  const bare = push({ entries: [entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1]])] });
-  assert.equal(bare.warnings.includes('The site entered no manpower in this window. Add it on the sheet before submitting it.'), true);
-});
-
-test('the site’s plant and diary go on the sheet: hours added up, the weather seen most, reasons by day', () => {
-  const diaryWindow = [
-    entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1]], {
-      ...crew(['Mason', 4]),
-      equipment: [{ id: 'e', name: 'JCB', deployed: 1, runningHours: 6, idleHours: 1 }],
-      weather: 'Rain',
-      lostTimeHours: 3,
-      lostTimeReason: 'Rain from 2 pm',
-      hindrances: 'No drawings for AP-14',
-    }),
-    entry('Civil', '2026-11-17', 'Approved', [['pcc', 'a1', 1]], {
-      ...crew(['Mason', 4]),
-      equipment: [
-        { id: 'e', name: 'jcb', deployed: 2, runningHours: 12, idleHours: 0 },
-        { id: 'f', name: 'Mixer', deployed: 1, runningHours: 4, idleHours: 0 },
-      ],
-      weather: 'Clear',
-    }),
-    entry('Civil', '2026-11-19', 'Submitted', [['pcc', 'a1', 1]], {
-      ...crew(['Mason', 4]),
-      weather: 'Rain',
-      lostTimeHours: 2,
-      lostTimeReason: 'Power cut',
-    }),
-    // A draft counts for nothing.
-    entry('Civil', '2026-11-20', 'Draft', [['pcc', 'a1', 1]], { weather: 'Hot', lostTimeHours: 8, lostTimeReason: 'x' }),
-  ];
-  const week = push({ entries: diaryWindow });
-  assert.deepEqual(week.errors, []);
-  // JCB: 2 units out at most on a day, 18 running and 1 idle hour over the week; the mixer 4.
-  assert.deepEqual(
-    week.equipment.map((row) => [row.name, row.deployed, row.runningHours, row.idleHours]),
-    [
-      ['JCB', 2, 18, 1],
-      ['Mixer', 1, 4, 0],
-    ],
-  );
-  assert.equal(week.equipmentFromSite, true);
-  assert.equal(week.weather, 'Rain', 'seen on two days of three');
-  assert.equal(week.lostTimeHours, 5);
-  assert.equal(week.lostTimeReason, '16 Nov 3 h: Rain from 2 pm; 19 Nov 2 h: Power cut');
-  assert.equal(week.hindrances, '16 Nov: No drawings for AP-14');
-  assert.deepEqual(week.trace.equipment[0].days, [
-    { date: '2026-11-16', deployed: 1, runningHours: 6, idleHours: 1 },
-    { date: '2026-11-17', deployed: 2, runningHours: 12, idleHours: 0 },
-  ]);
-  assert.deepEqual(week.trace.diary, { ...week.siteDiary, kept: [] });
-
-  // A one-day sheet takes the day's own, without dates.
-  const day = push({
-    batchDay: '2026-11-16',
-    window: { startDate: '2026-11-16', endDate: '2026-11-16' },
-    entries: diaryWindow.slice(0, 1),
-  });
-  assert.deepEqual([day.weather, day.lostTimeHours, day.lostTimeReason, day.hindrances], [
-    'Rain',
-    3,
-    'Rain from 2 pm',
-    'No drawings for AP-14',
-  ]);
-});
-
-test('plant and diary Head Office typed on the sheet are kept; the last push’s are replaced', () => {
-  const diaryEntry = entry('Civil', '2026-11-16', 'Submitted', [['pcc', 'a1', 1]], {
-    ...crew(['Mason', 4]),
-    equipment: [{ id: 'e', name: 'JCB', deployed: 1, runningHours: 6, idleHours: 1 }],
-    weather: 'Rain',
-    lostTimeHours: 3,
-    lostTimeReason: 'Rain from 2 pm',
-    hindrances: 'No drawings for AP-14',
-  });
-  const draft = (extra) => ({
-    id: 'Civil-2026-11-21',
-    scope: 'Civil',
-    date: '2026-11-21',
-    status: 'Draft',
-    lines: [],
-    manpower: [],
-    equipment: [],
-    ...extra,
-  });
-  // Typed by Head Office: kept, and said so.
-  const typed = push({
-    entries: [diaryEntry],
-    main: draft({
-      equipment: [{ id: 'x', name: 'Crane', deployed: 1, runningHours: 5, idleHours: 0 }],
-      weather: 'Cloudy',
-      lostTimeHours: 1,
-      lostTimeReason: 'Late start',
-      hindrances: 'Client inspection',
-    }),
-  });
-  assert.deepEqual(typed.equipment.map((row) => row.name), ['Crane']);
-  assert.deepEqual([typed.weather, typed.lostTimeHours, typed.lostTimeReason, typed.hindrances], [
-    'Cloudy',
-    1,
-    'Late start',
-    'Client inspection',
-  ]);
-  assert.deepEqual(typed.siteDiary.kept, ['weather', 'lostTime', 'hindrances']);
-  assert.equal(
-    typed.warnings.includes(
-      "The sheet already has plant that Head Office typed, so the site's is not put on it. Compare the two in Record progress.",
-    ),
-    true,
-  );
-  assert.equal(
-    typed.warnings.includes(
-      "The sheet already has weather, time lost and hindrances that Head Office typed, so the site's are not put on it. Compare them in Record progress.",
-    ),
-    true,
-  );
-
-  // Written by the last push: replaced by the site's now, and cleared where the site has none.
-  const first = push({ entries: [diaryEntry] });
-  const pushedSheet = draft({
-    equipment: first.equipment,
-    weather: first.weather,
-    lostTimeHours: first.lostTimeHours,
-    lostTimeReason: first.lostTimeReason,
-    hindrances: first.hindrances,
-    sitePush: { ...first.trace, pushedAt: null },
-  });
-  const changed = { ...diaryEntry, weather: 'Clear', lostTimeHours: 0, lostTimeReason: '', hindrances: '', equipment: [] };
-  const again = push({ entries: [changed], main: pushedSheet });
-  assert.deepEqual([again.weather, again.lostTimeHours, again.lostTimeReason, again.hindrances], ['Clear', 0, '', '']);
-  assert.deepEqual(again.equipment, []);
-  assert.deepEqual(again.siteDiary.kept, []);
-});
-
-test('a push turns sub-item figures into the item’s unit, by the breakdown in force', () => {
-  // PCC broken down per 1 Cum into shuttering and concreting, 1 Cum each: they average.
-  const plans = [
-    perUnitPlan('2026-11', 'pcc', [
-      { id: 's', parentId: null, description: 'Shuttering', qty: 1, order: 0 },
-      { id: 'c', parentId: null, description: 'Concreting', qty: 1, order: 1 },
-    ]),
-  ];
-  const result = push({
-    plans,
-    entries: [entry('Civil', '2026-11-16', 'Submitted', [['pcc', 's', 2], ['pcc', 'c', 1]], crew(['Mason', 4]))],
-  });
-  const row = result.rows.find((candidate) => candidate.boqItemId === 'pcc');
-  assert.equal(row.siteQty, 1.5, '(2 + 1) Cum of stages, each half of a Cum of PCC');
-  assert.equal(result.lines.find((line) => line.boqItemId === 'pcc').actualQty, 1.5);
-
-  // With shares typed — shuttering 20%, concreting 80% — the same day is 0.4 + 0.8 Cum of PCC.
-  const shared = push({
-    plans: [
-      perUnitPlan('2026-11', 'pcc', [
-        { id: 's', parentId: null, description: 'Shuttering', qty: 1, order: 0, share: 20 },
-        { id: 'c', parentId: null, description: 'Concreting', qty: 1, order: 1, share: 80 },
-      ]),
-    ],
-    entries: [entry('Civil', '2026-11-16', 'Submitted', [['pcc', 's', 2], ['pcc', 'c', 1]], crew(['Mason', 4]))],
-  });
-  assert.equal(shared.rows.find((candidate) => candidate.boqItemId === 'pcc').siteQty, 1.2);
-});
-
-test('a line whose site entries were reopened drops back to blank on the next push', () => {
-  const main = {
-    id: 'Civil-2026-11-21',
-    scope: 'Civil',
-    date: '2026-11-21',
-    status: 'Draft',
-    lines: [
-      { id: 'L1', boqItemId: 'pcc', boqSlNo: '2.2', description: 'PCC M10', unit: 'Cum', plannedQty: 6, actualQty: 1.5, actualEntered: true, remarks: '' },
-      { id: 'L3', boqItemId: 'exc', boqSlNo: '3.1', description: 'Excavation', unit: 'Cum', plannedQty: 0, actualQty: 2, actualEntered: true, remarks: '' },
-    ],
-    manpower: [],
-    equipment: [],
-    remarks: '17 Nov: Pump broke down at noon',
-    sitePush: {
-      window: { startDate: '2026-11-15', endDate: '2026-11-21' },
-      siteEntryIds: ['Civil-2026-11-16', 'Civil-2026-11-17'],
-      lines: [
-        { boqItemId: 'pcc', siteQty: 1.5, pushedQty: 1.5, note: '', days: [], remarks: '' },
-        { boqItemId: 'exc', siteQty: 2, pushedQty: 2, note: '', days: [], remarks: '' },
-      ],
-      remarks: '17 Nov: Pump broke down at noon',
-      pushCount: 1,
-    },
-  };
-  const entries = [
-    entry('Civil', '2026-11-16', 'Pushed', [['pcc', 'a1', 1.5]]),
-    entry('Civil', '2026-11-17', 'Returned', [['exc', '', 2]], { remarks: 'Pump broke down at noon' }),
-  ];
-  const result = push({ main, entries });
-  assert.deepEqual(result.errors, []);
-  assert.deepEqual(
-    result.lines.map((line) => [line.boqItemId, line.actualEntered, line.actualQty]),
-    [
-      ['pcc', true, 1.5],
-      ['exc', false, 0],
-    ],
-  );
-  // The last push's day remark gives way: the returned day no longer counts.
-  assert.equal(result.remarks, '');
-  assert.equal(result.trace.pushCount, 2);
-  assert.deepEqual(result.entryIds, ['Civil-2026-11-16']);
 });

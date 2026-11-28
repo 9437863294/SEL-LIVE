@@ -19,7 +19,6 @@ import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
 export const DPR_SITE_PATHS = {
   entry: DPR_SITE_BASE_PATH,
   targets: `${DPR_SITE_BASE_PATH}/targets`,
-  review: `${DPR_SITE_BASE_PATH}/review`,
 } as const;
 
 export interface DprSitePermissions {
@@ -28,11 +27,12 @@ export interface DprSitePermissions {
   canView: boolean;
   /** Site progress › Record: enter and submit a day's site progress (site staff). */
   canRecord: boolean;
-  /** Site progress › Break Down: split a month's targets into sub-items (planners, site leads). */
+  /**
+   * Site progress › Break Down: keep the site's items, set their projections and split a month's
+   * targets into sub-items (planners, site leads).
+   */
   canBreakDown: boolean;
-  /** Site progress › Review: approve, return and push (Head Office). */
-  canReview: boolean;
-  /** Site progress › Reopen: send a pushed entry back to the site. */
+  /** Site progress › Reopen: reopen a submitted day; enter a day past the backdating limit. */
   canReopen: boolean;
   /** DPR › View: the main Daily Progress screens. */
   canViewMain: boolean;
@@ -46,7 +46,6 @@ export function useDprSitePermissions(): DprSitePermissions {
     canView: allowed("View"),
     canRecord: allowed("Record"),
     canBreakDown: allowed("Break Down"),
-    canReview: allowed("Review"),
     canReopen: allowed("Reopen"),
     canViewMain: allowed("View", DPR_PERMISSION_RESOURCE),
   };
@@ -54,19 +53,13 @@ export function useDprSitePermissions(): DprSitePermissions {
 
 export const DPR_SITE_STATUS_TONE: Record<DprSiteStatus, StatusTone> = {
   Draft: "neutral",
-  Submitted: "info",
-  Approved: "progress",
-  Returned: "warning",
-  Pushed: "success",
+  Submitted: "success",
 };
 
 /** How each status reads to the people who act on it. */
 export const DPR_SITE_STATUS_TEXT: Record<DprSiteStatus, string> = {
   Draft: "Draft",
-  Submitted: "Waiting for HO",
-  Approved: "Approved by HO",
-  Returned: "Returned to site",
-  Pushed: "Pushed to DPR",
+  Submitted: "Submitted",
 };
 
 /** A site entry's status. A badge is a div: never put it inside a <p>. */
@@ -83,6 +76,6 @@ export const siteLeafLabel = (
   item: Pick<DprBoqLike, "boqSlNo" | "erpSlNo">,
   node: Pick<DprSiteTreeNode, "slNo" | "description"> | null,
 ): string => {
-  const itemLabel = item.boqSlNo || item.erpSlNo || "BOQ item";
+  const itemLabel = item.boqSlNo || item.erpSlNo || "Item";
   return node ? `${itemLabel} › ${dprSiteNodeLabel(node)}` : itemLabel;
 };

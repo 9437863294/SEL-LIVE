@@ -82,7 +82,12 @@ import {
   DprSlNoPill,
   dprSlNoColumnWidth,
 } from "@/components/project-management/dpr/reports-parts";
-import { ScopeBadge, type ProjectionsContext } from "@/components/project-management/dpr/projections-shared";
+import {
+  ScopeBadge,
+  countLines,
+  projectionTerms,
+  type ProjectionsContext,
+} from "@/components/project-management/dpr/projections-shared";
 import { DprBoqLinePickerDialog } from "@/components/project-management/dpr/boq-line-picker-dialog";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
@@ -153,13 +158,17 @@ function ValueCells({
   qty,
   struck = false,
   wasQty = null,
+  hidden = false,
 }: {
+  /** The register carries no money (Site progress's own items): no cells at all. */
+  hidden?: boolean;
   rate: number | null;
   /** null while an added line has no quantity yet. */
   qty: number | null;
   struck?: boolean;
   wasQty?: number | null;
 }) {
+  if (hidden) return null;
   const value = rate !== null && qty !== null ? qty * rate : null;
   const title =
     rate === null
@@ -284,6 +293,7 @@ function RecordBody({
   onDelete: (record: DprProjectionRecord) => Promise<boolean>;
 }) {
   const { data, actuals, today, canEdit, canDelete } = context;
+  const terms = projectionTerms(data);
   const locked = record.status === "ended";
   const editing = mode === "edit" && canEdit && !locked;
 
@@ -416,6 +426,7 @@ function RecordBody({
     record.status === "running" ? calendar.workingDays(record.startDate, today).length : 0;
   const daysToStart = record.status === "upcoming" ? daysInRange(today, record.startDate) - 1 : 0;
   const lineCount = record.targets.length;
+  const workedCount = record.targets.filter((target) => actuals.total(target.boqItemId, range) > 0).length;
 
   /**
    * The record's value as it would save: an edited quantity counts as typed, a line taken off
@@ -441,7 +452,7 @@ function RecordBody({
   const editTitle = locked
     ? "This period has ended. Past periods are locked."
     : !canEdit
-      ? "Needs the Edit action on Daily Progress."
+      ? `Needs ${terms.editRight}.`
       : undefined;
 
   return (
@@ -489,10 +500,11 @@ function RecordBody({
         <DprFigureTile
           icon={ListChecks}
           colours={RECORD_COLOURS}
-          label="BOQ lines"
+          label={terms.Lines}
           value={String(lineCount)}
           detail={`${record.revisedCount} revised · ${lineCount - record.revisedCount} on baseline`}
         />
+        {terms.values ? (
         <DprFigureTile
           icon={IndianRupee}
           colours={["#6ee7b7", "#059669"]}
@@ -505,6 +517,17 @@ function RecordBody({
           valueClassName="text-xl"
           detail={dprUnpricedText(storedValue.unpriced) || "planned quantity × BOQ rate"}
         />
+        ) : (
+          // The site's items carry no money: how many lines have work done in the period instead.
+          <DprFigureTile
+            icon={ListChecks}
+            colours={["#6ee7b7", "#059669"]}
+            label="Worked on"
+            value={`${workedCount} of ${lineCount}`}
+            valueClassName="text-xl"
+            detail={`${terms.lines} with work done in the period`}
+          />
+        )}
         <DprFigureTile
           icon={locked ? Lock : History}
           colours={locked ? ["#cbd5e1", "#64748b"] : ["#fcd34d", "#d97706"]}
@@ -526,7 +549,7 @@ function RecordBody({
       <DprReportCard
         icon={ListChecks}
         colours={RECORD_COLOURS}
-        title={editing ? "Edit the BOQ lines in this record" : "BOQ lines in this record"}
+        title={editing ? `Edit the ${terms.lines} in this record` : `${terms.Lines} in this record`}
         subtitle={`${record.scope} · ${periodLabel} ${formatDisplayDate(record.startDate)} – ${formatDisplayDate(
           record.endDate,
         )}${record.madeBy.length ? ` · set by ${record.madeBy.join(", ")}` : ""}`}
@@ -557,9 +580,9 @@ function RecordBody({
                 style={gradient("#34d399", "#059669")}
                 onClick={() => setIsPickerOpen(true)}
                 disabled={candidates.length === 0}
-                title={candidates.length === 0 ? `Every ${record.scope} BOQ line is already in this record.` : undefined}
+                title={candidates.length === 0 ? `Every ${record.scope} ${terms.line} is already in this record.` : undefined}
               >
-                <ListPlus className="mr-1.5 h-4 w-4" /> Add BOQ lines
+                <ListPlus className="mr-1.5 h-4 w-4" /> Add {terms.lines}
               </Button>
             </>
           ) : (
@@ -575,7 +598,7 @@ function RecordBody({
                   <Pencil className="mr-1.5 h-4 w-4" /> Edit record
                 </Button>
               </span>
-              <span className="inline-flex" title={canDelete ? undefined : "Needs the Delete action on Daily Progress."}>
+              <span className="inline-flex" title={canDelete ? undefined : `Needs ${terms.deleteRight}.`}>
                 <Button
                   size="sm"
                   variant="outline"
@@ -603,7 +626,7 @@ function RecordBody({
               stickyHeader
               containerClassName="max-h-[65vh]"
               // The fixed columns sum to 1118px (1206px editing); the rest is the BOQ line's.
-              className={cn("table-fixed", editing ? "min-w-[1442px]" : "min-w-[1372px]")}
+              className={cn("table-fixed", terms.values ? (editing ? "min-w-[1442px]" : "min-w-[1372px]") : editing ? "min-w-[1250px]" : "min-w-[1180px]")}
             >
               <colgroup>
                 {/* Wide enough for the longest SL No (added lines too), so none is cut short. */}
@@ -621,8 +644,8 @@ function RecordBody({
                 <col className="w-[80px]" />
                 <col className="w-[92px]" />
                 <col className="w-[140px]" />
-                <col className="w-[80px]" />
-                <col className="w-[112px]" />
+                {terms.values ? <col className="w-[80px]" /> : null}
+                {terms.values ? <col className="w-[112px]" /> : null}
                 <col className="w-[160px]" />
                 <col className="w-[104px]" />
                 <col className="w-[130px]" />
@@ -631,9 +654,9 @@ function RecordBody({
               <TableHeader>
                 <TableRow>
                   <TableHead className="truncate">SL No</TableHead>
-                  <TableHead className="truncate">BOQ line</TableHead>
+                  <TableHead className="truncate">{terms.Line}</TableHead>
                   <TableHead className="truncate">Unit</TableHead>
-                  <TableHead className="truncate text-right">BOQ qty</TableHead>
+                  <TableHead className="truncate text-right">{terms.qty}</TableHead>
                   <TableHead className="truncate text-right" title="Done to date, all sheets">
                     Done
                   </TableHead>
@@ -641,12 +664,16 @@ function RecordBody({
                     In period
                   </TableHead>
                   <TableHead className="truncate text-right">{editing ? "Quantity" : "Planned"}</TableHead>
-                  <TableHead className="truncate text-right" title="The BOQ line's rate, per unit">
-                    Rate
-                  </TableHead>
-                  <TableHead className="truncate text-right" title="Planned quantity × rate">
-                    Value
-                  </TableHead>
+                  {terms.values ? (
+                    <>
+                      <TableHead className="truncate text-right" title="The BOQ line's rate, per unit">
+                        Rate
+                      </TableHead>
+                      <TableHead className="truncate text-right" title="Planned quantity × rate">
+                        Value
+                      </TableHead>
+                    </>
+                  ) : null}
                   <TableHead className="truncate">{editing ? "Works out at" : "Per working day"}</TableHead>
                   <TableHead className="truncate">Revision</TableHead>
                   <TableHead className="truncate">Remarks</TableHead>
@@ -711,6 +738,7 @@ function RecordBody({
                         qty={shownQty}
                         struck={row.removed}
                         wasQty={changed ? currentQty : null}
+                        hidden={!terms.values}
                       />
                       <TableCell
                         className="truncate text-xs tabular-nums text-muted-foreground"
@@ -765,7 +793,7 @@ function RecordBody({
                             ) : (
                               <span
                                 className="inline-flex"
-                                title={canDelete ? `Take ${slNo || "this line"} off the record` : "Needs the Delete action on Daily Progress."}
+                                title={canDelete ? `Take ${slNo || "this line"} off the record` : `Needs ${terms.deleteRight}.`}
                               >
                                 <Button
                                   type="button"
@@ -824,7 +852,7 @@ function RecordBody({
                               onChange={(value) => setAddedRow(line.boqItemId, { qty: value })}
                             />
                           </TableCell>
-                          <ValueCells rate={dprRateOf(rates, item.id)} qty={typedOk ? (typed ?? 0) : null} />
+                          <ValueCells rate={dprRateOf(rates, item.id)} qty={typedOk ? (typed ?? 0) : null} hidden={!terms.values} />
                           <TableCell
                             className="truncate text-xs tabular-nums text-muted-foreground"
                             title={hasErrors ? check?.errors.join(" ") : undefined}
@@ -897,6 +925,7 @@ function RecordBody({
                   : null}
 
                 {/* The record's value: what it is, and — while editing — what it will be. */}
+                {terms.values ? (
                 <TableRow className="bg-muted/30 hover:bg-muted/30">
                   <TableCell colSpan={8} className="py-2 text-right text-xs font-extrabold uppercase tracking-wide text-muted-foreground">
                     {editing ? "Planned value on save" : "Planned value"}
@@ -916,6 +945,7 @@ function RecordBody({
                     {valueChanged ? `was ${formatDprValue(storedValue.value)}` : ""}
                   </TableCell>
                 </TableRow>
+                ) : null}
               </TableBody>
             </Table>
           </TooltipProvider>
@@ -973,9 +1003,10 @@ function RecordBody({
       <DprBoqLinePickerDialog
         open={isPickerOpen}
         onOpenChange={setIsPickerOpen}
-        title="Add BOQ lines to this record"
+        title={`Add ${terms.lines} to this record`}
         description={`${record.scope} lines not in the record yet. Each joins with a blank quantity for you to fill.`}
-        emptyText={`Every ${record.scope} BOQ line is already in this record.`}
+        emptyText={`Every ${record.scope} ${terms.line} is already in this record.`}
+        lineLabel={terms.Line}
         candidates={candidates}
         decimalsFor={data.decimalsFor}
         balanceOf={(item) => {
@@ -995,7 +1026,7 @@ function RecordBody({
         title="Delete this projection record?"
         description={`${record.scope} · ${periodLabel} ${formatDisplayDate(record.startDate)} – ${formatDisplayDate(
           record.endDate,
-        )} · ${plural(lineCount, "BOQ line")}. Their planned quantities leave every report, including past periods.`}
+        )} · ${countLines(terms, lineCount)}. Their planned quantities leave ${terms.values ? "every report" : "the site's targets"}, including past periods.`}
         confirmLabel="Delete record"
         onConfirm={handleDelete}
       />

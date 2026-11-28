@@ -5,31 +5,28 @@
  * like this" — Record progress's Progress records — for Site daily entry).
  *
  * `SiteEntryRecordList`: every day the site entered, newest first, one row per scope per day with the
- * BOQ items on it, under four figures and the scope, status and search filters. Open shows the day;
- * Edit opens it in the daily entry form while it is the site's (a draft, or a day Head Office
- * returned); a draft can be deleted (`dprSiteRecordActions`). "Enter site progress" opens the form
- * for a new day.
+ * items on it, under four figures and the scope, status and search filters. Open shows the day; Edit
+ * opens a draft in the daily entry form, and a draft can be deleted (`dprSiteRecordActions`). "Enter
+ * site progress" opens the form for a new day.
  *
- * `SiteEntryRecordView`: one day, read — its work by BOQ item and sub-item, each item's figure in
- * its own unit by the breakdown in force that month (`dprSiteEntryItemTotals`), its manpower, plant
- * and diary, and what Head Office did with it.
+ * `SiteEntryRecordView`: one day, read — its work by item and sub-item, each item's figure in its
+ * own unit, rolled up from the lowest sub-items by share (the site's tree), its manpower, plant and
+ * diary, and its history. A submitted day is locked; someone with the Reopen action reopens it.
  *
  * Props only: the page does the writes and the navigation, so both render from fabricated data.
  */
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import {
   ArrowLeft,
-  ExternalLink,
   Eye,
   History,
   ListChecks,
   Lock,
+  LockOpen,
   NotebookPen,
   Pencil,
   Plus,
-  SendHorizontal,
   Trash2,
   Truck,
   Users,
@@ -37,19 +34,16 @@ import {
 import { DPR_SCOPES, daysInRange, dprNumber, type DprScope } from "@/lib/project-management-dpr";
 import {
   DPR_SITE_STATUSES,
-  dprMonthOf,
-  dprSiteEntryItemTotals,
   dprSiteEntryMatches,
   dprSiteEntryStats,
-  dprSiteNodeLabel,
   dprSiteRecordActions,
-  dprSiteTreeFor,
   sortDprSiteEntries,
   type DprSiteEntry,
   type DprSiteStatus,
-  type DprSiteTree,
 } from "@/lib/project-management-dpr-site";
-import type { DprBoqItem, DprDataState } from "@/components/project-management/dpr/use-dpr-data";
+import { dprSiteItemLabel } from "@/lib/project-management-dpr-site-items";
+import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
+import { rollUpDprSiteFigures } from "@/lib/project-management-dpr-site-items";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import {
   DPR_TABS,
@@ -64,7 +58,6 @@ import { ScopeBadge } from "@/components/project-management/dpr/projections-shar
 import {
   DprFigureRow,
   DprFigureTile,
-  DprReportCallout,
   DprReportCard,
   DprReportZero,
   DprSlNoPill,
@@ -96,7 +89,7 @@ const PLANT_COLOURS: DprGradient = ["#fcd34d", "#d97706"];
 const DIARY_COLOURS: DprGradient = ["#7dd3fc", "#0284c7"];
 const HISTORY_COLOURS: DprGradient = ["#c4b5fd", "#7c3aed"];
 
-/** How many SL Nos the BOQ items column shows before "+N". */
+/** How many SL Nos the items column shows before "+N". */
 const PREVIEW_COUNT = 3;
 /** Rows drawn at first, and added by each "Show more". */
 const PAGE_SIZE = 40;
@@ -135,21 +128,27 @@ const stampText = (value: unknown): string => {
   return date.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 
-/** The day's BOQ items, in register order: their SL Nos for the list, and the items themselves. */
-const itemsOf = (entry: DprSiteEntry, items: ReadonlyMap<string, DprBoqItem>, order: ReadonlyMap<string, number>) =>
-  [...new Set((entry.lines ?? []).map((line) => line.boqItemId))].sort(
-    (a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER),
-  ).map((id) => ({ id, item: items.get(id) ?? null }));
+type SiteTree = DprSiteRegister["siteTree"];
+type SiteNode = NonNullable<ReturnType<SiteTree["nodes"]["get"]>>;
+
+/** The main item at the top of a line's branch (the line itself for an item without sub-items). */
+const rootOf = (tree: SiteTree, id: string): string => tree.nodes.get(id)?.boqItemId ?? id;
+
+/** The day's main items, in register order: their SL Nos for the list, and the items themselves. */
+const itemsOf = (entry: DprSiteEntry, tree: SiteTree, order: ReadonlyMap<string, number>) =>
+  [...new Set((entry.lines ?? []).map((line) => rootOf(tree, line.boqItemId)))]
+    .sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER))
+    .map((id) => ({ id, item: (tree.nodes.get(id) ?? null) as SiteNode | null }));
 
 /* ── The log ────────────────────────────────────────────────────────────────────────────────── */
 
 export interface SiteEntryRecordListProps {
-  data: Pick<DprDataState, "boqItems" | "isLoading" | "projectName">;
+  data: Pick<DprSiteRegister, "siteTree" | "isLoading" | "projectName">;
   site: Pick<DprSiteDataState, "entries" | "isLoading">;
   /** The project, for the header's path and its way back to Project Management. */
   mappingId?: string;
-  /** Site Progress › Record: may enter, edit and delete the site's days. */
-  access: { canRecord: boolean };
+  /** Site Progress › Record: may enter, edit and delete the site's days; Reopen: may reopen a submitted one. */
+  access: { canRecord: boolean; canReopen?: boolean };
   onOpen: (entry: DprSiteEntry) => void;
   /** Edit pressed on a day that is still the site's. */
   onEdit: (entry: DprSiteEntry) => void;
@@ -181,8 +180,8 @@ export function SiteEntryRecordList({
   const [isDeleting, setIsDeleting] = useState(false);
   const isLoading = data.isLoading || site.isLoading;
 
-  const items = useMemo(() => new Map(data.boqItems.map((item) => [item.id, item])), [data.boqItems]);
-  const order = useMemo(() => new Map(data.boqItems.map((item, index) => [item.id, index])), [data.boqItems]);
+  const tree = data.siteTree;
+  const order = useMemo(() => new Map(tree.ordered.map((node, index) => [node.id, index])), [tree]);
 
   // Every filter change starts the list from its top again.
   const changeScope = (next: DprScope | "All") => {
@@ -207,9 +206,12 @@ export function SiteEntryRecordList({
 
   /** The days the filters keep, newest first. */
   const records = useMemo(() => {
+    // A line is on the lowest level; a search finds it by its own words or its main item's.
     const describe = (id: string) => {
-      const item = items.get(id);
-      return item ? { slNo: item.boqSlNo || item.erpSlNo, description: item.description } : undefined;
+      const node = tree.nodes.get(id);
+      if (!node) return undefined;
+      const root = tree.nodes.get(node.boqItemId);
+      return { slNo: `${node.slNo} ${root?.slNo ?? ""}`, description: `${node.description} ${root?.description ?? ""}` };
     };
     return sortDprSiteEntries(
       site.entries
@@ -217,7 +219,7 @@ export function SiteEntryRecordList({
         .filter((entry) => (status === "All" ? true : entry.status === status))
         .filter((entry) => dprSiteEntryMatches(entry, search, describe)),
     );
-  }, [site.entries, scope, status, search, items]);
+  }, [site.entries, scope, status, search, tree]);
 
   /** The four figures, over the days shown. */
   const figures = useMemo(() => {
@@ -228,10 +230,7 @@ export function SiteEntryRecordList({
       days: dates.length,
       period: dates.length > 0 ? formatRangeCompact(dates[0], dates[dates.length - 1]) : "—",
       drafts: count("Draft"),
-      waiting: count("Submitted"),
-      approved: count("Approved"),
-      returned: count("Returned"),
-      pushed: count("Pushed"),
+      submitted: count("Submitted"),
       manDays: stats.reduce((sum, item) => sum + item.headcount, 0),
       lostHours: stats.reduce((sum, item) => sum + item.lostHours, 0),
     };
@@ -256,13 +255,9 @@ export function SiteEntryRecordList({
     ? { text: "Loading…", className: "bg-muted text-muted-foreground" }
     : site.entries.length === 0
       ? { text: "Nothing entered yet", className: "bg-muted text-muted-foreground" }
-      : figures.returned > 0
-        ? { text: `${plural(figures.returned, "day")} returned to the site`, className: "bg-orange-100 text-orange-800" }
-        : figures.drafts > 0
-          ? { text: `${plural(figures.drafts, "draft")} not sent`, className: "bg-amber-100 text-amber-800" }
-          : figures.waiting > 0
-            ? { text: `${figures.waiting} waiting for HO`, className: "bg-sky-100 text-sky-800" }
-            : { text: "All sent to Head Office", className: "bg-emerald-100 text-emerald-800" };
+      : figures.drafts > 0
+        ? { text: `${plural(figures.drafts, "draft")} not submitted`, className: "bg-amber-100 text-amber-800" }
+        : { text: "All submitted", className: "bg-emerald-100 text-emerald-800" };
 
   /** What a day's row says about it, for both the table and the phone card. */
   const describeDay = (entry: DprSiteEntry) => {
@@ -270,10 +265,10 @@ export function SiteEntryRecordList({
     const day = dayLabel(entry.date);
     const ago = agoText(entry.date, today);
     const hint = ago === "today" || ago === "yesterday" ? ago : null;
-    const dayItems = itemsOf(entry, items, order);
-    const slNos = dayItems.map(({ item }) => item?.boqSlNo || item?.erpSlNo || "?");
+    const dayItems = itemsOf(entry, tree, order);
+    const slNos = dayItems.map(({ item }) => item?.slNo || "?");
     const fullList = dayItems
-      .map(({ item }) => `${item?.boqSlNo || item?.erpSlNo || "—"} ${item?.description ?? "A BOQ line no longer in the register"}`)
+      .map(({ item }) => `${item?.slNo || "—"} ${item?.description ?? "An item no longer in the site's list"}`)
       .join("\n");
     const trades = (entry.manpower ?? []).map((row) => `${row.trade} ${formatQty(dprNumber(row.count))}`).join(", ");
     const plant = (entry.equipment ?? [])
@@ -322,11 +317,9 @@ export function SiteEntryRecordList({
             detail={
               records.length === 0
                 ? "None in this view"
-                : figures.waiting > 0
-                  ? `${figures.waiting} waiting for Head Office`
-                  : figures.drafts > 0
-                    ? `${plural(figures.drafts, "draft")} not submitted`
-                    : "All sent to Head Office"
+                : figures.drafts > 0
+                  ? `${plural(figures.drafts, "draft")} not submitted`
+                  : "All submitted"
             }
           />
           <DprKpiCard
@@ -335,14 +328,10 @@ export function SiteEntryRecordList({
             detail={figures.days > 0 ? `${plural(figures.days, "day")} with an entry` : "No entries"}
           />
           <DprKpiCard
-            label="Pushed to DPR"
-            value={String(figures.pushed)}
+            label="Submitted"
+            value={String(figures.submitted)}
             valueClassName="text-emerald-700 dark:text-emerald-300"
-            detail={
-              figures.returned > 0
-                ? `${figures.approved} approved · ${figures.returned} returned to the site`
-                : `${figures.approved} approved, waiting to be pushed`
-            }
+            detail={figures.drafts > 0 ? `${plural(figures.drafts, "draft")} still open` : "No drafts open"}
           />
           <DprKpiCard
             label="Manpower"
@@ -359,9 +348,8 @@ export function SiteEntryRecordList({
         info={
           <InfoTip label="About site entries">
             One entry per scope per day — what the site entered on Site daily entry. Open it to see its work, manpower,
-            plant and diary. Edit opens it in the daily form while it is the site&apos;s: a draft, or a day Head Office
-            returned. Once submitted it is locked while Head Office reviews it; Head Office can return it to the site,
-            and pushes it onto the DPR sheet. Only a draft can be deleted.
+            plant and diary. Edit opens a draft in the daily form. Once submitted it is locked; someone with the Reopen
+            action on Site progress can reopen it for a correction. Only a draft can be deleted.
           </InfoTip>
         }
         subtitle={
@@ -403,7 +391,7 @@ export function SiteEntryRecordList({
           <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
             <p className="text-sm font-semibold">No site progress entered yet</p>
             <p className="max-w-md text-xs text-muted-foreground">
-              Each day&apos;s site entry for a scope shows here once it is saved — as a draft or sent to Head Office.
+              Each day&apos;s site entry for a scope shows here once it is saved — as a draft or submitted.
             </p>
             {access.canRecord ? (
               <Button size="sm" className="mt-1" onClick={onEnterDay}>
@@ -441,7 +429,7 @@ export function SiteEntryRecordList({
                         ) : (
                           <span className="flex min-w-0 items-center gap-1" title={row.fullList || undefined}>
                             {row.dayItems.slice(0, PREVIEW_COUNT).map(({ id, item }) => (
-                              <DprSlNoPill key={id} slNo={item?.boqSlNo || item?.erpSlNo || "?"} seed={id} />
+                              <DprSlNoPill key={id} slNo={item?.slNo || "?"} seed={id} />
                             ))}
                             {row.slNos.length > PREVIEW_COUNT ? (
                               <span className="text-[11px] font-bold text-muted-foreground">+{row.slNos.length - PREVIEW_COUNT}</span>
@@ -510,7 +498,7 @@ export function SiteEntryRecordList({
                     <TableHead className="whitespace-nowrap">SL No</TableHead>
                     <TableHead className="whitespace-nowrap">Date</TableHead>
                     <TableHead className="whitespace-nowrap">Scope</TableHead>
-                    <TableHead className="whitespace-nowrap">BOQ items</TableHead>
+                    <TableHead className="whitespace-nowrap">Items</TableHead>
                     <TableHead className="whitespace-nowrap" title="Lines with a figure above zero, of the lines entered">
                       Worked
                     </TableHead>
@@ -662,7 +650,7 @@ export function SiteEntryRecordList({
         title="Delete this draft?"
         description={
           deleting
-            ? `${deleting.scope} · ${dayLabel(deleting.date)} · ${plural((deleting.lines ?? []).length, "line")}, its manpower, plant and diary. Nothing has been sent to Head Office. This cannot be undone.`
+            ? `${deleting.scope} · ${dayLabel(deleting.date)} · ${plural((deleting.lines ?? []).length, "line")}, its manpower, plant and diary. It was never submitted. This cannot be undone.`
             : undefined
         }
         confirmLabel="Delete draft"
@@ -675,19 +663,17 @@ export function SiteEntryRecordList({
 /* ── One day, read ──────────────────────────────────────────────────────────────────────────── */
 
 export interface SiteEntryRecordViewProps {
-  data: Pick<DprDataState, "boqItems" | "plan" | "decimalsFor" | "isLoading">;
-  site: Pick<DprSiteDataState, "plans" | "isLoading">;
+  data: Pick<DprSiteRegister, "siteTree" | "decimalsFor" | "isLoading">;
+  site: Pick<DprSiteDataState, "isLoading">;
   /** Null when the address names a day that is no longer there (or not read yet). */
   entry: DprSiteEntry | null;
-  access: { canRecord: boolean };
+  access: { canRecord: boolean; canReopen?: boolean };
   onBack: () => void;
   onEdit: (entry: DprSiteEntry) => void;
   /** Resolve true once deleted (the page then returns to the list). */
   onDelete: (entry: DprSiteEntry) => Promise<boolean>;
-  /** The day's window in Review & push, for Head Office; null without the Review action. */
-  reviewHref?: string | null;
-  /** The DPR sheet the day was pushed onto, in Record progress; null without DPR View. */
-  sheetHref?: string | null;
+  /** Make a submitted day a draft again (the Reopen action); resolve true once done. */
+  onReopen?: (entry: DprSiteEntry) => Promise<boolean>;
   /** Defaults to the real today; fixed for a test. */
   today?: string;
 }
@@ -741,77 +727,63 @@ function RecordBody({
   onBack,
   onEdit,
   onDelete,
-  reviewHref,
-  sheetHref,
+  onReopen,
   today,
 }: SiteEntryRecordViewProps & { entry: DprSiteEntry; today: string }) {
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isReopening, setIsReopening] = useState(false);
 
-  const items = useMemo(() => new Map(data.boqItems.map((item) => [item.id, item])), [data.boqItems]);
-  const order = useMemo(() => new Map(data.boqItems.map((item, index) => [item.id, index])), [data.boqItems]);
+  const tree = data.siteTree;
+  const order = useMemo(() => new Map(tree.ordered.map((node, index) => [node.id, index])), [tree]);
   const stats = dprSiteEntryStats(entry);
   const actions = dprSiteRecordActions(entry, access);
   const locked = !actions.edit.allowed && access.canRecord;
-  const month = dprMonthOf(entry.date);
   const ago = agoText(entry.date, today);
 
-  /** Each item's figure in its own unit, by the breakdown in force that month. */
-  const totals = useMemo(
-    () => dprSiteEntryItemTotals(entry, { plans: site.plans, plan: data.plan, unitOf: (id) => items.get(id)?.unit ?? "" }),
-    [entry, site.plans, data.plan, items],
-  );
-  /** The day's work, item by item in register order, each item's sub-item lines in breakdown order. */
+  /** Each item's figure in its own unit, rolled up from the day's lines on its lowest sub-items. */
+  const totals = useMemo(() => {
+    const byLine = new Map<string, number>();
+    for (const line of entry.lines ?? []) byLine.set(line.boqItemId, (byLine.get(line.boqItemId) ?? 0) + dprNumber(line.qty));
+    return rollUpDprSiteFigures(tree, (id) => byLine.get(id) ?? 0);
+  }, [entry, tree]);
+  /** The day's work, item by item in register order, each item's lines in its tree's order. */
   const groups = useMemo(
     () =>
-      itemsOf(entry, items, order).map(({ id, item }) => {
-        const tree: DprSiteTree = dprSiteTreeFor({
-          plans: site.plans,
-          plan: data.plan,
-          boqItemId: id,
-          month,
-          itemUnit: item?.unit ?? "",
-        });
-        const position = new Map(tree.ordered.map((node, index) => [node.id, index]));
-        const lines = (entry.lines ?? [])
-          .filter((line) => line.boqItemId === id)
-          .sort(
-            (a, b) =>
-              (a.nodeId ? (position.get(a.nodeId) ?? Number.MAX_SAFE_INTEGER) : -1) -
-              (b.nodeId ? (position.get(b.nodeId) ?? Number.MAX_SAFE_INTEGER) : -1),
-          );
-        return { id, item, tree, lines };
-      }),
-    [entry, items, order, site.plans, data.plan, month],
+      itemsOf(entry, tree, order).map(({ id, item }) => ({
+        id,
+        item,
+        lines: (entry.lines ?? [])
+          .filter((line) => rootOf(tree, line.boqItemId) === id)
+          .sort((a, b) => (order.get(a.boqItemId) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.boqItemId) ?? Number.MAX_SAFE_INTEGER)),
+      })),
+    [entry, tree, order],
   );
 
   const manpower = (entry.manpower ?? []).filter(Boolean);
   const equipment = (entry.equipment ?? []).filter(Boolean);
-  const pushedDay = entry.pushedTo ? entry.pushedTo.slice(entry.pushedTo.indexOf("-") + 1) : "";
   const statusDetail =
-    entry.status === "Pushed"
-      ? `On the ${entry.scope} DPR sheet${pushedDay ? ` of ${dayLabel(pushedDay)}` : ""}`
-      : entry.status === "Approved"
-        ? `Approved${entry.approvedByName ? ` by ${entry.approvedByName}` : ""}`
-        : entry.status === "Submitted"
-          ? `Sent${entry.submittedByName ? ` by ${entry.submittedByName}` : ""} · waiting for Head Office`
-          : entry.status === "Returned"
-            ? `Returned${entry.returnedByName || entry.reopenedByName ? ` by ${entry.reopenedByName || entry.returnedByName}` : ""}`
-            : "Not sent to Head Office yet";
+    entry.status === "Submitted"
+      ? `Submitted${entry.submittedByName ? ` by ${entry.submittedByName}` : ""} · locked`
+      : entry.reopenedByName
+        ? `Reopened by ${entry.reopenedByName}`
+        : "Not submitted yet";
 
-  const history: Array<{ label: string; who?: string; when: unknown; note?: string }> = [
+  const history: Array<{ label: string; who?: string; when: unknown }> = [
     { label: "Entered", who: entry.createdByName || entry.preparedByName, when: entry.createdAt },
-    { label: "Sent to Head Office", who: entry.submittedByName, when: entry.submittedAt },
-    { label: "Approved", who: entry.approvedByName, when: entry.approvedAt },
-    { label: "Returned to the site", who: entry.returnedByName, when: entry.returnedAt },
-    { label: "Reopened for the site", who: entry.reopenedByName, when: entry.reopenedAt },
-    {
-      label: "Pushed to the DPR",
-      who: entry.pushedByName,
-      when: entry.pushedAt,
-      note: pushedDay ? `the ${entry.scope} sheet of ${dayLabel(pushedDay)}` : undefined,
-    },
+    { label: "Submitted", who: entry.submittedByName, when: entry.submittedAt },
+    { label: "Reopened", who: entry.reopenedByName, when: entry.reopenedAt },
   ].filter((step) => step.who || stampText(step.when));
+
+  const handleReopen = async () => {
+    if (!onReopen) return;
+    setIsReopening(true);
+    try {
+      await onReopen(entry);
+    } finally {
+      setIsReopening(false);
+    }
+  };
 
   const handleDelete = async () => {
     setIsDeleting(true);
@@ -822,7 +794,7 @@ function RecordBody({
     }
   };
 
-  const slNoWidth = dprSlNoColumnWidth(groups.map(({ item }) => item?.boqSlNo || item?.erpSlNo));
+  const slNoWidth = dprSlNoColumnWidth(groups.map(({ item }) => item?.slNo));
 
   return (
     <div className="space-y-4">
@@ -839,17 +811,11 @@ function RecordBody({
         </span>
       </div>
 
-      {entry.status === "Returned" && entry.returnReason ? (
-        <DprReportCallout tone="warning" title="Returned to the site">
-          “{entry.returnReason}” Correct the day and send it to Head Office again.
-        </DprReportCallout>
-      ) : null}
-
       <DprFigureRow>
         <DprFigureTile
           icon={ListChecks}
           colours={LIST_COLOURS}
-          label="BOQ items"
+          label="Items"
           value={String(stats.items)}
           detail={stats.lines === 0 ? "No work entered" : `${stats.worked} of ${plural(stats.lines, "line")} worked`}
         />
@@ -868,8 +834,8 @@ function RecordBody({
           detail={stats.machines === 0 ? "None entered" : `${formatQty(stats.runningHours)} h running`}
         />
         <DprFigureTile
-          icon={entry.status === "Draft" || entry.status === "Returned" ? Pencil : Lock}
-          colours={entry.status === "Pushed" ? ["#6ee7b7", "#059669"] : entry.status === "Returned" ? ["#fdba74", "#ea580c"] : ["#c4b5fd", "#7c3aed"]}
+          icon={entry.status === "Draft" ? Pencil : Lock}
+          colours={entry.status === "Submitted" ? ["#6ee7b7", "#059669"] : ["#c4b5fd", "#7c3aed"]}
           label="Status"
           value={DPR_SITE_STATUS_TEXT[entry.status]}
           valueClassName="text-xl"
@@ -885,24 +851,22 @@ function RecordBody({
         aside={
           <>
             <InfoTip label="About this day's work">
-              The site enters the lowest sub-items of each item&apos;s breakdown, each in its own unit; the item&apos;s figure
-              is theirs turned into the item&apos;s unit by the breakdown in force that month, so it is what Head Office
-              pushes for the day. Edit opens the day in the daily form while it is the site&apos;s — a draft, or a day Head
-              Office returned.
+              The site enters the lowest sub-items of each item, each in its own unit; the item&apos;s figure adds them up
+              by each sub-item&apos;s share, in the item&apos;s unit. Edit opens a draft in the daily form; a submitted day is
+              reopened first, by someone with the Reopen action.
             </InfoTip>
-            {reviewHref ? (
-              <Button asChild size="sm" variant="outline" className="h-9 rounded-[11px] px-3 text-[12.5px] font-extrabold">
-                <Link href={reviewHref}>
-                  <SendHorizontal className="mr-1.5 h-4 w-4" /> Review &amp; push
-                </Link>
-              </Button>
-            ) : null}
-            {sheetHref && entry.pushedTo ? (
-              <Button asChild size="sm" variant="outline" className="h-9 rounded-[11px] px-3 text-[12.5px] font-extrabold">
-                <Link href={sheetHref}>
-                  <ExternalLink className="mr-1.5 h-4 w-4" /> DPR sheet
-                </Link>
-              </Button>
+            {entry.status === "Submitted" && onReopen ? (
+              <span className="inline-flex" title={actions.reopen.reason ?? undefined}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-9 rounded-[11px] px-3 text-[12.5px] font-extrabold"
+                  disabled={!actions.reopen.allowed || isReopening}
+                  onClick={() => void handleReopen()}
+                >
+                  <LockOpen className="mr-1.5 h-4 w-4" /> Reopen day
+                </Button>
+              </span>
             ) : null}
             <span className="inline-flex" title={actions.edit.reason ?? undefined}>
               <Button
@@ -955,7 +919,7 @@ function RecordBody({
             <TableHeader>
               <TableRow>
                 <TableHead className="truncate">SL No</TableHead>
-                <TableHead className="truncate">BOQ item / sub-item</TableHead>
+                <TableHead className="truncate">Item / sub-item</TableHead>
                 <TableHead className="truncate">Unit</TableHead>
                 <TableHead className="truncate text-right" title="The day's figure; an item's, its sub-items' in its unit">
                   Entered
@@ -964,18 +928,18 @@ function RecordBody({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {groups.map(({ id, item, tree, lines }) => {
+              {groups.map(({ id, item, lines }) => {
                 const unit = item?.unit ?? "";
-                const direct = lines.filter((line) => !line.nodeId);
-                const subLines = lines.filter((line) => line.nodeId);
+                const direct = lines.filter((line) => line.boqItemId === id);
+                const subLines = lines.filter((line) => line.boqItemId !== id);
                 const itemRemark = subLines.length === 0 ? (direct[0]?.remarks ?? "") : "";
                 return [
                   <TableRow key={id} className="border-t-2 border-border/60 bg-muted/30 hover:bg-muted/30">
                     <TableCell className="py-1.5">
-                      <DprSlNoPill slNo={item?.boqSlNo || item?.erpSlNo || "?"} seed={id} />
+                      <DprSlNoPill slNo={item?.slNo || "?"} seed={id} />
                     </TableCell>
                     <TableCell className="truncate text-[13px] font-bold" title={item?.description}>
-                      {item?.description ?? "A BOQ line no longer in the register"}
+                      {item?.description ?? "An item no longer in the site's list"}
                     </TableCell>
                     <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell>
                     <TableCell className="text-right text-sm font-extrabold tabular-nums">
@@ -987,7 +951,7 @@ function RecordBody({
                   </TableRow>,
                   ...(subLines.length > 0
                     ? [...direct, ...subLines].map((line) => {
-                        const node = line.nodeId ? tree.nodes.get(line.nodeId) : undefined;
+                        const node = line.boqItemId !== id ? tree.nodes.get(line.boqItemId) : undefined;
                         const lineUnit = node?.unit ?? unit;
                         return (
                           <TableRow key={line.key}>
@@ -995,10 +959,10 @@ function RecordBody({
                             <TableCell className="text-[12.5px]">
                               <span
                                 className="block truncate"
-                                style={{ paddingLeft: Math.max(0, (node?.depth ?? 1) - 1) * 14 + 8 }}
-                                title={node ? dprSiteNodeLabel(node) : undefined}
+                                style={{ paddingLeft: Math.min(Math.max(0, (node?.depth ?? 1) - 1), 12) * 14 + 8 }}
+                                title={node ? dprSiteItemLabel(node) : undefined}
                               >
-                                {!line.nodeId ? (
+                                {line.boqItemId === id ? (
                                   <span className="text-muted-foreground">On the item itself</span>
                                 ) : node ? (
                                   <>
@@ -1006,7 +970,7 @@ function RecordBody({
                                     {node.description}
                                   </>
                                 ) : (
-                                  <span className="text-muted-foreground">A sub-item no longer in the breakdown</span>
+                                  <span className="text-muted-foreground">A sub-item no longer in the list</span>
                                 )}
                               </span>
                             </TableCell>
@@ -1151,17 +1115,11 @@ function RecordBody({
               {history.map((step) => (
                 <li key={step.label} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-4 py-2.5 text-sm sm:px-5">
                   <span className="font-bold">{step.label}</span>
-                  {step.note ? <span className="text-muted-foreground">— {step.note}</span> : null}
                   <span className="ml-auto text-xs text-muted-foreground">
                     {[step.who ? `by ${step.who}` : "", stampText(step.when)].filter(Boolean).join(" · ")}
                   </span>
                 </li>
               ))}
-              {entry.returnReason && (entry.returnedAt || entry.reopenedAt) ? (
-                <li className={cn("px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300 sm:px-5")}>
-                  Last sent back: “{entry.returnReason}”
-                </li>
-              ) : null}
             </ul>
           )}
         </DprReportCard>
@@ -1173,7 +1131,7 @@ function RecordBody({
         destructive
         loading={isDeleting}
         title="Delete this draft?"
-        description={`${entry.scope} · ${dayLabel(entry.date)} · ${plural(stats.lines, "line")}, its manpower, plant and diary. Nothing has been sent to Head Office. This cannot be undone.`}
+        description={`${entry.scope} · ${dayLabel(entry.date)} · ${plural(stats.lines, "line")}, its manpower, plant and diary. It was never submitted. This cannot be undone.`}
         confirmLabel="Delete draft"
         onConfirm={handleDelete}
       />

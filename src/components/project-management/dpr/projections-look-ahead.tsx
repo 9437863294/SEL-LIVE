@@ -29,7 +29,7 @@ import {
   formatRangeCompact,
 } from "@/components/project-management/dpr/dpr-shell";
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
-import type { ProjectionsContext } from "@/components/project-management/dpr/projections-shared";
+import { projectionTerms, type ProjectionsContext } from "@/components/project-management/dpr/projections-shared";
 import {
   DprFigureTile,
   DprReportCallout,
@@ -67,6 +67,7 @@ export function ProjectionLookAhead({
   onPlanWeek: (item: DprBoqItem, week: DprLookAheadWeek) => void;
 }) {
   const { data, today, canEdit } = context;
+  const terms = projectionTerms(data);
   const [scope, setScope] = useState<DprScope | "All">("All");
   /** Lines added by hand, so a line with nothing planned yet can be planned from here too. */
   const [extraIds, setExtraIds] = useState<string[]>([]);
@@ -205,7 +206,7 @@ export function ProjectionLookAhead({
             title="Nothing planned or done in these six weeks"
             text={
               canEdit
-                ? "Add a BOQ line below to plan a week, or use “Plan several lines”."
+                ? `Add ${terms.line === "item" ? "an item" : "a BOQ line"} below to plan a week, or use “Plan several lines”.`
                 : "Projections set for these weeks will show here."
             }
           />
@@ -227,7 +228,7 @@ export function ProjectionLookAhead({
             <TableHeader>
               <TableRow>
                 <TableHead className="truncate">SL No</TableHead>
-                <TableHead className="truncate">BOQ line</TableHead>
+                <TableHead className="truncate">{terms.Line}</TableHead>
                 <TableHead className="truncate">Unit</TableHead>
                 {lookAhead.weeks.map((week) => (
                   <TableHead
@@ -343,8 +344,8 @@ export function ProjectionLookAhead({
               items={pickable}
               value=""
               onChange={(id) => setExtraIds((previous) => [...previous, id])}
-              placeholder="Choose a BOQ line to add to the look-ahead"
-              ariaLabel="Add a BOQ line to the look-ahead"
+              placeholder={`Choose ${terms.line === "item" ? "an item" : "a BOQ line"} to add to the look-ahead`}
+              ariaLabel={`Add ${terms.line === "item" ? "an item" : "a BOQ line"} to the look-ahead`}
               className="min-w-[16rem] flex-1 sm:max-w-xl"
             />
           </div>

@@ -781,11 +781,11 @@ export const DPR_TABLE_HEAD = "text-[11px] uppercase tracking-wider";
 export const DPR_TODAY_HEAD = "bg-indigo-50/60 text-indigo-900";
 export const DPR_TODAY_CELL = "bg-indigo-50/40";
 
-/** The tag on a BOQ line's own row. */
-export function DprBoqTag({ className }: { className?: string }) {
+/** The tag on a main line's row: "BOQ" on Record progress, "Item" on the site's own items. */
+export function DprBoqTag({ className, label = "BOQ" }: { className?: string; label?: string }) {
   return (
     <span className={cn("shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800", className)}>
-      BOQ
+      {label}
     </span>
   );
 }

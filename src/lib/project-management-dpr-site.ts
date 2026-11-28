@@ -1,95 +1,75 @@
 /**
  * Daily Progress — Site progress: the field sub-module where site staff log work every day against
- * a site-level breakdown of the month's targets, and Head Office reviews those logs and pushes them
- * into the main module's sheets on each scope's recording schedule.
+ * the site's own items, planned and broken down for the site alone.
  *
- * The user's specification (2026-11-26, "Field Daily Progress & HO Review Sub-Module"):
+ * Built 2026-11-26 from the user's specification ("Field Daily Progress & HO Review Sub-Module") and
+ * reshaped 2026-11-27 (the user: "it should not take [the main Projections] … remove [Review &
+ * push] … i will give manual item separately from the boq item … this is for the site only"):
  *
- *  1. **Targets are inherited.** A BOQ item's target for a month is what the main module's
- *     projections plan for it in that month (`plan.qtyInRange` over the month, whatever period the
- *     projections were set at). Nothing is typed twice: that figure is the ceiling for the item's
- *     site breakdown.
+ *  1. **The site's own items and projections.** Main items are typed by hand
+ *     (`project-management-dpr-site-items.ts`, `dprSiteItems`), never BOQ lines, and planned with
+ *     projections of their own (`dprSiteTargets`), set as the main module's Projections are. An
+ *     item's target for a month is what those projections plan for it in the month
+ *     (`plan.qtyInRange` over the month, whatever period they were set at).
  *  2. **Breakdown.** Planners or site leads split an item into sub-items, and those into sub-items
- *     of their own (`DPR_SITE_MAX_DEPTH` levels). Each sub-item's quantity is for ONE unit of its
- *     parent (the user: "100 mtr road we will add sub item for 1 mtr"), so the month's figures follow
- *     the target; a sub-item with sub-items of its own may leave it blank — it then covers all of its
- *     parent. Each may carry a share % of its parent; blank shares are worked out. (This replaces the
- *     spec's "children may not add up to more than their parent": per unit, a road's four layers are
- *     each 1 m per metre.)
- *  3. **Daily entry.** Site staff always log daily — one entry per scope per day, whatever the main
- *     module's schedule — on the leaves: the item itself when it has no breakdown. A group, and the
- *     item, roll their children's figures up.
- *  4. **Review and push.** HO reviews the entries of each of the main module's recording windows
- *     (`dprSheetCover`: the day itself on a daily scope, the days since the previous recording day
- *     on a weekly or specific-days one), approves them or returns them to the site, may put its own
- *     figure in place of an item's site total (with a reason), and pushes: the window's totals per
- *     BOQ item go onto the main sheet for that scope and recording day, as a draft HO completes and
- *     submits in Record progress, where every sheet rule still applies.
- *  5. **Traceability, locking, isolation.** The main sheet keeps a trace of the push — the site
- *     entries, the day-by-day totals, any figure HO changed. A pushed entry is locked; only an HO
- *     user with the Reopen action sends it back to the site. Site entries are a collection of their
- *     own, so nothing the site types reaches the dashboard, reports or billing until it is pushed
- *     and the main sheet is submitted.
+ *     of their own, to any depth (the user, 2026-11-27: "it should never stop"). Since 2026-11-27 the
+ *     breakdown is the item's own, kept from month to month (`dprSiteItemBreakdowns`), and needs no
+ *     projection first; the month breakdowns (`dprSitePlans`) before it are no longer read. Each
+ *     sub-item's quantity is for ONE unit of its parent (the user: "100 mtr road we will add sub item
+ *     for 1 mtr"), so the month's figures follow the target; a sub-item with sub-items of its own
+ *     may leave it blank — it then covers all of its parent. Each may carry a share % of its parent;
+ *     blank shares are worked out.
+ *  3. **Daily entry.** Site staff log daily — one entry per scope per day — on the leaves: the item
+ *     itself when it has no breakdown. A group, and the item, roll their children's figures up. A
+ *     submitted day is locked; someone with the Reopen action reopens it for a correction.
+ *  4. **Isolation.** Nothing here reaches the main module: no DPR sheet, dashboard, report or bill
+ *     reads the site's items, projections or entries. (Head Office's review and push into the DPR
+ *     sheets was removed on 2026-11-27; sheets pushed before then keep their trace.)
  *
  * Pure — no Firebase, no React — so it is tested with `node --experimental-strip-types --test`.
  */
 
 import {
   dprNumber,
-  eachDayInRange,
   endOfMonth,
   parseIsoDate,
   type DprBoqLike,
   type DprDateRange,
-  type DprEntry,
   type DprEquipmentLine,
-  type DprLine,
   type DprManpowerLine,
   type DprScope,
-  type DprSitePushDiary,
-  type DprSitePushEquipment,
-  type DprSitePushLine,
-  type DprSitePushManpower,
-  type DprSitePushTrace,
 } from "./project-management-dpr.ts";
 import {
-  dprCalendar,
-  dprCompletionOn,
   dprShortDate,
   dprUnitDecimals,
   fitsUnitPrecision,
   precisionMessage,
   roundToDecimals,
-  type DprActualIndex,
   type DprPlan,
   type DprSettings,
 } from "./project-management-dpr-plan.ts";
-import {
-  dprIsRecordingDay,
-  dprNextRecordingDay,
-  dprScopeScheduleOf,
-  dprSheetCover,
-  type DprScopeSchedule,
-  type DprWorkingDays,
-} from "./project-management-dpr-schedule.ts";
 
 /* ── Where it lives ─────────────────────────────────────────────────────────────────────────── */
 
 /** `projects/{globalProjectId}/dprSitePlans/{month}~{boqItemId}` — one item's breakdown for a month. */
 export const DPR_SITE_PLAN_COLLECTION = "dprSitePlans";
-/** `projects/{globalProjectId}/dprSiteEntries/{scope}-{date}` — one scope's site log for a day. */
-export const DPR_SITE_ENTRY_COLLECTION = "dprSiteEntries";
+/**
+ * `projects/{globalProjectId}/dprSiteDayEntries/{scope}-{date}` — one scope's site log for a day,
+ * recorded against the site's own items. The days logged before 2026-11-27 against BOQ lines stay
+ * untouched in `dprSiteEntries`; no screen reads them (the user chose to hide them).
+ */
+export const DPR_SITE_ENTRY_COLLECTION = "dprSiteDayEntries";
 
 /**
  * Its own permission, so site staff can be given the field screens without the main module:
- * View, Record (site staff), Break Down (planners and site leads), Review (HO: approve, return,
- * push) and Reopen (HO: send a pushed entry back to the site).
+ * View, Record (site staff), Break Down (planners and site leads: the site's items, projections
+ * and breakdowns) and Reopen (reopen a submitted day for a correction).
  */
 export const DPR_SITE_PERMISSION_RESOURCE = "Project Management.Site Progress";
 export const DPR_SITE_BASE_PATH = "/project-management/dpr/site";
 
-/** Levels of sub-items below a BOQ item: sub-item, sub-of-sub, and two more. */
-export const DPR_SITE_MAX_DEPTH = 4;
+/** Levels of sub-items below an item: no limit (the user, 2026-11-27: "it should never stop"). */
+export const DPR_SITE_MAX_DEPTH = Number.POSITIVE_INFINITY;
 
 /** Float sums of 0.667s drift; six places is far below any measured quantity. */
 const tidy = (value: number): number => Math.round(value * 1e6) / 1e6;
@@ -132,7 +112,7 @@ export function formatDprMonth(month: string): string {
 /* ── The breakdown ──────────────────────────────────────────────────────────────────────────── */
 
 /**
- * One sub-item of a breakdown. Its quantity is for ONE unit of its parent — of the BOQ item at the
+ * One sub-item of a breakdown. Its quantity is for ONE unit of its parent — of the item at the
  * top, else of the sub-item above it (the user, 2026-11-26: "like 100 mtr road we will add sub item
  * for 1 mtr not for 100"). Its planned quantity in a month is that × the per-unit quantities above
  * it × the month's target, so the breakdown never needs typing again when the target changes.
@@ -140,7 +120,7 @@ export function formatDprMonth(month: string): string {
 export interface DprSiteNode {
   /** Unique (generated); kept when a breakdown carries over, so entries stay attached. */
   id: string;
-  /** null: directly under the BOQ item. */
+  /** null: directly under the item. */
   parentId: string | null;
   description: string;
   /**
@@ -149,7 +129,7 @@ export interface DprSiteNode {
    * parent, 1 per unit (the user: "only sub item are need to update, the parent will auto update").
    */
   qty: number;
-  /** Its own unit; blank uses its parent's (the BOQ item's at the top). */
+  /** Its own unit; blank uses its parent's (the item's at the top). */
   unit?: string;
   /**
    * Its share of its parent's progress, in percent (the user, 2026-11-26: "add share % for each sub
@@ -160,13 +140,13 @@ export interface DprSiteNode {
   order: number;
 }
 
-/** A BOQ item's breakdown for one month. */
+/** An item's breakdown for one month. */
 export interface DprSitePlan {
   /** `dprSitePlanId(month, boqItemId)`. */
   id: string;
   month: string;
   scope: DprScope;
-  /** The main module's leaf it breaks down: a BOQ line, or one of its sub-items there. */
+  /** The site item it breaks down (`dprSiteItems`). */
   boqItemId: string;
   nodes: DprSiteNode[];
   /**
@@ -246,15 +226,15 @@ export function dprSitePlanNodes(
 }
 
 export interface DprSiteTreeNode extends DprSiteNode {
-  /** 1 directly under the BOQ item, 2 below that, and so on. */
+  /** 1 directly under the item, 2 below that, and so on. */
   depth: number;
-  /** "1", "1.2", "1.2.1" — numbered by position under the BOQ item. */
+  /** "1", "1.2", "1.2.1" — numbered by position under the item. */
   slNo: string;
   children: DprSiteTreeNode[];
   isLeaf: boolean;
   /** Ancestors' ids, top first. */
   ancestorIds: string[];
-  /** Its unit: its own, else its parent's (the BOQ item's at the top). */
+  /** Its unit: its own, else its parent's (the item's at the top). */
   unit: string;
   /** In force: as typed, or 1 where a parent in its parent's unit was left blank (`qtyAuto`). */
   qty: number;
@@ -267,9 +247,9 @@ export interface DprSiteTreeNode extends DprSiteNode {
    * or one worked out.
    */
   weight: number;
-  /** Its quantity per one unit of the BOQ item: the per-unit quantities down its path multiplied. */
+  /** Its quantity per one unit of the item: the per-unit quantities down its path multiplied. */
   perItemUnit: number;
-  /** What one unit of it is worth in the BOQ item's unit: weight ÷ per-unit quantity, down its path. */
+  /** What one unit of it is worth in the item's unit: weight ÷ per-unit quantity, down its path. */
   toItem: number;
 }
 
@@ -451,7 +431,7 @@ export function dprSiteRollUp(tree: DprSiteTree, leafQty: (node: DprSiteTreeNode
   return rolled;
 }
 
-/** The leaves' figures in the BOQ item's unit — what the item stands at. */
+/** The leaves' figures in the item's unit — what the item stands at. */
 export function dprSiteItemValue(tree: DprSiteTree, leafQty: (node: DprSiteTreeNode) => number): number {
   return tidy(tree.leaves.reduce((sum, leaf) => sum + dprNumber(leafQty(leaf)) * leaf.toItem, 0));
 }
@@ -500,30 +480,34 @@ const andList = (labels: readonly string[]): string =>
  *
  * Blocking: a sub-item without a description or a unit; a quantity per unit of its parent that is
  * not above zero — a sub-item with sub-items of its own, in its parent's unit, may leave it blank
- * (it covers all of its parent); deeper than `DPR_SITE_MAX_DEPTH`; a share that is not above 0 and at
+ * (it covers all of its parent); a share that is not above 0 and at
  * most 100% (two decimals), shares under one parent adding up to more than 100% or leaving nothing
  * for a blank one; and — so nothing is counted twice or lost — deleting, splitting or re-uniting a
- * sub-item the site recorded against this month.
+ * sub-item the site recorded against.
  *
  * Flagged only: a parent its sub-items cannot complete (parts in its unit covering less than all of
  * each unit of it, or shares all typed and short of 100%); a sub-item that comes to too little on
- * the month's target to record; progress recorded this month that the new quantities or shares
+ * the month's target to record; progress already recorded that the new quantities or shares
  * count differently; and work entered on the item itself before it was broken down. Quantities are
  * per unit, so there is no ceiling on what sub-items add up to: a road's four layers are each 1 m
  * per metre of road.
  */
 export function checkDprSitePlan(input: {
   nodes: readonly DprSiteNode[];
-  /** The item's target for the month, from the main module's projections. */
+  /**
+   * The item's target for a month, from the site's projections — only to flag a sub-item that comes
+   * to too little on it. 0 (none yet) is fine: an item is broken down before it is planned.
+   */
   target: number;
   item: Pick<DprBoqLike, "boqSlNo" | "erpSlNo" | "unit">;
+  /** The month the target is for ("2026-11"). */
   month: string;
   settings?: Pick<DprSettings, "wholeNumberUnits">;
-  /** Node ids site entries recorded against in this month, in any status. */
+  /** Node ids site entries recorded against, in any status: they cannot be split, deleted or re-united. */
   recorded: ReadonlySet<string>;
   /** The breakdown in force before this edit, to tell what was deleted or re-united. */
   stored?: readonly DprSiteNode[];
-  /** Counted site progress this month on the item itself (entered before it had a breakdown). */
+  /** Counted site progress on the item itself (entered before it had sub-items). */
   itemDone?: number;
 }): DprSiteCheck {
   const { nodes, item, month, recorded } = input;
@@ -531,13 +515,10 @@ export function checkDprSitePlan(input: {
   const errors: string[] = [];
   const warnings: string[] = [];
   const itemUnit = item.unit || "";
-  const itemLabel = item.boqSlNo || item.erpSlNo || "This BOQ item";
+  const itemLabel = item.boqSlNo || item.erpSlNo || "This item";
   const monthText = formatDprMonth(month);
   const tree = buildDprSiteTree(nodes, itemUnit);
 
-  if (tree.ordered.length > 0 && !(target > 0)) {
-    errors.push(`${itemLabel} has nothing projected in ${monthText}. Set its projection for the month first.`);
-  }
   if (tree.orphans.length > 0) {
     errors.push("A sub-item has lost the line it sat under. Delete it and add it again.");
   }
@@ -548,9 +529,6 @@ export function checkDprSitePlan(input: {
     const parent = node.parentId ? tree.nodes.get(node.parentId) : null;
     const parentUnit = parent ? parent.unit : itemUnit;
     const parentName = parent ? dprSiteNodeLabel(parent) : itemLabel;
-    if (node.depth > DPR_SITE_MAX_DEPTH) {
-      errors.push(`${label}: sub-items go at most ${DPR_SITE_MAX_DEPTH} levels below the BOQ item.`);
-    }
     if (!node.description.trim()) errors.push(`${label}: describe the sub-item.`);
     if (!node.unit.trim()) errors.push(`${label}: give the unit it is measured in.`);
     if (!(node.qty > 0)) {
@@ -572,7 +550,7 @@ export function checkDprSitePlan(input: {
     }
     if (recorded.has(node.id) && !node.isLeaf) {
       errors.push(
-        `${dprSiteNodeLabel(node)}: site progress is already recorded against it this month, so it cannot be split into sub-items. Add the new work beside it instead.`,
+        `${dprSiteNodeLabel(node)}: site progress is already recorded against it, so it cannot be split into sub-items. Add the new work beside it instead.`,
       );
     }
   }
@@ -585,10 +563,10 @@ export function checkDprSitePlan(input: {
       if (!recorded.has(node.id)) continue;
       const now = tree.nodes.get(node.id);
       if (!now) {
-        errors.push(`${dprSiteNodeLabel(node)}: site progress is recorded against it this month, so it cannot be deleted.`);
+        errors.push(`${dprSiteNodeLabel(node)}: site progress is recorded against it, so it cannot be deleted.`);
       } else if (unitKey(now.unit) !== unitKey(node.unit)) {
         errors.push(
-          `${dprSiteNodeLabel(now)}: site progress is recorded against it in ${node.unit} this month, so its unit cannot change.`,
+          `${dprSiteNodeLabel(now)}: site progress is recorded against it in ${node.unit}, so its unit cannot change.`,
         );
       } else if (now.isLeaf && Math.abs(now.toItem - node.toItem) > 1e-9 * Math.max(1, Math.abs(node.toItem))) {
         recounted.push(dprSiteNodeLabel(now));
@@ -597,7 +575,7 @@ export function checkDprSitePlan(input: {
     // A share or quantity changed, or a sub-item added beside them: what they did counts differently.
     if (recounted.length > 0) {
       warnings.push(
-        `Site progress already recorded this month on ${andList(recounted)} will count differently toward ${itemLabel} under the new quantities and shares. Days already pushed to the DPR sheet stay as they were pushed.`,
+        `Site progress already recorded on ${andList(recounted)} will count differently toward ${itemLabel} under the new quantities and shares.`,
       );
     }
   }
@@ -654,7 +632,7 @@ export function checkDprSitePlan(input: {
   const itemDone = dprNumber(input.itemDone);
   if (tree.ordered.length > 0 && itemDone > 0) {
     warnings.push(
-      `${fmtQty(itemDone)} ${itemUnit} was entered on ${itemLabel} itself this month, before it had sub-items. It stays in the item's total but under no sub-item.`,
+      `${fmtQty(itemDone)} ${itemUnit} was entered on ${itemLabel} itself, before it had sub-items. It stays in the item's total but under no sub-item.`,
     );
   }
 
@@ -690,13 +668,9 @@ export function sanitizeDprSitePlan(raw: Record<string, unknown> & { id: string 
 
 /**
  *  - `Draft`: the site saved it and can still change it.
- *  - `Submitted`: sent to Head Office; locked for the site.
- *  - `Approved`: Head Office checked the day; it is pushed with its window.
- *  - `Returned`: Head Office sent it back with a reason (a return, or a reopen of a pushed entry);
- *    the site corrects it and submits again.
- *  - `Pushed`: its quantities are on the main sheet. Locked until Head Office reopens it.
+ *  - `Submitted`: done for the day; locked. The Reopen action makes it a draft again.
  */
-export const DPR_SITE_STATUSES = ["Draft", "Submitted", "Approved", "Returned", "Pushed"] as const;
+export const DPR_SITE_STATUSES = ["Draft", "Submitted"] as const;
 export type DprSiteStatus = (typeof DPR_SITE_STATUSES)[number];
 
 /** One leaf's figure for the day. */
@@ -738,22 +712,10 @@ export interface DprSiteEntry {
   submittedAt?: unknown;
   submittedBy?: string;
   submittedByName?: string;
-  approvedAt?: unknown;
-  approvedBy?: string;
-  approvedByName?: string;
-  returnedAt?: unknown;
-  returnedBy?: string;
-  returnedByName?: string;
-  /** Why Head Office sent it back — a return, or a reopen after a push. Kept as history. */
-  returnReason?: string;
+  /** The last reopen of a submitted day back to a draft (the Reopen action). */
   reopenedAt?: unknown;
   reopenedBy?: string;
   reopenedByName?: string;
-  pushedAt?: unknown;
-  pushedBy?: string;
-  pushedByName?: string;
-  /** The main sheet (`dprEntries` id) its quantities went onto. */
-  pushedTo?: string;
   createdAt?: unknown;
   createdBy?: string;
   createdByName?: string;
@@ -767,25 +729,12 @@ export const dprSiteEntryId = (scope: DprScope, date: string): string => `${scop
 export const dprSiteLineKey = (boqItemId: string, nodeId: string): string =>
   nodeId ? `${boqItemId}~${nodeId}` : boqItemId;
 
-/** Submitted, approved or pushed: what Head Office counts. A draft, or one sent back, is not. */
-export const dprSiteEntryCounts = (entry: Pick<DprSiteEntry, "status">): boolean =>
-  entry.status === "Submitted" || entry.status === "Approved" || entry.status === "Pushed";
+/** Submitted: what counts as done. A draft does not. */
+export const dprSiteEntryCounts = (entry: Pick<DprSiteEntry, "status">): boolean => entry.status === "Submitted";
 
-/** The site may change it: a new day, a draft, or one Head Office sent back. */
+/** The site may change it: a new day, or a draft. */
 export const dprSiteEntryEditable = (entry: Pick<DprSiteEntry, "status"> | null | undefined): boolean =>
-  !entry || entry.status === "Draft" || entry.status === "Returned";
-
-/** What a reviewer may do with an entry. */
-export function dprSiteReviewActions(
-  entry: Pick<DprSiteEntry, "status">,
-  access: { canReview: boolean; canReopen: boolean },
-): { approve: boolean; returnToSite: boolean; reopen: boolean } {
-  return {
-    approve: access.canReview && entry.status === "Submitted",
-    returnToSite: access.canReview && (entry.status === "Submitted" || entry.status === "Approved"),
-    reopen: access.canReopen && entry.status === "Pushed",
-  };
-}
+  !entry || entry.status === "Draft";
 
 /* ── Site entries as records (the site's log, after Record progress's) ──────────────────────── */
 
@@ -795,40 +744,30 @@ export interface DprSiteRecordAction {
   reason?: string;
 }
 
-const LOCKED_REASON: Record<Exclude<DprSiteStatus, "Draft" | "Returned">, string> = {
-  Submitted: "Sent to Head Office — locked while it is reviewed. Head Office can return it to the site.",
-  Approved: "Approved by Head Office — locked. Head Office can still return it to the site.",
-  Pushed: "On the DPR sheet — locked. Only Head Office can reopen it.",
-};
-
 /**
- * What the site may do with an entry from its log: edit it while it is the site's — a draft, or a
- * day Head Office returned — and delete a draft, which nothing has seen yet. Each with the reason
- * when not.
+ * What may be done with an entry from the log: edit or delete it while it is a draft; reopen a
+ * submitted one (the Reopen action), which makes it a draft again. Each with the reason when not.
  */
 export function dprSiteRecordActions(
   entry: Pick<DprSiteEntry, "status">,
-  access: { canRecord: boolean },
-): { edit: DprSiteRecordAction; remove: DprSiteRecordAction } {
+  access: { canRecord: boolean; canReopen?: boolean },
+): { edit: DprSiteRecordAction; remove: DprSiteRecordAction; reopen: DprSiteRecordAction } {
   const noRecord = "Entering site progress needs the Record action on Site progress.";
-  const editable = dprSiteEntryEditable(entry);
-  const edit: DprSiteRecordAction = !access.canRecord
-    ? { allowed: false, reason: noRecord }
-    : editable
-      ? { allowed: true }
-      : { allowed: false, reason: LOCKED_REASON[entry.status as keyof typeof LOCKED_REASON] };
-  const remove: DprSiteRecordAction = !access.canRecord
-    ? { allowed: false, reason: noRecord }
-    : entry.status === "Draft"
-      ? { allowed: true }
-      : {
-          allowed: false,
-          reason:
-            entry.status === "Returned"
-              ? "Head Office returned this day: correct it and submit it again rather than delete it."
-              : "Only a draft can be deleted.",
-        };
-  return { edit, remove };
+  const draft = entry.status === "Draft";
+  const locked = "Submitted — locked. Someone with Reopen on Site progress can reopen it for a correction.";
+  return {
+    edit: !access.canRecord ? { allowed: false, reason: noRecord } : draft ? { allowed: true } : { allowed: false, reason: locked },
+    remove: !access.canRecord
+      ? { allowed: false, reason: noRecord }
+      : draft
+        ? { allowed: true }
+        : { allowed: false, reason: "Only a draft can be deleted." },
+    reopen: draft
+      ? { allowed: false, reason: "It is a draft already." }
+      : access.canReopen
+        ? { allowed: true }
+        : { allowed: false, reason: "Reopening a submitted day needs the Reopen action on Site progress." },
+  };
 }
 
 /** Newest day first; on one day, scopes in their usual order. */
@@ -844,7 +783,7 @@ export function sortDprSiteEntries<T extends Pick<DprSiteEntry, "date" | "scope"
 
 /** A day's entry at a glance — counts only: its lines are in different units, so never totalled. */
 export interface DprSiteEntryStats {
-  /** BOQ items entered on. */
+  /** items entered on. */
   items: number;
   /** Lines with a figure, and those above zero. */
   lines: number;
@@ -918,7 +857,7 @@ export function dprSiteTreeFor(input: {
 }
 
 /**
- * A day's figures per BOQ item, in the item's unit: each line × what one unit of its sub-item is
+ * A day's figures per item, in the item's unit: each line × what one unit of its sub-item is
  * worth by the breakdown in force that month (a line on the item itself as it stands). Sub-items are
  * in units of their own, so their figures are never simply added up. A sub-item no longer in the
  * breakdown counts nothing.
@@ -1001,7 +940,7 @@ export function sanitizeDprSiteEntry(raw: Record<string, unknown> & { id: string
 export interface DprSiteProgressIndex {
   /** Counted quantity on one line key (an item, or one sub-item of it), over a range or all time. */
   line(key: string, range?: DprDateRange): number;
-  /** Counted quantity on a BOQ item, whichever sub-item it was recorded on. */
+  /** Counted quantity on an item, whichever sub-item it was recorded on. */
   item(boqItemId: string, range?: DprDateRange): number;
   /** Sub-item ids with anything recorded against them, in any status, on any entry. */
   recordedNodes: ReadonlySet<string>;
@@ -1011,7 +950,7 @@ export interface DprSiteProgressIndex {
    * still be taken out of this month's.
    */
   recordedNodesIn(range: DprDateRange): ReadonlySet<string>;
-  /** Counted quantity per sub-item of a BOQ item over a range ("" for the item itself), in its unit. */
+  /** Counted quantity per sub-item of an item over a range ("" for the item itself), in its unit. */
   nodes(boqItemId: string, range?: DprDateRange): Map<string, number>;
 }
 
@@ -1083,7 +1022,7 @@ export interface DprSiteTarget<T extends DprBoqLike = DprBoqLike> {
 }
 
 /**
- * The month's targets for one scope (or all): every BOQ item the projections put work on in the
+ * The month's targets for one scope (or all): every item the projections put work on in the
  * month, with the breakdown in force — its own, or carried over from an earlier month — and an item
  * whose own breakdown this month has no projection any more, so it can still be seen and corrected.
  * In register order.
@@ -1231,7 +1170,7 @@ export function checkDprSiteEntry(input: {
   submit: boolean;
   settings: Pick<DprSettings, "wholeNumberUnits" | "backdateDays"> & Partial<Pick<DprSettings, "shiftHours">>;
   projectDates: DprDateRange;
-  /** Head Office (the Review action) may record a date past the backdating limit. */
+  /** Someone with the Reopen action may record a date past the backdating limit. */
   canRecordAnyDate: boolean;
   leafOf: (key: string) => DprSiteLeafInfo | null;
 }): DprSiteCheck {
@@ -1245,7 +1184,7 @@ export function checkDprSiteEntry(input: {
   if (date > today) errors.push("Work cannot be entered for a day that has not come yet.");
   else if (!input.canRecordAnyDate && daysBetween(date, today) > settings.backdateDays) {
     errors.push(
-      `This day is more than ${settings.backdateDays} day${settings.backdateDays === 1 ? "" : "s"} back. Ask a Head Office reviewer to enter it.`,
+      `This day is more than ${settings.backdateDays} day${settings.backdateDays === 1 ? "" : "s"} back. Ask someone with Reopen on Site progress to enter it.`,
     );
   }
   if (projectDates.startDate && date < projectDates.startDate) {
@@ -1333,720 +1272,4 @@ export function checkDprSiteEntry(input: {
     errors.push("Work is entered, so add the manpower that did it.");
   }
   return { errors, warnings };
-}
-
-/* ── Recording windows ──────────────────────────────────────────────────────────────────────── */
-
-/**
- * The main sheet a site entry's day goes onto: the recording day whose window covers it — the day
- * itself on a recording day; the next recording day on a weekly or specific-days scope; and its own
- * day off a daily scope's schedule (a Sunday's work, say), as the main module's off-schedule sheet.
- */
-export function dprSiteBatchDay(schedule: DprScopeSchedule, calendar: DprWorkingDays, date: string): string {
-  if (!parseIsoDate(date) || dprIsRecordingDay(schedule, calendar, date)) return date;
-  const next = dprNextRecordingDay(schedule, calendar, date);
-  if (next && dprSheetCover(schedule, calendar, next).startDate <= date) return next;
-  return date;
-}
-
-/** One main sheet's worth of site entries: a recording window. */
-export interface DprSiteBatch {
-  scope: DprScope;
-  /** The main sheet's date. */
-  batchDay: string;
-  /** The days the main sheet covers. */
-  window: DprDateRange;
-  /** Whether the batch day is one of the scope's recording days (false: a day's own sheet). */
-  onSchedule: boolean;
-  /** The scope's site entries in the window, oldest first. */
-  entries: DprSiteEntry[];
-  counts: Record<DprSiteStatus, number>;
-  /** Submitted or approved and not pushed yet: what Head Office still has to act on. */
-  waiting: number;
-}
-
-const emptyCounts = (): Record<DprSiteStatus, number> => ({
-  Draft: 0,
-  Submitted: 0,
-  Approved: 0,
-  Returned: 0,
-  Pushed: 0,
-});
-
-/** The scope's windows that hold site entries, plus any asked for, newest first. */
-export function buildDprSiteBatches(input: {
-  entries: readonly DprSiteEntry[];
-  scope: DprScope;
-  settings: Pick<DprSettings, "weeklyOff" | "holidays" | "recordingSchedule">;
-  /** Batch days to list even with no entry in them yet (the current window, say). */
-  alsoDays?: readonly string[];
-}): DprSiteBatch[] {
-  const { entries, scope, settings } = input;
-  const schedule = dprScopeScheduleOf(settings.recordingSchedule, scope);
-  const calendar = dprCalendar(settings);
-  const byDay = new Map<string, DprSiteEntry[]>();
-  for (const entry of entries) {
-    if (entry.scope !== scope || !parseIsoDate(entry.date)) continue;
-    const day = dprSiteBatchDay(schedule, calendar, entry.date);
-    byDay.set(day, [...(byDay.get(day) ?? []), entry]);
-  }
-  for (const day of input.alsoDays ?? []) if (parseIsoDate(day) && !byDay.has(day)) byDay.set(day, []);
-  return [...byDay.entries()]
-    .map(([batchDay, list]) => {
-      const counts = emptyCounts();
-      for (const entry of list) counts[entry.status] += 1;
-      return {
-        scope,
-        batchDay,
-        window: dprSheetCover(schedule, calendar, batchDay),
-        onSchedule: dprIsRecordingDay(schedule, calendar, batchDay),
-        entries: [...list].sort((a, b) => a.date.localeCompare(b.date)),
-        counts,
-        waiting: counts.Submitted + counts.Approved,
-      };
-    })
-    .sort((a, b) => b.batchDay.localeCompare(a.batchDay));
-}
-
-/** One BOQ item's counted site figures across a window. */
-export interface DprSiteWindowItem {
-  boqItemId: string;
-  /** Per day. */
-  byDate: Map<string, number>;
-  /** Per line key (a sub-item, or the item itself), per day — the breakdown drill-down. */
-  byLine: Map<string, Map<string, number>>;
-  siteQty: number;
-  /** Line remarks, oldest first. */
-  remarks: Array<{ date: string; key: string; text: string }>;
-  /** Whether any line was entered on it, a 0 with a remark included. */
-  reported: boolean;
-}
-
-/**
- * The counted entries' figures per BOQ item. Drafts and returned entries are left out. `byDate` and
- * `siteQty` are in the item's unit (each line × `factorOf`, what one unit of its sub-item is worth
- * — 1 for the item itself); `byLine` keeps each line in its own unit, for the drill-down.
- */
-export function buildDprSiteWindowItems(
-  entries: readonly DprSiteEntry[],
-  factorOf: (line: DprSiteLine, date: string) => number = () => 1,
-): Map<string, DprSiteWindowItem> {
-  const items = new Map<string, DprSiteWindowItem>();
-  for (const entry of [...entries].sort((a, b) => a.date.localeCompare(b.date))) {
-    if (!dprSiteEntryCounts(entry)) continue;
-    for (const line of entry.lines ?? []) {
-      if (!line?.boqItemId) continue;
-      const item = items.get(line.boqItemId) ?? {
-        boqItemId: line.boqItemId,
-        byDate: new Map<string, number>(),
-        byLine: new Map<string, Map<string, number>>(),
-        siteQty: 0,
-        remarks: [],
-        reported: false,
-      };
-      const qty = dprNumber(line.qty);
-      const inItemUnit = qty * factorOf(line, entry.date);
-      const key = line.key || dprSiteLineKey(line.boqItemId, line.nodeId);
-      item.byDate.set(entry.date, tidy((item.byDate.get(entry.date) ?? 0) + inItemUnit));
-      const perDay = item.byLine.get(key) ?? new Map<string, number>();
-      perDay.set(entry.date, tidy((perDay.get(entry.date) ?? 0) + qty));
-      item.byLine.set(key, perDay);
-      item.siteQty = tidy(item.siteQty + inItemUnit);
-      item.reported = true;
-      const text = String(line.remarks ?? "").trim();
-      if (text) item.remarks.push({ date: entry.date, key, text });
-      items.set(line.boqItemId, item);
-    }
-  }
-  return items;
-}
-
-/** One trade's counted headcount across a window. */
-export interface DprSiteWindowTrade {
-  trade: string;
-  /** Headcount per day. */
-  byDate: Map<string, number>;
-  /** The days' headcounts added up: the man-days, or the one day's headcount on a one-day window. */
-  total: number;
-}
-
-/**
- * The counted entries' manpower per trade (trades matched without regard to case, spelt as first
- * entered), in the order trades first appear. Drafts and returned entries are left out.
- */
-export function buildDprSiteWindowManpower(entries: readonly DprSiteEntry[]): DprSiteWindowTrade[] {
-  const trades = new Map<string, DprSiteWindowTrade>();
-  for (const entry of [...entries].sort((a, b) => a.date.localeCompare(b.date))) {
-    if (!dprSiteEntryCounts(entry)) continue;
-    for (const row of entry.manpower ?? []) {
-      const trade = String(row?.trade ?? "").trim();
-      const count = dprNumber(row?.count);
-      if (!trade || !(count > 0)) continue;
-      const key = trade.toLowerCase();
-      const current = trades.get(key) ?? { trade, byDate: new Map<string, number>(), total: 0 };
-      current.byDate.set(entry.date, (current.byDate.get(entry.date) ?? 0) + count);
-      current.total += count;
-      trades.set(key, current);
-    }
-  }
-  return [...trades.values()];
-}
-
-export interface DprSiteWindowEquipment {
-  name: string;
-  /** Units out and hours, per day. */
-  byDate: Map<string, { deployed: number; runningHours: number; idleHours: number }>;
-  /** The most units out on any day. */
-  deployed: number;
-  /** Hours added up over the window — the day's own on a one-day window. */
-  runningHours: number;
-  idleHours: number;
-}
-
-/**
- * The counted entries' plant per machine (names matched without regard to case, spelt as first
- * entered), in the order machines first appear: the most units out on any day, and the running and
- * idle hours added up — as man-days are, so plant hours in the reports (the sum over sheets) stay
- * right. A blank or zero number deployed counts as one. Drafts and returned entries are left out.
- */
-export function buildDprSiteWindowEquipment(entries: readonly DprSiteEntry[]): DprSiteWindowEquipment[] {
-  const machines = new Map<string, DprSiteWindowEquipment>();
-  for (const entry of [...entries].sort((a, b) => a.date.localeCompare(b.date))) {
-    if (!dprSiteEntryCounts(entry)) continue;
-    for (const row of entry.equipment ?? []) {
-      const name = String(row?.name ?? "").trim();
-      if (!name) continue;
-      const deployed = Math.max(1, Math.round(dprNumber(row?.deployed)));
-      const running = Math.max(0, dprNumber(row?.runningHours));
-      const idle = Math.max(0, dprNumber(row?.idleHours));
-      const key = name.toLowerCase();
-      const current = machines.get(key) ?? { name, byDate: new Map(), deployed: 0, runningHours: 0, idleHours: 0 };
-      const day = current.byDate.get(entry.date) ?? { deployed: 0, runningHours: 0, idleHours: 0 };
-      day.deployed += deployed;
-      day.runningHours = tidy(day.runningHours + running);
-      day.idleHours = tidy(day.idleHours + idle);
-      current.byDate.set(entry.date, day);
-      current.deployed = Math.max(current.deployed, day.deployed);
-      current.runningHours = tidy(current.runningHours + running);
-      current.idleHours = tidy(current.idleHours + idle);
-      machines.set(key, current);
-    }
-  }
-  return [...machines.values()];
-}
-
-/** The same plant, whatever the order of the rows or the case of the names. */
-const sameEquipment = (
-  a: ReadonlyArray<{ name: string; deployed: number; runningHours?: number; idleHours?: number }>,
-  b: ReadonlyArray<{ name: string; deployed: number; runningHours?: number; idleHours?: number }>,
-): boolean => {
-  const key = (rows: ReadonlyArray<{ name: string; deployed: number; runningHours?: number; idleHours?: number }>) =>
-    rows
-      .filter((row) => String(row?.name ?? "").trim())
-      .map(
-        (row) =>
-          `${String(row.name).trim().toLowerCase()}=${dprNumber(row.deployed)}/${dprNumber(row.runningHours)}/${dprNumber(row.idleHours)}`,
-      )
-      .sort()
-      .join("|");
-  return key(a) === key(b);
-};
-
-/** The same manpower, whatever the order of the rows or the case of the trades. */
-const sameManpower = (
-  a: ReadonlyArray<{ trade: string; count: number }>,
-  b: ReadonlyArray<{ trade: string; count: number }>,
-): boolean => {
-  const key = (rows: ReadonlyArray<{ trade: string; count: number }>) =>
-    rows
-      .filter((row) => String(row?.trade ?? "").trim() && dprNumber(row?.count) > 0)
-      .map((row) => `${String(row.trade).trim().toLowerCase()}=${dprNumber(row.count)}`)
-      .sort()
-      .join("|");
-  return key(a) === key(b);
-};
-
-/* ── Pushing a window to the main sheet ─────────────────────────────────────────────────────── */
-
-/** Head Office's own figure for an item, in place of the site total, and why. */
-export interface DprSiteAdjustment {
-  qty: string;
-  note: string;
-}
-
-export interface DprSitePushRow<T extends DprBoqLike = DprBoqLike> {
-  boqItemId: string;
-  item: T;
-  /** The main module's plan over the window. */
-  planned: number;
-  siteQty: number;
-  /** What goes on the sheet: the site total, or Head Office's figure. */
-  pushQty: number;
-  adjusted: boolean;
-  note: string;
-  byDate: Map<string, number>;
-  /** The figure on the main sheet now, where it has the line; null where it has none. */
-  onSheet: number | null;
-  /** Whether the site reported on it in this window (a pushed line can drop out after a reopen). */
-  reported: boolean;
-}
-
-export interface DprSitePush<T extends DprBoqLike = DprBoqLike> {
-  errors: string[];
-  warnings: string[];
-  rows: Array<DprSitePushRow<T>>;
-  /** The sheet's lines after the push. */
-  lines: DprLine[];
-  /**
-   * The sheet's manpower after the push: the site's per trade — the day's headcount on a one-day
-   * sheet, the man-days on a longer one — unless the sheet holds manpower Head Office typed.
-   */
-  manpower: DprManpowerLine[];
-  /** The site's manpower in the window, per trade and day (what `manpower` was made from). */
-  trades: DprSiteWindowTrade[];
-  /** Whether the sheet's manpower is the site's (false: none from the site, or HO's was kept). */
-  manpowerFromSite: boolean;
-  /**
-   * The sheet's plant after the push: the site's per machine — the most units out on any day, the
-   * hours added up — unless the sheet holds plant Head Office typed.
-   */
-  equipment: DprEquipmentLine[];
-  /** The site's plant in the window, per machine and day (what `equipment` was made from). */
-  plant: DprSiteWindowEquipment[];
-  equipmentFromSite: boolean;
-  /** The sheet's weather, time lost and hindrances after the push. */
-  weather: string;
-  lostTimeHours: number;
-  lostTimeReason: string;
-  hindrances: string;
-  /** The site's diary in the window, and where Head Office's own entry on the sheet was kept instead. */
-  siteDiary: DprSitePushDiary;
-  /** The sheet's remarks after the push. */
-  remarks: string;
-  trace: Omit<DprSitePushTrace, "pushedAt" | "pushedBy" | "pushedByName">;
-  /** The site entries the push marks as pushed (and approves, where they were only submitted). */
-  entryIds: string[];
-  /** No sheet for the scope and day yet: the push starts one. */
-  createsSheet: boolean;
-}
-
-const MAX_REMARK = 500;
-const clip = (text: string): string => (text.length > MAX_REMARK ? `${text.slice(0, MAX_REMARK - 1)}…` : text);
-
-/**
- * What pushing a window does to the main sheet for the scope and recording day. The sheet a push
- * starts holds what a fresh sheet in Record progress would — every line the plan puts work on in
- * the window and not already finished — with the site's figures on the lines it reported; a draft
- * sheet already there keeps its other lines and has the reported ones updated or added. A remark a
- * reviewer typed on a line, or in the sheet's remarks, is kept; one the previous push wrote is
- * replaced. A submitted sheet is never touched: it has to be reopened in Record progress first.
- */
-export function buildDprSitePush<T extends DprBoqLike & { scope: DprScope }>(input: {
-  scope: DprScope;
-  batchDay: string;
-  window: DprDateRange;
-  /** The scope's site entries in the window, any status. */
-  entries: readonly DprSiteEntry[];
-  /** The main module's leaves (what sheets record against), by id, in register order. */
-  items: ReadonlyMap<string, T>;
-  plan: Pick<DprPlan, "qtyInRange" | "ownerOn">;
-  /** The main module's counted figures, leaving the batch day's own sheet out. */
-  actuals: Pick<DprActualIndex, "total">;
-  settings: Pick<DprSettings, "wholeNumberUnits" | "weeklyOff" | "holidays" | "backdateDays">;
-  /** The main sheet already filed for the scope and batch day, if any. */
-  main: DprEntry | null;
-  adjustments: ReadonlyMap<string, DprSiteAdjustment>;
-  today: string;
-  newLineId: () => string;
-  /** How a line key reads in a remark: "1.2 Leg A". Blank for the item itself. */
-  lineLabel?: (key: string) => string;
-  /**
-   * The site breakdowns, to turn a sub-item's figure into its item's unit (per-unit breakdowns: a
-   * road layer's metres average with the other layers'). Absent: every line counts as it stands.
-   */
-  plans?: readonly DprSitePlan[];
-}): DprSitePush<T> {
-  const { scope, batchDay, window, entries, items, plan, actuals, settings, main, adjustments, today } = input;
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  const decimalsOf = (unit: string) => dprUnitDecimals(unit, settings);
-  const counted = entries.filter(dprSiteEntryCounts).sort((a, b) => a.date.localeCompare(b.date));
-  // The breakdown in force for each item and month a line falls in, built once.
-  const trees = new Map<string, DprSiteTree>();
-  const treeFor = (boqItemId: string, month: string): DprSiteTree => {
-    const key = `${boqItemId}|${month}`;
-    let tree = trees.get(key);
-    if (!tree) {
-      const resolved = resolveDprSitePlan(input.plans ?? [], boqItemId, month);
-      const nodes = dprSitePlanNodes(resolved.plan, (planMonth) => plan.qtyInRange(boqItemId, dprMonthRange(planMonth)));
-      tree = buildDprSiteTree(nodes, items.get(boqItemId)?.unit ?? "");
-      trees.set(key, tree);
-    }
-    return tree;
-  };
-  const factorOf = (line: DprSiteLine, date: string): number =>
-    !line.nodeId || !input.plans ? 1 : (treeFor(line.boqItemId, dprMonthOf(date)).nodes.get(line.nodeId)?.toItem ?? 0);
-  const windowItems = buildDprSiteWindowItems(counted, factorOf);
-  const previous = main?.sitePush ?? null;
-  const previousLines = new Map((previous?.lines ?? []).map((line) => [line.boqItemId, line]));
-  const order = new Map([...items.keys()].map((id, index) => [id, index]));
-  const plannedOf = (id: string) => tidy(plan.qtyInRange(id, window));
-
-  if (main?.status === "Submitted") {
-    errors.push(
-      `The ${scope} sheet for ${dprShortDate(batchDay)} is submitted and locked. Reopen it in Record progress, then push again.`,
-    );
-  }
-  if (batchDay > today) {
-    errors.push(`This window's sheet is dated ${dprShortDate(batchDay)}. Push once that day has come.`);
-  }
-  if (counted.length === 0 && previousLines.size === 0) {
-    errors.push("Nothing to push yet: no site entry in this window has been submitted.");
-  }
-
-  // Every item the site reported on, and any the last push wrote that may now have dropped out.
-  const ids = [...new Set([...windowItems.keys(), ...previousLines.keys()])].sort(
-    (a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b),
-  );
-  const missing = ids.filter((id) => !items.has(id));
-  if (missing.length > 0) {
-    warnings.push(
-      `${missing.length} BOQ line${missing.length === 1 ? " is" : "s are"} no longer in the register and ${missing.length === 1 ? "is" : "are"} left out.`,
-    );
-  }
-
-  const label = (item: DprBoqLike) => item.boqSlNo || item.erpSlNo || "A line";
-  const remarkSummary = (id: string): string => {
-    const list = windowItems.get(id)?.remarks ?? [];
-    return clip(
-      list
-        .map((remark) => {
-          const where = input.lineLabel?.(remark.key) ?? "";
-          return `${dprShortDate(remark.date)}${where ? ` · ${where}` : ""}: ${remark.text}`;
-        })
-        .join("; "),
-    );
-  };
-
-  const rows: Array<DprSitePushRow<T>> = [];
-  for (const id of ids) {
-    const item = items.get(id);
-    if (!item) continue;
-    const windowItem = windowItems.get(id);
-    const siteQty = windowItem?.siteQty ?? 0;
-    const decimals = decimalsOf(item.unit);
-    const adjustment = adjustments.get(id);
-    let pushQty = roundToDecimals(siteQty, decimals);
-    let adjusted = false;
-    let note = "";
-    if (adjustment && adjustment.qty.trim() !== "") {
-      const typed = readTyped(adjustment.qty);
-      if (typed === null || Number.isNaN(typed) || typed < 0) {
-        errors.push(`${label(item)}: the figure to push must be a number, zero or more.`);
-      } else if (!fitsUnitPrecision(typed, decimals)) {
-        errors.push(`${label(item)}: ${precisionMessage(item.unit, decimals)}`);
-      } else {
-        adjusted = Math.abs(typed - pushQty) > EPSILON;
-        pushQty = typed;
-        note = adjustment.note.trim();
-        if (adjusted && !note) {
-          errors.push(
-            `${label(item)}: give a reason for pushing ${fmtQty(typed)} ${item.unit} in place of the site's ${fmtQty(siteQty)}.`,
-          );
-        }
-      }
-    }
-    const onSheetLine = main?.lines?.find((line) => line?.boqItemId === id);
-    rows.push({
-      boqItemId: id,
-      item,
-      planned: plannedOf(id),
-      siteQty,
-      pushQty,
-      adjusted,
-      note: adjusted ? note : "",
-      byDate: windowItem?.byDate ?? new Map(),
-      onSheet: onSheetLine ? (onSheetLine.actualEntered === false ? null : dprNumber(onSheetLine.actualQty)) : null,
-      reported: Boolean(windowItem?.reported) || adjusted,
-    });
-  }
-  const rowById = new Map(rows.map((row) => [row.boqItemId, row]));
-
-  const lineFor = (item: T, existing?: DprLine): DprLine => {
-    const row = rowById.get(item.id);
-    const decimals = decimalsOf(item.unit);
-    const summary = row ? remarkSummary(item.id) : "";
-    const previousRemark = previousLines.get(item.id)?.remarks ?? "";
-    // A remark the reviewer typed stays; one the last push wrote gives way to the new summary.
-    const keepRemark = Boolean(existing?.remarks?.trim()) && existing?.remarks !== previousRemark;
-    const base: DprLine = existing
-      ? { ...existing }
-      : {
-          id: input.newLineId(),
-          boqItemId: item.id,
-          boqSlNo: "",
-          description: "",
-          unit: "",
-          plannedQty: 0,
-          actualQty: 0,
-          actualEntered: false,
-          remarks: "",
-        };
-    const line: DprLine = {
-      ...base,
-      boqSlNo: item.boqSlNo ?? "",
-      erpSlNo: item.erpSlNo ?? "",
-      description: item.description ?? "",
-      unit: item.unit ?? "",
-      plannedQty: roundToDecimals(plannedOf(item.id), decimals),
-    };
-    if (row) {
-      line.actualQty = row.reported ? row.pushQty : 0;
-      line.actualEntered = row.reported;
-      line.remarks = keepRemark ? (existing?.remarks ?? "") : summary;
-    }
-    return line;
-  };
-
-  let lines: DprLine[];
-  if (!main) {
-    // What a fresh sheet opens with — every open planned line — plus the lines the site reported.
-    lines = [];
-    for (const item of items.values()) {
-      if (item.scope !== scope) continue;
-      const reported = rowById.get(item.id)?.reported ?? false;
-      const planned = plannedOf(item.id);
-      const open = planned > 0 && !dprCompletionOn({ item, isoDate: window.startDate, plan, actuals });
-      if (reported || open) lines.push(lineFor(item));
-    }
-  } else {
-    // An older sheet may hold a line twice (once per location): the push updates the first only,
-    // so its figure is not counted twice.
-    const updated = new Set<string>();
-    lines = (main.lines ?? []).map((line) => {
-      const item = line?.boqItemId ? items.get(line.boqItemId) : undefined;
-      if (!item || !rowById.has(item.id) || updated.has(item.id)) return { ...line };
-      updated.add(item.id);
-      return lineFor(item, line);
-    });
-    for (const row of rows) {
-      if (row.reported && !lines.some((line) => line.boqItemId === row.boqItemId)) lines.push(lineFor(row.item));
-    }
-  }
-
-  // The site's manpower per trade: a one-day sheet takes the day's headcount; a sheet covering
-  // several days takes the man-days (the daily headcounts added up), so man-days in the reports —
-  // the sum over sheets — stay right. Manpower Head Office typed on the sheet is kept, as remarks are.
-  const trades = buildDprSiteWindowManpower(counted);
-  const sheetManpower = (main?.manpower ?? []).filter(Boolean);
-  const previousManpower = previous?.manpower?.map((row) => ({ trade: row.trade, count: row.pushed })) ?? null;
-  const sheetIsLastPush = previousManpower !== null && sameManpower(sheetManpower, previousManpower);
-  const typedByHo = sheetManpower.length > 0 && !sheetIsLastPush;
-  let manpower: DprManpowerLine[];
-  let manpowerFromSite = false;
-  if (trades.length === 0) {
-    // Nothing from the site now: the last push's manpower goes; HO's own stays.
-    manpower = sheetIsLastPush ? [] : sheetManpower.map((row) => ({ ...row }));
-  } else if (typedByHo) {
-    manpower = sheetManpower.map((row) => ({ ...row }));
-    warnings.push(
-      "The sheet already has manpower that Head Office typed, so the site's is not put on it. Compare the two in Record progress.",
-    );
-  } else {
-    manpower = trades.map((trade) => ({ id: input.newLineId(), trade: trade.trade, count: trade.total }));
-    manpowerFromSite = true;
-  }
-  const anyWorkCounted = counted.some((entry) => (entry.lines ?? []).some((line) => dprNumber(line?.qty) > 0));
-  if (anyWorkCounted && trades.length === 0 && manpower.length === 0) {
-    warnings.push("The site entered no manpower in this window. Add it on the sheet before submitting it.");
-  }
-
-  // The site's plant per machine, the same way: Head Office's own on the sheet is kept.
-  const plant = buildDprSiteWindowEquipment(counted);
-  const sheetEquipment = (main?.equipment ?? []).filter(Boolean);
-  const previousEquipment = previous?.equipment ?? null;
-  const sheetEquipmentIsLastPush = previousEquipment !== null && sameEquipment(sheetEquipment, previousEquipment);
-  const equipmentTypedByHo = sheetEquipment.length > 0 && !sheetEquipmentIsLastPush;
-  let equipment: DprEquipmentLine[];
-  let equipmentFromSite = false;
-  if (plant.length === 0) {
-    equipment = sheetEquipmentIsLastPush ? [] : sheetEquipment.map((row) => ({ ...row }));
-  } else if (equipmentTypedByHo) {
-    equipment = sheetEquipment.map((row) => ({ ...row }));
-    warnings.push(
-      "The sheet already has plant that Head Office typed, so the site's is not put on it. Compare the two in Record progress.",
-    );
-  } else {
-    equipment = plant.map((machine) => ({
-      id: input.newLineId(),
-      name: machine.name,
-      deployed: machine.deployed,
-      runningHours: machine.runningHours,
-      idleHours: machine.idleHours,
-    }));
-    equipmentFromSite = true;
-  }
-
-  // The rest of the diary. A one-day sheet takes the day's own; a sheet covering several days the
-  // weather seen on most days (the later day breaking a tie), the time lost added up, and the
-  // reasons and hindrances listed by day. A field Head Office filled on the sheet is kept.
-  const oneDay = window.startDate === window.endDate;
-  const tally = new Map<string, { label: string; days: number; last: string }>();
-  for (const entry of counted) {
-    const label = String(entry.weather ?? "").trim();
-    if (!label) continue;
-    const current = tally.get(label.toLowerCase()) ?? { label, days: 0, last: "" };
-    current.days += 1;
-    current.last = entry.date;
-    tally.set(label.toLowerCase(), current);
-  }
-  const siteWeather = [...tally.values()].sort((a, b) => b.days - a.days || b.last.localeCompare(a.last))[0]?.label ?? "";
-  const lostDays = counted.filter(
-    (entry) => dprNumber(entry.lostTimeHours) > 0 || String(entry.lostTimeReason ?? "").trim(),
-  );
-  const siteLostHours = tidy(lostDays.reduce((sum, entry) => sum + Math.max(0, dprNumber(entry.lostTimeHours)), 0));
-  const siteLostReason = clip(
-    lostDays
-      .map((entry) => {
-        const reason = String(entry.lostTimeReason ?? "").trim();
-        const hours = dprNumber(entry.lostTimeHours);
-        return oneDay ? reason : `${dprShortDate(entry.date)}${hours > 0 ? ` ${fmtQty(hours)} h` : ""}: ${reason}`;
-      })
-      .filter(Boolean)
-      .join("; "),
-  );
-  const siteHindrances = clip(
-    counted
-      .filter((entry) => String(entry.hindrances ?? "").trim())
-      .map((entry) => (oneDay ? "" : `${dprShortDate(entry.date)}: `) + String(entry.hindrances).trim())
-      .join("\n"),
-  );
-  const previousDiary = previous?.diary ?? null;
-  const sheetWeather = String(main?.weather ?? "").trim();
-  const sheetLostHours = dprNumber(main?.lostTimeHours);
-  const sheetLostReason = String(main?.lostTimeReason ?? "").trim();
-  const sheetHindrances = String(main?.hindrances ?? "").trim();
-  // Head Office's own: on the sheet, and not what the last push wrote there.
-  const weatherByHo = sheetWeather !== "" && sheetWeather !== (previousDiary?.weather ?? "");
-  const lostByHo =
-    (sheetLostHours > 0 || sheetLostReason !== "") &&
-    !(sheetLostHours === (previousDiary?.lostTimeHours ?? 0) && sheetLostReason === (previousDiary?.lostTimeReason ?? ""));
-  const hindrancesByHo = sheetHindrances !== "" && sheetHindrances !== (previousDiary?.hindrances ?? "");
-  const kept: DprSitePushDiary["kept"] = [];
-  if (weatherByHo && siteWeather) kept.push("weather");
-  if (lostByHo && (siteLostHours > 0 || siteLostReason)) kept.push("lostTime");
-  if (hindrancesByHo && siteHindrances) kept.push("hindrances");
-  if (kept.length > 0) {
-    const names = kept.map((field) => (field === "weather" ? "weather" : field === "lostTime" ? "time lost" : "hindrances"));
-    warnings.push(
-      `The sheet already has ${andList(names)} that Head Office typed, so the site's ${kept.length === 1 && kept[0] !== "hindrances" ? "is" : "are"} not put on it. Compare them in Record progress.`,
-    );
-  }
-  const weather = weatherByHo ? sheetWeather : siteWeather;
-  const lostTimeHours = lostByHo ? sheetLostHours : siteLostHours;
-  const lostTimeReason = lostByHo ? sheetLostReason : siteLostReason;
-  const hindrances = hindrancesByHo ? sheetHindrances : siteHindrances;
-  const siteDiary: DprSitePushDiary = {
-    weather: siteWeather,
-    lostTimeHours: siteLostHours,
-    lostTimeReason: siteLostReason,
-    hindrances: siteHindrances,
-    kept,
-  };
-
-  // The site's day remarks go into the sheet's remarks, unless the reviewer wrote their own there.
-  const daySummary = clip(
-    counted
-      .filter((entry) => String(entry.remarks ?? "").trim())
-      .map((entry) => `${dprShortDate(entry.date)}: ${String(entry.remarks).trim()}`)
-      .join("\n"),
-  );
-  const existingRemarks = String(main?.remarks ?? "").trim();
-  const remarks = existingRemarks && existingRemarks !== (previous?.remarks ?? "") ? existingRemarks : daySummary;
-
-  // Days of the window that have passed (or today) with no site entry at all.
-  const calendar = dprCalendar(settings);
-  const lastDay = window.endDate < today ? window.endDate : today;
-  const loggedDays = new Set(entries.map((entry) => entry.date));
-  const quietDays =
-    window.startDate && lastDay >= window.startDate
-      ? eachDayInRange(window.startDate, lastDay).filter((day) => calendar.isWorkingDay(day) && !loggedDays.has(day))
-      : [];
-  if (quietDays.length > 0) {
-    warnings.push(`No site entry for ${quietDays.map(dprShortDate).join(", ")}.`);
-  }
-  const leftOut = entries.filter((entry) => !dprSiteEntryCounts(entry));
-  if (leftOut.length > 0) {
-    const n = leftOut.length;
-    warnings.push(
-      `${n} site entr${n === 1 ? "y" : "ies"} in this window ${n === 1 ? "is" : "are"} not submitted (${leftOut
-        .map((entry) => `${dprShortDate(entry.date)} ${entry.status.toLowerCase()}`)
-        .join(", ")}) and ${n === 1 ? "is" : "are"} left out.`,
-    );
-  }
-  if (batchDay <= today && daysBetween(batchDay, today) > settings.backdateDays) {
-    warnings.push(
-      `The sheet is dated more than ${settings.backdateDays} day${settings.backdateDays === 1 ? "" : "s"} back: submitting it in Record progress needs the Reopen action.`,
-    );
-  }
-
-  const traceLines: DprSitePushLine[] = rows.map((row) => ({
-    boqItemId: row.boqItemId,
-    siteQty: roundToDecimals(row.siteQty, decimalsOf(row.item.unit)),
-    pushedQty: row.reported ? row.pushQty : 0,
-    note: row.note,
-    days: [...row.byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, qty]) => ({ date, qty: tidy(qty) })),
-    remarks: remarkSummary(row.boqItemId),
-  }));
-
-  const traceManpower: DprSitePushManpower[] = trades.map((trade) => ({
-    trade: trade.trade,
-    days: [...trade.byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, count]) => ({ date, count })),
-    pushed: trade.total,
-  }));
-
-  const tracePlant: DprSitePushEquipment[] = plant.map((machine) => ({
-    name: machine.name,
-    days: [...machine.byDate.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, day]) => ({ date, deployed: day.deployed, runningHours: day.runningHours, idleHours: day.idleHours })),
-    deployed: machine.deployed,
-    runningHours: machine.runningHours,
-    idleHours: machine.idleHours,
-  }));
-
-  return {
-    errors,
-    warnings,
-    rows,
-    lines,
-    manpower,
-    trades,
-    manpowerFromSite,
-    equipment,
-    plant,
-    equipmentFromSite,
-    weather,
-    lostTimeHours,
-    lostTimeReason,
-    hindrances,
-    siteDiary,
-    remarks,
-    trace: {
-      window: { startDate: window.startDate, endDate: window.endDate },
-      siteEntryIds: counted.map((entry) => entry.id),
-      lines: traceLines,
-      manpower: traceManpower,
-      manpowerKept: trades.length > 0 && !manpowerFromSite,
-      equipment: tracePlant,
-      equipmentKept: plant.length > 0 && !equipmentFromSite,
-      // What the site gave for each field: a later push compares the sheet with this, so a figure
-      // Head Office typed is never mistaken for the push's own.
-      diary: siteDiary,
-      remarks: daySummary,
-      pushCount: (previous?.pushCount ?? 0) + 1,
-    },
-    entryIds: counted.map((entry) => entry.id),
-    createsSheet: !main,
-  };
 }

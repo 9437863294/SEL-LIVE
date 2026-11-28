@@ -53,6 +53,7 @@ export function DprBoqLinePickerDialog({
   balanceOf,
   balanceTitle = "BOQ quantity less what is done",
   planned,
+  lineLabel = "BOQ line",
   onAdd,
 }: {
   open: boolean;
@@ -70,6 +71,8 @@ export function DprBoqLinePickerDialog({
   balanceTitle?: string;
   /** An extra "Planned" column — what is already planned in the period in view — and its tooltip. */
   planned?: { of: (item: DprBoqItem) => number | null; title: string; /** The column heading; "Planned" by default. */ label?: string };
+  /** What a line is called in the list's heading: a BOQ line, or one of Site progress's own items. */
+  lineLabel?: string;
   onAdd: (ids: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
@@ -134,7 +137,7 @@ export function DprBoqLinePickerDialog({
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            aria-label="Filter BOQ lines"
+            aria-label="Filter the list"
             placeholder="Filter by SL No or description…"
             className="h-9 rounded-[11px] pl-9 font-semibold"
             value={filter}
@@ -144,7 +147,7 @@ export function DprBoqLinePickerDialog({
         <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-border/60">
           {shown.length === 0 ? (
             <p className="p-6 text-center text-sm text-muted-foreground">
-              {candidates.length === 0 ? emptyText : "No BOQ line matches the filter."}
+              {candidates.length === 0 ? emptyText : "Nothing matches the filter."}
             </p>
           ) : (
             <>
@@ -182,7 +185,7 @@ export function DprBoqLinePickerDialog({
                               title={breakdownTitle(item)}
                             >
                               {(item.depth ?? 0) > 0 ? <span className="text-muted-foreground">↳ </span> : null}
-                              {item.description || "BOQ line"}
+                              {item.description || lineLabel}
                             </span>
                             <span className="mt-0.5 block text-[11px] tabular-nums text-muted-foreground">
                               {planned ? (
@@ -226,7 +229,7 @@ export function DprBoqLinePickerDialog({
                         />
                       </TableHead>
                       <TableHead className="truncate">SL No</TableHead>
-                      <TableHead className="truncate">BOQ line</TableHead>
+                      <TableHead className="truncate">{lineLabel}</TableHead>
                       <TableHead className="truncate">Unit</TableHead>
                       <TableHead className="truncate text-right" title={balanceTitle}>
                         Balance

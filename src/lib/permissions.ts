@@ -803,14 +803,15 @@ export const permissionModules = {
     // "Reopen" is the DPR approver: it reopens a submitted (locked) sheet and may record a date
     // past the backdating limit. "Edit Settings" changes the calendar, limits and lists.
     DPR: ["View", "Add", "Edit", "Delete", "Export", "Reopen", "Edit Settings"],
-    // Site progress, inside Daily Progress: site staff log work every day against a site-level
-    // breakdown of the month's targets, and Head Office pushes it into the DPR sheets on each
-    // scope's recording schedule (see src/lib/project-management-dpr-site.ts). Its own resource so
-    // site staff can be given the field screens without the rest of the DPR. "Record" is the site
-    // employee's daily entry; "Break Down" splits a month's targets into sub-items (planners and
-    // site leads); "Review" approves, returns and pushes a window's entries (Head Office); "Reopen"
-    // sends an entry already pushed back to the site for correction.
-    "Site Progress": ["View", "Record", "Break Down", "Review", "Reopen"],
+    // Site progress, inside Daily Progress: the site's own items and projections, broken down month
+    // by month, and the site staff's daily entries against them — for the site only, nothing goes
+    // onto the DPR sheets (see src/lib/project-management-dpr-site.ts). Its own resource so site
+    // staff can be given the field screens without the rest of the DPR. "Record" is the site
+    // employee's daily entry; "Break Down" keeps the site's items, sets their projections and splits
+    // a month's targets into sub-items (planners and site leads); "Reopen" reopens a submitted day
+    // for a correction and may enter a day past the backdating limit. (Head Office's "Review" went
+    // with Review & push on 2026-11-27.)
+    "Site Progress": ["View", "Record", "Break Down", "Reopen"],
     // Tower-wise execution hosted inside Erection: the seven construction activities per tower, their
     // photographic evidence, and the reporting engine over both (see
     // src/lib/project-management-tower-progress.ts). "Verify Progress" is deliberately separate from

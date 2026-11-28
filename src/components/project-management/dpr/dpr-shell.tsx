@@ -25,7 +25,6 @@ import {
   Layers,
   ListTree,
   RefreshCw,
-  SendHorizontal,
   Settings2,
   ShieldAlert,
   Split,
@@ -536,8 +535,7 @@ export type DprTabKey =
   | "reports"
   | "settings"
   | "siteEntry"
-  | "siteTargets"
-  | "siteReview";
+  | "siteTargets";
 
 export const DPR_TABS: ReadonlyArray<{
   key: DprTabKey;
@@ -618,27 +616,17 @@ export const DPR_TABS: ReadonlyArray<{
     navLabel: "Daily entry",
     path: `${DPR_BASE_PATH}/site`,
     icon: HardHat,
-    description:
-      "The site's work, entered every day against the month's breakdown. Head Office reviews it and pushes it onto the DPR sheet.",
+    description: "The site's work, entered every day against its own items and their month's breakdown.",
   },
   {
     key: "siteTargets",
     tone: "lime",
     label: "Site targets",
-    navLabel: "Targets & breakdown",
+    navLabel: "Items & targets",
     path: `${DPR_BASE_PATH}/site/targets`,
     icon: Split,
     description:
-      "Each month's targets from Projections, broken down into sub-items — and sub-items of those — for the site to record against.",
-  },
-  {
-    key: "siteReview",
-    tone: "fuchsia",
-    label: "Review & push",
-    path: `${DPR_BASE_PATH}/site/review`,
-    icon: SendHorizontal,
-    description:
-      "Head Office checks the site's daily entries for each recording window and pushes the totals onto the DPR sheet.",
+      "The site's own items, their projections, and each month's breakdown into sub-items for the site to record against.",
   },
 ];
 
@@ -815,18 +803,21 @@ export function DprBoqSummary({
   boqSlNo,
   description,
   unit,
+  label = "BOQ line",
   className,
 }: {
   boqSlNo?: string;
   description?: string;
   unit?: string;
+  /** What the line is: a BOQ line, or one of Site progress's own items. */
+  label?: string;
   className?: string;
 }) {
   return (
     <div className={cn("overflow-hidden rounded-lg border border-border/60 text-sm", className)}>
       <div className="flex gap-3 bg-muted/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
         <span className="w-16 shrink-0">SL No</span>
-        <span className="min-w-0 flex-1">BOQ line</span>
+        <span className="min-w-0 flex-1">{label}</span>
         <span className="w-20 shrink-0 text-right">Unit</span>
       </div>
       <div className="flex items-start gap-3 px-3 py-2">
@@ -834,7 +825,7 @@ export function DprBoqSummary({
           {boqSlNo || "—"}
         </span>
         <span className="line-clamp-2 min-w-0 flex-1" title={description}>
-          {description || "BOQ line"}
+          {description || label}
         </span>
         <span className="w-20 shrink-0 truncate text-right text-muted-foreground" title={unit}>
           {unit || "—"}

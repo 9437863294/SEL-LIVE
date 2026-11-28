@@ -1,22 +1,24 @@
 "use client";
 
 /**
- * Site targets › one item's breakdown — a page of its own (the user, 2026-11-26: the breakdown
- * dialog "should be in a new page"), opened from the Site targets list.
+ * Site progress › Items › one item's sub-items — a page of its own (the user, 2026-11-26: "this
+ * should be in a new page"; 2026-11-27: "adding subitem should be like this"), opened from the items
+ * list.
  *
  * The screen itself is the props-only `DprSiteBreakdownEditor`
- * (`components/project-management/dpr/site-breakdown-editor.tsx`). This page resolves the project and
- * the Site progress permissions, reads the month and the item from the URL
- * (`?project=&month=YYYY-MM&item=<boqItemId>&scope=` — the scope only to return to the list as it
- * was), does the writes through `useDprSiteActions`, and takes the way back to Site targets.
+ * (`components/project-management/dpr/site-breakdown-editor.tsx`), over the site register — the
+ * site's own items and projections (`useDprSiteRegister`). This page resolves the project and the
+ * Site progress permissions, reads the item from the URL (`?project=&item=<site item id>&month=YYYY-MM`
+ * — the month only for the figures, this month without one), saves through `useDprSiteActions`, and
+ * takes the way back to the items.
  */
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
-import { dprMonthOf, formatDprMonth, isDprMonth } from "@/lib/project-management-dpr-site";
+import { dprMonthOf, isDprMonth } from "@/lib/project-management-dpr-site";
 import { useDprData } from "@/components/project-management/dpr/use-dpr-data";
 import { useDprSiteData } from "@/components/project-management/dpr/use-dpr-site-data";
+import { useDprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
 import { useDprSiteActions } from "@/components/project-management/dpr/use-dpr-site-actions";
 import { DPR_SITE_PATHS, useDprSitePermissions } from "@/components/project-management/dpr/site-shared";
 import { DprSiteBreakdownEditor } from "@/components/project-management/dpr/site-breakdown-editor";
@@ -34,41 +36,31 @@ import { Card, CardContent } from "@/components/ui/card";
 
 const TAB = DPR_TABS.find((tab) => tab.key === "siteTargets")!;
 
-export default function SiteBreakdownPage() {
+export default function SiteItemSubItemsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const permissions = useDprSitePermissions();
   const mappingIdParam = searchParams?.get("project") ?? "";
   const data = useDprData(mappingIdParam, permissions.canView);
   const site = useDprSiteData(data.globalProjectId, permissions.canView);
-  const { savePlan, deletePlan } = useDprSiteActions({
+  const register = useDprSiteRegister(data, site);
+  const { saveBreakdown } = useDprSiteActions({
     globalProjectId: data.globalProjectId,
     projectName: data.projectName,
     reloadSite: site.reload,
-    reloadMain: data.reload,
     access: {
       canRecord: permissions.canRecord,
       canBreakDown: permissions.canBreakDown,
-      canReview: permissions.canReview,
       canReopen: permissions.canReopen,
     },
   });
   // Fixed for the life of the screen, so "this month" does not move under the user at midnight.
   const [today] = useState(todayIso);
-  const thisMonth = dprMonthOf(today);
   const monthParam = searchParams?.get("month") ?? "";
-  const month = isDprMonth(monthParam) ? monthParam : thisMonth;
-  const boqItemId = searchParams?.get("item") ?? "";
-  const scopeParam = searchParams?.get("scope") ?? "";
-  const scope = DPR_SCOPES.includes(scopeParam as DprScope) ? (scopeParam as DprScope) : null;
+  const month = isDprMonth(monthParam) ? monthParam : dprMonthOf(today);
+  const itemId = searchParams?.get("item") ?? "";
 
-  /** Back to the list, at the month and scope it was opened from (this month and All are its defaults). */
-  const backToTargets = () => {
-    const query: Record<string, string> = {};
-    if (month !== thisMonth) query.month = month;
-    if (scope) query.scope = scope;
-    router.push(dprHref(DPR_SITE_PATHS.targets, data.mappingId || mappingIdParam, query));
-  };
+  const backToItems = () => router.push(dprHref(DPR_SITE_PATHS.targets, data.mappingId || mappingIdParam, { view: "items" }));
 
   if (permissions.isLoading || data.isResolving) return <DprLoadingState blocks={2} />;
   if (!permissions.canView) {
@@ -83,15 +75,8 @@ export default function SiteBreakdownPage() {
     );
   }
 
-  const item = data.boqItems.find((candidate) => candidate.id === boqItemId) ?? null;
-  const slNo = item ? item.boqSlNo || item.erpSlNo || "" : "";
-  const monthText = formatDprMonth(month);
-  const title = `${permissions.canBreakDown ? "Break down" : "Breakdown of"}${slNo ? ` ${slNo}` : ""} · ${monthText}`;
-  const description = item
-    ? permissions.canBreakDown
-      ? `Split ${slNo || "the item"}'s ${monthText} target into sub-items, and those into sub-items of their own, each with a quantity in ${item.unit || "the item's unit"}. The site enters its daily work against the lowest ones.`
-      : `How ${slNo || "the item"}'s ${monthText} target is split for the site to record against.`
-    : TAB.description;
+  const item = site.items.find((candidate) => candidate.id === itemId) ?? null;
+  const title = item ? `Sub-items of ${item.slNo || "the item"}` : "Sub-items";
 
   return (
     <DprPageShell>
@@ -99,24 +84,23 @@ export default function SiteBreakdownPage() {
         mappingId={data.mappingId}
         projectName={data.projectName}
         title={title}
-        description={description}
+        description={TAB.description}
         icon={TAB.icon}
         band="violet"
       />
-      {data.loadError ? (
+      {register.loadError ? (
         <Card className="border-destructive/40">
-          <CardContent className="p-4 text-sm text-destructive">{data.loadError}</CardContent>
+          <CardContent className="p-4 text-sm text-destructive">{register.loadError}</CardContent>
         </Card>
       ) : null}
       <DprSiteBreakdownEditor
-        data={data}
+        data={register}
         site={site}
         month={month}
-        boqItemId={boqItemId}
+        itemId={itemId}
         canBreakDown={permissions.canBreakDown}
-        onSavePlan={savePlan}
-        onDeletePlan={deletePlan}
-        onBack={backToTargets}
+        onSave={saveBreakdown}
+        onBack={backToItems}
       />
     </DprPageShell>
   );

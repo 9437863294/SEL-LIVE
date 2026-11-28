@@ -51,7 +51,12 @@ import {
   formatDisplayDate,
   formatRangeCompact,
 } from "@/components/project-management/dpr/dpr-shell";
-import { ScopeBadge, type ProjectionsContext } from "@/components/project-management/dpr/projections-shared";
+import {
+  ScopeBadge,
+  countLines,
+  projectionTerms,
+  type ProjectionsContext,
+} from "@/components/project-management/dpr/projections-shared";
 import {
   DprFigureRow,
   DprFigureTile,
@@ -109,6 +114,7 @@ export function ProjectionList({
   onDeleteRecord: (record: DprProjectionRecord) => Promise<boolean>;
 }) {
   const { data, today, canEdit, canDelete } = context;
+  const terms = projectionTerms(data);
   const [scope, setScope] = useState<DprScope | "All">("All");
   const [deleting, setDeleting] = useState<DprProjectionRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -135,6 +141,12 @@ export function ProjectionList({
     return (record: DprProjectionRecord) => byKey.get(record.key) ?? dprPlannedValue(record.targets, rates);
   }, [records, rates]);
   const shownValue = useMemo(() => dprPlannedValue(rows, rates), [rows, rates]);
+  /** The register's items in the scope shown, and those with no projection at all. */
+  const scopeItemCount = data.boqItems.filter((item) => scope === "All" || item.scope === scope).length;
+  const unplannedCount = useMemo(() => {
+    const planned = new Set(data.targets.map((target) => target.boqItemId));
+    return data.boqItems.filter((item) => (scope === "All" || item.scope === scope) && !planned.has(item.id)).length;
+  }, [data.boqItems, data.targets, scope]);
 
   /** The four figures, over the records shown. */
   const figures = useMemo(() => {
@@ -196,7 +208,7 @@ export function ProjectionList({
             colours={LIST_COLOURS}
             label="Records"
             value={String(records.length)}
-            detail={`${figures.lines} BOQ line${figures.lines === 1 ? "" : "s"} planned`}
+            detail={`${countLines(terms, figures.lines)} planned`}
           />
           <DprFigureTile
             icon={CalendarDays}
@@ -213,6 +225,7 @@ export function ProjectionList({
             value={String(figures.revised)}
             detail={`${rows.length - figures.revised} still on baseline`}
           />
+          {terms.values ? (
           <DprFigureTile
             icon={IndianRupee}
             colours={["#6ee7b7", "#059669"]}
@@ -233,6 +246,16 @@ export function ProjectionList({
                 : dprUnpricedText(shownValue.unpriced) || "planned quantity × BOQ rate"
             }
           />
+          ) : (
+            // The site's items carry no money: how many still have nothing planned instead.
+            <DprFigureTile
+              icon={Target}
+              colours={["#6ee7b7", "#059669"]}
+              label="Not planned"
+              value={String(unplannedCount)}
+              detail={`of ${countLines(terms, scopeItemCount)}${scope === "All" ? "" : ` in ${scope}`}`}
+            />
+          )}
         </DprFigureRow>
       ) : null}
 
@@ -240,15 +263,16 @@ export function ProjectionList({
         icon={ListChecks}
         colours={LIST_COLOURS}
         title="Projection records"
-        subtitle="Each period's projections for a scope, with the BOQ lines given in it"
+        subtitle={`Each period's projections for a scope, with the ${terms.lines} given in it`}
         aside={
           <>
             <InfoTip label="About projection records">
-              A record is every BOQ line planned for one scope over the same dates. Open it to see
+              A record is every {terms.line} planned for one scope over the same dates. Open it to see
               its lines. Edit it to change a quantity (a revision with a reason; the baseline is
-              kept), add lines or take lines off. Records whose period has ended are locked. Planned
-              value is each line&apos;s planned quantity × its BOQ rate; a line with no rate is left out
-              and marked *.
+              kept), add lines or take lines off. Records whose period has ended are locked.
+              {terms.values
+                ? " Planned value is each line’s planned quantity × its BOQ rate; a line with no rate is left out and marked *."
+                : ""}
             </InfoTip>
             <DprScopeTabs value={scope} onChange={setScope} includeAll asField />
           </>
@@ -267,7 +291,7 @@ export function ProjectionList({
               colours={LIST_COLOURS}
               glow={["rgba(196, 181, 253, 0.6)", "rgba(147, 197, 253, 0.5)"]}
               title={`No ${scope === "All" ? "" : `${scope} `}projections yet`}
-              text="Plan what each BOQ line should achieve over a day, a week, a month or any range."
+              text={`Plan what each ${terms.line} should achieve over a day, a week, a month or any range.`}
             />
             {canEdit ? (
               <div className="flex justify-center pb-8">
@@ -290,13 +314,15 @@ export function ProjectionList({
                 <TableHead className="whitespace-nowrap text-right" title="Working days in the period">
                   Days
                 </TableHead>
-                <TableHead className="whitespace-nowrap">BOQ lines</TableHead>
-                <TableHead
-                  className="whitespace-nowrap text-right"
-                  title="Planned quantity × BOQ rate, over the record's lines"
-                >
-                  Planned value
-                </TableHead>
+                <TableHead className="whitespace-nowrap">{terms.Lines}</TableHead>
+                {terms.values ? (
+                  <TableHead
+                    className="whitespace-nowrap text-right"
+                    title="Planned quantity × BOQ rate, over the record's lines"
+                  >
+                    Planned value
+                  </TableHead>
+                ) : null}
                 <TableHead className="whitespace-nowrap">Revised</TableHead>
                 <TableHead className="whitespace-nowrap">Spread</TableHead>
                 <TableHead className="whitespace-nowrap">Status</TableHead>
@@ -325,11 +351,11 @@ export function ProjectionList({
                 const editTitle = ended
                   ? "This period has ended. Past periods are locked."
                   : !canEdit
-                    ? "Needs the Edit action on Daily Progress."
+                    ? `Needs ${terms.editRight}.`
                     : `Edit the ${record.scope} record for ${range}`;
                 const deleteTitle = canDelete
                   ? `Delete the ${record.scope} record for ${range}`
-                  : "Needs the Delete action on Daily Progress.";
+                  : `Needs ${terms.deleteRight}.`;
                 const value = valueOf(record);
                 const unpriced = dprUnpricedText(value.unpriced);
                 const madeBy =
@@ -368,6 +394,7 @@ export function ProjectionList({
                         </span>
                       </span>
                     </TableCell>
+                    {terms.values ? (
                     <TableCell
                       className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
                       title={unpriced ? `${unpriced} — left out of the value` : undefined}
@@ -382,6 +409,7 @@ export function ProjectionList({
                         </>
                       ) : null}
                     </TableCell>
+                    ) : null}
                     <TableCell className="whitespace-nowrap py-1.5">
                       {record.revisedCount > 0 ? (
                         <DprReportPill tone="warning">
@@ -465,7 +493,7 @@ export function ProjectionList({
           <div className="grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-3">
             {checks.length === 0 ? (
               <DprReportCallout tone="success" title="Nothing stands out">
-                Every projection is within its BOQ quantity and on its first figure.
+                Every projection is within its {terms.quantity} and on its first figure.
               </DprReportCallout>
             ) : (
               checks.map((check) => (
@@ -488,7 +516,7 @@ export function ProjectionList({
           deleting
             ? `${deleting.scope} · ${periodLabelOf(deleting)} ${formatDisplayDate(deleting.startDate)} – ${formatDisplayDate(
                 deleting.endDate,
-              )} · ${deleting.targets.length} BOQ line${deleting.targets.length === 1 ? "" : "s"}. Their planned quantities leave every report, including past periods.`
+              )} · ${countLines(terms, deleting.targets.length)}. Their planned quantities leave ${terms.values ? "every report" : "the site's targets"}, including past periods.`
             : undefined
         }
         confirmLabel="Delete record"

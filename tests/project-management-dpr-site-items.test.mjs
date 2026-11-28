@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const items = await import('../src/lib/project-management-dpr-site-items.ts');
+const site = await import('../src/lib/project-management-dpr-site.ts');
+const { buildDprPlan, dprCalendar, defaultDprSettings, indexDprActuals } = await import(
+  '../src/lib/project-management-dpr-plan.ts'
+);
+
+const settings = { ...defaultDprSettings(), weeklyOff: [0] };
+const draft = (overrides = {}) => ({
+  scope: 'Civil',
+  slNo: '1',
+  description: 'Approach road',
+  unit: 'Rmt',
+  qty: 100,
+  remarks: '',
+  ...overrides,
+});
+const stored = [
+  { id: 'road', scope: 'Civil', slNo: '1', description: 'Approach road', unit: 'Rmt', qty: 100 },
+  { id: 'pit', scope: 'Civil', slNo: '2', description: 'Earth pits', unit: 'Nos', qty: 20 },
+  { id: 'twr', scope: 'Erection', slNo: '1', description: 'Tower erection', unit: 'MT', qty: 50 },
+  { id: 'kerb', scope: 'Civil', slNo: '3', description: 'Kerb', unit: 'Rmt', qty: 0 },
+];
+const node = (id, parentId, description, qty, extra = {}) => ({ id, parentId, description, qty, unit: '', share: null, order: 0, ...extra });
+// The road: two layers of 1 Rmt per Rmt; the GSB layer in two passes, the first typed at 40%.
+const breakdowns = [
+  {
+    id: 'road',
+    itemId: 'road',
+    scope: 'Civil',
+    nodes: [
+      node('gsb', null, 'GSB layer', 1, { order: 0 }),
+      node('wmm', null, 'WMM layer', 1, { order: 1 }),
+      node('gsb-a', 'gsb', 'GSB first pass', 1, { order: 0, share: 40 }),
+      node('gsb-b', 'gsb', 'GSB second pass', 1, { order: 1 }),
+    ],
+  },
+  // Kerb has no quantity of its own, yet holds sub-items: 2 Rmt of kerb stone per Rmt.
+  { id: 'kerb', itemId: 'kerb', scope: 'Civil', nodes: [node('stone', null, 'Kerb stone', 2, { unit: 'Nos' })] },
+];
+const tree = items.buildDprSiteBreakdown(stored, breakdowns);
+const check = (overrides = {}, input = {}) =>
+  items.checkDprSiteItem({ draft: draft(overrides), editing: null, items: stored, settings, ...input });
+
+test('stored items and breakdowns read safely; items sort by scope, then SL No', () => {
+  const read = items.sanitizeDprSiteItem({ id: 'x', scope: 'Nowhere', slNo: ' 4 ', description: ' Kerb ', unit: 'm', qty: '-3' });
+  assert.deepEqual(
+    { scope: read.scope, slNo: read.slNo, description: read.description, unit: read.unit, qty: read.qty },
+    { scope: 'Civil', slNo: '4', description: 'Kerb', unit: 'm', qty: 0 },
+  );
+  const sorted = items.sortDprSiteItems([
+    { id: 'a', scope: 'Supply', slNo: '1', description: 'A' },
+    { id: 'b', scope: 'Civil', slNo: '10', description: 'B' },
+    { id: 'c', scope: 'Civil', slNo: '2', description: 'C' },
+    { id: 'd', scope: 'Erection', slNo: '1.10', description: 'D' },
+    { id: 'e', scope: 'Erection', slNo: '1.2', description: 'E' },
+  ]);
+  assert.deepEqual(sorted.map((item) => item.id), ['c', 'b', 'e', 'd', 'a']);
+  const breakdown = items.sanitizeDprSiteItemBreakdown({
+    id: 'road',
+    nodes: [{ id: 'n', parentId: '', description: 'x', qty: '2', share: 0 }, { description: 'no id' }],
+  });
+  assert.deepEqual(breakdown.nodes, [{ id: 'n', parentId: null, description: 'x', qty: 2, unit: '', share: null, order: 0 }]);
+  assert.equal(breakdown.itemId, 'road');
+});
+
+test('an item holds sub-items, and they hold their own — numbered under it, with no depth limit', () => {
+  assert.deepEqual(tree.ordered.filter((n) => n.boqItemId === 'road').map((n) => [n.slNo, n.depth, n.isLeaf]), [
+    ['1', 0, false],
+    ['1.1', 1, false],
+    ['1.1.1', 2, true],
+    ['1.1.2', 2, true],
+    ['1.2', 1, true],
+  ]);
+  // Twelve levels down still counts.
+  const chain = Array.from({ length: 12 }, (_, index) => node(`d${index}`, index === 0 ? null : `d${index - 1}`, `Level ${index + 1}`, 1));
+  const deep = items.buildDprSiteBreakdown(stored, [{ id: 'pit', itemId: 'pit', scope: 'Civil', nodes: chain }]);
+  assert.equal(deep.nodes.get('d11').depth, 12);
+  assert.equal(deep.nodes.get('d11').slNo, '2.1.1.1.1.1.1.1.1.1.1.1.1');
+  assert.deepEqual(deep.leavesUnder('pit').map((n) => n.id), ['d11']);
+  assert.equal(deep.rollUp((id) => (id === 'd11' ? 5 : 0)).get('pit'), 5);
+});
+
+test('figures roll up exactly as the per-unit breakdown says, item quantity or not', () => {
+  const perUnit = items.dprSiteItemTree(stored[0], breakdowns);
+  const done = { 'gsb-a': 50, 'gsb-b': 10, wmm: 30 };
+  const rolled = tree.rollUp((id) => done[id] ?? 0);
+  assert.equal(rolled.get('road'), site.dprSiteItemValue(perUnit, (leaf) => done[leaf.id] ?? 0));
+  // 50 × 40% + 10 × 60% = 26 Rmt of GSB; half of the road's progress: 13 + 15 = 28 Rmt of road.
+  assert.equal(rolled.get('gsb'), 26);
+  assert.equal(rolled.get('road'), 28);
+  // Kerb has no quantity: 10 stones at 2 per Rmt are 5 Rmt of kerb all the same.
+  assert.equal(tree.rollUp((id) => (id === 'stone' ? 10 : 0)).get('kerb'), 5);
+});
+
+test('an item needs a scope, an SL No unique in it, a description and a unit', () => {
+  assert.deepEqual(check({ slNo: '4' }), { errors: [], warnings: [] });
+  assert.deepEqual(check({ slNo: '', description: ' ', unit: '' }).errors, [
+    'Give the item an SL No.',
+    'Describe the item.',
+    "Give the item's unit.",
+  ]);
+  assert.deepEqual(check({ slNo: ' 2 ' }).errors, ['SL No 2 is already used in Civil (Earth pits).']);
+  assert.deepEqual(check({ slNo: '2', scope: 'Supply' }).errors, []);
+  assert.deepEqual(check({ slNo: '1' }, { editing: stored[0] }).errors, []);
+  assert.deepEqual(check({ scope: 'Elsewhere', slNo: '9' }).errors, ["Choose the item's scope."]);
+  assert.deepEqual(check({ slNo: '4', qty: -1 }).errors, ['The quantity must be a number, 0 or more.']);
+  assert.deepEqual(check({ slNo: '4', unit: 'Nos', qty: 2.5 }).errors, ['Nos is counted in whole numbers.']);
+  assert.equal(items.nextDprSiteItemSlNo(stored, 'Civil'), '4');
+  assert.equal(items.nextDprSiteItemSlNo(stored, 'Supply'), '1');
+});
+
+test('once planned or recorded — on it or under it — an item keeps its scope and unit', () => {
+  const use = { projections: 2, recordedDays: 0, projectedQty: 40 };
+  assert.deepEqual(check({ scope: 'Supply' }, { editing: stored[0], use }).errors, [
+    'It has 2 projections in Civil, so its scope stays Civil.',
+  ]);
+  assert.deepEqual(check({ unit: 'm' }, { editing: stored[0], use }).errors, ['It has 2 projections in Rmt, so its unit stays Rmt.']);
+  assert.deepEqual(check({ unit: 'RMT' }, { editing: stored[0], use }).errors, []);
+  assert.deepEqual(check({ scope: 'Supply', unit: 'm', slNo: '9' }, { editing: stored[0] }).errors, []);
+  const over = check({}, { editing: stored[0], use: { projections: 1, recordedDays: 0, projectedQty: 120 } });
+  assert.deepEqual(over.warnings, ['Its projections plan 120 Rmt, more than the 100 Rmt given for the whole item.']);
+});
+
+test('what stands on an item or under it, and whether it can be deleted with its sub-items', () => {
+  const uses = items.dprSiteItemUses({
+    targets: [{ boqItemId: 'road', plannedQty: 30 }, { boqItemId: 'road', plannedQty: 10.5 }],
+    entries: [
+      { date: '2026-11-20', lines: [{ boqItemId: 'stone', qty: 4 }] },
+      { date: '2026-11-21', lines: [{ boqItemId: 'stone', qty: 0 }] },
+    ],
+  });
+  assert.deepEqual(uses.get('road'), { projections: 2, recordedDays: 0, projectedQty: 40.5 });
+  assert.deepEqual(items.dprSiteSubtreeUse(tree, 'kerb', uses), { projections: 0, recordedDays: 2, projectedQty: 0 });
+  assert.deepEqual(items.dprSiteItemRemoval(items.dprSiteSubtreeUse(tree, 'road', uses)), {
+    allowed: false,
+    reason: 'It has 2 projections. Take them off in Projections first.',
+  });
+  assert.equal(items.dprSiteItemRemoval(items.dprSiteSubtreeUse(tree, 'kerb', uses)).allowed, false);
+  assert.deepEqual(items.dprSiteItemRemoval(items.dprSiteSubtreeUse(tree, 'pit', uses)), { allowed: true });
+});
+
+test('a name already added is found — exactly, then by part — in the scope', () => {
+  assert.deepEqual(items.findDprSiteMatches(tree, { text: '  approach   ROAD ', scope: 'Civil' }).exact.map((n) => n.id), ['road']);
+  assert.deepEqual(items.findDprSiteMatches(tree, { text: 'gsb', scope: 'Civil' }).similar.map((n) => n.id), ['gsb', 'gsb-a', 'gsb-b']);
+  assert.deepEqual(items.findDprSiteMatches(tree, { text: 'gs', scope: 'Civil' }).similar, []);
+  assert.deepEqual(items.findDprSiteMatches(tree, { text: 'approach road', scope: 'Erection' }).exact, []);
+});
+
+test('a pasted list adds main items, each checked against the items there and the rows above it', () => {
+  const rows = items.readDprSitePastedRows(['4\tSide drain\tRmt\t300', '2\tDuplicate\tNos\t1', '5\tPaving\tSqm\t', '4\tAgain\tRmt\t1'].join('\n'), {
+    scope: 'Civil',
+    items: stored,
+    settings,
+  });
+  assert.deepEqual(
+    rows.map((row) => [row.draft.slNo, row.draft.qty, row.errors]),
+    [
+      ['4', 300, []],
+      ['2', 1, ['SL No 2 is already used in Civil (Earth pits).']],
+      ['5', 0, []],
+      ['4', 1, ['SL No 4 is already used in Civil (Side drain).']],
+    ],
+  );
+});
+
+test('site days read as sheets per main item, rolled up from its sub-items, for the Projections screens', () => {
+  const sheets = items.dprSiteEntriesAsSheets(
+    [
+      { id: 'Civil-2026-11-20', scope: 'Civil', date: '2026-11-20', status: 'Submitted', lines: [{ key: 'gsb-a', boqItemId: 'gsb-a', nodeId: '', qty: 50 }, { key: 'wmm', boqItemId: 'wmm', nodeId: '', qty: 30 }, { key: 'pit', boqItemId: 'pit', nodeId: '', qty: 1 }] },
+      { id: 'Civil-2026-11-21', scope: 'Civil', date: '2026-11-21', status: 'Draft', lines: [{ key: 'stone', boqItemId: 'stone', nodeId: '', qty: 10 }] },
+    ],
+    { tree, unitOf: (id) => (id === 'pit' ? 'Nos' : 'Rmt') },
+  );
+  assert.deepEqual(
+    sheets.map((sheet) => [sheet.status, sheet.lines.map((row) => [row.boqItemId, row.actualQty, row.unit])]),
+    [
+      ['Submitted', [['road', 25, 'Rmt'], ['pit', 1, 'Nos']]],
+      ['Draft', [['kerb', 5, 'Rmt']]],
+    ],
+  );
+  const actuals = indexDprActuals(sheets);
+  assert.equal(actuals.total('road'), 25);
+  assert.equal(actuals.hasSheet('Civil', '2026-11-21'), false);
+});
+
+test('work entered on an item before it had sub-items stays in its total', () => {
+  const sheets = items.dprSiteEntriesAsSheets(
+    [{ id: 'Civil-2026-11-19', scope: 'Civil', date: '2026-11-19', status: 'Submitted', lines: [{ key: 'road', boqItemId: 'road', nodeId: '', qty: 7 }, { key: 'wmm', boqItemId: 'wmm', nodeId: '', qty: 10 }] }],
+    { tree, unitOf: () => 'Rmt' },
+  );
+  assert.deepEqual(sheets[0].lines.map((row) => [row.boqItemId, row.actualQty]), [['road', 12]]);
+  const rolled = items.rollUpDprSiteFigures(tree, (id) => ({ road: 7, wmm: 10 })[id] ?? 0);
+  assert.equal(rolled.get('road'), 12);
+  assert.equal(rolled.get('wmm'), 10);
+});
+
+test('a day lists each item with its tree: every sub-item its share of the month target, done rolled up', () => {
+  const target = (id, boqItemId, plannedQty) => ({
+    id, scope: 'Civil', boqItemId, boqSlNo: '', description: '', unit: 'Rmt', periodType: 'Month',
+    startDate: '2026-11-01', endDate: '2026-11-30', plannedQty,
+  });
+  const plan = buildDprPlan([target('t1', 'road', 50), target('t2', 'kerb', 20), target('t3', 'pit', 4)], {
+    calendar: dprCalendar(settings),
+    decimalsFor: () => 3,
+  });
+  const entry = (date, lines) => ({ id: `Civil-${date}`, scope: 'Civil', date, status: 'Submitted', lines });
+  const progress = site.indexDprSiteProgress([
+    entry('2026-11-20', [{ key: 'gsb-a', boqItemId: 'gsb-a', nodeId: '', qty: 25 }, { key: 'pit', boqItemId: 'pit', nodeId: '', qty: 1 }]),
+  ]);
+  const day = items.buildDprSiteDayItems({
+    items: stored.map(items.dprSiteItemLine),
+    breakdown: tree,
+    plan,
+    range: { startDate: '2026-11-01', endDate: '2026-11-30' },
+    scope: 'Civil',
+    progress,
+  });
+  assert.deepEqual(day.map((row) => row.item.id), ['road', 'pit', 'kerb']);
+  const road = day[0];
+  assert.equal(road.target, 50);
+  assert.deepEqual(road.nodes.map((n) => n.id), ['gsb', 'gsb-a', 'gsb-b', 'wmm']);
+  // 1 Rmt of each per Rmt of road: 50 Rmt of every layer and pass this month.
+  assert.deepEqual(road.leaves.map((leaf) => [leaf.key, leaf.planned]), [['gsb-a', 50], ['gsb-b', 50], ['wmm', 50]]);
+  assert.equal(road.planned.get('gsb'), 50);
+  // 25 of the first pass: 40% × 25% of GSB = 10 Rmt of GSB, half the road's weight: 5 Rmt of road.
+  assert.equal(road.done.get('gsb'), 10);
+  assert.equal(road.done.get('road'), 5);
+  // Kerb, without a quantity: 2 stones per Rmt on 20 Rmt is 40 Nos.
+  assert.deepEqual(day[2].leaves.map((leaf) => [leaf.key, leaf.planned]), [['stone', 40]]);
+  assert.deepEqual(day[1].leaves.map((leaf) => [leaf.key, leaf.planned]), [['pit', 4]]);
+});

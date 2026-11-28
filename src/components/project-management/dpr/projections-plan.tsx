@@ -81,6 +81,7 @@ import { DprBoqLinePickerDialog } from "@/components/project-management/dpr/boq-
 import {
   candidateFor,
   createProjections,
+  projectionTerms,
   readQtyText,
   worksOutAt,
   type NewProjection,
@@ -169,6 +170,7 @@ export function ProjectionPlanner({
 }) {
   const { toast } = useToast();
   const { data, actuals, today, canEdit } = context;
+  const terms = projectionTerms(data);
 
   const [scope, setScope] = useState<DprScope>("Civil");
   const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Week"));
@@ -427,7 +429,7 @@ export function ProjectionPlanner({
         : "Nothing is left to plan",
       description:
         noQuantity > 0
-          ? `${noQuantity} line${noQuantity === 1 ? " has" : "s have"} no BOQ quantity, so no balance.`
+          ? `${noQuantity} line${noQuantity === 1 ? " has" : "s have"} no ${terms.quantity}, so no balance.`
           : undefined,
     });
   };
@@ -538,12 +540,12 @@ export function ProjectionPlanner({
       <DprReportCard
         icon={Target}
         colours={["#93c5fd", "#2563eb"]}
-        title="Plan several BOQ lines for one period"
+        title={`Plan several ${terms.lines} for one period`}
         subtitle="Add the lines to plan, then type a quantity against each — the rest is worked out for you"
         aside={
           <>
             <InfoTip label="About planning several lines">
-              Pick the period once, then Add projection to choose the BOQ lines to plan — only the
+              Pick the period once, then Add projection to choose the {terms.lines} to plan — only the
               lines you pick are shown — and fill a quantity against each. Copy previous period,
               Spread remaining balance and Paste from Excel add the lines they fill. Reports spread
               each quantity over working days only, in the spread you choose.
@@ -648,7 +650,7 @@ export function ProjectionPlanner({
       {!canEdit ? (
         <Card className="border-amber-500/40">
           <CardContent className="p-4 text-sm text-muted-foreground">
-            You can read projections but not set them. Ask for the Edit action on Daily Progress.
+            You can read projections but not set them. Ask for {terms.editRight}.
           </CardContent>
         </Card>
       ) : null}
@@ -689,6 +691,7 @@ export function ProjectionPlanner({
               <span className="text-rose-600"> · {blockedCount} need attention</span>
             ) : null}
           </span>
+          {terms.subItems ? (
           <span className="flex items-center gap-1.5">
             <InfoTip label="About sub-items">
               A BOQ line can be split into sub-items (and those into their own) with + — once
@@ -703,6 +706,7 @@ export function ProjectionPlanner({
               Open BOQ register
             </Link>
           </span>
+          ) : null}
           <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
             {pickedItems.length > 0 ? (
               <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
@@ -729,13 +733,17 @@ export function ProjectionPlanner({
           ) : scopeItems.length === 0 ? (
             <PmEmptyState
               icon={Target}
-              title={`No ${scope} BOQ lines on this project`}
-              description={`BOQ items are read as ${scope} when their Scope 2 column says so.`}
+              title={`No ${scope} ${terms.lines} on this project`}
+              description={
+                terms.subItems
+                  ? `BOQ items are read as ${scope} when their Scope 2 column says so.`
+                  : `Add the site's ${scope} items under Items first.`
+              }
             />
           ) : pickedItems.length === 0 ? (
             <PmEmptyState
               icon={ListPlus}
-              title="No BOQ lines added yet"
+              title={`No ${terms.lines} added yet`}
               description={`Add projection to choose the ${scope} lines to plan for this period. Only the lines you add are shown here.`}
               action={canEdit ? addProjectionButton : undefined}
             />
@@ -782,9 +790,9 @@ export function ProjectionPlanner({
                     <TableHeader>
                       <TableRow>
                         <TableHead className="truncate">SL No</TableHead>
-                        <TableHead className="truncate">BOQ line</TableHead>
+                        <TableHead className="truncate">{terms.Line}</TableHead>
                         <TableHead className="truncate">Unit</TableHead>
-                        <TableHead className="truncate text-right">BOQ qty</TableHead>
+                        <TableHead className="truncate text-right">{terms.qty}</TableHead>
                         <TableHead className="truncate text-right">Done</TableHead>
                         <TableHead className="truncate text-right">Balance</TableHead>
                         <TableHead className="truncate text-right" title="Already planned in this period">
@@ -833,6 +841,7 @@ export function ProjectionPlanner({
                                   </span>
                                 ) : null}
                                 {/* A disabled button takes no pointer events, so its reason sits on a wrapper. */}
+                                {terms.subItems ? (
                                 <span
                                   className="inline-flex"
                                   title={blockers.length > 0 ? blockers.join(" ") : `Add a sub-item under ${sl}`}
@@ -849,6 +858,7 @@ export function ProjectionPlanner({
                                     <ListPlus className="h-4 w-4" />
                                   </Button>
                                 </span>
+                                ) : null}
                                 {node.kind === "sub" ? (
                                   <Button
                                     type="button"
@@ -1095,7 +1105,7 @@ export function ProjectionPlanner({
             </span>
             {missingQuantities > 0 && pickedItems.length > 0 ? (
               <span className="block text-xs font-normal">
-                {missingQuantities} {scope} line{missingQuantities === 1 ? " has" : "s have"} no BOQ quantity,
+                {missingQuantities} {scope} line{missingQuantities === 1 ? " has" : "s have"} no {terms.quantity},
                 so the balance check is off for {missingQuantities === 1 ? "it" : "them"}.
               </span>
             ) : null}
@@ -1127,10 +1137,11 @@ export function ProjectionPlanner({
         open={isPickerOpen}
         onOpenChange={setIsPickerOpen}
         title="Add projection"
-        description={`Choose the ${scope} BOQ lines to plan${
+        description={`Choose the ${scope} ${terms.lines} to plan${
           rangeOk ? ` for ${formatRangeCompact(range.startDate, range.endDate)}` : ""
         }. Each joins the planner with a blank quantity for you to fill.`}
-        emptyText={`Every ${scope} BOQ line is already in the planner.`}
+        emptyText={`Every ${scope} ${terms.line} is already in the planner.`}
+        lineLabel={terms.Line}
         candidates={pickable}
         decimalsFor={data.decimalsFor}
         balanceOf={(item) => (item.boqQty > 0 ? item.boqQty - actuals.total(item.id) : null)}

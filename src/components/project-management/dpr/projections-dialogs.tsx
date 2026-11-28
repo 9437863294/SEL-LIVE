@@ -12,7 +12,6 @@ import { db } from "@/lib/firebase";
 import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
 import {
-  DPR_TARGET_COLLECTION,
   dprNumber,
   type DprDistribution,
   type DprProjectionRevision,
@@ -26,7 +25,7 @@ import {
   dprCalendar,
   type DprLookAheadWeek,
 } from "@/lib/project-management-dpr-plan";
-import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
+import { dprTargetCollection, type DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
 import {
   DprBoqSummary,
   DprMessages,
@@ -36,6 +35,7 @@ import {
 import {
   candidateFor,
   createProjections,
+  projectionTerms,
   readQtyText,
   worksOutAt,
   type ProjectionsContext,
@@ -152,7 +152,7 @@ function ReviseBody({
         changedBy: user.id ?? "",
         changedByName: user.name ?? "",
       };
-      await updateDoc(doc(db, "projects", data.globalProjectId, DPR_TARGET_COLLECTION, target.id), {
+      await updateDoc(doc(db, "projects", data.globalProjectId, dprTargetCollection(data), target.id), {
         plannedQty: qty,
         revisionNo,
         baselineQty: baseline,
@@ -166,7 +166,7 @@ function ReviseBody({
         userName: user.name ?? "",
         userEmail: user.email ?? "",
         module: "Project Management",
-        action: "Revise DPR Projection",
+        action: projectionTerms(data).activity === "DPR" ? "Revise DPR Projection" : "Revise Site Progress Projection",
         details: {
           project: data.projectName,
           boqSlNo: target.boqSlNo,
@@ -203,7 +203,7 @@ function ReviseBody({
         </DialogDescription>
       </DialogHeader>
 
-      <DprBoqSummary boqSlNo={target.boqSlNo} description={target.description} unit={unit} />
+      <DprBoqSummary boqSlNo={target.boqSlNo} description={target.description} unit={unit} label={projectionTerms(data).Line} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -352,7 +352,7 @@ function PlanWeekBody({
     setIsSaving(true);
     try {
       await createProjections(context, [{ candidate, item, remarks: "" }]);
-      toast({ title: "Week planned", description: `${item.boqSlNo || "BOQ line"} · ${week.label}` });
+      toast({ title: "Week planned", description: `${item.boqSlNo || projectionTerms(data).Line} · ${week.label}` });
       onClose();
       await onSaved();
     } catch (error) {
@@ -377,7 +377,7 @@ function PlanWeekBody({
         </DialogDescription>
       </DialogHeader>
 
-      <DprBoqSummary boqSlNo={item.boqSlNo} description={item.description} unit={item.unit} />
+      <DprBoqSummary boqSlNo={item.boqSlNo} description={item.description} unit={item.unit} label={projectionTerms(data).Line} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -458,7 +458,7 @@ export function PasteQuantitiesDialog({
         <DialogHeader>
           <DialogTitle>Paste from Excel</DialogTitle>
           <DialogDescription>
-            Two columns: the BOQ item number, then the quantity. One line per row.
+            Two columns: the SL No, then the quantity. One line per row.
           </DialogDescription>
         </DialogHeader>
         <Textarea

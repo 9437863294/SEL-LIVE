@@ -37,7 +37,7 @@ const GROUPS: Array<{ id: string; label?: string; keys: DprTabKey[]; site?: bool
   { id: "home", keys: ["dashboard"] },
   { id: "work", label: "Daily work", keys: ["record", "projections", "breakdown"] },
   { id: "review", label: "Review", keys: ["log", "reports"] },
-  { id: "site", label: "Site progress", keys: ["siteEntry", "siteTargets", "siteReview"], site: true },
+  { id: "site", label: "Site progress", keys: ["siteEntry", "siteTargets"], site: true },
   { id: "setup", keys: ["settings"] },
 ];
 
@@ -102,7 +102,7 @@ function DprModuleFrame({
     const source = DPR_TABS.find((candidate) => candidate.key === key)!;
     return { href: dprHref(source.path, mappingId), label, icon: source.icon, ...extra };
   };
-  // Site staff without the rest of Daily Progress get their own three screens on the phone bar.
+  // Site staff without the rest of Daily Progress get their own two screens on the phone bar.
   const mobileTabs: ModuleNavTab[] = canView
     ? [
         tab("dashboard", "Home", { icon: LayoutDashboard, exact: true }),
@@ -117,7 +117,6 @@ function DprModuleFrame({
     : [
         tab("siteEntry", "Today", { emphasized: true, exact: true, ariaLabel: "Enter today's site progress" }),
         tab("siteTargets", "Targets"),
-        tab("siteReview", "Review"),
       ];
 
   return (

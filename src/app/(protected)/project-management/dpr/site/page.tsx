@@ -6,9 +6,10 @@
  *
  * The page lands on **Site entries**: every day the site entered, newest first, with the BOQ items
  * on it (`SiteEntryRecordList`, `site-entry-records.tsx`). A day opens to show its work, manpower,
- * plant and diary (`SiteEntryRecordView`); Edit opens it in the daily entry form (`DprSiteEntryView`,
- * `site-entry-view.tsx`) while it is the site's — a draft, or a day Head Office returned. **Enter
- * site progress** opens the form for a new day, with a way back to the list. A link that names a
+ * plant and diary (`SiteEntryRecordView`); Edit opens a draft in the daily entry form
+ * (`DprSiteEntryView`, `site-entry-view.tsx`), and someone with the Reopen action reopens a
+ * submitted day. **Enter site progress** opens the form for a new day, with a way back to the list.
+ * Everything is recorded against the site's own items and projections (`useDprSiteRegister`). A link that names a
  * scope or a date (another screen's) opens that day's form straight away, as does `view=entry`.
  *
  * The view, the form's scope and date, and the open day (`entry`) live in the URL, so a refresh or a
@@ -19,12 +20,11 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { DPR_BASE_PATH, DPR_SCOPES, parseIsoDate, type DprScope } from "@/lib/project-management-dpr";
-import { dprCalendar } from "@/lib/project-management-dpr-plan";
-import { dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
-import { dprSiteBatchDay, dprSiteEntryId, type DprSiteEntry } from "@/lib/project-management-dpr-site";
+import { DPR_SCOPES, parseIsoDate, type DprScope } from "@/lib/project-management-dpr";
+import { dprSiteEntryId, type DprSiteEntry } from "@/lib/project-management-dpr-site";
 import { useDprData } from "@/components/project-management/dpr/use-dpr-data";
 import { useDprSiteData } from "@/components/project-management/dpr/use-dpr-site-data";
+import { useDprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
 import {
   useDprSiteActions,
   type DprSiteEntrySaveRequest,
@@ -56,15 +56,15 @@ export default function SiteDailyEntryPage() {
   const mappingIdParam = searchParams?.get("project") ?? "";
   const data = useDprData(mappingIdParam, perms.canView);
   const site = useDprSiteData(data.globalProjectId, perms.canView);
-  const { saveEntry, deleteEntry } = useDprSiteActions({
+  // The site's own items and projections, shaped as the register every DPR screen reads.
+  const register = useDprSiteRegister(data, site);
+  const { saveEntry, deleteEntry, reopenEntry } = useDprSiteActions({
     globalProjectId: data.globalProjectId,
     projectName: data.projectName,
     reloadSite: site.reload,
-    reloadMain: data.reload,
     access: {
       canRecord: perms.canRecord,
       canBreakDown: perms.canBreakDown,
-      canReview: perms.canReview,
       canReopen: perms.canReopen,
     },
   });
@@ -143,16 +143,6 @@ export default function SiteDailyEntryPage() {
     return deleted;
   };
 
-  /** Where a day goes in Review & push: its window's sheet day (the one it was pushed to, once pushed). */
-  const reviewHrefOf = (entry: DprSiteEntry): string | null => {
-    if (!perms.canReview || !mappingId) return null;
-    const pushedDay = entry.pushedTo ? entry.pushedTo.slice(entry.pushedTo.indexOf("-") + 1) : "";
-    const day = parseIsoDate(pushedDay)
-      ? pushedDay
-      : dprSiteBatchDay(dprScopeScheduleOf(data.settings.recordingSchedule, entry.scope), dprCalendar(data.settings), entry.date);
-    return dprHref(DPR_SITE_PATHS.review, mappingId, { scope: entry.scope, day });
-  };
-
   if (perms.isLoading || data.isResolving) return <DprLoadingState blocks={2} />;
   if (!perms.canView) {
     return <DprAccessDenied description="You do not have permission to view site progress." />;
@@ -184,35 +174,30 @@ export default function SiteDailyEntryPage() {
             title={SITE_ENTRY_TAB.label}
           />
         ) : null}
-        {data.loadError || site.loadError ? (
+        {register.loadError || data.loadError ? (
           <Card className="border-destructive/40">
-            <CardContent className="p-4 text-sm text-destructive">{site.loadError || data.loadError}</CardContent>
+            <CardContent className="p-4 text-sm text-destructive">{register.loadError || data.loadError}</CardContent>
           </Card>
         ) : null}
         {recordId ? (
           <SiteEntryRecordView
             key={recordId}
-            data={data}
+            data={register}
             site={site}
             entry={openRecord}
-            access={{ canRecord: perms.canRecord }}
+            access={{ canRecord: perms.canRecord, canReopen: perms.canReopen }}
             onBack={() => showRecord(null)}
             onEdit={(entry) => openForm({ scope: entry.scope, date: entry.date }, entry.id)}
             onDelete={handleDelete}
-            reviewHref={openRecord ? reviewHrefOf(openRecord) : null}
-            sheetHref={
-              openRecord?.pushedTo && perms.canViewMain && mappingId
-                ? dprHref(`${DPR_BASE_PATH}/entry`, mappingId, { record: openRecord.pushedTo })
-                : null
-            }
+            onReopen={reopenEntry}
             today={today}
           />
         ) : (
           <SiteEntryRecordList
-            data={data}
+            data={register}
             site={site}
             mappingId={mappingId}
-            access={{ canRecord: perms.canRecord }}
+            access={{ canRecord: perms.canRecord, canReopen: perms.canReopen }}
             onOpen={(entry) => showRecord(entry.id)}
             onEdit={(entry) => openForm({ scope: entry.scope, date: entry.date }, entry.id)}
             onDelete={handleDelete}
@@ -226,17 +211,18 @@ export default function SiteDailyEntryPage() {
 
   return (
     <DprSiteEntryView
-      data={data}
+      data={register}
       site={site}
       mappingId={mappingId}
       scope={scope}
       date={date}
       onSheetChange={changeSheet}
       canRecord={perms.canRecord}
-      canReview={perms.canReview}
+      canReopen={perms.canReopen}
       canBreakDown={perms.canBreakDown}
       onSave={handleSave}
       onDiscard={handleDelete}
+      onReopen={reopenEntry}
       onBack={() => showRecord(openedFrom)}
       backLabel={openedFrom ? "Back to the entry" : "All site entries"}
       today={today}

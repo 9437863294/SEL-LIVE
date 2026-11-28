@@ -45,6 +45,7 @@ import {
   type DprPlan,
   type DprSettings,
 } from "@/lib/project-management-dpr-plan";
+import { DPR_SITE_TARGET_COLLECTION } from "@/lib/project-management-dpr-site-items";
 import {
   DPR_SUB_ITEM_COLLECTION,
   buildDprBreakdown,
@@ -67,6 +68,12 @@ export interface DprBoqItem extends DprBoqLike {
 }
 
 export interface DprDataState {
+  /**
+   * Whose register this is: the project's BOQ and projections ("main", `useDprData`), or Site
+   * progress's own items and projections ("site", `useDprSiteRegister`) — the Projections screens
+   * read and write whichever they are given (`dprTargetCollection`). Absent reads as "main".
+   */
+  register?: "main" | "site";
   globalProjectId: string;
   /** The Project Management mapping id from `?project=`. */
   mappingId: string;
@@ -101,6 +108,13 @@ export interface DprDataState {
   loadError: string;
   reload: () => Promise<void>;
 }
+
+/** Where a register's projections are kept: the main module's `dprTargets`, or the site's own. */
+export const dprTargetCollection = (data: Pick<DprDataState, "register">): string =>
+  data.register === "site" ? DPR_SITE_TARGET_COLLECTION : DPR_TARGET_COLLECTION;
+
+/** Whether this is Site progress's own register (manual items, no BOQ, no money). */
+export const isDprSiteRegister = (data: Pick<DprDataState, "register">): boolean => data.register === "site";
 
 const readText = (item: Record<string, unknown>, keys: string[]): string => {
   for (const key of keys) {
@@ -352,6 +366,7 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
 
   return useMemo(
     () => ({
+      register: "main" as const,
       globalProjectId,
       mappingId,
       projectName,

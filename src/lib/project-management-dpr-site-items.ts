@@ -1,0 +1,563 @@
+/**
+ * Daily Progress — Site progress's own items (the user, 2026-11-27: "i will give manual item
+ * separately from the boq item … just keep the manual item, this is for the site only"), each with a
+ * tree of sub-items (the same day: "that item can hold multiple sub item and that sub item also can,
+ * it should never stop" — and, of the sub-item page, "adding subitem should be like this").
+ *
+ *  - **Main items** are typed by hand: a scope, an SL No, a description, a unit, and — if known — the
+ *    whole quantity of work. Projections (`dprSiteTargets`, set as the main module's Projections
+ *    are) go on them.
+ *  - **Sub-items** are the item's own, kept from month to month (`dprSiteItemBreakdowns`, one record
+ *    per item): sub-items, and sub-items of those, to any depth, each with its quantity for ONE unit
+ *    of its parent and a share of it — the breakdown the site's daily entry has always worked on
+ *    (`buildDprSiteTree` in `project-management-dpr-site.ts`). A sub-item's month figure is the
+ *    item's target × its quantity per unit of the item; every parent follows its children by share.
+ *  - For the screens that read a tree the main module's way, the breakdown is handed over as one
+ *    (`buildDprSiteBreakdown`): quantities per unit turned into the item's, the shares as worked out.
+ *    The site's daily figures go on its lowest level.
+ *
+ * Nothing here reaches the main module: no sheet, dashboard or report reads these records.
+ *
+ * Pure — no Firebase, no React — so it is tested with `node --experimental-strip-types --test`.
+ */
+
+import {
+  DPR_SCOPES,
+  dprNumber,
+  type DprBoqLike,
+  type DprDateRange,
+  type DprEntry,
+  type DprScope,
+  type DprTarget,
+} from "./project-management-dpr.ts";
+import {
+  dprUnitDecimals,
+  fitsUnitPrecision,
+  precisionMessage,
+  type DprPlan,
+  type DprSettings,
+} from "./project-management-dpr-plan.ts";
+import { buildBreakdown, compareSlNo, type BreakdownSubItem } from "./boq-breakdown.ts";
+import type { DprBreakdown, DprBreakdownNode } from "./project-management-dpr-breakdown.ts";
+import {
+  buildDprSiteTree,
+  dprSiteEntryCounts,
+  type DprSiteEntry,
+  type DprSiteNode,
+  type DprSiteProgressIndex,
+  type DprSiteTree,
+} from "./project-management-dpr-site.ts";
+
+/* ── Where it lives ─────────────────────────────────────────────────────────────────────────── */
+
+/** `projects/{globalProjectId}/dprSiteItems/{id}` — one of the site's own main items. */
+export const DPR_SITE_ITEM_COLLECTION = "dprSiteItems";
+/** `projects/{globalProjectId}/dprSiteItemBreakdowns/{itemId}` — an item's sub-items, as one record. */
+export const DPR_SITE_BREAKDOWN_COLLECTION = "dprSiteItemBreakdowns";
+/** `projects/{globalProjectId}/dprSiteTargets/{id}` — the site's projections, shaped as the main module's. */
+export const DPR_SITE_TARGET_COLLECTION = "dprSiteTargets";
+
+export const DPR_SITE_ITEM_LIMITS = { slNo: 30, description: 300, unit: 20, remarks: 500 } as const;
+
+/* ── The items and their sub-items ──────────────────────────────────────────────────────────── */
+
+export interface DprSiteItem {
+  id: string;
+  scope: DprScope;
+  /** Unique within its scope, so a day's lines and the projections name it without doubt. */
+  slNo: string;
+  description: string;
+  unit: string;
+  /** The whole quantity of work in its unit; 0 when it was not given. */
+  qty: number;
+  remarks?: string;
+  createdAt?: unknown;
+  createdBy?: string;
+  createdByName?: string;
+  updatedAt?: unknown;
+  updatedBy?: string;
+  updatedByName?: string;
+}
+
+export type DprSiteItemDraft = Pick<DprSiteItem, "scope" | "slNo" | "description" | "unit" | "qty"> & {
+  remarks: string;
+};
+
+/** An item's sub-items: the breakdown's nodes, quantities per one unit of each parent. */
+export interface DprSiteItemBreakdown {
+  /** The item's id. */
+  id: string;
+  itemId: string;
+  scope: DprScope;
+  nodes: DprSiteNode[];
+  updatedAt?: unknown;
+  updatedBy?: string;
+  updatedByName?: string;
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** Whatever is stored, as an item every screen can rely on. */
+export function sanitizeDprSiteItem(raw: Record<string, unknown> & { id: string }): DprSiteItem {
+  const scope = (DPR_SCOPES as readonly unknown[]).includes(raw.scope) ? (raw.scope as DprScope) : "Civil";
+  return {
+    ...(raw as unknown as DprSiteItem),
+    id: raw.id,
+    scope,
+    slNo: text(raw.slNo),
+    description: text(raw.description),
+    unit: text(raw.unit),
+    qty: Math.max(0, dprNumber(raw.qty)),
+    remarks: text(raw.remarks),
+  };
+}
+
+export function sanitizeDprSiteItemBreakdown(raw: Record<string, unknown> & { id: string }): DprSiteItemBreakdown {
+  const nodes = Array.isArray(raw.nodes) ? raw.nodes : [];
+  return {
+    ...(raw as unknown as DprSiteItemBreakdown),
+    id: raw.id,
+    itemId: text(raw.itemId) || raw.id,
+    scope: (DPR_SCOPES as readonly unknown[]).includes(raw.scope) ? (raw.scope as DprScope) : "Civil",
+    nodes: nodes
+      .filter((node): node is Record<string, unknown> => Boolean(node) && typeof node === "object")
+      .map((node, index) => ({
+        id: String(node.id ?? ""),
+        parentId: typeof node.parentId === "string" && node.parentId ? node.parentId : null,
+        description: String(node.description ?? ""),
+        qty: dprNumber(node.qty),
+        unit: typeof node.unit === "string" ? node.unit : "",
+        share: typeof node.share === "number" && Number.isFinite(node.share) && node.share > 0 ? node.share : null,
+        order: node.order === undefined ? index : dprNumber(node.order),
+      }))
+      .filter((node) => node.id),
+  };
+}
+
+const scopeOrder = (scope: DprScope): number => {
+  const index = DPR_SCOPES.indexOf(scope);
+  return index < 0 ? 99 : index;
+};
+
+/** Register order: Civil, Erection, Supply, and by SL No within each (2 before 10, 1.2 before 1.10). */
+export function sortDprSiteItems<T extends Pick<DprSiteItem, "scope" | "slNo" | "description" | "id">>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort(
+    (a, b) =>
+      scopeOrder(a.scope) - scopeOrder(b.scope) ||
+      compareSlNo(a.slNo, b.slNo) ||
+      a.description.localeCompare(b.description) ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+/** An item as the planning engine and the site screens read a line: SL No, unit and quantity. */
+export interface DprSiteItemLine extends DprBoqLike {
+  scope: DprScope;
+}
+
+export function dprSiteItemLine(item: DprSiteItem): DprSiteItemLine {
+  return {
+    id: item.id,
+    scope: item.scope,
+    boqSlNo: item.slNo,
+    erpSlNo: "",
+    description: item.description,
+    unit: item.unit,
+    boqQty: item.qty,
+    // Site items carry no money: progress is weighed in quantities only.
+    rate: 0,
+  };
+}
+
+/** An item's sub-items as a tree (quantities per unit, shares worked out); empty without any. */
+export function dprSiteItemTree(
+  item: Pick<DprSiteItem, "id" | "unit">,
+  breakdowns: readonly Pick<DprSiteItemBreakdown, "itemId" | "nodes">[],
+): DprSiteTree {
+  const own = breakdowns.find((breakdown) => breakdown.itemId === item.id);
+  return buildDprSiteTree(own?.nodes ?? [], item.unit);
+}
+
+/**
+ * The site's items with their sub-items as one tree in the main module's shape, to any depth. Each
+ * sub-item's quantity there is its share of the item's (per-unit quantities down its path × the
+ * item's quantity, or × 1 where the item has none), its weight the share worked out for it, and its
+ * SL No the item's followed by its place ("2.1.3") — so that rolling figures up gives what the
+ * per-unit breakdown gives, and the lowest level is what the site records against.
+ */
+export function buildDprSiteBreakdown(
+  items: readonly DprSiteItem[],
+  breakdowns: readonly Pick<DprSiteItemBreakdown, "itemId" | "nodes">[],
+): DprBreakdown {
+  const sorted = sortDprSiteItems(items);
+  const lines = sorted.map((item) => ({ ...dprSiteItemLine(item), boqQty: item.qty > 0 ? item.qty : 1 }));
+  const subs: BreakdownSubItem[] = [];
+  for (const item of sorted) {
+    const tree = dprSiteItemTree(item, breakdowns);
+    const base = item.qty > 0 ? item.qty : 1;
+    for (const node of tree.ordered) {
+      subs.push({
+        id: node.id,
+        boqItemId: item.id,
+        parentId: node.parentId ?? item.id,
+        slNo: item.slNo ? `${item.slNo}.${node.slNo}` : node.slNo,
+        description: node.description.trim(),
+        unit: node.unit,
+        qty: node.perItemUnit * base,
+        weightPct: node.weight * 100,
+        order: node.order,
+      });
+    }
+  }
+  return buildBreakdown<DprScope>(lines, subs, { maxDepth: Number.POSITIVE_INFINITY });
+}
+
+/**
+ * Figures rolled up the tree by share — every parent from its children — with what was entered on
+ * an item itself before it had sub-items kept in the item's total (the tree's own roll-up reads a
+ * parent from its children only). Sub-items cannot take work of their own once split.
+ */
+export function rollUpDprSiteFigures(
+  tree: Pick<DprBreakdown, "nodes" | "rollUp">,
+  perId: (id: string) => number,
+): Map<string, number> {
+  const rolled = tree.rollUp(perId);
+  for (const node of tree.nodes.values()) {
+    if (node.depth !== 0 || node.isLeaf) continue;
+    const direct = dprNumber(perId(node.id));
+    if (direct) rolled.set(node.id, Math.round(((rolled.get(node.id) ?? 0) + direct) * 1e6) / 1e6);
+  }
+  return rolled;
+}
+
+/** "1.2 GSB layer" — a node as messages and tooltips name it. */
+export const dprSiteItemLabel = (node: Pick<DprBreakdownNode, "slNo" | "description">): string =>
+  `${node.slNo} ${node.description}`.trim() || "This item";
+
+/* ── What stands on an item ─────────────────────────────────────────────────────────────────── */
+
+export interface DprSiteItemUse {
+  /** Projections set on it. */
+  projections: number;
+  /** Days with anything entered against it, in any status. */
+  recordedDays: number;
+  /** Everything its projections plan, in its unit. */
+  projectedQty: number;
+}
+
+export const DPR_SITE_ITEM_UNUSED: DprSiteItemUse = { projections: 0, recordedDays: 0, projectedQty: 0 };
+
+/** What stands on each item or sub-item of its own: projections (on items), days with work entered. */
+export function dprSiteItemUses(input: {
+  targets: readonly Pick<DprTarget, "boqItemId" | "plannedQty">[];
+  entries: readonly Pick<DprSiteEntry, "date" | "lines">[];
+}): Map<string, DprSiteItemUse> {
+  const uses = new Map<string, DprSiteItemUse>();
+  const of = (id: string): DprSiteItemUse => {
+    const found = uses.get(id);
+    if (found) return found;
+    const fresh = { ...DPR_SITE_ITEM_UNUSED };
+    uses.set(id, fresh);
+    return fresh;
+  };
+  for (const target of input.targets) {
+    if (!target.boqItemId) continue;
+    const use = of(target.boqItemId);
+    use.projections += 1;
+    use.projectedQty = Math.round((use.projectedQty + dprNumber(target.plannedQty)) * 1e6) / 1e6;
+  }
+  const days = new Map<string, Set<string>>();
+  for (const entry of input.entries) {
+    for (const line of entry.lines ?? []) {
+      if (!line?.boqItemId) continue;
+      const set = days.get(line.boqItemId) ?? new Set<string>();
+      set.add(entry.date);
+      days.set(line.boqItemId, set);
+    }
+  }
+  for (const [id, set] of days) of(id).recordedDays = set.size;
+  return uses;
+}
+
+/**
+ * What stands on a node and everything under it: projections and days added up (days counted on
+ * each node — a day with work on two sub-items is two). Its own projected quantity only.
+ */
+export function dprSiteSubtreeUse(
+  breakdown: Pick<DprBreakdown, "descendantIds">,
+  id: string,
+  uses: ReadonlyMap<string, DprSiteItemUse>,
+): DprSiteItemUse {
+  const own = uses.get(id) ?? DPR_SITE_ITEM_UNUSED;
+  const total = { ...own };
+  for (const below of breakdown.descendantIds(id)) {
+    const use = uses.get(below);
+    if (!use) continue;
+    total.projections += use.projections;
+    total.recordedDays += use.recordedDays;
+  }
+  return total;
+}
+
+/** Whether an item can be deleted — with its sub-items: not while projections or work stand on it or under it. */
+export function dprSiteItemRemoval(use: DprSiteItemUse): { allowed: boolean; reason?: string } {
+  if (use.projections > 0) {
+    return {
+      allowed: false,
+      reason: `It has ${use.projections} projection${use.projections === 1 ? "" : "s"}. Take them off in Projections first.`,
+    };
+  }
+  if (use.recordedDays > 0) {
+    return { allowed: false, reason: "Work is entered against it (or a sub-item under it), so it stays." };
+  }
+  return { allowed: true };
+}
+
+/* ── Checks ─────────────────────────────────────────────────────────────────────────────────── */
+
+const slKey = (slNo: string): string => slNo.trim().toLowerCase();
+const unitSame = (a: string, b: string): boolean =>
+  a.toLowerCase().replace(/[^a-z0-9]/g, "") === b.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+const describeUse = (use: DprSiteItemUse): string =>
+  [
+    use.projections > 0 ? `${use.projections} projection${use.projections === 1 ? "" : "s"}` : "",
+    use.recordedDays > 0 ? "work entered" : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
+
+/**
+ * A main item as typed, before it is saved. Refused: no scope, no SL No or one already used in the
+ * scope, no description or unit, a quantity that is not a number at the unit's precision, and —
+ * once projections or work stand on it or under it (`use`, the subtree's) — a change of scope or
+ * unit. Flagged: projections planning more than its quantity.
+ */
+export function checkDprSiteItem(input: {
+  draft: DprSiteItemDraft;
+  /** The item being edited; null for a new one. */
+  editing: DprSiteItem | null;
+  items: readonly DprSiteItem[];
+  settings: Pick<DprSettings, "wholeNumberUnits">;
+  use?: DprSiteItemUse;
+}): { errors: string[]; warnings: string[] } {
+  const { draft, editing, items, settings } = input;
+  const use = input.use ?? DPR_SITE_ITEM_UNUSED;
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const slNo = draft.slNo.trim();
+  const description = draft.description.trim();
+  const unit = draft.unit.trim();
+
+  if (!(DPR_SCOPES as readonly string[]).includes(draft.scope)) errors.push("Choose the item's scope.");
+  if (!slNo) errors.push("Give the item an SL No.");
+  else if (slNo.length > DPR_SITE_ITEM_LIMITS.slNo) errors.push(`Keep the SL No to ${DPR_SITE_ITEM_LIMITS.slNo} characters.`);
+  else {
+    const clash = items.find(
+      (item) => item.id !== editing?.id && item.scope === draft.scope && slKey(item.slNo) === slKey(slNo),
+    );
+    if (clash) errors.push(`SL No ${slNo} is already used in ${draft.scope} (${clash.description || "another item"}).`);
+  }
+  if (!description) errors.push("Describe the item.");
+  else if (description.length > DPR_SITE_ITEM_LIMITS.description) {
+    errors.push(`Keep the description to ${DPR_SITE_ITEM_LIMITS.description} characters.`);
+  }
+  if (!unit) errors.push("Give the item's unit.");
+  else if (unit.length > DPR_SITE_ITEM_LIMITS.unit) errors.push(`Keep the unit to ${DPR_SITE_ITEM_LIMITS.unit} characters.`);
+  if (draft.remarks.trim().length > DPR_SITE_ITEM_LIMITS.remarks) {
+    errors.push(`Keep the remarks to ${DPR_SITE_ITEM_LIMITS.remarks} characters.`);
+  }
+
+  const qty = Number(draft.qty);
+  if (!Number.isFinite(qty) || qty < 0) errors.push("The quantity must be a number, 0 or more.");
+  else if (unit && !fitsUnitPrecision(qty, dprUnitDecimals(unit, settings))) {
+    errors.push(precisionMessage(unit, dprUnitDecimals(unit, settings)));
+  }
+
+  if (editing) {
+    const inUse = use.projections > 0 || use.recordedDays > 0;
+    if (inUse && draft.scope !== editing.scope) {
+      errors.push(`It has ${describeUse(use)} in ${editing.scope}, so its scope stays ${editing.scope}.`);
+    }
+    if (inUse && unit && !unitSame(unit, editing.unit)) {
+      errors.push(`It has ${describeUse(use)} in ${editing.unit || "its unit"}, so its unit stays ${editing.unit || "as it is"}.`);
+    }
+  }
+
+  if (Number.isFinite(qty) && qty > 0 && use.projectedQty > qty + 1e-9) {
+    warnings.push(`Its projections plan ${use.projectedQty} ${unit}, more than the ${qty} ${unit} given for the whole item.`);
+  }
+  return { errors, warnings };
+}
+
+/** The next whole SL No for a new main item in a scope: one past the highest whole number used, or 1. */
+export function nextDprSiteItemSlNo(items: readonly Pick<DprSiteItem, "scope" | "slNo">[], scope: DprScope): string {
+  const whole = items
+    .filter((item) => item.scope === scope && /^\d+$/.test(item.slNo.trim()))
+    .map((item) => Number(item.slNo.trim()));
+  return String(whole.length > 0 ? Math.max(...whole) + 1 : 1);
+}
+
+/* ── Already added? ─────────────────────────────────────────────────────────────────────────── */
+
+const normal = (value: string): string => value.toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
+ * Items and sub-items a typed name may mean (the user: "if the item is already added it ask to
+ * select or add new item"): the same name exactly, then names containing it (from 3 characters),
+ * in register order, in the scope.
+ */
+export function findDprSiteMatches(
+  breakdown: Pick<DprBreakdown, "ordered">,
+  query: { text: string; scope: DprScope; limit?: number },
+): { exact: DprBreakdownNode[]; similar: DprBreakdownNode[] } {
+  const wanted = normal(query.text);
+  if (!wanted) return { exact: [], similar: [] };
+  const inScope = breakdown.ordered.filter((node) => node.scope === query.scope);
+  const exact = inScope.filter((node) => normal(node.description) === wanted);
+  const similar =
+    wanted.length >= 3
+      ? inScope.filter((node) => normal(node.description) !== wanted && normal(node.description).includes(wanted))
+      : [];
+  const limit = query.limit ?? 5;
+  return { exact: exact.slice(0, limit), similar: similar.slice(0, Math.max(0, limit - exact.length)) };
+}
+
+/* ── A list pasted from Excel ───────────────────────────────────────────────────────────────── */
+
+export interface DprSitePastedRow {
+  /** The row's line in the paste, from 1. */
+  line: number;
+  draft: DprSiteItemDraft;
+  errors: string[];
+}
+
+/**
+ * Excel's rows — SL No, description, unit, quantity, tab-separated — read as main items of one
+ * scope, each checked as it would be added by hand (its SL No against the items there and the rows
+ * above it). Sub-items are added on the item's own page.
+ */
+export function readDprSitePastedRows(
+  pasted: string,
+  input: { scope: DprScope; items: readonly DprSiteItem[]; settings: Pick<DprSettings, "wholeNumberUnits"> },
+): DprSitePastedRow[] {
+  const rows: DprSitePastedRow[] = [];
+  const known: DprSiteItem[] = [...input.items];
+  pasted.split(/\r?\n/).forEach((raw, index) => {
+    if (!raw.trim()) return;
+    const [slNo = "", description = "", unit = "", qtyText = ""] = raw.split("\t").map((cell) => cell.trim());
+    const cleaned = qtyText.replace(/,/g, "");
+    const draft: DprSiteItemDraft = { scope: input.scope, slNo, description, unit, qty: cleaned === "" ? 0 : Number(cleaned), remarks: "" };
+    const { errors } = checkDprSiteItem({ draft, editing: null, items: known, settings: input.settings });
+    rows.push({ line: index + 1, draft, errors });
+    known.push({ id: `pasted-${index}`, scope: input.scope, slNo, description, unit, qty: Number.isFinite(draft.qty) ? draft.qty : 0 });
+  });
+  return rows;
+}
+
+/* ── Site entries as the engine's sheets ────────────────────────────────────────────────────── */
+
+/**
+ * The site's days as sheets of the main module's shape, one line per main item entered on — its
+ * day's figure in its unit, rolled up from its sub-items by share — so the Projections screens show
+ * work done against the site's projections exactly as the main ones do. A draft reads as a draft,
+ * which those screens leave out.
+ */
+export function dprSiteEntriesAsSheets(
+  entries: readonly DprSiteEntry[],
+  input: { tree: Pick<DprBreakdown, "nodes" | "rollUp">; unitOf: (itemId: string) => string },
+): DprEntry[] {
+  const { tree } = input;
+  return entries.map((entry) => {
+    const byLine = new Map<string, number>();
+    for (const line of entry.lines ?? []) {
+      if (!line?.boqItemId) continue;
+      byLine.set(line.boqItemId, (byLine.get(line.boqItemId) ?? 0) + dprNumber(line.qty));
+    }
+    const rolled = rollUpDprSiteFigures(tree, (id) => byLine.get(id) ?? 0);
+    const roots = [...new Set([...byLine.keys()].map((id) => tree.nodes.get(id)?.boqItemId ?? id))];
+    return {
+      id: entry.id,
+      scope: entry.scope,
+      date: entry.date,
+      status: dprSiteEntryCounts(entry) ? "Submitted" : "Draft",
+      lines: roots.map((itemId) => ({
+        id: itemId,
+        boqItemId: itemId,
+        boqSlNo: "",
+        description: "",
+        unit: input.unitOf(itemId),
+        plannedQty: 0,
+        actualQty: Math.round((tree.nodes.has(itemId) ? (rolled.get(itemId) ?? 0) : (byLine.get(itemId) ?? 0)) * 1e6) / 1e6,
+        actualEntered: true,
+      })),
+      manpower: entry.manpower ?? [],
+      equipment: entry.equipment ?? [],
+      remarks: entry.remarks ?? "",
+    } satisfies DprEntry;
+  });
+}
+
+/* ── A day's items, for the daily entry ─────────────────────────────────────────────────────── */
+
+/** One place the site types a figure: the lowest level of an item's tree (the item itself without sub-items). */
+export interface DprSiteDayLeaf {
+  /** The line's key, and the id its figure is stored against: the leaf's own id. */
+  key: string;
+  node: DprBreakdownNode;
+  /** What it comes to on the item's month target, in its unit. */
+  planned: number;
+  unit: string;
+}
+
+/** A main item on the day: its tree, what is planned and done this month at every level. */
+export interface DprSiteDayItem<T> {
+  item: T;
+  /** Its sub-items, depth first; empty when the item is entered on directly. */
+  nodes: DprBreakdownNode[];
+  leaves: DprSiteDayLeaf[];
+  /** Planned this month per node (the item included), each in its own unit. */
+  planned: ReadonlyMap<string, number>;
+  /** Counted (submitted) this month per node, groups rolled up by share (an item keeps work entered on it). */
+  done: ReadonlyMap<string, number>;
+  /** The item's month target: what its projections plan for it in the month. */
+  target: number;
+}
+
+/**
+ * The scope's main items with their trees for a month: the item's target from its projections, and
+ * every sub-item's share of it (its quantity per unit of the item × the target); what was done,
+ * from the lowest level up, by share — the parent follows its children (the user, 2026-11-26).
+ */
+export function buildDprSiteDayItems<T extends { id: string; scope: DprScope }>(input: {
+  items: readonly T[];
+  breakdown: Pick<DprBreakdown, "nodes" | "descendantIds" | "leavesUnder" | "rollUp">;
+  plan: Pick<DprPlan, "qtyInRange">;
+  range: DprDateRange;
+  scope?: DprScope;
+  progress: Pick<DprSiteProgressIndex, "line">;
+}): Array<DprSiteDayItem<T>> {
+  const { items, breakdown, plan, range, scope, progress } = input;
+  const done = rollUpDprSiteFigures(breakdown, (id) => progress.line(id, range));
+  const result: Array<DprSiteDayItem<T>> = [];
+  for (const item of items) {
+    if (scope && item.scope !== scope) continue;
+    const root = breakdown.nodes.get(item.id);
+    if (!root) continue;
+    const target = Math.round(plan.qtyInRange(item.id, range) * 1e6) / 1e6;
+    const nodes = breakdown.descendantIds(item.id).map((id) => breakdown.nodes.get(id)!).filter(Boolean);
+    const planned = new Map<string, number>([[item.id, target]]);
+    // A sub-item's quantity in the tree is its share of the item's; on the target, the same share.
+    for (const node of nodes) planned.set(node.id, root.qty > 0 ? Math.round(((target * node.qty) / root.qty) * 1e6) / 1e6 : 0);
+    const leaves = breakdown.leavesUnder(item.id).map((node) => ({
+      key: node.id,
+      node,
+      planned: planned.get(node.id) ?? 0,
+      unit: node.unit,
+    }));
+    result.push({ item, nodes, leaves, planned, done, target });
+  }
+  return result;
+}

@@ -18,7 +18,6 @@
  */
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -57,14 +56,12 @@ import {
 } from "@/lib/project-management-dpr-values";
 import type { DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import {
-  dprHref,
   dprScopeTone,
   formatDisplayDate,
   formatQty,
   formatQtyAt,
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import {
   DprFigureRow,
@@ -147,7 +144,10 @@ export interface ProgressRecordViewProps {
   onDelete: (entry: DprEntry) => Promise<boolean>;
   /** Defaults to the real today; fixed for a test. */
   today?: string;
-  /** The project, for the link from a pushed sheet back to Site progress › Review & push. */
+  /**
+   * No longer read: it linked a sheet pushed from site progress to Review & push, removed on
+   * 2026-11-27. Kept so the pages that pass it need no change.
+   */
   mappingId?: string;
 }
 
@@ -160,7 +160,6 @@ export function ProgressRecordView({
   onEdit,
   onDelete,
   today,
-  mappingId,
 }: ProgressRecordViewProps) {
   if (!entry && data.isLoading) {
     return (
@@ -200,7 +199,6 @@ export function ProgressRecordView({
       onEdit={onEdit}
       onDelete={onDelete}
       today={today ?? todayIso()}
-      mappingId={mappingId}
     />
   );
 }
@@ -254,7 +252,6 @@ function RecordBody({
   onEdit,
   onDelete,
   today,
-  mappingId,
 }: Omit<ProgressRecordViewProps, "entry" | "today" | "backLabel"> & {
   entry: DprEntry;
   today: string;
@@ -675,9 +672,6 @@ function RecordBody({
           entry={entry}
           itemById={itemById}
           decimalsFor={data.decimalsFor}
-          reviewHref={
-            mappingId ? dprHref(DPR_SITE_PATHS.review, mappingId, { scope: entry.scope, day: entry.date }) : null
-          }
         />
       ) : null}
 
@@ -768,12 +762,10 @@ function SitePushCard({
   entry,
   itemById,
   decimalsFor,
-  reviewHref,
 }: {
   entry: DprEntry;
   itemById: ReadonlyMap<string, DprDataState["boqItems"][number]>;
   decimalsFor: (unit: string) => number;
-  reviewHref: string | null;
 }) {
   const trace = entry.sitePush!;
   const pushedAt = stampDate(trace.pushedAt);
@@ -800,16 +792,12 @@ function SitePushCard({
       aside={
         <span className="flex items-center gap-2">
           <InfoTip label="About figures pushed from site progress">
-            Head Office pushed these figures from the site&apos;s daily entries for the days this sheet covers. Each line
-            shows the site&apos;s total, day by day, and the figure put on the sheet — Head Office&apos;s own where it
-            changed the site&apos;s, with the reason. &quot;Now&quot; is what the line holds today, if the sheet was edited
-            after the push.
+            Head Office pushed these figures from the site&apos;s daily entries for the days this sheet covers (Review
+            &amp; push, removed on 27 Nov 2026 — site progress is the site&apos;s own now). Each line shows the
+            site&apos;s total, day by day, and the figure put on the sheet — Head Office&apos;s own where it changed the
+            site&apos;s, with the reason. &quot;Now&quot; is what the line holds today, if the sheet was edited after the
+            push.
           </InfoTip>
-          {reviewHref ? (
-            <Button asChild variant="outline" size="sm" className="h-8 rounded-[10px] font-bold">
-              <Link href={reviewHref}>Open in Review &amp; push</Link>
-            </Button>
-          ) : null}
         </span>
       }
     >
