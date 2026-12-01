@@ -256,6 +256,43 @@ class InventoryApiError extends Error {
   }
 }
 
+/** Real requests are a few tens of KB; an item with 250 serial numbers is about 40 KB. */
+const MAX_REQUEST_BYTES = 1_000_000;
+/** The largest real request, a 50-line transfer with 250 serial numbers a line, has ~12,550 entries. */
+const MAX_ARRAY_ENTRIES = 20_000;
+
+/**
+ * Read the JSON body with a size ceiling and a cap on array entries across the whole body.
+ * zod 3 keeps checking every element after an array's `.max()` fails and records an issue for
+ * each bad one (GHSA-mrhx-c7xc-m3w5), so a huge array is refused here, before the schema sees it.
+ */
+async function readInventoryRequest(request: Request): Promise<unknown> {
+  if (Number(request.headers.get('content-length') ?? 0) > MAX_REQUEST_BYTES) {
+    throw new InventoryApiError('The inventory request is too large.', 413);
+  }
+  const text = await request.text();
+  if (text.length > MAX_REQUEST_BYTES) throw new InventoryApiError('The inventory request is too large.', 413);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new InventoryApiError('The inventory request is not valid JSON.', 400);
+  }
+  let entries = 0;
+  const pending: unknown[] = [body];
+  while (pending.length) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      entries += value.length;
+      if (entries > MAX_ARRAY_ENTRIES) throw new InventoryApiError('The inventory request has too many entries.', 413);
+      for (const entry of value) pending.push(entry);
+    } else if (value && typeof value === 'object') {
+      for (const entry of Object.values(value)) pending.push(entry);
+    }
+  }
+  return body;
+}
+
 function isFirebaseAdminCredentialError(error: unknown) {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current; depth += 1) {
@@ -1734,7 +1771,7 @@ async function postStockCount(context: RequestContext, payload: z.infer<typeof p
 export async function POST(request: Request) {
   try {
     const context = await authenticate(request);
-    const payload = requestSchema.parse(await request.json());
+    const payload = requestSchema.parse(await readInventoryRequest(request));
     let result: unknown;
     switch (payload.action) {
       case 'saveItem': result = await saveItem(context, payload.item); break;
