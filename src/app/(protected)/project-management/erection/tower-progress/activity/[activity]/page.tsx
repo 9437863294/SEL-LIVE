@@ -2,21 +2,31 @@
 
 /**
  * A working screen for one activity across the whole line — `.../activity/foundation`,
- * `.../activity/erection` and so on, the seven screens the specification lists at project level.
+ * `.../activity/erection` and so on, one screen per activity the project runs (Settings ›
+ * Activities); the sidebar lists them under "Activities".
  *
  * The difference between this and the activity *report* is who it is for. The report is a document:
  * filtered, printable, exportable, read-only. This is where the crew running one trade works — every
  * row has an update button, the evidence gap is called out per tower, and the summary at the top is
- * that trade's own position rather than the project's.
+ * that trade's own position rather than the project's. The activity's own progress fields marked
+ * "show in register" get a column each, holding their latest recorded value.
  */
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { BarChart3, Camera, HardHat, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  BarChart3,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Layers,
+  ListTree,
+  PauseCircle,
+  RefreshCw,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -27,18 +37,19 @@ import {
 import { cn } from "@/lib/utils";
 import {
   ACTIVITY_ROUTE_SEGMENTS,
-  TOWER_ACTIVITY_DEFINITIONS,
   TOWER_ACTIVITY_LIST,
   TOWER_ACTIVITY_STATUSES,
-  TOWER_PHOTO_KIND_LABELS,
+  activityDefinition,
   activityFromRouteSegment,
   calculateTowerProgressSummary,
   daysInCurrentStatus,
+  formatCustomFieldValue,
   formatKm,
   formatTowerDate,
-  hasCompleteEvidence,
   isActivityComplete,
   missingRequiredPhotoKinds,
+  photoKindLabel,
+  towerFieldSetting,
   towerProgressHref,
   type ProjectTower,
   type TowerActivityState,
@@ -52,14 +63,23 @@ import { ProgressUpdateDialog } from "@/components/project-management/tower-prog
 import {
   ACTIVITY_STATUS_TONE,
   EmptyState,
-  MetricCard,
+  HERO_PRIMARY_BUTTON,
+  HERO_SECONDARY_BUTTON,
   TowerProgressGuard,
-  TowerProgressNav,
+  TowerProgressHero,
   TowerProgressShell,
   TowerReportPhoto,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
+import {
+  HeroChip,
+  TP_COLOURS,
+  TpCard,
+  TpFigureRow,
+  TpFigureTile,
+  TpPill,
+  TpSectionHeading,
+} from "@/components/project-management/tower-progress/pages-parts";
 import { FilterBar } from "@/components/shared/filter-bar";
-import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 /** One register row: a tower with this activity's state and evidence position. */
@@ -84,7 +104,7 @@ function ActivityWorkspace() {
   const params = useParams();
   const segment = String(params?.activity ?? "");
   const activity = activityFromRouteSegment(segment);
-  const { mappingId, project, towers, updates, settings, permissions, reload } = useTowerProgress();
+  const { mappingId, towers, settings, permissions, reload } = useTowerProgress();
 
   const [search, setSearch] = useState("");
   const [section, setSection] = useState("All");
@@ -108,55 +128,68 @@ function ActivityWorkspace() {
     [towers, settings],
   );
 
+  const activityHref = (key: string) =>
+    towerProgressHref(mappingId, `activity/${ACTIVITY_ROUTE_SEGMENTS[key] ?? key}`);
+
   if (!activity) {
+    // An address of an activity the project does not run — never set up, or since switched off.
     return (
       <TowerProgressShell>
-        <Card>
-          <CardHeader>
-            <CardTitle>Unknown activity</CardTitle>
-            <CardDescription>
-              &ldquo;{segment}&rdquo; is not one of the seven construction activities.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            {TOWER_ACTIVITY_LIST.map((definition) => (
-              <Button key={definition.key} variant="outline" size="sm" asChild>
-                <Link
-                  href={towerProgressHref(
-                    mappingId,
-                    `activity/${ACTIVITY_ROUTE_SEGMENTS[definition.key]}`,
-                  )}
-                >
-                  {definition.label}
-                </Link>
-              </Button>
-            ))}
-          </CardContent>
-        </Card>
+        <TowerProgressHero title="Activity not found" icon={Layers} />
+        <TpCard icon={Layers} colours={TP_COLOURS.violet} title="Not one of this project's activities">
+          <EmptyState
+            title={`“${segment}” is not an activity this project runs`}
+            description={
+              TOWER_ACTIVITY_LIST.length
+                ? "It may have been switched off in Settings › Activities. Choose one of the project's activities instead."
+                : "This project has no activities switched on. Settings › Activities sets them up."
+            }
+            action={
+              TOWER_ACTIVITY_LIST.length ? (
+                <div className="flex flex-wrap justify-center gap-2">
+                  {TOWER_ACTIVITY_LIST.map((definition) => (
+                    <Button key={definition.key} variant="outline" size="sm" asChild>
+                      <Link href={activityHref(definition.key)}>{definition.label}</Link>
+                    </Button>
+                  ))}
+                </div>
+              ) : undefined
+            }
+          />
+        </TpCard>
       </TowerProgressShell>
     );
   }
 
-  const definition = TOWER_ACTIVITY_DEFINITIONS[activity];
+  const definition = activityDefinition(activity);
   const activitySummary = summary.activities.find((entry) => entry.activity === activity);
+  const field = (key: string) => towerFieldSetting(settings.fieldControl, "tower", key);
+  const locationField = field("location");
+  const contractorField = field("contractor");
+  const typeField = field("towerType");
+  const sectionField = field("section");
+  // The activity's own progress fields chosen to show here (Settings › Activities).
+  const progressFields = definition.fields.filter((entry) => entry.showInRegister);
 
   // This activity's state per tower, worked out once rather than in every cell.
-  const rows: ActivityRow[] = filtered.map((tower) => {
-    const state = tower.activities[activity];
-    const missing = missingRequiredPhotoKinds(activity, state.presentPhotoKinds);
-    return {
-      id: tower.id,
-      tower,
-      state,
-      missing,
-      evidenceGap: isActivityComplete(state.status) && missing.length > 0,
-      days: daysInCurrentStatus(state),
-    };
-  });
+  const rows: ActivityRow[] = filtered
+    .filter((tower) => tower.activities[activity])
+    .map((tower) => {
+      const state = tower.activities[activity];
+      const missing = missingRequiredPhotoKinds(activity, state.presentPhotoKinds);
+      return {
+        id: tower.id,
+        tower,
+        state,
+        missing,
+        evidenceGap: isActivityComplete(state.status) && missing.length > 0,
+        days: daysInCurrentStatus(state),
+      };
+    });
 
   const columns: PmListColumn<ActivityRow>[] = [
     {
-      header: "Tower",
+      header: field("towerNo").label,
       mobile: "title",
       cell: ({ tower }) => (
         <>
@@ -166,7 +199,7 @@ function ActivityWorkspace() {
           >
             {tower.towerNo}
           </Link>
-          {tower.towerType ? (
+          {typeField.visible && tower.towerType ? (
             <p className="text-xs font-normal text-muted-foreground">{tower.towerType}</p>
           ) : null}
         </>
@@ -185,15 +218,23 @@ function ActivityWorkspace() {
           </p>
         ) : null,
     },
-    {
-      header: "Location",
-      className: "max-w-40 truncate",
-      cell: ({ tower }) => tower.location || "—",
-    },
-    {
-      header: "Contractor",
-      cell: ({ tower }) => tower.contractor || "—",
-    },
+    ...(locationField.visible
+      ? [
+          {
+            header: locationField.label,
+            className: "max-w-40 truncate",
+            cell: ({ tower }: ActivityRow) => tower.location || "—",
+          },
+        ]
+      : []),
+    ...(contractorField.visible
+      ? [
+          {
+            header: contractorField.label,
+            cell: ({ tower }: ActivityRow) => tower.contractor || "—",
+          },
+        ]
+      : []),
     {
       header: "Status",
       mobile: "aside",
@@ -228,19 +269,32 @@ function ActivityWorkspace() {
           },
         ]
       : []),
+    ...progressFields.map((entry) => ({
+      header: entry.label,
+      mobile: "detail" as const,
+      className: "max-w-40",
+      cell: ({ state }: ActivityRow) => {
+        const text = formatCustomFieldValue(entry, state.customFields?.[entry.id]);
+        return (
+          <span className="block truncate text-xs" title={text}>
+            {text || "—"}
+          </span>
+        );
+      },
+    })),
     {
       header: "Evidence",
       className: "text-center",
-      cell: ({ state, missing }) => (
+      cell: ({ missing }) => (
         <StatusBadge
-          tone={hasCompleteEvidence(activity, state) ? "success" : "danger"}
+          tone={missing.length ? "danger" : "success"}
           title={
             missing.length
-              ? `Missing: ${missing.map((kind) => TOWER_PHOTO_KIND_LABELS[kind]).join(", ")}`
+              ? `Missing: ${missing.map((kind) => photoKindLabel(kind)).join(", ")}`
               : "Minimum set complete"
           }
         >
-          {state.presentPhotoKinds.length}/{definition.requiredPhotoKinds.length}
+          {definition.requiredPhotoKinds.length - missing.length}/{definition.requiredPhotoKinds.length}
         </StatusBadge>
       ),
     },
@@ -290,173 +344,188 @@ function ActivityWorkspace() {
       : []),
   ];
 
+  const requiredNames = definition.requiredPhotoKinds.map((kind) => photoKindLabel(kind)).join(", ");
+
   return (
     <TowerProgressShell>
-      <PageHeader
+      <TowerProgressHero
         title={definition.label}
-        description={
-          project
-            ? `${definition.label} across ${towers.length} towers on ${project.projectName}.`
-            : `${definition.label} across the line.`
-        }
-        icon={HardHat}
-        backHref={towerProgressHref(mappingId)}
+        icon={Layers}
+        inlineActions
         actions={
           <>
             <Button
               variant="outline"
               onClick={() => void reload()}
               aria-label="Refresh"
-              className="max-sm:px-3"
+              title="Refresh"
+              className={cn(HERO_SECONDARY_BUTTON, "px-3")}
             >
-              <RefreshCw className="h-4 w-4 sm:mr-2" />
-              <span className="hidden sm:inline">Refresh</span>
+              <RefreshCw className="h-4 w-4" />
             </Button>
             {permissions.viewReports ? (
-              <Button variant="outline" asChild className="max-sm:px-3">
+              <Button asChild className={cn(HERO_PRIMARY_BUTTON, "max-sm:px-3")}>
                 <Link
-                  href={towerProgressHref(mappingId, `reports/${ACTIVITY_ROUTE_SEGMENTS[activity]}`)}
+                  href={towerProgressHref(mappingId, `reports/${ACTIVITY_ROUTE_SEGMENTS[activity] ?? activity}`)}
                   aria-label={`${definition.label} report`}
                 >
                   <BarChart3 className="h-4 w-4 sm:mr-2" />
-                  <span className="hidden sm:inline">{definition.label} report</span>
+                  <span className="hidden sm:inline">Report</span>
                 </Link>
               </Button>
             ) : null}
           </>
         }
-      />
-
-      <TowerProgressNav />
-
-      {/* Sibling activities, so the crew can move along the sequence without going back to the hub. */}
-      <div className="flex flex-wrap gap-1.5">
-        {TOWER_ACTIVITY_LIST.map((entry) => (
-          <Button
-            key={entry.key}
-            variant={entry.key === activity ? "default" : "outline"}
-            size="sm"
-            asChild
-          >
+      >
+        {/* Sibling activities, so the crew can move along the sequence without going back. One
+            swipeable row on a phone. */}
+        <nav
+          aria-label="Activities"
+          className="no-scrollbar -mx-3 flex gap-1.5 overflow-x-auto px-3 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
+        >
+          {TOWER_ACTIVITY_LIST.map((entry) => (
             <Link
-              href={towerProgressHref(mappingId, `activity/${ACTIVITY_ROUTE_SEGMENTS[entry.key]}`)}
+              key={entry.key}
+              href={activityHref(entry.key)}
+              aria-current={entry.key === activity ? "page" : undefined}
+              className="shrink-0"
             >
-              {entry.shortLabel}
+              <HeroChip active={entry.key === activity}>{entry.shortLabel}</HeroChip>
             </Link>
-          </Button>
-        ))}
-      </div>
+          ))}
+        </nav>
+      </TowerProgressHero>
 
       {activitySummary ? (
-        <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-            <MetricCard
-              label={definition.measure === "span" ? "Total spans" : "Total towers"}
-              value={activitySummary.total}
-              detail={
-                definition.measure === "span" && activitySummary.quantityM > 0
-                  ? formatKm(activitySummary.quantityM)
-                  : `${definition.measure === "span" ? "Span" : "Tower"} activity`
-              }
-            />
-            <MetricCard
-              label="Completed"
-              value={activitySummary.completed}
-              detail={`${activitySummary.completionPct}% of scope`}
-              tone={activitySummary.completionPct === 100 ? "good" : "neutral"}
-            />
-            <MetricCard label="In progress" value={activitySummary.inProgress} detail="Under way" />
-            <MetricCard label="Pending" value={activitySummary.pending} detail="Not yet complete" />
-            <MetricCard
-              label="Blocked / on hold"
-              value={activitySummary.blocked + activitySummary.hold}
-              detail="Need intervention"
-              tone={activitySummary.blocked + activitySummary.hold > 0 ? "bad" : "neutral"}
-            />
-            <MetricCard
-              label="No evidence"
-              value={activitySummary.missingEvidence}
-              detail="Completed without photos"
-              tone={activitySummary.missingEvidence > 0 ? "warn" : "good"}
-            />
-          </div>
-          <Progress value={activitySummary.completionPct} className="h-2" />
-        </>
+        <TpFigureRow count={6}>
+          <TpFigureTile
+            icon={ListTree}
+            colours={TP_COLOURS.ember}
+            label={definition.measure === "span" ? "Total spans" : "Total towers"}
+            value={activitySummary.total}
+            detail={
+              definition.measure === "span" && activitySummary.quantityM > 0
+                ? formatKm(activitySummary.quantityM)
+                : `${definition.measure === "span" ? "Span" : "Tower"} activity`
+            }
+          />
+          <TpFigureTile
+            icon={CheckCircle2}
+            colours={TP_COLOURS.emerald}
+            label="Completed"
+            value={activitySummary.completed}
+            detail={`${activitySummary.completionPct}% of scope`}
+          />
+          <TpFigureTile
+            icon={Clock}
+            colours={TP_COLOURS.sky}
+            label="In progress"
+            value={activitySummary.inProgress}
+            detail="Under way"
+          />
+          <TpFigureTile
+            icon={PauseCircle}
+            colours={TP_COLOURS.slate}
+            label="Pending"
+            value={activitySummary.pending}
+            detail="Not yet complete"
+          />
+          <TpFigureTile
+            icon={AlertTriangle}
+            colours={TP_COLOURS.rose}
+            label="Blocked / on hold"
+            value={activitySummary.blocked + activitySummary.hold}
+            detail="Need intervention"
+            alert={activitySummary.blocked + activitySummary.hold > 0 ? "danger" : undefined}
+          />
+          <TpFigureTile
+            icon={Camera}
+            colours={TP_COLOURS.amber}
+            label="No evidence"
+            value={activitySummary.missingEvidence}
+            detail="Completed without photos"
+            alert={activitySummary.missingEvidence > 0 ? "warning" : undefined}
+          />
+        </TpFigureRow>
       ) : null}
 
       <section className="space-y-3">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 space-y-1.5">
-            <h2 className="text-base font-semibold leading-none tracking-tight">
-              {filtered.length} of {towers.length} towers
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              Requires {definition.requiredPhotoKinds.length} photograph
-              {definition.requiredPhotoKinds.length === 1 ? "" : "s"} to complete:{" "}
-              {definition.requiredPhotoKinds
-                .map((kind) => TOWER_PHOTO_KIND_LABELS[kind])
-                .join(", ")}
-              .
-            </p>
-          </div>
-          <FilterBar
-            search={{ value: search, onChange: setSearch, placeholder: "Tower, location..." }}
-            activeCount={[section, contractor, status].filter((value) => value !== "All").length}
-            onClear={() => {
-              setSearch("");
-              setSection("All");
-              setContractor("All");
-              setStatus("All");
-            }}
-          >
-            {sections.length ? (
-              <Select value={section} onValueChange={setSection}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="All">All sections</SelectItem>
-                  {sections.map((entry) => (
-                    <SelectItem key={entry} value={entry}>
-                      {entry}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
-            {contractors.length ? (
-              <Select value={contractor} onValueChange={setContractor}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="All">All contractors</SelectItem>
-                  {contractors.map((entry) => (
-                    <SelectItem key={entry} value={entry}>
-                      {entry}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
-            <Select
-              value={status}
-              onValueChange={(value) => setStatus(value as TowerActivityStatus | "All")}
-            >
-              <SelectTrigger>
+        <TpSectionHeading
+          icon={ListTree}
+          colours={TP_COLOURS.violet}
+          title="Towers"
+          pill={
+            <TpPill tone={filtered.length === towers.length ? "neutral" : "warning"}>
+              {filtered.length === towers.length
+                ? towers.length
+                : `${filtered.length} of ${towers.length}`}
+            </TpPill>
+          }
+          tip={
+            definition.requiredPhotoKinds.length
+              ? `Completing ${definition.label} needs ${definition.requiredPhotoKinds.length} photograph${
+                  definition.requiredPhotoKinds.length === 1 ? "" : "s"
+                }: ${requiredNames}.`
+              : `${definition.label} needs no photographs to complete.`
+          }
+        />
+        <FilterBar
+          search={{ value: search, onChange: setSearch, placeholder: "Tower, location..." }}
+          activeCount={[section, contractor, status].filter((value) => value !== "All").length}
+          onClear={() => {
+            setSearch("");
+            setSection("All");
+            setContractor("All");
+            setStatus("All");
+          }}
+        >
+          {sectionField.visible && sections.length ? (
+            <Select value={section} onValueChange={setSection}>
+              <SelectTrigger aria-label={`Filter by ${sectionField.label}`} className="text-left">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="All">Any status</SelectItem>
-                {TOWER_ACTIVITY_STATUSES.map((entry) => (
+                <SelectItem value="All">All: {sectionField.label}</SelectItem>
+                {sections.map((entry) => (
                   <SelectItem key={entry} value={entry}>
-                    {entry}
+                    <span className="block truncate">{entry}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          </FilterBar>
-        </div>
+          ) : null}
+          {contractorField.visible && contractors.length ? (
+            <Select value={contractor} onValueChange={setContractor}>
+              <SelectTrigger aria-label={`Filter by ${contractorField.label}`} className="text-left">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="All">All: {contractorField.label}</SelectItem>
+                {contractors.map((entry) => (
+                  <SelectItem key={entry} value={entry}>
+                    <span className="block truncate">{entry}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+          <Select
+            value={status}
+            onValueChange={(value) => setStatus(value as TowerActivityStatus | "All")}
+          >
+            <SelectTrigger aria-label="Filter by status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="All">Any status</SelectItem>
+              {TOWER_ACTIVITY_STATUSES.map((entry) => (
+                <SelectItem key={entry} value={entry}>
+                  {entry}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FilterBar>
 
         <PmDataList
           rows={rows}

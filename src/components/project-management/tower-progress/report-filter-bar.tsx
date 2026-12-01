@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { CalendarDays } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
@@ -399,11 +400,16 @@ function useDebouncedSearch(
   return [draft, setDraft];
 }
 
+/**
+ * The report’s period, on one line: on a phone the label gives way to a calendar icon (it stays the
+ * input’s accessible name) so the date takes the row; from `sm` the label shows beside it.
+ */
 function PeriodField({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <div className="sm:w-auto">{children}</div>
+    <div className="flex min-w-0 items-center gap-2">
+      <CalendarDays className="h-4 w-4 shrink-0 text-muted-foreground sm:hidden" aria-hidden="true" />
+      <span className="hidden shrink-0 text-sm text-muted-foreground sm:inline">{label}</span>
+      <div className="min-w-0 flex-1 sm:w-auto sm:flex-none">{children}</div>
     </div>
   );
 }

@@ -7,6 +7,11 @@
  * for exactly that tower and that activity, which is the interaction the whole feature turns on: a
  * site engineer looking for "T-37, foundation" should reach the right form in one click rather than
  * navigating to a tower, then a tab, then a form.
+ *
+ * Everything that varies by project follows its settings: the activity columns (Settings ›
+ * Activities), the built-in columns' names and whether they show (Settings › Field control), and
+ * the project's own tower fields marked "show in register" (Settings › Tower fields). Towers are
+ * added and edited on full pages (`towers/new`, `towers/{id}/edit`), several at a time if wanted.
  */
 
 import { useMemo, useState } from "react";
@@ -39,9 +44,12 @@ import {
   TOWER_ACTIVITY_STATUSES,
   activityStatusStyles,
   activityStatusToken,
+  defaultTowerActivity,
+  formatCustomFieldValue,
   formatTowerDate,
   hasCompleteEvidence,
   isActivityComplete,
+  towerFieldSetting,
   towerProgressHref,
   type ProjectTower,
   type TowerActivity,
@@ -53,17 +61,23 @@ import { useTowerProgress } from "@/components/project-management/tower-progress
 import { ProgressUpdateDialog } from "@/components/project-management/tower-progress/progress-update-dialog";
 import {
   TowerDeleteDialog,
-  TowerFormDialog,
   TowerImportDialog,
 } from "@/components/project-management/tower-progress/tower-dialogs";
 import {
   EmptyState,
+  HERO_PRIMARY_BUTTON,
+  HERO_SECONDARY_BUTTON,
   TowerProgressGuard,
-  TowerProgressNav,
+  TowerProgressHero,
   TowerProgressShell,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
+import {
+  HeroChip,
+  TP_COLOURS,
+  TpPill,
+  TpSectionHeading,
+} from "@/components/project-management/tower-progress/pages-parts";
 import { FilterBar } from "@/components/shared/filter-bar";
-import { PageHeader } from "@/components/shared/page-header";
 
 export default function TowerRegisterPage() {
   return (
@@ -71,6 +85,13 @@ export default function TowerRegisterPage() {
       <TowerRegister />
     </TowerProgressGuard>
   );
+}
+
+/** Columns for the phone's activity tiles: an even grid for any number of activities. */
+function tileColumns(count: number): string {
+  if (count <= 2) return "grid-cols-2";
+  if (count === 4 || count === 8) return "grid-cols-4";
+  return "grid-cols-3";
 }
 
 function TowerRegister() {
@@ -83,11 +104,23 @@ function TowerRegister() {
   const [contractor, setContractor] = useState("All");
   const [status, setStatus] = useState<TowerActivityStatus | "All">("All");
 
-  const [formTower, setFormTower] = useState<ProjectTower | null>(null);
-  const [isFormOpen, setIsFormOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ProjectTower | null>(null);
   const [update, setUpdate] = useState<{ tower: ProjectTower; activity: TowerActivity } | null>(null);
+
+  // The built-in fields as the project names and shows them (Settings › Field control).
+  const field = (key: string) => towerFieldSetting(settings.fieldControl, "tower", key);
+  const towerNoField = field("towerNo");
+  const typeField = field("towerType");
+  const sectionField = field("section");
+  const locationField = field("location");
+  const contractorField = field("contractor");
+
+  const enabledTowerFields = useMemo(
+    () => settings.towerFields.filter((entry) => entry.enabled),
+    [settings.towerFields],
+  );
+  const registerFields = enabledTowerFields.filter((entry) => entry.showInRegister);
 
   const sections = useMemo(() => distinctValues(towers, "section"), [towers]);
   const towerTypes = useMemo(() => distinctValues(towers, "towerType"), [towers]);
@@ -103,20 +136,28 @@ function TowerRegister() {
       await exportRowsToExcel(
         `${project?.projectName ?? "project"} tower register`,
         filtered.map((tower) => ({
-          "Tower No": tower.towerNo,
-          "Tower Type": tower.towerType ?? "",
-          Section: tower.section ?? "",
-          Location: tower.location ?? "",
-          Latitude: tower.latitude ?? "",
-          Longitude: tower.longitude ?? "",
-          Contractor: tower.contractor ?? "",
-          "Span To Next (m)": tower.spanToNextM ?? "",
+          [towerNoField.label]: tower.towerNo,
+          ...(typeField.visible ? { [typeField.label]: tower.towerType ?? "" } : {}),
+          ...(sectionField.visible ? { [sectionField.label]: tower.section ?? "" } : {}),
+          ...(locationField.visible ? { [locationField.label]: tower.location ?? "" } : {}),
+          ...(field("latitude").visible ? { [field("latitude").label]: tower.latitude ?? "" } : {}),
+          ...(field("longitude").visible ? { [field("longitude").label]: tower.longitude ?? "" } : {}),
+          ...(contractorField.visible ? { [contractorField.label]: tower.contractor ?? "" } : {}),
+          ...(field("spanToNextM").visible
+            ? { [field("spanToNextM").label]: tower.spanToNextM ?? "" }
+            : {}),
+          ...Object.fromEntries(
+            enabledTowerFields.map((entry) => [
+              entry.label,
+              formatCustomFieldValue(entry, tower.customFields[entry.id]),
+            ]),
+          ),
           ...Object.fromEntries(
             TOWER_ACTIVITY_LIST.flatMap((definition) => {
               const state = tower.activities[definition.key];
               return [
-                [definition.label, state.status],
-                [`${definition.label} Completed`, state.completedDate ?? ""],
+                [definition.label, state?.status ?? ""],
+                [`${definition.label} Completed`, state?.completedDate ?? ""],
               ];
             }),
           ),
@@ -143,6 +184,7 @@ function TowerRegister() {
     labelled = false,
   ) => {
     const state = tower.activities[definition.key];
+    if (!state) return null;
     const evidenceGap =
       isActivityComplete(state.status) && !hasCompleteEvidence(definition.key, state);
     return (
@@ -155,7 +197,7 @@ function TowerRegister() {
           state.completedDate ? ` · ${formatTowerDate(state.completedDate)}` : ""
         }${evidenceGap ? " · photographs missing" : ""}`}
         className={cn(
-          "w-full rounded px-1.5 py-1 text-[11px] font-semibold transition",
+          "w-full rounded-lg px-1.5 py-1 text-[11px] font-semibold transition",
           labelled && "flex flex-col items-center justify-center gap-0.5 px-1 leading-tight",
           activityStatusStyles[state.status],
           permissions.updateProgress
@@ -166,7 +208,10 @@ function TowerRegister() {
       >
         {labelled ? (
           <>
-            <span className="max-w-full truncate text-[10px] font-medium">{definition.shortLabel}</span>
+            {/* Wraps rather than truncates: "Conductor-Stringing" breaks at its hyphen. */}
+            <span className="max-w-full break-words text-center text-[10px] font-medium">
+              {definition.shortLabel}
+            </span>
             <span>{activityStatusToken[state.status]}</span>
           </>
         ) : (
@@ -176,40 +221,65 @@ function TowerRegister() {
     );
   };
 
+  const editHref = (tower: ProjectTower) => towerProgressHref(mappingId, `towers/${tower.id}/edit`);
+
   const columns: PmListColumn<ProjectTower>[] = [
     {
-      header: "Tower",
+      header: towerNoField.label,
       mobile: "title",
       className: "sticky left-0 z-10 bg-card",
-      cell: (tower) => (
-        <>
-          <Link
-            href={towerProgressHref(mappingId, `towers/${tower.id}`)}
-            className="font-medium hover:underline"
-          >
-            {tower.towerNo}
-          </Link>
-          <p className="text-xs font-normal text-muted-foreground">
-            {[tower.towerType, tower.contractor].filter(Boolean).join(" · ") || "—"}
-          </p>
-        </>
-      ),
+      cell: (tower) => {
+        const subtitle = [
+          typeField.visible ? tower.towerType : undefined,
+          contractorField.visible ? tower.contractor : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return (
+          <>
+            <Link
+              href={towerProgressHref(mappingId, `towers/${tower.id}`)}
+              className="font-medium hover:underline"
+            >
+              {tower.towerNo}
+            </Link>
+            {subtitle ? <p className="text-xs font-normal text-muted-foreground">{subtitle}</p> : null}
+          </>
+        );
+      },
     },
-    {
-      header: "Location",
-      mobile: "title",
+    ...(locationField.visible || sectionField.visible
+      ? [
+          {
+            header: locationField.visible ? locationField.label : sectionField.label,
+            mobile: "title" as const,
+            className: "max-w-40",
+            cell: (tower: ProjectTower) => (
+              <>
+                {locationField.visible ? (
+                  <p className="truncate text-xs" title={tower.location}>
+                    {tower.location || "—"}
+                  </p>
+                ) : null}
+                {sectionField.visible && tower.section ? (
+                  <p className="truncate text-[11px] text-muted-foreground">{tower.section}</p>
+                ) : null}
+              </>
+            ),
+          },
+        ]
+      : []),
+    // The project's own fields it chose to see here (Settings › Tower fields).
+    ...registerFields.map((entry) => ({
+      header: entry.label,
+      mobile: "detail" as const,
       className: "max-w-40",
-      cell: (tower) => (
-        <>
-          <p className="truncate text-xs" title={tower.location}>
-            {tower.location || "—"}
-          </p>
-          {tower.section ? (
-            <p className="truncate text-[11px] text-muted-foreground">{tower.section}</p>
-          ) : null}
-        </>
+      cell: (tower: ProjectTower) => (
+        <span className="block truncate text-xs" title={formatCustomFieldValue(entry, tower.customFields[entry.id])}>
+          {formatCustomFieldValue(entry, tower.customFields[entry.id]) || "—"}
+        </span>
       ),
-    },
+    })),
     ...TOWER_ACTIVITY_LIST.map((definition) => ({
       header: definition.shortLabel,
       className: "text-center",
@@ -247,16 +317,10 @@ function TowerRegister() {
             cell: (tower: ProjectTower) => (
               <div className="flex justify-end gap-1">
                 {permissions.editTower ? (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => {
-                      setFormTower(tower);
-                      setIsFormOpen(true);
-                    }}
-                    aria-label={`Edit ${tower.towerNo}`}
-                  >
-                    <Pencil className="h-4 w-4" />
+                  <Button variant="ghost" size="icon" asChild>
+                    <Link href={editHref(tower)} aria-label={`Edit ${tower.towerNo}`}>
+                      <Pencil className="h-4 w-4" />
+                    </Link>
                   </Button>
                 ) : null}
                 {permissions.deleteTower ? (
@@ -274,31 +338,25 @@ function TowerRegister() {
           },
         ]
       : []),
-    // Phone only: the seven activities as labelled, thumb-sized tiles — a tap opens the update for
-    // that tower and activity, exactly as a cell of the desktop matrix does — then Edit / Remove.
+    // Phone only: the activities as labelled, thumb-sized tiles — a tap opens the update for that
+    // tower and activity, exactly as a cell of the desktop matrix does — then Edit / Remove.
     {
       header: "Activities",
       mobile: "footer",
       className: "hidden",
       cell: (tower) => (
         <div className="w-full space-y-2">
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className={cn("grid gap-1.5", tileColumns(TOWER_ACTIVITY_LIST.length))}>
             {TOWER_ACTIVITY_LIST.map((definition) => activityButton(tower, definition, true))}
           </div>
           {permissions.editTower || permissions.deleteTower ? (
             <div className="flex gap-2">
               {permissions.editTower ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setFormTower(tower);
-                    setIsFormOpen(true);
-                  }}
-                  aria-label={`Edit ${tower.towerNo}`}
-                >
-                  <Pencil className="mr-2 h-4 w-4" />
-                  Edit
+                <Button variant="outline" size="sm" asChild>
+                  <Link href={editHref(tower)} aria-label={`Edit ${tower.towerNo}`}>
+                    <Pencil className="mr-2 h-4 w-4" />
+                    Edit
+                  </Link>
                 </Button>
               ) : null}
               {permissions.deleteTower ? (
@@ -319,34 +377,32 @@ function TowerRegister() {
     },
   ];
 
+  const activeFilters = [section, towerType, contractor, status].filter((value) => value !== "All").length;
+
   return (
     <TowerProgressShell>
-      <PageHeader
+      <TowerProgressHero
         title="Tower register"
-        description={
-          project
-            ? `${towers.length} towers on ${project.projectName}. Click an activity to record progress.`
-            : "Click any activity to record progress."
-        }
         icon={ListTree}
-        backHref={towerProgressHref(mappingId)}
+        inlineActions
         actions={
           <>
             <Button
               variant="outline"
               onClick={() => void reload()}
               aria-label="Refresh"
-              className="max-sm:px-3"
+              title="Refresh"
+              className={cn(HERO_SECONDARY_BUTTON, "px-3")}
             >
-              <RefreshCw className="h-4 w-4 sm:mr-2" />
-              <span className="hidden sm:inline">Refresh</span>
+              <RefreshCw className="h-4 w-4" />
             </Button>
             {permissions.export && towers.length > 0 ? (
               <Button
                 variant="outline"
                 onClick={() => void handleExport()}
                 aria-label="Export"
-                className="max-sm:px-3"
+                title="Export to Excel"
+                className={cn(HERO_SECONDARY_BUTTON, "max-sm:px-3")}
               >
                 <Download className="h-4 w-4 sm:mr-2" />
                 <span className="hidden sm:inline">Export</span>
@@ -357,28 +413,32 @@ function TowerRegister() {
                 variant="outline"
                 onClick={() => setIsImportOpen(true)}
                 aria-label="Import"
-                className="max-sm:px-3"
+                title="Import a tower schedule"
+                className={cn(HERO_SECONDARY_BUTTON, "max-sm:px-3")}
               >
                 <Upload className="h-4 w-4 sm:mr-2" />
                 <span className="hidden sm:inline">Import</span>
               </Button>
             ) : null}
             {permissions.addTower ? (
-              <Button
-                onClick={() => {
-                  setFormTower(null);
-                  setIsFormOpen(true);
-                }}
-              >
-                <Plus className="mr-2 h-4 w-4" />
-                Add tower
+              <Button asChild className={cn(HERO_PRIMARY_BUTTON, "max-sm:px-3")}>
+                <Link href={towerProgressHref(mappingId, "towers/new")} aria-label="Add towers">
+                  <Plus className="h-4 w-4 sm:mr-2" />
+                  <span className="hidden sm:inline">Add towers</span>
+                </Link>
               </Button>
             ) : null}
           </>
         }
-      />
-
-      <TowerProgressNav />
+      >
+        <div className="flex flex-wrap gap-1.5">
+          <HeroChip>{towers.length} towers</HeroChip>
+          <HeroChip>{TOWER_ACTIVITY_LIST.length} activities</HeroChip>
+          <HeroChip>
+            {settings.evidenceEnforcement === "block" ? "Photos required to complete" : "Photos flagged, not required"}
+          </HeroChip>
+        </div>
+      </TowerProgressHero>
 
       {error ? (
         <Alert variant="destructive">
@@ -388,22 +448,26 @@ function TowerRegister() {
       ) : null}
 
       <section className="space-y-3">
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-          <div className="min-w-0 space-y-1.5">
-            <h2 className="text-base font-semibold leading-none tracking-tight">
-              {filtered.length} of {towers.length} towers
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              {settings.evidenceEnforcement === "block"
-                ? "Completion requires the activity's minimum photographs."
-                : "Completion without photographs is allowed but flagged."}
-            </p>
-          </div>
-        </div>
-
+        <TpSectionHeading
+          icon={ListTree}
+          colours={TP_COLOURS.ember}
+          title="Towers"
+          pill={
+            <TpPill tone={filtered.length === towers.length ? "neutral" : "warning"}>
+              {filtered.length === towers.length
+                ? towers.length
+                : `${filtered.length} of ${towers.length}`}
+            </TpPill>
+          }
+          tip={
+            settings.evidenceEnforcement === "block"
+              ? "Completing an activity requires its minimum photographs. Click any activity cell to record progress for that tower."
+              : "Completing an activity without its photographs is allowed but flagged with an amber ring. Click any activity cell to record progress for that tower."
+          }
+        />
         <FilterBar
           search={{ value: search, onChange: setSearch, placeholder: "Tower, location, contractor..." }}
-          activeCount={[section, towerType, contractor, status].filter((value) => value !== "All").length}
+          activeCount={activeFilters}
           onClear={() => {
             setSearch("");
             setSection("All");
@@ -412,19 +476,25 @@ function TowerRegister() {
             setStatus("All");
           }}
         >
-          <FilterSelect value={section} onChange={setSection} options={sections} label="sections" />
-          <FilterSelect value={towerType} onChange={setTowerType} options={towerTypes} label="types" />
-          <FilterSelect
-            value={contractor}
-            onChange={setContractor}
-            options={contractors}
-            label="contractors"
-          />
+          {sectionField.visible ? (
+            <FilterSelect value={section} onChange={setSection} options={sections} label={sectionField.label} />
+          ) : null}
+          {typeField.visible ? (
+            <FilterSelect value={towerType} onChange={setTowerType} options={towerTypes} label={typeField.label} />
+          ) : null}
+          {contractorField.visible ? (
+            <FilterSelect
+              value={contractor}
+              onChange={setContractor}
+              options={contractors}
+              label={contractorField.label}
+            />
+          ) : null}
           <Select
             value={status}
             onValueChange={(value) => setStatus(value as TowerActivityStatus | "All")}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Filter by status">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -447,13 +517,25 @@ function TowerRegister() {
             !towers.length ? (
               <EmptyState
                 title="No towers yet"
-                description="Add the first tower, or import the client's schedule as a spreadsheet."
+                description="Add towers one at a time or several at once, or import the client's schedule as a spreadsheet."
                 action={
-                  permissions.importTowers ? (
-                    <Button onClick={() => setIsImportOpen(true)}>
-                      <Upload className="mr-2 h-4 w-4" />
-                      Import tower schedule
-                    </Button>
+                  permissions.addTower || permissions.importTowers ? (
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {permissions.addTower ? (
+                        <Button asChild>
+                          <Link href={towerProgressHref(mappingId, "towers/new")}>
+                            <Plus className="mr-2 h-4 w-4" />
+                            Add towers
+                          </Link>
+                        </Button>
+                      ) : null}
+                      {permissions.importTowers ? (
+                        <Button variant="outline" onClick={() => setIsImportOpen(true)}>
+                          <Upload className="mr-2 h-4 w-4" />
+                          Import tower schedule
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : undefined
                 }
               />
@@ -465,26 +547,25 @@ function TowerRegister() {
             )
           }
         />
+
+        {/* Legend, because the matrix is deliberately terse. */}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span className="font-bold">Legend:</span>
+          {TOWER_ACTIVITY_STATUSES.map((entry) => (
+            <Badge key={entry} className={cn(activityStatusStyles[entry], "text-[10px]")}>
+              {activityStatusToken[entry]} {entry}
+            </Badge>
+          ))}
+          <span className="ml-2 rounded px-1.5 py-0.5 ring-2 ring-amber-400">amber ring</span>
+          <span>= completed without its photographs</span>
+        </div>
       </section>
 
-      {/* Legend, because the matrix is deliberately terse. */}
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span className="font-medium">Legend:</span>
-        {TOWER_ACTIVITY_STATUSES.map((entry) => (
-          <Badge key={entry} className={cn(activityStatusStyles[entry], "text-[10px]")}>
-            {activityStatusToken[entry]} {entry}
-          </Badge>
-        ))}
-        <span className="ml-2 rounded px-1.5 py-0.5 ring-2 ring-amber-400">amber ring</span>
-        <span>= completed without its photographs</span>
-      </div>
-
-      <TowerFormDialog tower={formTower} open={isFormOpen} onOpenChange={setIsFormOpen} />
       <TowerImportDialog open={isImportOpen} onOpenChange={setIsImportOpen} />
       <TowerDeleteDialog tower={deleteTarget} onOpenChange={() => setDeleteTarget(null)} />
       <ProgressUpdateDialog
         tower={update?.tower ?? null}
-        activity={update?.activity ?? "erection"}
+        activity={update?.activity ?? defaultTowerActivity()}
         open={Boolean(update)}
         onOpenChange={(open) => !open && setUpdate(null)}
       />
@@ -506,14 +587,14 @@ function FilterSelect({
   if (!options.length) return null;
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger aria-label={`Filter by ${label}`}>
+      <SelectTrigger aria-label={`Filter by ${label}`} className="text-left">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="All">All {label}</SelectItem>
+        <SelectItem value="All">All: {label}</SelectItem>
         {options.map((option) => (
           <SelectItem key={option} value={option}>
-            {option}
+            <span className="block truncate">{option}</span>
           </SelectItem>
         ))}
       </SelectContent>

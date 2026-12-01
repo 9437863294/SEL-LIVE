@@ -4,16 +4,30 @@
  * Tower Progress dashboard — the project's live position, tower by tower.
  *
  * Nothing here is entered or maintained: every figure is derived from the tower register and the
- * progress-update history, so it moves the moment a site engineer records work. That is the point of
- * the whole feature, and this screen is where it becomes visible.
+ * progress-update history, so it moves the moment a site engineer records work. Figures and charts
+ * only (the user's rule for sidebar modules: the first page is a dashboard, never a page of links) —
+ * the sidebar is where the screens are.
+ *
+ * The activities are the project's own (Settings › Activities), so every tile, bar and table row
+ * here follows its list rather than a fixed six.
  */
 
 import Link from "next/link";
-import { BarChart3, HardHat, ListTree, RefreshCw, ShieldCheck, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  BarChart3,
+  Camera,
+  CheckCircle2,
+  Gauge,
+  Layers,
+  ListTree,
+  RadioTower,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+} from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 import {
   Table,
   TableBody,
@@ -25,24 +39,35 @@ import {
 import { cn } from "@/lib/utils";
 import {
   ACTIVITY_ROUTE_SEGMENTS,
+  TOWER_ACTIVITY_LIST,
+  activityDefinition,
   formatKm,
   formatTowerDate,
   towerProgressHref,
+  type ActivitySummary,
 } from "@/lib/project-management-tower-progress";
 import { buildLatestPhotoRows } from "@/lib/project-management-tower-reports";
 import { useTowerProgress } from "@/components/project-management/tower-progress/tower-progress-provider";
 import {
   ACTIVITY_STATUS_TONE,
   EmptyState,
-  MetricCard,
+  HERO_PRIMARY_BUTTON,
+  HERO_SECONDARY_BUTTON,
   TowerProgressGuard,
-  TowerProgressNav,
+  TowerProgressHero,
   TowerProgressShell,
   TowerReportPhoto,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
-import { PageHeader } from "@/components/shared/page-header";
+import {
+  ActivityAccentChip,
+  TP_COLOURS,
+  TpCallout,
+  TpCard,
+  TpFigureRow,
+  TpFigureTile,
+  TpPill,
+} from "@/components/project-management/tower-progress/pages-parts";
 import { StatusBadge } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
 
 export default function TowerProgressDashboardPage() {
   return (
@@ -52,54 +77,95 @@ export default function TowerProgressDashboardPage() {
   );
 }
 
+/** The four parts of an activity's stacked bar, in the order they are drawn. */
+const BAR_PARTS = [
+  { key: "completed", label: "Completed", className: "bg-emerald-500" },
+  { key: "inProgress", label: "In progress", className: "bg-sky-500" },
+  { key: "hold", label: "On hold", className: "bg-amber-500" },
+  { key: "blocked", label: "Blocked", className: "bg-rose-500" },
+] as const;
+
+function barParts(activity: ActivitySummary) {
+  return BAR_PARTS.map((part) => ({ ...part, value: activity[part.key] })).filter(
+    (part) => part.value > 0,
+  );
+}
+
 function Dashboard() {
-  const { mappingId, project, towers, updates, summary, permissions, reload, error } =
-    useTowerProgress();
+  const { mappingId, towers, updates, summary, permissions, reload, error } = useTowerProgress();
 
   const pendingVerification = updates.filter((update) => update.verificationState === "Pending");
-  const latestPhotos = buildLatestPhotoRows(towers, updates).slice(0, 8);
+  const latestPhotos = buildLatestPhotoRows(towers, updates)
+    .filter((row) => row.photo)
+    .slice(0, 8);
+  const hasSpanWork = summary.activities.some((activity) => activity.measure === "span");
 
   return (
     <TowerProgressShell>
-      <PageHeader
+      <TowerProgressHero
         title="Tower Progress"
-        description={
-          project
-            ? `Tower-wise execution and photographic evidence for ${project.projectName}.`
-            : "Tower-wise execution and photographic evidence."
-        }
-        icon={HardHat}
-        backHref={`/project-management/erection?project=${encodeURIComponent(mappingId)}`}
+        icon={RadioTower}
+        backTo={`/project-management/erection?project=${encodeURIComponent(mappingId)}`}
+        inlineActions
         actions={
           <>
             <Button
               variant="outline"
               onClick={() => void reload()}
               aria-label="Refresh"
-              className="max-sm:px-3"
+              title="Refresh"
+              className={cn(HERO_SECONDARY_BUTTON, "px-3")}
             >
-              <RefreshCw className="h-4 w-4 sm:mr-2" />
-              <span className="hidden sm:inline">Refresh</span>
+              <RefreshCw className="h-4 w-4" />
             </Button>
             {permissions.viewReports ? (
-              <Button variant="outline" asChild className="max-sm:px-3">
+              <Button variant="outline" asChild className={cn(HERO_SECONDARY_BUTTON, "max-sm:px-3")}>
                 <Link href={towerProgressHref(mappingId, "reports")} aria-label="Reports">
                   <BarChart3 className="h-4 w-4 sm:mr-2" />
                   <span className="hidden sm:inline">Reports</span>
                 </Link>
               </Button>
             ) : null}
-            <Button asChild>
-              <Link href={towerProgressHref(mappingId, "towers")}>
-                <ListTree className="mr-2 h-4 w-4" />
-                Towers
+            <Button asChild className={cn(HERO_PRIMARY_BUTTON, "max-sm:px-3")}>
+              <Link href={towerProgressHref(mappingId, "towers")} aria-label="Tower register">
+                <ListTree className="h-4 w-4 sm:mr-2" />
+                <span className="hidden sm:inline">Towers</span>
               </Link>
             </Button>
           </>
         }
-      />
-
-      <TowerProgressNav />
+      >
+        {towers.length ? (
+          // The line's headline position on the band itself: one bar, and the scope beside it.
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+            <div className="flex items-baseline gap-2">
+              <span className="text-3xl font-extrabold tabular-nums leading-none sm:text-4xl">
+                {summary.overallProgressPct}%
+              </span>
+              <span className="text-xs font-bold text-orange-100">overall</span>
+            </div>
+            <div className="min-w-0 flex-1">
+              <div
+                className="h-2.5 overflow-hidden rounded-full bg-white/20"
+                role="progressbar"
+                aria-valuenow={summary.overallProgressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Overall progress"
+              >
+                <div
+                  className="h-full rounded-full bg-white"
+                  style={{ width: `${summary.overallProgressPct}%` }}
+                />
+              </div>
+              <p className="mt-1.5 text-[11.5px] font-bold text-orange-100">
+                {summary.totalTowers} towers · {summary.totalSpans} spans ·{" "}
+                {TOWER_ACTIVITY_LIST.length} activities
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </TowerProgressHero>
 
       {error ? (
         <Alert variant="destructive">
@@ -109,212 +175,306 @@ function Dashboard() {
       ) : null}
 
       {!towers.length ? (
-        <Card>
-          <CardContent className="p-0">
-            <EmptyState
-              title="No towers yet"
-              description="Tower Progress runs on a tower schedule. Add towers one at a time, or import the client's schedule as a spreadsheet — tower number, type, location, coordinates and contractor."
-              action={
-                permissions.addTower || permissions.importTowers ? (
-                  <Button asChild>
-                    <Link href={towerProgressHref(mappingId, "towers")}>
-                      <Upload className="mr-2 h-4 w-4" />
-                      Set up the tower register
-                    </Link>
-                  </Button>
-                ) : undefined
-              }
-            />
-          </CardContent>
-        </Card>
+        <TpCard icon={ListTree} title="No towers yet">
+          <EmptyState
+            title="The dashboard fills in from the tower register"
+            description="Add towers one at a time or several at once, or import the client's schedule as a spreadsheet — tower number, type, location, coordinates and contractor."
+            action={
+              permissions.addTower || permissions.importTowers ? (
+                <Button asChild>
+                  <Link
+                    href={towerProgressHref(mappingId, permissions.addTower ? "towers/new" : "towers")}
+                  >
+                    <Upload className="mr-2 h-4 w-4" />
+                    Set up the tower register
+                  </Link>
+                </Button>
+              ) : undefined
+            }
+          />
+        </TpCard>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-            <MetricCard
+          <TpFigureRow count={6}>
+            <TpFigureTile
+              icon={RadioTower}
+              colours={TP_COLOURS.ember}
               label="Total towers"
               value={summary.totalTowers}
               detail={`${summary.totalSpans} spans`}
             />
-            <MetricCard
+            <TpFigureTile
+              icon={Gauge}
+              colours={TP_COLOURS.violet}
               label="Overall progress"
               value={`${summary.overallProgressPct}%`}
-              detail="Weighted across seven activities"
+              detail={`Weighted across ${TOWER_ACTIVITY_LIST.length} activities`}
             />
-            <MetricCard
+            <TpFigureTile
+              icon={CheckCircle2}
+              colours={TP_COLOURS.emerald}
               label="Fully completed"
               value={summary.fullyCompletedTowers}
               detail={`of ${summary.totalTowers} towers`}
-              tone={summary.fullyCompletedTowers > 0 ? "good" : "neutral"}
             />
-            <MetricCard
+            <TpFigureTile
+              icon={AlertTriangle}
+              colours={TP_COLOURS.rose}
               label="Blocked towers"
               value={summary.blockedTowers}
               detail="Need intervention"
-              tone={summary.blockedTowers > 0 ? "bad" : "neutral"}
+              alert={summary.blockedTowers > 0 ? "danger" : undefined}
             />
-            <MetricCard
+            <TpFigureTile
+              icon={Camera}
+              colours={TP_COLOURS.amber}
               label="No photo evidence"
               value={summary.towersWithoutEvidence}
               detail="Completions without proof"
-              tone={summary.towersWithoutEvidence > 0 ? "warn" : "good"}
+              alert={summary.towersWithoutEvidence > 0 ? "warning" : undefined}
             />
-            <MetricCard
+            <TpFigureTile
+              icon={ShieldCheck}
+              colours={TP_COLOURS.teal}
               label="Awaiting verification"
               value={pendingVerification.length}
               detail="Updates in the queue"
-              tone={pendingVerification.length > 0 ? "warn" : "neutral"}
+              alert={pendingVerification.length > 0 ? "warning" : undefined}
             />
-          </div>
+          </TpFigureRow>
 
-          <Progress value={summary.overallProgressPct} className="h-2" />
+          {pendingVerification.length && permissions.verifyProgress ? (
+            <TpCallout
+              tone="warning"
+              title={`${pendingVerification.length} update${pendingVerification.length === 1 ? "" : "s"} awaiting verification`}
+              action={
+                <Button size="sm" variant="outline" asChild>
+                  <Link href={towerProgressHref(mappingId, "verify")}>Open the queue</Link>
+                </Button>
+              }
+            >
+              Until they are verified their photographs stay out of client-facing reports.
+            </TpCallout>
+          ) : null}
 
-          {/* ── Headline counts, the shape a director reads first ──────────────────────────── */}
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Activity completion</CardTitle>
-              <CardDescription>
-                Stringing and OPGW are counted against spans, not towers — a {summary.totalTowers}-tower
-                line has {summary.totalSpans} spans.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {/* Each card opens that trade's working screen — the crew running foundations should
-                  reach their own list from here rather than filtering the whole register. */}
-              {summary.activities.map((activity) => (
-                <Link
-                  key={activity.activity}
-                  href={towerProgressHref(
-                    mappingId,
-                    `activity/${ACTIVITY_ROUTE_SEGMENTS[activity.activity]}`,
-                  )}
-                  className="flex items-center justify-between gap-3 rounded-lg border p-3 transition hover:border-primary/50 hover:bg-muted/40"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{activity.label}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {activity.completed} of {activity.total}
-                      {activity.measure === "span" && activity.quantityM > 0
-                        ? ` · ${formatKm(activity.quantityM)}`
-                        : ""}
-                    </p>
+          {/* ── Activity completion: one tile per activity, each opening that trade's screen ── */}
+          <TpCard
+            icon={Layers}
+            colours={TP_COLOURS.violet}
+            title="Activity completion"
+            pill={<TpPill tone="neutral">{summary.activities.length}</TpPill>}
+            tip={
+              hasSpanWork
+                ? `Span activities are counted against spans, not towers — a ${summary.totalTowers}-tower line has ${summary.totalSpans} spans.`
+                : undefined
+            }
+          >
+            <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2 sm:p-4 lg:grid-cols-3">
+              {summary.activities.map((activity) => {
+                const definition = activityDefinition(activity.activity);
+                return (
+                  <Link
+                    key={activity.activity}
+                    href={towerProgressHref(
+                      mappingId,
+                      `activity/${ACTIVITY_ROUTE_SEGMENTS[activity.activity] ?? activity.activity}`,
+                    )}
+                    className="min-w-0 rounded-xl border border-border/60 p-3 transition-colors hover:border-orange-300 hover:bg-muted/40"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <ActivityAccentChip accent={definition.accent} icon={Layers} />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold">{activity.label}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {activity.completed} of {activity.total}
+                          {activity.measure === "span" ? " spans" : " towers"}
+                          {activity.measure === "span" && activity.quantityM > 0
+                            ? ` · ${formatKm(activity.quantityM)}`
+                            : ""}
+                        </p>
+                      </div>
+                      <span className="text-xl font-extrabold tabular-nums">
+                        {activity.completionPct}%
+                      </span>
+                    </div>
+                    <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={cn("h-full rounded-full bg-gradient-to-r", definition.accent)}
+                        style={{ width: `${activity.completionPct}%` }}
+                      />
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </TpCard>
+
+          {/* ── Where the line stands: a stacked bar per activity ──────────────────────────── */}
+          <TpCard
+            icon={BarChart3}
+            colours={TP_COLOURS.indigo}
+            title="Status by activity"
+            aside={
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-muted-foreground">
+                {BAR_PARTS.map((part) => (
+                  <span key={part.key} className="inline-flex items-center gap-1.5">
+                    <span className={cn("h-2.5 w-2.5 rounded-sm", part.className)} aria-hidden="true" />
+                    {part.label}
+                  </span>
+                ))}
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-muted" aria-hidden="true" />
+                  Not started
+                </span>
+              </div>
+            }
+          >
+            <div className="space-y-3 p-4 sm:p-5">
+              {summary.activities.map((activity) => {
+                const parts = barParts(activity);
+                const description = [
+                  ...parts.map((part) => `${part.label} ${part.value}`),
+                  `Not started or ready ${Math.max(
+                    0,
+                    activity.total - parts.reduce((sum, part) => sum + part.value, 0),
+                  )}`,
+                ].join(", ");
+                return (
+                  <div key={activity.activity} className="grid grid-cols-1 gap-1 sm:grid-cols-[11rem_minmax(0,1fr)_3.5rem] sm:items-center sm:gap-3">
+                    <span className="truncate text-xs font-bold">{activity.label}</span>
+                    <div
+                      className="flex h-3.5 overflow-hidden rounded-full bg-muted"
+                      role="img"
+                      aria-label={`${activity.label}: ${description}`}
+                      title={description}
+                    >
+                      {activity.total > 0
+                        ? parts.map((part) => (
+                            <div
+                              key={part.key}
+                              className={part.className}
+                              style={{ width: `${Math.min(100, (part.value / activity.total) * 100)}%` }}
+                            />
+                          ))
+                        : null}
+                    </div>
+                    <span className="text-right text-xs font-extrabold tabular-nums max-sm:hidden">
+                      {activity.completionPct}%
+                    </span>
                   </div>
-                  <span className="text-lg font-bold tabular-nums">{activity.completionPct}%</span>
-                </Link>
-              ))}
-            </CardContent>
-          </Card>
+                );
+              })}
+            </div>
+          </TpCard>
 
           {/* ── Tower status summary ───────────────────────────────────────────────────────── */}
-          <TableCard
+          <TpCard
+            icon={ListTree}
+            colours={TP_COLOURS.ember}
             title="Tower status summary"
-            description="Where every activity stands across the line, and what is stuck."
-            scroll="natural"
-            actions={
+            aside={
               permissions.viewReports ? (
                 <Button variant="outline" size="sm" asChild>
                   <Link href={towerProgressHref(mappingId, "reports/tower-status")}>
-                    Open tower status report
+                    Tower status report
                   </Link>
                 </Button>
               ) : undefined
             }
           >
             {/* A cross-tab — the columns are the point — so it scrolls sideways on a phone with
-                the activity pinned, rather than becoming seven cards of seven numbers. */}
-            <p className="px-4 py-2 text-xs text-muted-foreground sm:hidden">
+                the activity pinned, rather than becoming a card of eight numbers per activity. */}
+            <p className="px-4 pt-2 text-xs text-muted-foreground sm:hidden">
               Swipe sideways to see all columns
             </p>
-            <Table className="min-w-[720px]">
-              <TableHeader>
-                <TableRow>
-                  {/* Pinned cells need an opaque fill, or the scrolled columns show through. */}
-                  <TableHead className="sticky left-0 z-10 bg-slate-100">Activity</TableHead>
-                  <TableHead className="text-right">Total</TableHead>
-                  <TableHead className="text-right">Completed</TableHead>
-                  <TableHead className="text-right">In Progress</TableHead>
-                  <TableHead className="text-right">Pending</TableHead>
-                  <TableHead className="text-right">Blocked</TableHead>
-                  <TableHead className="text-right">On Hold</TableHead>
-                  <TableHead className="text-right">No evidence</TableHead>
-                  <TableHead className="text-right">%</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {summary.activities.map((activity) => (
-                  <TableRow key={activity.activity}>
-                    <TableCell className="sticky left-0 z-10 bg-card font-medium">
-                      {activity.label}
-                      {activity.measure === "span" ? (
-                        <span className="ml-1 text-xs text-muted-foreground">(spans)</span>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">{activity.total}</TableCell>
-                    <TableCell className="text-right tabular-nums">{activity.completed}</TableCell>
-                    <TableCell className="text-right tabular-nums">{activity.inProgress}</TableCell>
-                    <TableCell className="text-right tabular-nums">{activity.pending}</TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right tabular-nums",
-                        activity.blocked > 0 && "font-semibold text-red-700",
-                      )}
-                    >
-                      {activity.blocked}
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right tabular-nums",
-                        activity.hold > 0 && "font-semibold text-orange-700",
-                      )}
-                    >
-                      {activity.hold}
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right tabular-nums",
-                        activity.missingEvidence > 0 && "font-semibold text-amber-700",
-                      )}
-                    >
-                      {activity.missingEvidence}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold tabular-nums">
-                      {activity.completionPct}%
-                    </TableCell>
+            <div className="overflow-x-auto">
+              <Table className="min-w-[720px]">
+                <TableHeader>
+                  <TableRow>
+                    {/* Pinned cells need an opaque fill, or the scrolled columns show through. */}
+                    <TableHead className="sticky left-0 z-10 bg-slate-100">Activity</TableHead>
+                    <TableHead className="text-right">Total</TableHead>
+                    <TableHead className="text-right">Completed</TableHead>
+                    <TableHead className="text-right">In Progress</TableHead>
+                    <TableHead className="text-right">Pending</TableHead>
+                    <TableHead className="text-right">Blocked</TableHead>
+                    <TableHead className="text-right">On Hold</TableHead>
+                    <TableHead className="text-right">No evidence</TableHead>
+                    <TableHead className="text-right">%</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableCard>
+                </TableHeader>
+                <TableBody>
+                  {summary.activities.map((activity) => (
+                    <TableRow key={activity.activity}>
+                      <TableCell className="sticky left-0 z-10 bg-card font-medium">
+                        {activity.label}
+                        {activity.measure === "span" ? (
+                          <span className="ml-1 text-xs text-muted-foreground">(spans)</span>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{activity.total}</TableCell>
+                      <TableCell className="text-right tabular-nums">{activity.completed}</TableCell>
+                      <TableCell className="text-right tabular-nums">{activity.inProgress}</TableCell>
+                      <TableCell className="text-right tabular-nums">{activity.pending}</TableCell>
+                      <TableCell
+                        className={cn(
+                          "text-right tabular-nums",
+                          activity.blocked > 0 && "font-semibold text-red-700",
+                        )}
+                      >
+                        {activity.blocked}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "text-right tabular-nums",
+                          activity.hold > 0 && "font-semibold text-orange-700",
+                        )}
+                      >
+                        {activity.hold}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "text-right tabular-nums",
+                          activity.missingEvidence > 0 && "font-semibold text-amber-700",
+                        )}
+                      >
+                        {activity.missingEvidence}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {activity.completionPct}%
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </TpCard>
 
           {/* ── Latest site photographs ────────────────────────────────────────────────────── */}
           {latestPhotos.length ? (
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <CardTitle className="text-base">Latest site photographs</CardTitle>
-                    <CardDescription>
-                      The most recent evidence recorded against each tower.
-                    </CardDescription>
-                  </div>
-                  {permissions.viewReports ? (
-                    <Button variant="outline" size="sm" asChild>
-                      <Link href={towerProgressHref(mappingId, "reports/latest-photos")}>
-                        See all
-                      </Link>
-                    </Button>
-                  ) : null}
-                </div>
-              </CardHeader>
+            <TpCard
+              icon={Camera}
+              colours={TP_COLOURS.sky}
+              title="Latest site photographs"
+              pill={<TpPill tone="neutral">{latestPhotos.length}</TpPill>}
+              aside={
+                permissions.viewReports ? (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href={towerProgressHref(mappingId, "reports/latest-photos")}>See all</Link>
+                  </Button>
+                ) : undefined
+              }
+            >
               {/* A swipeable strip on a phone — eight full-width photographs stacked one under
                   another would bury the rest of the dashboard — and the grid from `sm`. */}
-              <CardContent className="no-scrollbar flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto sm:grid sm:snap-none sm:grid-cols-2 sm:overflow-visible lg:grid-cols-4">
+              <div className="no-scrollbar flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto p-4 sm:grid sm:snap-none sm:grid-cols-2 sm:overflow-visible sm:p-5 lg:grid-cols-4">
                 {latestPhotos.map((row) =>
                   row.photo ? (
                     <div key={row.towerId} className="w-[78%] shrink-0 snap-start space-y-1.5 sm:w-auto">
                       <div className="flex items-center justify-between gap-2">
                         <Link
                           href={towerProgressHref(mappingId, `towers/${row.towerId}`)}
-                          className="truncate text-sm font-medium hover:underline"
+                          className="truncate text-sm font-bold hover:underline"
                         >
                           {row.towerNo}
                         </Link>
@@ -335,26 +495,8 @@ function Dashboard() {
                     </div>
                   ) : null,
                 )}
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {pendingVerification.length && permissions.verifyProgress ? (
-            <Alert>
-              <ShieldCheck className="h-4 w-4" />
-              <AlertTitle>
-                {pendingVerification.length} update
-                {pendingVerification.length === 1 ? "" : "s"} awaiting verification
-              </AlertTitle>
-              <AlertDescription className="flex flex-wrap items-center gap-3">
-                <span>
-                  Until they are verified their photographs stay out of client-facing reports.
-                </span>
-                <Button size="sm" variant="outline" asChild>
-                  <Link href={towerProgressHref(mappingId, "verify")}>Open the queue</Link>
-                </Button>
-              </AlertDescription>
-            </Alert>
+              </div>
+            </TpCard>
           ) : null}
         </>
       )}

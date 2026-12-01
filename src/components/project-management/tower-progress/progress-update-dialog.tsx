@@ -44,19 +44,25 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import {
-  TOWER_ACTIVITY_DEFINITIONS,
+  TOWER_ACTIVITIES,
   TOWER_ACTIVITY_LIST,
-  TOWER_PHOTO_KIND_LABELS,
+  activityDefinition,
   activityStatusNeedsReason,
+  cleanCustomFieldValues,
+  defaultTowerActivity,
   formatGps,
   isActivityComplete,
   missingRequiredPhotoKinds,
   nextActivityStatuses,
+  photoKindLabel,
   photoKindsForActivity,
+  towerFieldSetting,
+  validateCustomFieldValues,
   validateTowerProgressUpdate,
   type ProjectTower,
   type TowerActivity,
   type TowerActivityStatus,
+  type TowerCustomFieldValues,
   type TowerGpsFix,
   type TowerPhotoKind,
 } from "@/lib/project-management-tower-progress";
@@ -69,7 +75,12 @@ import {
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import { useTowerProgress } from "./tower-progress-provider";
 import { ACTIVITY_STATUS_TONE } from "./tower-progress-ui";
+import { CustomFieldsSection } from "./tower-custom-fields";
 import { StatusBadge } from "@/components/shared/status-badge";
+
+/** The activity to open on: the one asked for if the project runs it, else the project's default. */
+const runnableActivity = (activity: TowerActivity): TowerActivity =>
+  TOWER_ACTIVITIES.includes(activity) ? activity : defaultTowerActivity();
 
 /** A file the user has chosen, with the evidence slot they assigned it to. */
 interface StagedPhoto {
@@ -107,7 +118,7 @@ export function ProgressUpdateDialog({
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [selectedActivity, setSelectedActivity] = useState<TowerActivity>(activity);
+  const [selectedActivity, setSelectedActivity] = useState<TowerActivity>(() => runnableActivity(activity));
   const [toStatus, setToStatus] = useState<TowerActivityStatus>("In Progress");
   const [progressDate, setProgressDate] = useState(todayKey());
   const [remarks, setRemarks] = useState("");
@@ -117,10 +128,19 @@ export function ProgressUpdateDialog({
   const [isCapturingGps, setIsCapturingGps] = useState(false);
   const [photos, setPhotos] = useState<StagedPhoto[]>([]);
   const [isSaving, setIsSaving] = useState(false);
+  /** The activity's own progress fields (Settings › Activities), as typed. */
+  const [customValues, setCustomValues] = useState<TowerCustomFieldValues>({});
 
   const state = tower?.activities[selectedActivity];
   const fromStatus = state?.status ?? "Not Started";
-  const definition = TOWER_ACTIVITY_DEFINITIONS[selectedActivity];
+  const definition = activityDefinition(selectedActivity);
+
+  // The form's built-in fields as the project labels, shows and requires them (Settings › Field control).
+  const dateField = towerFieldSetting(settings.fieldControl, "update", "progressDate");
+  const statusField = towerFieldSetting(settings.fieldControl, "update", "status");
+  const quantityField = towerFieldSetting(settings.fieldControl, "update", "quantityM");
+  const reasonField = towerFieldSetting(settings.fieldControl, "update", "reason");
+  const remarksField = towerFieldSetting(settings.fieldControl, "update", "remarks");
 
   /** Object URLs have to be released by hand or every dialog open leaks its previews. */
   const clearPhotos = useCallback(() => {
@@ -133,7 +153,7 @@ export function ProgressUpdateDialog({
   // Reset on open so a second update never inherits the first one's date, remarks or photographs.
   useEffect(() => {
     if (!open) return;
-    setSelectedActivity(activity);
+    setSelectedActivity(runnableActivity(activity));
     setProgressDate(todayKey());
     setRemarks("");
     setReason("");
@@ -150,6 +170,27 @@ export function ProgressUpdateDialog({
   }, [fromStatus, selectedActivity]);
 
   useEffect(() => () => clearPhotos(), [clearPhotos]);
+
+  // The activity's progress fields start from what was last recorded for it, so an update only
+  // changes the values that moved. Re-seeded when the dialog opens or the activity changes — keyed
+  // on the tower's id rather than the object, which a reload replaces, so a refresh never wipes what
+  // is being typed. Done while rendering rather than in an effect, so there is no second render.
+  const seedKey = open ? `${tower?.id ?? ""}:${selectedActivity}` : "";
+  const [seededKey, setSeededKey] = useState("");
+  if (seedKey !== seededKey) {
+    setSeededKey(seedKey);
+    if (seedKey) setCustomValues({ ...(tower?.activities[selectedActivity]?.customFields ?? {}) });
+  }
+
+  /** Problems with the activity's own fields, shown beside each field rather than in the summary. */
+  const fieldIssues = useMemo(
+    () => validateCustomFieldValues(definition.fields, customValues),
+    [definition.fields, customValues],
+  );
+  const fieldErrors = useMemo(
+    () => Object.fromEntries(fieldIssues.map((issue) => [issue.fieldId, issue.message])),
+    [fieldIssues],
+  );
 
   // A project that mandates GPS gets the fix requested as the dialog opens, so the engineer is not
   // left pressing a button after filling the form in.
@@ -182,6 +223,7 @@ export function ProgressUpdateDialog({
         quantityM: quantity.trim() ? Number(quantity) : undefined,
         gps,
         photoKinds: stagedKinds,
+        customFields: customValues,
       },
       { tower, settings },
     );
@@ -196,8 +238,15 @@ export function ProgressUpdateDialog({
     quantity,
     gps,
     stagedKinds,
+    customValues,
     settings,
   ]);
+
+  /** The summary leaves out the field problems already shown under their fields. */
+  const summaryErrors = useMemo(() => {
+    const inline = new Set(fieldIssues.map((issue) => issue.message));
+    return validation.errors.filter((message) => !inline.has(message));
+  }, [validation.errors, fieldIssues]);
 
   /** Evidence checklist: which required photographs the activity holds, will hold, or still lacks. */
   const evidence = useMemo(() => {
@@ -205,7 +254,7 @@ export function ProgressUpdateDialog({
     const staged = new Set(stagedKinds);
     return definition.requiredPhotoKinds.map((kind) => ({
       kind,
-      label: TOWER_PHOTO_KIND_LABELS[kind],
+      label: photoKindLabel(kind),
       onRecord: alreadyPresent.has(kind),
       staged: staged.has(kind),
     }));
@@ -316,6 +365,11 @@ export function ProgressUpdateDialog({
           gps,
           photos: uploads,
           evidenceShortfall: validation.evidenceShortfall,
+          customFields: cleanCustomFieldValues(
+            definition.fields,
+            customValues,
+            state?.customFields ?? {},
+          ),
         },
         settings,
         actor,
@@ -382,7 +436,7 @@ export function ProgressUpdateDialog({
                 <SelectContent>
                   {TOWER_ACTIVITY_LIST.map((entry) => (
                     <SelectItem key={entry.key} value={entry.key}>
-                      {entry.label} — {tower.activities[entry.key].status}
+                      {entry.label} — {tower.activities[entry.key]?.status ?? "Not Started"}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -390,7 +444,7 @@ export function ProgressUpdateDialog({
             </div>
 
             <div className="space-y-2">
-              <Label>New status</Label>
+              <Label>{statusField.label}</Label>
               <div className="flex items-center gap-2">
                 <StatusBadge status={fromStatus} tone={ACTIVITY_STATUS_TONE[fromStatus]} />
                 <span className="text-muted-foreground">→</span>
@@ -413,7 +467,7 @@ export function ProgressUpdateDialog({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="progress-date">Progress date *</Label>
+              <Label htmlFor="progress-date">{dateField.label} *</Label>
               <Input
                 id="progress-date"
                 type="date"
@@ -426,7 +480,8 @@ export function ProgressUpdateDialog({
             {showQuantity ? (
               <div className="space-y-2">
                 <Label htmlFor="progress-quantity">
-                  Length completed (m){isActivityComplete(toStatus) ? " *" : ""}
+                  {quantityField.label}
+                  {isActivityComplete(toStatus) ? " *" : ""}
                 </Label>
                 <Input
                   id="progress-quantity"
@@ -471,7 +526,7 @@ export function ProgressUpdateDialog({
 
             {needsReason ? (
               <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="progress-reason">Reason *</Label>
+                <Label htmlFor="progress-reason">{reasonField.label} *</Label>
                 <Textarea
                   id="progress-reason"
                   value={reason}
@@ -482,16 +537,36 @@ export function ProgressUpdateDialog({
               </div>
             ) : null}
 
-            <div className="space-y-2 sm:col-span-2">
-              <Label htmlFor="progress-remarks">Remarks</Label>
-              <Textarea
-                id="progress-remarks"
-                value={remarks}
-                onChange={(event) => setRemarks(event.target.value)}
-                maxLength={500}
+            {remarksField.visible ? (
+              <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor="progress-remarks">
+                  {remarksField.label}
+                  {remarksField.required ? " *" : ""}
+                </Label>
+                <Textarea
+                  id="progress-remarks"
+                  value={remarks}
+                  onChange={(event) => setRemarks(event.target.value)}
+                  maxLength={500}
+                />
+              </div>
+            ) : null}
+          </div>
+
+          {/* The activity's own fields (Settings › Activities), prefilled from its last update. */}
+          {definition.fields.length ? (
+            <div className="space-y-3 rounded-lg border p-3">
+              <p className="text-sm font-semibold">{definition.label} details</p>
+              <CustomFieldsSection
+                fields={definition.fields}
+                values={customValues}
+                onChange={setCustomValues}
+                errors={fieldErrors}
+                disabled={isSaving}
+                idPrefix={`progress-${selectedActivity}`}
               />
             </div>
-          </div>
+          ) : null}
 
           {/* ── Evidence ───────────────────────────────────────────────────────────────────── */}
           <div className="space-y-3 rounded-lg border p-3">
@@ -564,7 +639,7 @@ export function ProgressUpdateDialog({
                         <SelectContent>
                           {photoKindsForActivity(selectedActivity).map((kind) => (
                             <SelectItem key={kind} value={kind}>
-                              {TOWER_PHOTO_KIND_LABELS[kind]}
+                              <span className="block truncate">{photoKindLabel(kind)}</span>
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -597,13 +672,13 @@ export function ProgressUpdateDialog({
             ) : null}
           </div>
 
-          {validation.errors.length ? (
+          {summaryErrors.length ? (
             <Alert variant="destructive">
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>Fix before saving</AlertTitle>
               <AlertDescription>
                 <ul className="list-inside list-disc space-y-1">
-                  {validation.errors.map((message) => (
+                  {summaryErrors.map((message) => (
                     <li key={message}>{message}</li>
                   ))}
                 </ul>

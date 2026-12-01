@@ -7,15 +7,27 @@
  * Until that decision an update's photographs stay out of client-facing reports, and a rejection
  * keeps them out permanently while leaving the claim and the reason on the record — which is what
  * makes the gate worth having rather than a rubber stamp.
+ *
+ * Each claim shows the activity’s own progress-field values (Settings › Activities) beside its
+ * photographs, so the verifier checks what was recorded as well as what was photographed.
  */
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Crosshair, Loader2, ShieldCheck, ThumbsDown, ThumbsUp } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  CheckCircle2,
+  ClipboardList,
+  Crosshair,
+  History,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  ShieldX,
+  ThumbsDown,
+  ThumbsUp,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -28,13 +40,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import {
-  TOWER_ACTIVITY_DEFINITIONS,
   TOWER_ACTIVITY_LIST,
-  TOWER_PHOTO_KIND_LABELS,
+  activityDefinition,
   formatGps,
   formatKm,
   formatTowerDate,
   missingRequiredPhotoKinds,
+  photoKindLabel,
   towerProgressHref,
   type TowerActivity,
   type TowerProgressUpdate,
@@ -45,14 +57,22 @@ import { useTowerProgress } from "@/components/project-management/tower-progress
 import {
   ACTIVITY_STATUS_TONE,
   EmptyState,
-  MetricCard,
+  HERO_SECONDARY_BUTTON,
   TowerProgressGuard,
-  TowerProgressNav,
+  TowerProgressHero,
   TowerProgressShell,
   TowerReportPhoto,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
+import {
+  ProgressFieldChips,
+  TP_COLOURS,
+  TpCallout,
+  TpCard,
+  TpFigureRow,
+  TpFigureTile,
+  TpPill,
+} from "@/components/project-management/tower-progress/pages-parts";
 import { FilterBar } from "@/components/shared/filter-bar";
-import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 export default function VerifyProgressPage() {
@@ -66,6 +86,8 @@ export default function VerifyProgressPage() {
 
 function VerifyQueue() {
   const { mappingId, project, updates, settings, actor, reload } = useTowerProgress();
+  const approvedCount = updates.filter((update) => update.verificationState === "Approved").length;
+  const rejectedCount = updates.filter((update) => update.verificationState === "Rejected").length;
   const { toast } = useToast();
 
   const [search, setSearch] = useState("");
@@ -111,7 +133,7 @@ function VerifyQueue() {
     try {
       await decideTowerProgressUpdate(project, update, decision, note, settings, actor);
       toast({
-        title: `${update.towerNo} · ${TOWER_ACTIVITY_DEFINITIONS[update.activity].label} ${decision.toLowerCase()}`,
+        title: `${update.towerNo} · ${activityDefinition(update.activity).label} ${decision.toLowerCase()}`,
         description:
           decision === "Approved"
             ? "Its photographs can now appear in official reports."
@@ -137,90 +159,91 @@ function VerifyQueue() {
 
   return (
     <TowerProgressShell>
-      <PageHeader
+      <TowerProgressHero
         title="Verify progress"
-        description={
-          project
-            ? `Site claims awaiting sign-off on ${project.projectName}.`
-            : "Site claims awaiting sign-off."
-        }
         icon={ShieldCheck}
-        backHref={towerProgressHref(mappingId)}
+        band="emerald"
+        inlineActions
+        actions={
+          <Button
+            variant="outline"
+            onClick={() => void reload()}
+            aria-label="Refresh"
+            title="Refresh"
+            className={cn(HERO_SECONDARY_BUTTON, "px-3")}
+          >
+            <RefreshCw className="h-4 w-4" />
+          </Button>
+        }
       />
 
-      <TowerProgressNav />
-
       {!settings.requireVerification ? (
-        <Alert>
-          <AlertTitle>Verification is switched off for this project</AlertTitle>
-          <AlertDescription>
-            New updates are recorded as approved and reach reports immediately. Anything already in the
-            queue is still shown below, and the gate can be switched back on in settings.
-          </AlertDescription>
-        </Alert>
+        <TpCallout tone="info" title="Verification is switched off for this project">
+          New updates are recorded as approved and reach reports immediately. Anything already in the
+          queue is still shown below, and the gate can be switched back on in Settings.
+        </TpCallout>
       ) : null}
 
-      {/* On a phone the queue count takes the full first row and the two totals share the second —
-          three stacked cards would push the first claim below the fold. */}
-      <div className="grid grid-cols-2 gap-3 max-sm:[&>*:first-child]:col-span-2 sm:grid-cols-3">
-        <MetricCard
+      <TpFigureRow count={3}>
+        <TpFigureTile
+          icon={ShieldCheck}
+          colours={TP_COLOURS.amber}
           label="Awaiting decision"
           value={pending.length}
           detail="Oldest shown first"
-          tone={pending.length ? "warn" : "good"}
+          alert={pending.length ? "warning" : undefined}
         />
-        <MetricCard
+        <TpFigureTile
+          icon={CheckCircle2}
+          colours={TP_COLOURS.emerald}
           label="Approved"
-          value={updates.filter((update) => update.verificationState === "Approved").length}
+          value={approvedCount}
           detail="Cleared for client reports"
         />
-        <MetricCard
+        <TpFigureTile
+          icon={ShieldX}
+          colours={TP_COLOURS.rose}
           label="Rejected"
-          value={updates.filter((update) => update.verificationState === "Rejected").length}
+          value={rejectedCount}
           detail="Excluded from evidence"
-          tone={
-            updates.some((update) => update.verificationState === "Rejected") ? "bad" : "neutral"
-          }
+          alert={rejectedCount ? "danger" : undefined}
         />
-      </div>
+      </TpFigureRow>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Queue</CardTitle>
-              <CardDescription>
-                Check the photographs match the tower, the activity and the date claimed.
-              </CardDescription>
-            </div>
-            <FilterBar
-              search={{ value: search, onChange: setSearch, placeholder: "Tower, location or engineer..." }}
-              activeCount={activity !== "All" ? 1 : 0}
-              onClear={() => {
-                setSearch("");
-                setActivity("All");
-              }}
+      <TpCard
+        icon={ClipboardList}
+        colours={TP_COLOURS.emerald}
+        title="Queue"
+        pill={<TpPill tone={pending.length ? "warning" : "success"}>{pending.length}</TpPill>}
+        tip="Check the photographs and recorded values match the tower, the activity and the date claimed."
+      >
+        <div className="space-y-4 p-3 sm:p-5">
+          <FilterBar
+            search={{ value: search, onChange: setSearch, placeholder: "Tower, location or engineer..." }}
+            activeCount={activity !== "All" ? 1 : 0}
+            onClear={() => {
+              setSearch("");
+              setActivity("All");
+            }}
+          >
+            <Select
+              value={activity}
+              onValueChange={(value) => setActivity(value as TowerActivity | "All")}
             >
-              <Select
-                value={activity}
-                onValueChange={(value) => setActivity(value as TowerActivity | "All")}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="All">All activities</SelectItem>
-                  {TOWER_ACTIVITY_LIST.map((definition) => (
-                    <SelectItem key={definition.key} value={definition.key}>
-                      {definition.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FilterBar>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4 max-sm:px-3">
+              <SelectTrigger aria-label="Filter by activity" className="text-left">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="All">All activities</SelectItem>
+                {TOWER_ACTIVITY_LIST.map((definition) => (
+                  <SelectItem key={definition.key} value={definition.key}>
+                    {definition.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FilterBar>
+
           {!pending.length ? (
             <EmptyState
               title="Nothing waiting"
@@ -228,23 +251,26 @@ function VerifyQueue() {
             />
           ) : (
             pending.map((update) => {
-              const definition = TOWER_ACTIVITY_DEFINITIONS[update.activity];
+              const definition = activityDefinition(update.activity);
               const missing = missingRequiredPhotoKinds(
                 update.activity,
                 update.photos.map((photo) => photo.kind),
               );
               const isBusy = busyId === update.id;
               return (
-                <div key={update.id} className="min-w-0 space-y-3 rounded-lg border p-3 sm:p-4">
+                <div
+                  key={update.id}
+                  className="min-w-0 space-y-3 rounded-2xl border border-border/60 bg-card p-3 shadow-sm sm:p-4"
+                >
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
                       href={towerProgressHref(mappingId, `towers/${update.towerId}`)}
-                      className="text-base font-semibold hover:underline"
+                      className="text-base font-extrabold hover:underline"
                     >
                       {update.towerNo}
                     </Link>
                     <span className="text-muted-foreground">·</span>
-                    <span className="text-sm">{definition.label}</span>
+                    <span className="text-sm font-semibold">{definition.label}</span>
                     <StatusBadge
                       status={update.fromStatus}
                       tone={ACTIVITY_STATUS_TONE[update.fromStatus]}
@@ -265,7 +291,7 @@ function VerifyQueue() {
                     ) : null}
                   </div>
 
-                  <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                     <span>Recorded by {update.createdByName || "unknown"}</span>
                     <span className="inline-flex items-center gap-1">
                       <Crosshair className="h-3 w-3" />
@@ -275,18 +301,21 @@ function VerifyQueue() {
                     </span>
                     {update.location ? <span>{update.location}</span> : null}
                     {update.contractor ? <span>{update.contractor}</span> : null}
-                  </p>
+                  </div>
 
                   {update.reason ? (
                     <p className="break-words text-sm font-medium text-red-700">{update.reason}</p>
                   ) : null}
                   {update.remarks ? <p className="break-words text-sm">{update.remarks}</p> : null}
 
+                  {/* What the site recorded in the activity's own fields. */}
+                  <ProgressFieldChips fields={definition.fields} values={update.customFields} />
+
                   {missing.length ? (
                     <p className="text-xs text-amber-700">
                       This update does not carry the full set on its own — still missing{" "}
-                      {missing.map((kind) => TOWER_PHOTO_KIND_LABELS[kind]).join(", ")}. Earlier
-                      updates on this activity may cover them.
+                      {missing.map((kind) => photoKindLabel(kind)).join(", ")}. Earlier updates on
+                      this activity may cover them.
                     </p>
                   ) : null}
 
@@ -311,7 +340,7 @@ function VerifyQueue() {
                             uploadedByName={update.createdByName}
                           />
                           <p className="truncate text-[11px] text-muted-foreground">
-                            {TOWER_PHOTO_KIND_LABELS[photo.kind]}
+                            {photoKindLabel(photo.kind)}
                             {photo.isReportPhoto ? " · report photo" : ""}
                           </p>
                         </div>
@@ -341,7 +370,7 @@ function VerifyQueue() {
                   <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                     <Button
                       size="sm"
-                      className="max-sm:h-11"
+                      className="bg-emerald-600 text-white hover:bg-emerald-700 max-sm:h-11"
                       onClick={() => void decide(update, "Approved")}
                       disabled={isBusy}
                     >
@@ -367,35 +396,32 @@ function VerifyQueue() {
               );
             })
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </TpCard>
 
       {decided.length ? (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Recent decisions</CardTitle>
-            <CardDescription>The last {decided.length} verifications on this project.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
+        <TpCard
+          icon={History}
+          colours={TP_COLOURS.slate}
+          title="Recent decisions"
+          pill={<TpPill tone="neutral">{decided.length}</TpPill>}
+        >
+          <div className="space-y-2 p-3 sm:p-5">
             {decided.map((update) => (
               <div
                 key={update.id}
-                className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 px-3 py-2 text-sm"
               >
                 <CheckCircle2 className="h-3.5 w-3.5 text-muted-foreground" />
                 <Link
                   href={towerProgressHref(mappingId, `towers/${update.towerId}`)}
-                  className="font-medium hover:underline"
+                  className="font-bold hover:underline"
                 >
                   {update.towerNo}
                 </Link>
-                <span className="text-muted-foreground">
-                  {TOWER_ACTIVITY_DEFINITIONS[update.activity].label}
-                </span>
+                <span className="text-muted-foreground">{activityDefinition(update.activity).label}</span>
                 <StatusBadge status={update.verificationState} />
-                <span className="text-xs text-muted-foreground">
-                  by {update.verifiedByName || "—"}
-                </span>
+                <span className="text-xs text-muted-foreground">by {update.verifiedByName || "—"}</span>
                 {update.verificationRemarks ? (
                   <span className="min-w-0 break-words text-xs italic text-muted-foreground">
                     “{update.verificationRemarks}”
@@ -403,8 +429,8 @@ function VerifyQueue() {
                 ) : null}
               </div>
             ))}
-          </CardContent>
-        </Card>
+          </div>
+        </TpCard>
       ) : null}
     </TowerProgressShell>
   );

@@ -10,15 +10,29 @@
  * coordinate is reported and skipped rather than imported with the coordinate dropped, because a
  * tower silently missing its GPS is a tower missing from the map report with no trace of why.
  *
+ * A project's own tower fields (Settings › Tower fields) import too: a column whose heading is the
+ * field's name is read into it, typed (a number, a date, one of a drop-down's choices), and a value
+ * that cannot be read rejects the row like a bad coordinate does. Headings also match the labels a
+ * project gave the built-in fields (Settings › Field control), and fields it made required are
+ * required here too.
+ *
  * Pure — no Firebase, no exceljs, no DOM — so the parsing rules are unit-testable with `node --test`.
  * The Excel/CSV file reading lives in the import dialog component.
  */
 
 import {
+  parseCustomFieldInput,
   parseTowerSequence,
+  towerFieldSetting,
   validateTowerDraft,
   type ProjectTowerDraft,
+  type TowerCustomFieldDef,
+  type TowerCustomFieldValues,
+  type TowerProgressSettings,
 } from "./project-management-tower-progress.ts";
+
+/** The parts of a project's settings the import reads. */
+export type TowerImportConfig = Partial<Pick<TowerProgressSettings, "fieldControl" | "towerFields">>;
 
 export interface TowerImportColumn {
   key: keyof ProjectTowerDraft;
@@ -92,6 +106,43 @@ const normaliseHeading = (value: string): string =>
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
 
+/** The project's tower fields that are switched on — the ones a sheet can fill. */
+const enabledTowerFields = (config?: TowerImportConfig): TowerCustomFieldDef[] =>
+  (config?.towerFields ?? []).filter((field) => field.enabled);
+
+/**
+ * A project's template: the built-in columns under the labels its field control gives them (hidden
+ * ones left out, Tower No always in), then its own tower fields. `sample` is one example row.
+ */
+export function towerImportTemplate(config?: TowerImportConfig): { headers: string[]; sample: string[] } {
+  const headers: string[] = [];
+  const sample: string[] = [];
+  TOWER_IMPORT_COLUMNS.forEach((column, index) => {
+    const setting = towerFieldSetting(config?.fieldControl, "tower", column.key);
+    if (!setting.visible && column.key !== "towerNo") return;
+    headers.push(config?.fieldControl?.tower?.[column.key]?.label ? setting.label : column.label);
+    sample.push(TOWER_IMPORT_TEMPLATE_SAMPLE[index] ?? "");
+  });
+  enabledTowerFields(config).forEach((field) => {
+    headers.push(field.label);
+    sample.push(field.type === "select" ? field.options[0] ?? "" : "");
+  });
+  return { headers, sample };
+}
+
+/** Every heading the import understands, for the dialog's "recognised columns" line. */
+export function towerImportRecognisedColumns(config?: TowerImportConfig): string[] {
+  const builtIn = TOWER_IMPORT_COLUMNS.map((column) => {
+    const setting = towerFieldSetting(config?.fieldControl, "tower", column.key);
+    const label = config?.fieldControl?.tower?.[column.key]?.label ? setting.label : column.label;
+    return `${label}${column.required || setting.required ? " (required)" : ""}`;
+  });
+  const own = enabledTowerFields(config).map(
+    (field) => `${field.label}${field.required && field.type !== "checkbox" ? " (required)" : ""}`,
+  );
+  return [...builtIn, ...own];
+}
+
 export interface TowerImportIssue {
   /** 1-based row number as it appears in the user's sheet, header included. */
   row: number;
@@ -108,11 +159,19 @@ export interface TowerImportResult {
   duplicates: TowerImportIssue[];
   /** Which sheet column each recognised field was read from, for the preview's header mapping. */
   columnMap: Partial<Record<keyof ProjectTowerDraft, string>>;
+  /** Which sheet column each of the project's own tower fields was read from, by field id. */
+  customColumnMap: Record<string, string>;
   /** Headings present in the sheet that this importer does not use. */
   unmappedHeadings: string[];
 }
 
-const parseCoordinate = (raw: string): number | undefined | null => {
+/** A typed or pasted coordinate: undefined when blank, null when it cannot be read. */
+export const parseTowerCoordinate = (raw: string): number | undefined | null => parseCoordinate(raw);
+
+/** A typed or pasted number ("1,250" included): undefined when blank, null when it cannot be read. */
+export const parseTowerNumber = (raw: string): number | undefined | null => parseNumber(raw);
+
+function parseCoordinate(raw: string): number | undefined | null {
   const text = raw.trim();
   if (!text) return undefined;
   // Accepts "20.3456", "20.3456 N", "20.3456N" and "N 20.3456"; a trailing S/W flips the sign, which
@@ -123,9 +182,9 @@ const parseCoordinate = (raw: string): number | undefined | null => {
   if (!Number.isFinite(value)) return null;
   const hemisphere = (match[1] || match[3] || "").toUpperCase();
   return hemisphere === "S" || hemisphere === "W" ? -Math.abs(value) : value;
-};
+}
 
-const parseNumber = (raw: string): number | undefined | null => {
+const parseNumber =(raw: string): number | undefined | null => {
   const text = raw.replace(/,/g, "").trim();
   if (!text) return undefined;
   const value = Number(text);
@@ -143,14 +202,18 @@ const parseNumber = (raw: string): number | undefined | null => {
 export function parseTowerImportRows(
   rows: readonly (readonly string[])[],
   existingTowerNos: readonly string[] = [],
+  /** The project's field control and tower fields; without them only the built-in columns are read. */
+  config?: TowerImportConfig,
 ): TowerImportResult {
   const result: TowerImportResult = {
     towers: [],
     issues: [],
     duplicates: [],
     columnMap: {},
+    customColumnMap: {},
     unmappedHeadings: [],
   };
+  const ownFields = enabledTowerFields(config);
 
   const headerRow = rows.find((row) => row.some((cell) => String(cell ?? "").trim()));
   if (!headerRow) {
@@ -160,20 +223,43 @@ export function parseTowerImportRows(
   const headerIndex = rows.indexOf(headerRow);
 
   const indexByField = new Map<keyof ProjectTowerDraft, number>();
+  const indexByCustomField = new Map<string, number>();
   const usedColumns = new Set<number>();
+  // A built-in field also answers to the label the project gave it.
+  const builtInNames = (column: TowerImportColumn) => [
+    normaliseHeading(column.label),
+    normaliseHeading(towerFieldSetting(config?.fieldControl, "tower", column.key).label),
+  ];
   headerRow.forEach((rawHeading, columnIndex) => {
     const heading = normaliseHeading(String(rawHeading ?? ""));
     if (!heading) return;
-    const column = TOWER_IMPORT_COLUMNS.find(
-      (candidate) =>
-        !indexByField.has(candidate.key) &&
-        (normaliseHeading(candidate.label) === heading || candidate.aliases.includes(heading)),
-    );
-    if (column) {
+    const claimBuiltIn = (column: TowerImportColumn | undefined): boolean => {
+      if (!column) return false;
       indexByField.set(column.key, columnIndex);
       usedColumns.add(columnIndex);
       result.columnMap[column.key] = String(rawHeading).trim();
+      return true;
+    };
+    // An exact name wins over an alias, so a project field called "Village" takes the "Village"
+    // column even though Location also answers to that word.
+    const exactBuiltIn = TOWER_IMPORT_COLUMNS.find(
+      (candidate) => !indexByField.has(candidate.key) && builtInNames(candidate).includes(heading),
+    );
+    if (claimBuiltIn(exactBuiltIn)) return;
+    const own = ownFields.find(
+      (field) => !indexByCustomField.has(field.id) && normaliseHeading(field.label) === heading,
+    );
+    if (own) {
+      indexByCustomField.set(own.id, columnIndex);
+      usedColumns.add(columnIndex);
+      result.customColumnMap[own.id] = String(rawHeading).trim();
+      return;
     }
+    claimBuiltIn(
+      TOWER_IMPORT_COLUMNS.find(
+        (candidate) => !indexByField.has(candidate.key) && candidate.aliases.includes(heading),
+      ),
+    );
   });
 
   result.unmappedHeadings = headerRow
@@ -234,6 +320,24 @@ export function parseTowerImportRows(
       return;
     }
 
+    const customFields: TowerCustomFieldValues = {};
+    let customError = "";
+    for (const field of ownFields) {
+      const index = indexByCustomField.get(field.id);
+      if (index === undefined) continue;
+      const parsed = parseCustomFieldInput(field, String(row[index] ?? ""));
+      if (parsed === undefined) continue;
+      if (typeof parsed === "object") {
+        customError = parsed.error;
+        break;
+      }
+      customFields[field.id] = parsed;
+    }
+    if (customError) {
+      result.issues.push({ row: rowNumber, towerNo, message: customError });
+      return;
+    }
+
     const draft: ProjectTowerDraft = {
       towerNo,
       towerType: cell(row, "towerType") || undefined,
@@ -243,9 +347,10 @@ export function parseTowerImportRows(
       longitude,
       contractor: cell(row, "contractor") || undefined,
       spanToNextM: span,
+      ...(Object.keys(customFields).length ? { customFields } : {}),
     };
 
-    const errors = validateTowerDraft(draft, []);
+    const errors = validateTowerDraft(draft, [], config);
     if (errors.length) {
       result.issues.push({ row: rowNumber, towerNo, message: errors[0].message });
       return;

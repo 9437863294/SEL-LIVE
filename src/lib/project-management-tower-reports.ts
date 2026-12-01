@@ -15,9 +15,8 @@
 
 import {
   TOWER_ACTIVITIES,
-  TOWER_ACTIVITY_DEFINITIONS,
   TOWER_ACTIVITY_LIST,
-  TOWER_PHOTO_KIND_LABELS,
+  activityDefinition,
   activityStatusToken,
   addDaysToKey,
   compareTowers,
@@ -28,12 +27,15 @@ import {
   isEvidenceClientReady,
   missingRequiredPhotoKinds,
   parseIsoDate,
+  photoKindLabel,
   startOfDay,
   toDateKey,
   type ProjectTower,
   type TowerActivity,
   type TowerActivityState,
   type TowerActivityStatus,
+  type TowerCustomFieldDef,
+  type TowerCustomFieldValues,
   type TowerPhoto,
   type TowerProgressSettings,
   type TowerProgressUpdate,
@@ -74,9 +76,9 @@ export interface TowerReportDefinition {
 
 const activityReport = (activity: TowerActivity, id: string): TowerReportDefinition => ({
   id,
-  title: `${TOWER_ACTIVITY_DEFINITIONS[activity].label} Report`,
+  title: `${activityDefinition(activity).label} Report`,
   group: "Activity",
-  description: `Every tower's ${TOWER_ACTIVITY_DEFINITIONS[activity].label.toLowerCase()} status, dates, contractor and photograph.`,
+  description: `Every tower's ${activityDefinition(activity).label.toLowerCase()} status, dates, contractor and photograph.`,
   kind: "rows",
   activity,
   clientFacing: true,
@@ -84,18 +86,14 @@ const activityReport = (activity: TowerActivity, id: string): TowerReportDefinit
 
 const pendingReport = (activity: TowerActivity, id: string): TowerReportDefinition => ({
   id,
-  title: `${TOWER_ACTIVITY_DEFINITIONS[activity].label} Pending`,
+  title: `${activityDefinition(activity).label} Pending`,
   group: "Exception",
-  description: `Towers whose preceding work is done but ${TOWER_ACTIVITY_DEFINITIONS[activity].label.toLowerCase()} has not started or finished, with how long they have waited.`,
+  description: `Towers whose preceding work is done but ${activityDefinition(activity).label.toLowerCase()} has not started or finished, with how long they have waited.`,
   kind: "rows",
   activity,
 });
 
-/**
- * Every report the module offers, in the order the reports hub lists them. Ids double as route
- * segments, so `/reports/tower-status` and this table can never drift apart.
- */
-export const TOWER_REPORTS: TowerReportDefinition[] = [
+const EXECUTIVE_REPORTS: TowerReportDefinition[] = [
   {
     id: "project-summary",
     title: "Project Summary",
@@ -136,13 +134,9 @@ export const TOWER_REPORTS: TowerReportDefinition[] = [
     kind: "period",
     clientFacing: true,
   },
-  activityReport("survey", "survey"),
-  activityReport("row", "row"),
-  activityReport("foundation", "foundation"),
-  activityReport("structure", "tower-structure"),
-  activityReport("erection", "erection"),
-  activityReport("stringing", "stringing"),
-  activityReport("opgw", "opgw"),
+];
+
+const PHOTO_REPORTS: TowerReportDefinition[] = [
   {
     id: "photo-progress",
     title: "Tower Photo Report",
@@ -183,6 +177,9 @@ export const TOWER_REPORTS: TowerReportDefinition[] = [
     kind: "map",
     clientFacing: true,
   },
+];
+
+const EXCEPTION_REPORTS: TowerReportDefinition[] = [
   {
     id: "pending",
     title: "Pending Towers",
@@ -204,30 +201,94 @@ export const TOWER_REPORTS: TowerReportDefinition[] = [
     description: "Completions recorded without their minimum photographs — the false-completion check.",
     kind: "rows",
   },
-  {
-    id: "row-blocked",
-    title: "ROW Blocked",
-    group: "Exception",
-    description: "Towers where right-of-way is blocked or on hold, with the reason recorded on site.",
-    kind: "rows",
-    activity: "row",
-  },
-  pendingReport("foundation", "foundation-pending"),
-  pendingReport("structure", "structure-pending"),
-  pendingReport("erection", "erection-pending"),
-  pendingReport("stringing", "stringing-pending"),
-  {
-    id: "completed-towers",
-    title: "Completed Towers",
-    group: "Exception",
-    description: "Towers with all seven activities complete — the handover list.",
-    kind: "rows",
-    clientFacing: true,
-  },
 ];
 
+const ROW_BLOCKED_REPORT: TowerReportDefinition = {
+  id: "row-blocked",
+  title: "ROW Blocked",
+  group: "Exception",
+  description: "Towers where right-of-way is blocked or on hold, with the reason recorded on site.",
+  kind: "rows",
+  activity: "row",
+};
+
+const COMPLETED_TOWERS_REPORT: TowerReportDefinition = {
+  id: "completed-towers",
+  title: "Completed Towers",
+  group: "Exception",
+  description: "Towers with every activity complete — the handover list.",
+  kind: "rows",
+  clientFacing: true,
+};
+
+/**
+ * Every report the open project offers, in the order the reports hub lists them: the fixed ones,
+ * plus an activity report for each of its activities and a Pending report for each activity that
+ * follows another. Ids double as route segments (an activity’s report is its key, its Pending
+ * report `{key}-pending`), so `/reports/tower-status` and this list can never drift apart.
+ */
+export function towerReports(): TowerReportDefinition[] {
+  return [
+    ...EXECUTIVE_REPORTS,
+    ...TOWER_ACTIVITY_LIST.map((definition) => activityReport(definition.key, definition.key)),
+    ...PHOTO_REPORTS,
+    ...EXCEPTION_REPORTS,
+    ...(TOWER_ACTIVITIES.includes("row") ? [ROW_BLOCKED_REPORT] : []),
+    ...TOWER_ACTIVITY_LIST.filter((definition) => definition.prerequisite).map((definition) =>
+      pendingReport(definition.key, `${definition.key}-pending`),
+    ),
+    COMPLETED_TOWERS_REPORT,
+  ];
+}
+
+/** Reports of the retired structure activity; old links open the erection report that absorbed it. */
+const RETIRED_REPORT_IDS: Record<string, string> = {
+  "tower-structure": "erection",
+  "structure-pending": "erection-pending",
+};
+
 export function towerReportById(id: string): TowerReportDefinition | undefined {
-  return TOWER_REPORTS.find((report) => report.id === id);
+  const current = RETIRED_REPORT_IDS[id] ?? id;
+  return towerReports().find((report) => report.id === current);
+}
+
+/**
+ * The fields a report shows as columns: switched on, and marked "Show in register" in Settings.
+ * Tower fields come from `settings.towerFields`; an activity’s from its definition’s `fields`.
+ */
+export function registerFieldDefs(
+  fields: readonly TowerCustomFieldDef[] | undefined,
+): TowerCustomFieldDef[] {
+  return (fields ?? []).filter((field) => field.enabled && field.showInRegister);
+}
+
+/**
+ * The live figure a report’s card on the hub carries, for the reports whose answer is a count —
+ * every exception report, whatever activities the project runs. Undefined for the others.
+ */
+export function towerReportCount(
+  report: TowerReportDefinition,
+  towers: readonly ProjectTower[],
+  settings: TowerProgressSettings,
+  today: Date = new Date(),
+): number | undefined {
+  if (report.group !== "Exception") return undefined;
+  switch (report.id) {
+    case "pending":
+      return buildPendingReport(towers, "All", today).length;
+    case "delayed":
+      return buildDelayedReport(towers, settings, today).length;
+    case "missing-evidence":
+      return buildMissingEvidenceReport(towers, settings).length;
+    case "row-blocked":
+      return buildBlockedReport(towers, report.activity ?? "row", today).length;
+    case "completed-towers":
+      return buildCompletedTowerReport(towers).length;
+    default:
+      return report.id.endsWith("-pending") && report.activity
+        ? buildPendingReport(towers, report.activity, today).length
+        : undefined;
+  }
 }
 
 export const TOWER_REPORT_GROUPS: TowerReportGroup[] = [
@@ -364,7 +425,7 @@ export function selectReportPhoto(
     towerId,
     towerNo: update.towerNo,
     activity,
-    activityLabel: TOWER_ACTIVITY_DEFINITIONS[activity].label,
+    activityLabel: activityDefinition(activity).label,
     photo,
     progressDate: update.progressDate,
     uploadedByName: update.createdByName,
@@ -395,7 +456,7 @@ export function towerPhotos(
         towerId,
         towerNo: update.towerNo,
         activity: update.activity,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+        activityLabel: activityDefinition(update.activity).label,
         photo,
         progressDate: update.progressDate,
         uploadedByName: update.createdByName,
@@ -426,6 +487,8 @@ export interface TowerStatusRow {
   overallPct: number;
   /** True when at least one recorded completion is missing its minimum photographs. */
   evidenceGap: boolean;
+  /** The tower’s own field values (Settings › Tower fields). */
+  towerFields: TowerCustomFieldValues;
 }
 
 export function buildTowerStatusRows(
@@ -455,6 +518,7 @@ export function buildTowerStatusRows(
       evidenceGap: cells.some(
         (cell) => isActivityComplete(cell.status) && !cell.evidenceComplete,
       ),
+      towerFields: tower.customFields ?? {},
     };
   });
 }
@@ -478,6 +542,10 @@ export interface ActivityRegisterRow {
   clientReady: boolean;
   photo?: ReportPhoto;
   daysInStatus?: number;
+  /** The activity’s progress-field values as of its latest update recording each one. */
+  customFields: TowerCustomFieldValues;
+  /** The tower’s own field values. */
+  towerFields: TowerCustomFieldValues;
 }
 
 export function buildActivityRegisterRows(
@@ -508,6 +576,8 @@ export function buildActivityRegisterRows(
         requireApproved: settings.clientReportsRequireApprovedPhotos,
       }),
       daysInStatus: daysInCurrentStatus(state, today),
+      customFields: state.customFields ?? {},
+      towerFields: tower.customFields ?? {},
     };
   });
 }
@@ -567,7 +637,7 @@ export function buildDailyProgressReport(
     .filter((update) => !isFreshCompletion(update))
     .map((update) => ({
       towerNo: update.towerNo,
-      activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+      activityLabel: activityDefinition(update.activity).label,
       status: update.toStatus,
       remarks: update.reason || update.remarks || "",
     }));
@@ -579,7 +649,7 @@ export function buildDailyProgressReport(
         towerId: update.towerId,
         towerNo: update.towerNo,
         activity: update.activity,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+        activityLabel: activityDefinition(update.activity).label,
         photo,
         progressDate: update.progressDate,
         uploadedByName: update.createdByName,
@@ -692,7 +762,7 @@ export function buildPeriodProgressReport(
         towerId: update.towerId,
         towerNo: update.towerNo,
         activity: update.activity,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+        activityLabel: activityDefinition(update.activity).label,
         photo,
         progressDate: update.progressDate,
         uploadedByName: update.createdByName,
@@ -706,7 +776,7 @@ export function buildPeriodProgressReport(
     .filter((update) => update.toStatus === "Blocked" || update.toStatus === "Hold")
     .map((update) => ({
       towerNo: update.towerNo,
-      activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+      activityLabel: activityDefinition(update.activity).label,
       status: update.toStatus,
       reason: update.reason || update.remarks || "—",
       date: update.progressDate,
@@ -770,7 +840,7 @@ export interface ExceptionRow {
 const predecessorSummary = (tower: ProjectTower, activity: TowerActivity): string => {
   const index = TOWER_ACTIVITIES.indexOf(activity);
   return TOWER_ACTIVITIES.slice(0, index)
-    .map((key) => `${TOWER_ACTIVITY_DEFINITIONS[key].shortLabel}: ${activityStatusToken[tower.activities[key].status]}`)
+    .map((key) => `${activityDefinition(key).shortLabel}: ${activityStatusToken[tower.activities[key].status]}`)
     .join(" · ");
 };
 
@@ -793,7 +863,7 @@ export function buildPendingReport(
     activities.forEach((key) => {
       const state = tower.activities[key];
       if (isActivityComplete(state.status)) return;
-      const definition = TOWER_ACTIVITY_DEFINITIONS[key];
+      const definition = activityDefinition(key);
       if (definition.prerequisite && !isActivityComplete(tower.activities[definition.prerequisite].status)) {
         return;
       }
@@ -842,7 +912,7 @@ export function buildDelayedReport(
         location: tower.location ?? "",
         contractor: tower.contractor ?? "",
         activity,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[activity].label,
+        activityLabel: activityDefinition(activity).label,
         status: state.status,
         predecessorStatuses: predecessorSummary(tower, activity),
         daysWaiting: days,
@@ -875,7 +945,7 @@ export function buildBlockedReport(
         location: tower.location ?? "",
         contractor: tower.contractor ?? "",
         activity: key,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[key].label,
+        activityLabel: activityDefinition(key).label,
         status: state.status,
         predecessorStatuses: predecessorSummary(tower, key),
         daysWaiting: daysInCurrentStatus(state, today),
@@ -935,12 +1005,12 @@ export function buildMissingEvidenceReport(
         location: tower.location ?? "",
         contractor: tower.contractor ?? "",
         activity,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[activity].label,
+        activityLabel: activityDefinition(activity).label,
         status: state.status,
         completedDate: state.completedDate ?? "",
         photoCount: state.photoCount,
         missing: missing.length
-          ? missing.map((kind) => TOWER_PHOTO_KIND_LABELS[kind]).join(", ")
+          ? missing.map((kind) => photoKindLabel(kind)).join(", ")
           : "Awaiting verification",
         missingCount: missing.length,
         awaitingVerification,
@@ -966,7 +1036,7 @@ export interface CompletedTowerRow {
   evidenceComplete: boolean;
 }
 
-/** Towers with all seven activities complete — the handover list (§12). */
+/** Towers with every activity complete — the handover list (§12). */
 export function buildCompletedTowerReport(towers: readonly ProjectTower[]): CompletedTowerRow[] {
   return towers
     .filter((tower) =>
@@ -976,7 +1046,9 @@ export function buildCompletedTowerReport(towers: readonly ProjectTower[]): Comp
       const dates = TOWER_ACTIVITIES.map((activity) => tower.activities[activity].completedDate)
         .filter((value): value is string => Boolean(value))
         .sort();
-      const surveyDate = tower.activities.survey.completedDate ?? dates[0] ?? "";
+      // Construction time runs from the first activity’s completion (survey, on a standard line).
+      const first = TOWER_ACTIVITIES[0];
+      const surveyDate = (first ? tower.activities[first]?.completedDate : undefined) ?? dates[0] ?? "";
       const finalDate = dates[dates.length - 1] ?? "";
       return {
         towerId: tower.id,
@@ -1013,6 +1085,8 @@ export interface TowerPhotoPage {
     completedDate: string;
     photo?: ReportPhoto;
     evidenceComplete: boolean;
+    /** The activity’s progress-field values. */
+    customFields: TowerCustomFieldValues;
   }>;
   photos: ReportPhoto[];
 }
@@ -1036,6 +1110,7 @@ export function buildTowerPhotoPages(
         completedDate: state.completedDate ?? "",
         photo,
         evidenceComplete: hasCompleteEvidence(definition.key, state),
+        customFields: state.customFields ?? {},
       };
     });
     return {
@@ -1085,7 +1160,7 @@ export function buildLatestPhotoRows(
         towerNo: tower.towerNo,
         location: tower.location ?? "",
         activity: update.activity,
-        activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+        activityLabel: activityDefinition(update.activity).label,
         status: state.status,
         progressDate: update.progressDate,
         photo: update.photos.find((photo) => photo.isReportPhoto) ?? update.photos[0],
@@ -1095,6 +1170,21 @@ export function buildLatestPhotoRows(
     })
     .filter((row): row is LatestPhotoRow => Boolean(row))
     .sort((a, b) => b.progressDate.localeCompare(a.progressDate));
+}
+
+/**
+ * The two activities the Before / After report pairs: survey and erection on a standard line. A
+ * project that does not run one of them falls back to its first activity, and to its last
+ * tower-counted activity, respectively.
+ */
+export function beforeAfterActivities(): { before?: TowerActivity; after?: TowerActivity } {
+  const towerActivities = TOWER_ACTIVITY_LIST.filter((definition) => definition.measure === "tower");
+  return {
+    before: TOWER_ACTIVITIES.includes("survey") ? "survey" : TOWER_ACTIVITIES[0],
+    after: TOWER_ACTIVITIES.includes("erection")
+      ? "erection"
+      : towerActivities[towerActivities.length - 1]?.key,
+  };
 }
 
 export interface BeforeAfterRow {
@@ -1118,12 +1208,14 @@ export function buildBeforeAfterRows(
   settings: TowerProgressSettings,
 ): BeforeAfterRow[] {
   const requireApproved = settings.clientReportsRequireApprovedPhotos;
+  const { before: beforeActivity, after: afterActivity } = beforeAfterActivities();
+  if (!beforeActivity || !afterActivity || beforeActivity === afterActivity) return [];
   return towers
     .map((tower) => {
-      const before = selectReportPhoto(updates, tower.id, "survey", { requireApproved });
-      const after = selectReportPhoto(updates, tower.id, "erection", { requireApproved });
-      const surveyDate = tower.activities.survey.completedDate ?? before?.progressDate ?? "";
-      const erectionDate = tower.activities.erection.completedDate ?? after?.progressDate ?? "";
+      const before = selectReportPhoto(updates, tower.id, beforeActivity, { requireApproved });
+      const after = selectReportPhoto(updates, tower.id, afterActivity, { requireApproved });
+      const surveyDate = tower.activities[beforeActivity]?.completedDate ?? before?.progressDate ?? "";
+      const erectionDate = tower.activities[afterActivity]?.completedDate ?? after?.progressDate ?? "";
       return {
         towerId: tower.id,
         towerNo: tower.towerNo,
@@ -1170,7 +1262,7 @@ export function buildTowerTimeline(
       towerNo: update.towerNo,
       progressDate: update.progressDate,
       activity: update.activity,
-      activityLabel: TOWER_ACTIVITY_DEFINITIONS[update.activity].label,
+      activityLabel: activityDefinition(update.activity).label,
       status: update.toStatus,
       remarks: update.remarks ?? "",
       reason: update.reason ?? "",
@@ -1222,6 +1314,7 @@ export function recomputeActivityState(
       reportPhotoUrl: undefined,
       reportPhotoDate: undefined,
       reportPhotoUpdateId: undefined,
+      customFields: undefined,
     };
   }
 
@@ -1247,6 +1340,9 @@ export function recomputeActivityState(
 
   const reportPhoto = selectReportPhoto(usable, latest.towerId, activity);
   const quantityM = usable.reduce((sum, update) => sum + (update.quantityM ?? 0), 0);
+  // Each progress field’s latest recorded value, so the register and reports read it off the tower.
+  const customFields: Record<string, string | number | boolean> = {};
+  usable.forEach((update) => Object.assign(customFields, update.customFields ?? {}));
 
   return {
     ...previous,
@@ -1267,10 +1363,11 @@ export function recomputeActivityState(
     verificationState: latest.verificationState,
     statusSince: (statusChange ?? latest).progressDate,
     // Taken from the history rather than the clock, so recomputing an unchanged activity produces an
-    // identical document. A wall-clock stamp here would rewrite all seven activities on every write
+    // identical document. A wall-clock stamp here would rewrite all six activities on every write
     // to any one of them, and would report "last updated today" for work recorded weeks ago.
     lastUpdatedAt: latest.progressDate,
     lastUpdatedByName: latest.createdByName,
+    customFields: Object.keys(customFields).length ? customFields : undefined,
   };
 }
 

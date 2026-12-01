@@ -1,26 +1,33 @@
 "use client";
 
 /**
- * One tower, end to end: its seven activities, every photograph recorded against it, and the
- * chronological history that produced its current state.
+ * One tower, end to end: its activities (the project's own list), its details and the project's own
+ * tower fields, every photograph recorded against it, and the chronological history that produced
+ * its current state.
  *
  * The timeline tab is the important one. It is the audit trail a completion claim rests on — who
- * recorded what, on which date, from which coordinates, with which photographs, and who verified it.
- * Everything else here is a summary of it.
+ * recorded what, on which date, from which coordinates, with which photographs and progress-field
+ * values, and who verified it. Everything else here is a summary of it.
  *
  * Rendered by three routes — `towers/[towerId]`, `.../photos` and `.../timeline` — which differ only
  * in which tab opens. The specification names all three as routes, and they are worth having as
  * links: "send me the photographs for T-37" should be a URL, not an instruction to click a tab.
+ * Editing the tower is a page of its own (`.../edit`).
  */
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
+  AlertTriangle,
   Camera,
   CalendarClock,
+  ClipboardList,
   Crosshair,
   FileText,
+  Gauge,
+  History,
+  Images,
   MapPin,
   Pencil,
   Printer,
@@ -28,7 +35,6 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,22 +47,24 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
 import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 import {
   TOWER_ACTIVITY_LIST,
-  TOWER_PHOTO_KIND_LABELS,
+  activityDefinition,
   daysInCurrentStatus,
+  defaultTowerActivity,
   formatGps,
   formatKm,
   formatTowerDate,
   hasCompleteEvidence,
   isActivityComplete,
   missingRequiredPhotoKinds,
+  photoKindLabel,
+  towerFieldSetting,
   towerProgressHref,
   type TowerActivity,
   type TowerProgressUpdate,
@@ -69,29 +77,31 @@ import {
 } from "@/lib/project-management-tower-service";
 import { useTowerProgress } from "./tower-progress-provider";
 import { ProgressUpdateDialog } from "./progress-update-dialog";
-import { TowerFormDialog } from "./tower-dialogs";
+import { CustomFieldsDisplay } from "./tower-custom-fields";
 import {
   ACTIVITY_STATUS_TONE,
   EmptyState,
-  MetricCard,
+  HERO_PRIMARY_BUTTON,
+  HERO_SECONDARY_BUTTON,
   TowerProgressGuard,
-  TowerProgressNav,
+  TowerProgressHero,
   TowerProgressShell,
   TowerReportPhoto,
 } from "./tower-progress-ui";
-import { PageHeader } from "@/components/shared/page-header";
+import {
+  HeroChip,
+  ProgressFieldChips,
+  TP_COLOURS,
+  TpCallout,
+  TpCard,
+  TpFigureRow,
+  TpFigureTile,
+  TpPill,
+  TpSectionHeading,
+} from "./pages-parts";
 import { StatusBadge } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
 
 export type TowerDetailTab = "progress" | "photos" | "timeline";
-
-/**
- * On a phone the activity list is a stack of cards of its own, so the Card around it drops its frame
- * and its heading sits on the page — a card inside a card is only a thicker border. From `sm` the Card
- * is back and the list drops *its* frame instead, so the desktop keeps the one box it had.
- */
-const PHONE_BARE_CARD = "max-sm:border-0 max-sm:bg-transparent max-sm:shadow-none";
-const LIST_IN_CARD = "sm:rounded-none sm:border-0 sm:shadow-none";
 
 /** Entry point for all three tower routes. */
 export function TowerDetailView({ defaultTab = "progress" }: { defaultTab?: TowerDetailTab }) {
@@ -119,7 +129,6 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
 
   const tower = towerById(towerId);
   const [updateActivity, setUpdateActivity] = useState<TowerActivity | null>(null);
-  const [isEditOpen, setIsEditOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TowerProgressUpdate | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [planned, setPlanned] = useState<Record<string, string>>({});
@@ -127,29 +136,50 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
 
   const timeline = useMemo(() => buildTowerTimeline(updates, towerId), [updates, towerId]);
   const photos = useMemo(() => towerPhotos(updates, towerId), [updates, towerId]);
+  const updatesById = useMemo(() => new Map(updates.map((update) => [update.id, update])), [updates]);
+
+  const registerHref = towerProgressHref(mappingId, "towers");
 
   if (!tower) {
     return (
       <TowerProgressShell>
-        <Card>
-          <CardHeader>
-            <CardTitle>Tower not found</CardTitle>
-            <CardDescription>
-              It may have been removed from this project&apos;s register.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button asChild>
-              <Link href={towerProgressHref(mappingId, "towers")}>Back to the register</Link>
-            </Button>
-          </CardContent>
-        </Card>
+        <TowerProgressHero title="Tower not found" icon={RadioTower} backTo={registerHref} />
+        <TpCard icon={RadioTower} title="Nothing here">
+          <EmptyState
+            title="This tower is not in the register"
+            description="It may have been removed from this project's register."
+            action={
+              <Button asChild>
+                <Link href={registerHref}>Back to the register</Link>
+              </Button>
+            }
+          />
+        </TpCard>
       </TowerProgressShell>
     );
   }
 
-  const plannedValue = (activity: TowerActivity, field: "plannedStartDate" | "plannedEndDate") =>
-    planned[`${activity}.${field}`] ?? tower.activities[activity][field] ?? "";
+  // The built-in details as the project names and shows them (Settings › Field control).
+  const field = (key: string) => towerFieldSetting(settings.fieldControl, "tower", key);
+  const details = (
+    [
+      ["towerType", tower.towerType],
+      ["section", tower.section],
+      ["location", tower.location],
+      ["contractor", tower.contractor],
+      [
+        "spanToNextM",
+        tower.spanToNextM !== undefined ? `${tower.spanToNextM.toLocaleString("en-IN")} m` : undefined,
+      ],
+    ] as Array<[string, string | undefined]>
+  )
+    .map(([key, value]) => ({ key, setting: field(key), value }))
+    .filter((entry) => entry.setting.visible);
+  const showGps = field("latitude").visible || field("longitude").visible;
+  const towerFields = settings.towerFields.filter((entry) => entry.enabled);
+
+  const plannedValue = (activity: TowerActivity, key: "plannedStartDate" | "plannedEndDate") =>
+    planned[`${activity}.${key}`] ?? tower.activities[activity]?.[key] ?? "";
 
   const handleSavePlan = async () => {
     if (!project || !actor) return;
@@ -208,21 +238,20 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
     }
   };
 
-  const completedActivities = TOWER_ACTIVITY_LIST.filter((definition) =>
-    isActivityComplete(tower.activities[definition.key].status),
-  ).length;
-  const evidenceGaps = TOWER_ACTIVITY_LIST.filter(
-    (definition) =>
-      isActivityComplete(tower.activities[definition.key].status) &&
-      !hasCompleteEvidence(definition.key, tower.activities[definition.key]),
+  const activityRows = TOWER_ACTIVITY_LIST.filter((definition) => tower.activities[definition.key]).map(
+    (definition) => ({
+      id: definition.key,
+      definition,
+      state: tower.activities[definition.key],
+    }),
+  );
+
+  const completedActivities = activityRows.filter(({ state }) => isActivityComplete(state.status)).length;
+  const evidenceGaps = activityRows.filter(
+    ({ definition, state }) =>
+      isActivityComplete(state.status) && !hasCompleteEvidence(definition.key, state),
   );
   const planDirty = Object.keys(planned).length > 0;
-
-  const activityRows = TOWER_ACTIVITY_LIST.map((definition) => ({
-    id: definition.key,
-    definition,
-    state: tower.activities[definition.key],
-  }));
 
   const activityColumns: PmListColumn<(typeof activityRows)[number]>[] = [
     {
@@ -230,11 +259,17 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       mobile: "title",
       cell: ({ definition, state }) => (
         // The phone card's headline is already bold; the desktop cell carries its own weight.
-        <div className="sm:font-medium">
+        <div className="min-w-0 sm:font-medium">
           {definition.label}
           {definition.measure === "span" && state.quantityM ? (
             <p className="text-xs text-muted-foreground">{formatKm(state.quantityM)}</p>
           ) : null}
+          {/* The activity's own progress fields, as of their latest recorded values. */}
+          <ProgressFieldChips
+            fields={definition.fields}
+            values={state.customFields}
+            className="mt-1 font-normal sm:max-w-64"
+          />
         </div>
       ),
     },
@@ -275,6 +310,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
           type="date"
           className="h-9 w-full text-xs sm:h-8 sm:w-36"
           disabled={!permissions.updateProgress}
+          aria-label={`${definition.label} planned start`}
           value={plannedValue(definition.key, "plannedStartDate")}
           onChange={(event) =>
             setPlanned((current) => ({
@@ -292,6 +328,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
           type="date"
           className="h-9 w-full text-xs sm:h-8 sm:w-36"
           disabled={!permissions.updateProgress}
+          aria-label={`${definition.label} planned end`}
           value={plannedValue(definition.key, "plannedEndDate")}
           onChange={(event) =>
             setPlanned((current) => ({
@@ -307,18 +344,18 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       mobile: "aside",
       cell: ({ definition, state }) => {
         const missing = missingRequiredPhotoKinds(definition.key, state.presentPhotoKinds);
+        const required = definition.requiredPhotoKinds.length;
         return (
           <>
             <StatusBadge
               tone={missing.length ? "danger" : "success"}
               title={
                 missing.length
-                  ? `Missing: ${missing.map((kind) => TOWER_PHOTO_KIND_LABELS[kind]).join(", ")}`
+                  ? `Missing: ${missing.map((kind) => photoKindLabel(kind)).join(", ")}`
                   : "Minimum set complete"
               }
             >
-              {state.presentPhotoKinds.length}/
-              {definition.requiredPhotoKinds.length} required
+              {required - missing.length}/{required} required
             </StatusBadge>
             <p className="mt-1 text-right text-[11px] text-muted-foreground sm:text-left">
               {state.photoCount} photo{state.photoCount === 1 ? "" : "s"}
@@ -350,6 +387,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
             mobile: "footer" as const,
             cell: ({ definition }: (typeof activityRows)[number]) => (
               <Button variant="outline" size="sm" onClick={() => setUpdateActivity(definition.key)}>
+                <Camera className="mr-1.5 h-3.5 w-3.5" />
                 Update
               </Button>
             ),
@@ -360,20 +398,19 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
 
   return (
     <TowerProgressShell>
-      <PageHeader
+      <TowerProgressHero
         title={tower.towerNo}
-        description={
-          [tower.towerType, tower.location, tower.section, tower.contractor]
-            .filter(Boolean)
-            .join(" · ") || "No tower details recorded"
-        }
         icon={RadioTower}
-        backHref={towerProgressHref(mappingId, "towers")}
+        backTo={registerHref}
+        crumbs={[
+          ...(project ? [{ label: project.projectName }] : []),
+          { label: "Tower register", href: registerHref },
+        ]}
+        inlineActions
         actions={
           <>
-            {/* Phones: the two secondary actions go icon-only so the primary one keeps its label. */}
             {permissions.viewReports ? (
-              <Button variant="outline" className="px-3 sm:px-4" asChild>
+              <Button variant="outline" asChild className={cn(HERO_SECONDARY_BUTTON, "max-sm:px-3")}>
                 <Link
                   href={towerProgressHref(mappingId, `towers/${tower.id}/print`)}
                   target="_blank"
@@ -381,98 +418,180 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                   title="Generate tower report"
                 >
                   <Printer className="h-4 w-4 sm:mr-2" />
-                  <span className="hidden sm:inline">Generate tower report</span>
+                  <span className="hidden sm:inline">Tower report</span>
                 </Link>
               </Button>
             ) : null}
             {permissions.editTower ? (
-              <Button
-                variant="outline"
-                className="px-3 sm:px-4"
-                onClick={() => setIsEditOpen(true)}
-                aria-label="Edit tower"
-                title="Edit tower"
-              >
-                <Pencil className="h-4 w-4 sm:mr-2" />
-                <span className="hidden sm:inline">Edit tower</span>
+              <Button variant="outline" asChild className={cn(HERO_SECONDARY_BUTTON, "max-sm:px-3")}>
+                <Link
+                  href={towerProgressHref(mappingId, `towers/${tower.id}/edit`)}
+                  aria-label="Edit tower"
+                  title="Edit tower"
+                >
+                  <Pencil className="h-4 w-4 sm:mr-2" />
+                  <span className="hidden sm:inline">Edit</span>
+                </Link>
               </Button>
             ) : null}
-            {permissions.updateProgress ? (
-              <Button onClick={() => setUpdateActivity("erection")}>
-                <Camera className="mr-2 h-4 w-4" />
-                Update progress
+            {permissions.updateProgress && TOWER_ACTIVITY_LIST.length ? (
+              <Button
+                className={cn(HERO_PRIMARY_BUTTON, "max-sm:px-3")}
+                onClick={() => setUpdateActivity(defaultTowerActivity())}
+                aria-label="Update progress"
+              >
+                <Camera className="h-4 w-4 sm:mr-2" />
+                <span className="hidden sm:inline">Update progress</span>
               </Button>
             ) : null}
           </>
         }
-      />
+      >
+        {/* The tower's headline details on the band, as the project names them. */}
+        <div className="flex flex-wrap gap-1.5">
+          <HeroChip active>{tower.overallProgressPct}% complete</HeroChip>
+          {details
+            .filter((entry) => entry.value)
+            .map((entry) => (
+              <HeroChip key={entry.key}>
+                <span className="font-semibold text-orange-100">{entry.setting.label}:</span>
+                <span className="truncate">{entry.value}</span>
+              </HeroChip>
+            ))}
+        </div>
+      </TowerProgressHero>
 
-      <TowerProgressNav />
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 [&>*]:min-w-0">
-        <MetricCard
+      <TpFigureRow count={4}>
+        <TpFigureTile
+          icon={Gauge}
+          colours={TP_COLOURS.violet}
           label="Overall progress"
           value={`${tower.overallProgressPct}%`}
-          detail={`${completedActivities} of 7 activities complete`}
+          detail={`${completedActivities} of ${TOWER_ACTIVITY_LIST.length} activities complete`}
         />
-        <MetricCard label="Photographs" value={photos.length} detail={`${timeline.length} updates`} />
-        <MetricCard
+        <TpFigureTile
+          icon={Images}
+          colours={TP_COLOURS.sky}
+          label="Photographs"
+          value={photos.length}
+          detail={`${timeline.length} update${timeline.length === 1 ? "" : "s"}`}
+        />
+        <TpFigureTile
+          icon={AlertTriangle}
+          colours={TP_COLOURS.amber}
           label="Evidence gaps"
           value={evidenceGaps.length}
-          detail={evidenceGaps.map((entry) => entry.shortLabel).join(", ") || "None"}
-          tone={evidenceGaps.length ? "warn" : "good"}
+          detail={evidenceGaps.map((entry) => entry.definition.shortLabel).join(", ") || "None"}
+          alert={evidenceGaps.length ? "warning" : undefined}
         />
-        <MetricCard
+        <TpFigureTile
+          icon={Crosshair}
+          colours={TP_COLOURS.teal}
           label="GPS"
           value={
-            tower.latitude !== undefined && tower.longitude !== undefined
+            showGps && tower.latitude !== undefined && tower.longitude !== undefined
               ? formatGps({ latitude: tower.latitude, longitude: tower.longitude })
               : "—"
           }
-          detail={tower.spanToNextM ? `Span to next: ${tower.spanToNextM} m` : "No span recorded"}
+          valueClassName="sm:text-lg"
+          detail={
+            field("spanToNextM").visible && tower.spanToNextM
+              ? `${field("spanToNextM").label}: ${tower.spanToNextM} m`
+              : "No span recorded"
+          }
         />
-      </div>
-
-      <Progress value={tower.overallProgressPct} className="h-2" />
+      </TpFigureRow>
 
       {evidenceGaps.length ? (
-        <Alert>
-          <AlertTitle>
-            {evidenceGaps.length} completed activit{evidenceGaps.length === 1 ? "y" : "ies"} without
-            full photographic evidence
-          </AlertTitle>
-          <AlertDescription className="text-xs">
-            {evidenceGaps
-              .map(
-                (definition) =>
-                  `${definition.label}: missing ${missingRequiredPhotoKinds(
-                    definition.key,
-                    tower.activities[definition.key].presentPhotoKinds,
-                  )
-                    .map((kind) => TOWER_PHOTO_KIND_LABELS[kind])
-                    .join(", ")}`,
-              )
-              .join(" · ")}
-            . These stay out of client-facing reports until the photographs are uploaded.
-          </AlertDescription>
-        </Alert>
+        <TpCallout
+          tone="warning"
+          title={`${evidenceGaps.length} completed activit${evidenceGaps.length === 1 ? "y" : "ies"} without full photographic evidence`}
+        >
+          {evidenceGaps
+            .map(
+              ({ definition, state }) =>
+                `${definition.label}: missing ${missingRequiredPhotoKinds(
+                  definition.key,
+                  state.presentPhotoKinds,
+                )
+                  .map((kind) => photoKindLabel(kind))
+                  .join(", ")}`,
+            )
+            .join(" · ")}
+          . These stay out of client-facing reports until the photographs are uploaded.
+        </TpCallout>
       ) : null}
 
-      <Tabs defaultValue={defaultTab}>
-        <TabsList>
+      {/* ── Tower details: the built-in fields and the project's own ────────────────────────── */}
+      <TpCard
+        icon={ClipboardList}
+        colours={TP_COLOURS.ember}
+        title="Tower details"
+        pill={towerFields.length ? <TpPill tone="neutral">{towerFields.length} own fields</TpPill> : undefined}
+        aside={
+          permissions.editTower ? (
+            <Button variant="outline" size="sm" asChild>
+              <Link href={towerProgressHref(mappingId, `towers/${tower.id}/edit`)}>
+                <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                Edit
+              </Link>
+            </Button>
+          ) : undefined
+        }
+      >
+        <div className="space-y-4 p-4 sm:p-5">
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            <div className="min-w-0">
+              <dt className="text-xs text-muted-foreground">{field("towerNo").label}</dt>
+              <dd className="break-words font-medium">{tower.towerNo}</dd>
+            </div>
+            {details.map((entry) => (
+              <div key={entry.key} className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{entry.setting.label}</dt>
+                <dd className="break-words font-medium">{entry.value || "—"}</dd>
+              </div>
+            ))}
+            {showGps ? (
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">
+                  {field("latitude").label} / {field("longitude").label}
+                </dt>
+                <dd className="break-words font-medium">
+                  {tower.latitude !== undefined && tower.longitude !== undefined
+                    ? formatGps({ latitude: tower.latitude, longitude: tower.longitude })
+                    : "—"}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+          {towerFields.length ? (
+            <div className="border-t border-border/60 pt-4">
+              <CustomFieldsDisplay
+                fields={towerFields}
+                values={tower.customFields}
+                className="lg:grid-cols-3"
+              />
+            </div>
+          ) : null}
+        </div>
+      </TpCard>
+
+      <Tabs defaultValue={defaultTab} className="space-y-4">
+        <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="progress">Progress</TabsTrigger>
           <TabsTrigger value="photos">Photographs ({photos.length})</TabsTrigger>
           <TabsTrigger value="timeline">Timeline ({timeline.length})</TabsTrigger>
         </TabsList>
 
         {/* ── Progress ─────────────────────────────────────────────────────────────────────── */}
-        <TabsContent value="progress" className="space-y-4">
-          <TableCard
+        <TabsContent value="progress" className="mt-0 space-y-3">
+          <TpSectionHeading
+            icon={CalendarClock}
+            colours={TP_COLOURS.violet}
             title="Activity status"
-            description="Planned dates are what the Delayed report measures against."
-            scroll="natural"
-            className={PHONE_BARE_CARD}
-            actions={
+            pill={<TpPill tone="neutral">{activityRows.length}</TpPill>}
+            tip="Planned dates are what the Delayed report measures against. Progress-field values shown under each activity are the latest recorded."
+            aside={
               permissions.updateProgress && planDirty ? (
                 <Button size="sm" onClick={() => void handleSavePlan()} disabled={isSavingPlan}>
                   <Save className="mr-2 h-4 w-4" />
@@ -480,22 +599,29 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                 </Button>
               ) : undefined
             }
-          >
-            <PmDataList rows={activityRows} columns={activityColumns} className={LIST_IN_CARD} />
-          </TableCard>
+          />
+          <PmDataList
+            rows={activityRows}
+            columns={activityColumns}
+            empty={
+              <EmptyState
+                title="No activities"
+                description="This project has no activities switched on. Settings › Activities sets them up."
+              />
+            }
+          />
         </TabsContent>
 
         {/* ── Photographs ──────────────────────────────────────────────────────────────────── */}
-        <TabsContent value="photos">
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Every photograph on this tower</CardTitle>
-              <CardDescription>
-                Grouped by activity, newest first. The report photograph is the one that reaches
-                official reports.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
+        <TabsContent value="photos" className="mt-0">
+          <TpCard
+            icon={Images}
+            colours={TP_COLOURS.sky}
+            title="Every photograph on this tower"
+            pill={<TpPill tone="neutral">{photos.length}</TpPill>}
+            tip="Grouped by activity, newest first. The report photograph is the one that reaches official reports."
+          >
+            <div className="p-4 sm:p-5">
               {!photos.length ? (
                 <EmptyState
                   title="No photographs yet"
@@ -503,22 +629,26 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                 />
               ) : (
                 <div className="space-y-6">
-                  {TOWER_ACTIVITY_LIST.map((definition) => {
-                    const group = photos.filter((entry) => entry.activity === definition.key);
+                  {[
+                    ...TOWER_ACTIVITY_LIST.map((definition) => definition.key),
+                    // Photographs of an activity the project has since switched off still belong here.
+                    ...Array.from(new Set(photos.map((entry) => entry.activity))).filter(
+                      (key) => !TOWER_ACTIVITY_LIST.some((definition) => definition.key === key),
+                    ),
+                  ].map((key) => {
+                    const group = photos.filter((entry) => entry.activity === key);
                     if (!group.length) return null;
                     return (
-                      <div key={definition.key} className="space-y-2">
+                      <div key={key} className="space-y-2">
                         <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-semibold">{definition.label}</h3>
-                          <Badge variant="neutral" className="tabular-nums">
-                            {group.length}
-                          </Badge>
+                          <h3 className="text-sm font-bold">{activityDefinition(key).label}</h3>
+                          <TpPill tone="neutral">{group.length}</TpPill>
                         </div>
                         {/* One plate per row on a phone: each carries its evidence caption over the
                             image, and at half a phone's width that caption covers the photograph. */}
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                           {group.map((entry) => {
-                            const update = updates.find((item) => item.id === entry.updateId);
+                            const update = updatesById.get(entry.updateId);
                             return (
                               <div key={`${entry.updateId}-${entry.photo.id}`} className="space-y-1.5">
                                 <TowerReportPhoto
@@ -532,7 +662,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                                 />
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="truncate text-[11px] text-muted-foreground">
-                                    {TOWER_PHOTO_KIND_LABELS[entry.photo.kind]}
+                                    {photoKindLabel(entry.photo.kind)}
                                   </span>
                                   {entry.photo.isReportPhoto ? (
                                     <Badge variant="info">Report photo</Badge>
@@ -558,21 +688,20 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                   })}
                 </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </TpCard>
         </TabsContent>
 
         {/* ── Timeline ─────────────────────────────────────────────────────────────────────── */}
-        <TabsContent value="timeline">
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Photo timeline</CardTitle>
-              <CardDescription>
-                Visual proof of construction from survey to stringing — who recorded what, when, and
-                from where.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
+        <TabsContent value="timeline" className="mt-0">
+          <TpCard
+            icon={History}
+            colours={TP_COLOURS.indigo}
+            title="Photo timeline"
+            pill={<TpPill tone="neutral">{timeline.length}</TpPill>}
+            tip="Visual proof of construction from the first activity to the last — who recorded what, when, and from where."
+          >
+            <div className="p-4 sm:p-5">
               {!timeline.length ? (
                 <EmptyState
                   title="Nothing recorded yet"
@@ -580,100 +709,102 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                 />
               ) : (
                 <ol className="relative space-y-6 border-l pl-6">
-                  {timeline.map((entry) => (
-                    <li key={entry.updateId} className="relative">
-                      <span className="absolute -left-[1.6875rem] top-1.5 flex h-3 w-3 rounded-full border-2 border-background bg-primary" />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold">
-                          {formatTowerDate(entry.progressDate)}
-                        </span>
-                        <span className="text-sm">{entry.activityLabel}</span>
-                        <StatusBadge status={entry.status} tone={ACTIVITY_STATUS_TONE[entry.status]} />
-                        <StatusBadge status={entry.verificationState} />
-                        {entry.quantityM ? (
-                          <Badge variant="outline" className="text-[10px]">
-                            {formatKm(entry.quantityM)}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                          <FileText className="h-3 w-3" />
-                          {entry.uploadedByName || "Unknown"}
-                        </span>
-                        {entry.gps ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Crosshair className="h-3 w-3" />
-                            {formatGps(entry.gps)}
-                            {entry.gps.accuracyM ? ` ±${entry.gps.accuracyM}m` : ""}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-amber-700">
-                            <MapPin className="h-3 w-3" />
-                            No GPS
-                          </span>
-                        )}
-                        {entry.verifiedByName ? (
-                          <span className="inline-flex items-center gap-1">
-                            <CalendarClock className="h-3 w-3" />
-                            Verified by {entry.verifiedByName}
-                          </span>
-                        ) : null}
-                      </p>
-                      {entry.reason ? (
-                        <p className="mt-1 break-words text-xs font-medium text-red-700">
-                          {entry.reason}
-                        </p>
-                      ) : null}
-                      {entry.remarks ? (
-                        <p className="mt-1 break-words text-xs">{entry.remarks}</p>
-                      ) : null}
-                      {entry.photos.length ? (
-                        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                          {entry.photos.map((photo) => (
-                            <TowerReportPhoto
-                              key={photo.id}
-                              url={photo.url}
-                              towerNo={tower.towerNo}
-                              activity={entry.activity}
-                              progressDate={entry.progressDate}
-                              gps={photo.gps}
-                              uploadedByName={entry.uploadedByName}
-                              verified={entry.verificationState === "Approved"}
-                            />
-                          ))}
+                  {timeline.map((entry) => {
+                    const update = updatesById.get(entry.updateId);
+                    return (
+                      <li key={entry.updateId} className="relative">
+                        <span className="absolute -left-[1.6875rem] top-1.5 flex h-3 w-3 rounded-full border-2 border-background bg-orange-500" />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold">{formatTowerDate(entry.progressDate)}</span>
+                          <span className="text-sm">{entry.activityLabel}</span>
+                          <StatusBadge status={entry.status} tone={ACTIVITY_STATUS_TONE[entry.status]} />
+                          <StatusBadge status={entry.verificationState} />
+                          {entry.quantityM ? (
+                            <Badge variant="outline" className="text-[10px]">
+                              {formatKm(entry.quantityM)}
+                            </Badge>
+                          ) : null}
                         </div>
-                      ) : null}
-                      {permissions.updateProgress ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="mt-2 h-9 px-2 text-xs text-destructive sm:h-7"
-                          onClick={() => {
-                            const update = updates.find((item) => item.id === entry.updateId);
-                            if (update) setDeleteTarget(update);
-                          }}
-                        >
-                          <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                          Remove this entry
-                        </Button>
-                      ) : null}
-                    </li>
-                  ))}
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                          <span className="inline-flex items-center gap-1">
+                            <FileText className="h-3 w-3" />
+                            {entry.uploadedByName || "Unknown"}
+                          </span>
+                          {entry.gps ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Crosshair className="h-3 w-3" />
+                              {formatGps(entry.gps)}
+                              {entry.gps.accuracyM ? ` ±${entry.gps.accuracyM}m` : ""}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-amber-700">
+                              <MapPin className="h-3 w-3" />
+                              No GPS
+                            </span>
+                          )}
+                          {entry.verifiedByName ? (
+                            <span className="inline-flex items-center gap-1">
+                              <CalendarClock className="h-3 w-3" />
+                              Verified by {entry.verifiedByName}
+                            </span>
+                          ) : null}
+                        </div>
+                        {entry.reason ? (
+                          <p className="mt-1 break-words text-xs font-medium text-red-700">
+                            {entry.reason}
+                          </p>
+                        ) : null}
+                        {entry.remarks ? (
+                          <p className="mt-1 break-words text-xs">{entry.remarks}</p>
+                        ) : null}
+                        <ProgressFieldChips
+                          fields={activityDefinition(entry.activity).fields}
+                          values={update?.customFields}
+                          className="mt-1.5"
+                        />
+                        {entry.photos.length ? (
+                          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            {entry.photos.map((photo) => (
+                              <TowerReportPhoto
+                                key={photo.id}
+                                url={photo.url}
+                                towerNo={tower.towerNo}
+                                activity={entry.activity}
+                                progressDate={entry.progressDate}
+                                gps={photo.gps}
+                                uploadedByName={entry.uploadedByName}
+                                verified={entry.verificationState === "Approved"}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                        {permissions.updateProgress && update ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="mt-2 h-9 px-2 text-xs text-destructive sm:h-7"
+                            onClick={() => setDeleteTarget(update)}
+                          >
+                            <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                            Remove this entry
+                          </Button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ol>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </TpCard>
         </TabsContent>
       </Tabs>
 
       <ProgressUpdateDialog
         tower={tower}
-        activity={updateActivity ?? "erection"}
+        activity={updateActivity ?? defaultTowerActivity()}
         open={Boolean(updateActivity)}
         onOpenChange={(open) => !open && setUpdateActivity(null)}
       />
-      <TowerFormDialog tower={tower} open={isEditOpen} onOpenChange={setIsEditOpen} />
 
       <AlertDialog
         open={Boolean(deleteTarget)}
@@ -684,7 +815,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
             <AlertDialogTitle>Remove this progress entry?</AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget
-                ? `${deleteTarget.towerNo} · ${deleteTarget.activity} · ${formatTowerDate(deleteTarget.progressDate)}. Its ${deleteTarget.photos.length} photograph${deleteTarget.photos.length === 1 ? "" : "s"} will be deleted and the tower's status recalculated from what remains. The audit-log entry stays.`
+                ? `${deleteTarget.towerNo} · ${activityDefinition(deleteTarget.activity).label} · ${formatTowerDate(deleteTarget.progressDate)}. Its ${deleteTarget.photos.length} photograph${deleteTarget.photos.length === 1 ? "" : "s"} will be deleted and the tower's status recalculated from what remains. The audit-log entry stays.`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

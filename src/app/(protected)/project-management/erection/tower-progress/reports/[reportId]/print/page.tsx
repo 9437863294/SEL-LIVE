@@ -28,9 +28,11 @@ export default function PrintReportPage() {
   const params = useParams();
   const searchParams = useSearchParams();
   const reportId = String(params?.reportId ?? "");
-  const definition = towerReportById(reportId);
   const { project, towers, updates, settings, isLoading, mappingId, permissions } =
     useTowerProgress();
+  // The registry follows the project’s activities, refilled when its settings load — so the report
+  // is looked up again then, and held stable between renders otherwise.
+  const definition = useMemo(() => towerReportById(reportId), [reportId, settings]); // eslint-disable-line react-hooks/exhaustive-deps
   const hasPrinted = useRef(false);
 
   const filterState = useMemo(() => readReportFilters(searchParams), [searchParams]);
@@ -47,14 +49,25 @@ export default function PrintReportPage() {
    * delay: `window.print()` fired the instant React commits would capture half-loaded images, and
    * a client report with grey boxes where the evidence should be is worse than no report.
    */
+  // Keyed on the id, not the object: a re-render must not cancel the pending print.
+  const definitionId = definition?.id;
   useEffect(() => {
-    if (isLoading || !definition || hasPrinted.current || !permissions.viewReports) return;
+    if (isLoading || !definitionId || hasPrinted.current || !permissions.viewReports) return;
     hasPrinted.current = true;
     const timer = setTimeout(() => {
       if (typeof window !== "undefined") window.print();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [isLoading, definition, permissions.viewReports]);
+  }, [isLoading, definitionId, permissions.viewReports]);
+
+  // Loading first: a project’s own activity reports only exist once its settings have loaded.
+  if (isLoading) {
+    return (
+      <div className="p-8">
+        <Skeleton className="h-[80vh]" />
+      </div>
+    );
+  }
 
   if (!definition) {
     return <div className="p-8 text-sm">This report does not exist.</div>;
@@ -62,14 +75,6 @@ export default function PrintReportPage() {
 
   if (!permissions.viewReports) {
     return <div className="p-8 text-sm">You do not have permission to view this report.</div>;
-  }
-
-  if (isLoading) {
-    return (
-      <div className="p-8">
-        <Skeleton className="h-[80vh]" />
-      </div>
-    );
   }
 
   const ctx: ReportContext = {

@@ -27,11 +27,13 @@ import {
 import { cn } from "@/lib/utils";
 import type { ExcelSheet } from "@/lib/report-excel";
 import {
-  TOWER_ACTIVITY_DEFINITIONS,
   TOWER_ACTIVITY_LIST,
+  activityDefinition,
   activityStatusStyles,
   addDaysToKey,
   calculateTowerProgressSummary,
+  defaultTowerActivity,
+  formatCustomFieldValue,
   formatGps,
   formatKm,
   formatTowerDate,
@@ -42,10 +44,13 @@ import {
   type ProjectTower,
   type TowerActivity,
   type TowerActivityStatus,
+  type TowerCustomFieldDef,
+  type TowerCustomFieldValues,
   type TowerProgressSettings,
   type TowerProgressUpdate,
 } from "@/lib/project-management-tower-progress";
 import {
+  beforeAfterActivities,
   buildActivityRegisterRows,
   buildBeforeAfterRows,
   buildBlockedReport,
@@ -60,6 +65,7 @@ import {
   buildTowerStatusRows,
   buildTowerTimeline,
   monthRange,
+  registerFieldDefs,
   weekRange,
   type TowerReportDefinition,
   type TowerReportFilters,
@@ -240,6 +246,60 @@ function GenericReportTable({
 const dash = (value: string | number | undefined | null) =>
   value === undefined || value === null || value === "" ? "—" : String(value);
 
+/* ── The project's own fields as report columns ─────────────────────────────────────────────── */
+
+/**
+ * Columns for a set of custom fields (those marked "Show in register" in Settings). Column keys are
+ * prefixed so they can never collide with a built-in column or fall under an "Include" checkbox;
+ * workbook headings are the field labels, suffixed when one would overwrite a built-in heading.
+ */
+function fieldColumns(fields: readonly TowerCustomFieldDef[], prefix: string): GenericColumn[] {
+  return fields.map((field) => ({
+    key: `${prefix}-${field.id}`,
+    label: field.unit ? `${field.label} (${field.unit})` : field.label,
+    align: field.type === "number" ? ("right" as const) : field.type === "checkbox" ? ("center" as const) : undefined,
+  }));
+}
+
+function fieldCells(
+  fields: readonly TowerCustomFieldDef[],
+  prefix: string,
+  values: TowerCustomFieldValues | undefined,
+): Record<string, ReactNode> {
+  return Object.fromEntries(
+    fields.map((field) => [`${prefix}-${field.id}`, dash(formatCustomFieldValue({ ...field, unit: undefined }, values?.[field.id]))]),
+  );
+}
+
+/** Workbook cells for custom fields: numbers stay numbers, everything else is the shown text. */
+function fieldExcel(
+  fields: readonly TowerCustomFieldDef[],
+  values: TowerCustomFieldValues | undefined,
+  taken: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  fields.forEach((field) => {
+    const base = field.unit ? `${field.label} (${field.unit})` : field.label;
+    let header = base;
+    for (let suffix = 2; header in taken || header in result; suffix += 1) header = `${base} (${suffix})`;
+    const value = values?.[field.id];
+    result[header] =
+      typeof value === "number" ? value : formatCustomFieldValue({ ...field, unit: undefined }, value);
+  });
+  return result;
+}
+
+/** A compact "Label: value · Label: value" line for fields shown inside another cell. */
+function fieldSummary(fields: readonly TowerCustomFieldDef[], values: TowerCustomFieldValues | undefined): string {
+  return fields
+    .map((field) => {
+      const text = formatCustomFieldValue(field, values?.[field.id]);
+      return text ? `${field.label}: ${text}` : "";
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /* ── Row-report builders ────────────────────────────────────────────────────────────────────── */
 
 function towerLink(ctx: ReportContext, towerId: string, towerNo: string): ReactNode {
@@ -262,8 +322,11 @@ function statusCell(status: TowerActivityStatus): ReactNode {
 
 /** Activity-wise register (§10). */
 function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): GenericTable {
-  const definition = TOWER_ACTIVITY_DEFINITIONS[activity];
+  const definition = activityDefinition(activity);
   const rows = buildActivityRegisterRows(ctx.towers, ctx.updates, activity, ctx.settings);
+  // The project's own fields marked "Show in register": the tower's, then this activity's.
+  const towerFields = registerFieldDefs(ctx.settings.towerFields);
+  const activityFields = registerFieldDefs(definition.fields);
   const completed = rows.filter((row) => row.completedDate).length;
   return {
     headline: `${definition.label}: ${completed} of ${rows.length} recorded complete`,
@@ -272,6 +335,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "type", label: "Type" },
+      ...fieldColumns(towerFields, "tower-field"),
       { key: "contractor", label: "Contractor" },
       { key: "status", label: "Status" },
       { key: "start", label: "Start" },
@@ -279,6 +343,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
       ...(definition.measure === "span"
         ? [{ key: "quantity", label: "Length", align: "right" as const }]
         : []),
+      ...fieldColumns(activityFields, "activity-field"),
       { key: "evidence", label: "Evidence", align: "center" as const },
       { key: "photo", label: "Photo", align: "center" as const },
       { key: "remarks", label: "Remarks / reason" },
@@ -290,11 +355,13 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
         tower: towerLink(ctx, row.towerId, row.towerNo),
         location: dash(row.location),
         type: dash(row.towerType),
+        ...fieldCells(towerFields, "tower-field", row.towerFields),
         contractor: dash(row.contractor),
         status: statusCell(row.status),
         start: formatTowerDate(row.startedDate),
         completed: formatTowerDate(row.completedDate),
         quantity: row.quantityM ? formatKm(row.quantityM) : "—",
+        ...fieldCells(activityFields, "activity-field", row.customFields),
         evidence: row.evidenceComplete ? (
           <span className="text-emerald-700">✓</span>
         ) : (
@@ -313,20 +380,41 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
         ),
         remarks: dash(row.reason || row.remarks),
       },
-      excel: {
-        Tower: row.towerNo,
-        Location: row.location,
-        Type: row.towerType,
-        Contractor: row.contractor,
-        Status: row.status,
-        Start: row.startedDate,
-        Completed: row.completedDate,
-        ...(definition.measure === "span" ? { "Length (m)": row.quantityM ?? "" } : {}),
-        "Evidence complete": row.evidenceComplete ? "Yes" : "No",
-        "Client ready": row.clientReady ? "Yes" : "No",
-        Photographs: row.photoCount,
-        "Remarks / reason": row.reason || row.remarks,
-      },
+      excel: (() => {
+        const base: Record<string, unknown> = {
+          Tower: row.towerNo,
+          Location: row.location,
+          Type: row.towerType,
+          Contractor: row.contractor,
+          Status: row.status,
+          Start: row.startedDate,
+          Completed: row.completedDate,
+          ...(definition.measure === "span" ? { "Length (m)": row.quantityM ?? "" } : {}),
+          "Evidence complete": row.evidenceComplete ? "Yes" : "No",
+          "Client ready": row.clientReady ? "Yes" : "No",
+          Photographs: row.photoCount,
+          "Remarks / reason": row.reason || row.remarks,
+        };
+        const towerExcel = fieldExcel(towerFields, row.towerFields, base);
+        const activityExcel = fieldExcel(activityFields, row.customFields, { ...base, ...towerExcel });
+        // Tower fields sit after Type, the activity's after the dates, as on screen.
+        return {
+          Tower: base.Tower,
+          Location: base.Location,
+          Type: base.Type,
+          ...towerExcel,
+          Contractor: base.Contractor,
+          Status: base.Status,
+          Start: base.Start,
+          Completed: base.Completed,
+          ...(definition.measure === "span" ? { "Length (m)": base["Length (m)"] } : {}),
+          ...activityExcel,
+          "Evidence complete": base["Evidence complete"],
+          "Client ready": base["Client ready"],
+          Photographs: base.Photographs,
+          "Remarks / reason": base["Remarks / reason"],
+        };
+      })(),
     })),
   };
 }
@@ -458,15 +546,17 @@ function missingEvidenceTable(ctx: ReportContext): GenericTable {
 /** Completed towers (§12) — the handover list. */
 function completedTowerTable(ctx: ReportContext): GenericTable {
   const rows = buildCompletedTowerReport(ctx.towers);
+  // Construction time runs from the project's first activity (survey, on a standard line).
+  const firstLabel = TOWER_ACTIVITY_LIST[0]?.label ?? "First activity";
   return {
     headline: `Fully completed towers: ${rows.length} / ${ctx.allTowers.length}`,
-    emptyMessage: "No tower has all seven activities complete yet.",
+    emptyMessage: `No tower has all ${TOWER_ACTIVITY_LIST.length} activities complete yet.`,
     columns: [
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "type", label: "Type" },
       { key: "contractor", label: "Contractor" },
-      { key: "survey", label: "Survey" },
+      { key: "survey", label: firstLabel },
       { key: "final", label: "Final activity" },
       { key: "days", label: "Days", align: "right" },
       { key: "evidence", label: "Evidence", align: "center" },
@@ -493,7 +583,7 @@ function completedTowerTable(ctx: ReportContext): GenericTable {
         Location: row.location,
         Type: row.towerType,
         Contractor: row.contractor,
-        "Survey completed": row.surveyDate,
+        [`${firstLabel} completed`]: row.surveyDate,
         "Final activity completed": row.finalDate,
         "Construction days": row.constructionDays ?? "",
         "Evidence complete": row.evidenceComplete ? "Yes" : "No",
@@ -568,16 +658,15 @@ function rowsTableFor(ctx: ReportContext): GenericTable {
     case "missing-evidence":
       return missingEvidenceTable(ctx);
     case "row-blocked":
-      return exceptionTable(ctx, "blocked", "row");
+      return exceptionTable(ctx, "blocked", definition.activity ?? "row");
     case "completed-towers":
       return completedTowerTable(ctx);
-    case "foundation-pending":
-    case "structure-pending":
-    case "erection-pending":
-    case "stringing-pending":
-      return exceptionTable(ctx, "pending", definition.activity ?? "All");
     default:
-      return activityRegisterTable(ctx, definition.activity ?? "erection");
+      // "{activity}-pending" — one per activity that follows another (towerReports()).
+      if (definition.id.endsWith("-pending") && definition.activity) {
+        return exceptionTable(ctx, "pending", definition.activity);
+      }
+      return activityRegisterTable(ctx, definition.activity ?? defaultTowerActivity());
   }
 }
 
@@ -661,12 +750,15 @@ function ProjectSummaryReport({ ctx }: { ctx: ReportContext }) {
 /** Tower Status matrix (§2) — the module's main report. */
 function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
   const rows = buildTowerStatusRows(ctx.towers, ctx.settings);
+  const towerFields = registerFieldDefs(ctx.settings.towerFields);
   return (
     <div className={cn(!ctx.print && "overflow-x-auto")}>
       {!ctx.print && rows.length ? <SwipeHint className="px-4 pt-3" /> : null}
       <Table
         className={
-          ctx.print ? "text-[8pt]" : cn(PHONE_TABLE, phoneMinWidth(4 + TOWER_ACTIVITY_LIST.length))
+          ctx.print
+            ? "text-[8pt]"
+            : cn(PHONE_TABLE, phoneMinWidth(4 + towerFields.length + TOWER_ACTIVITY_LIST.length))
         }
       >
         <TableHeader>
@@ -674,6 +766,11 @@ function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
             <TableHead className={cn(!ctx.print && PHONE_STICKY_CELL)}>Tower</TableHead>
             <TableHead>Location</TableHead>
             <TableHead>Type</TableHead>
+            {towerFields.map((field) => (
+              <TableHead key={field.id} className={field.type === "number" ? "text-right" : undefined}>
+                {field.unit ? `${field.label} (${field.unit})` : field.label}
+              </TableHead>
+            ))}
             {TOWER_ACTIVITY_LIST.map((definition) => (
               <TableHead key={definition.key} className="text-center">
                 {definition.shortLabel}
@@ -690,6 +787,11 @@ function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
               </TableCell>
               <TableCell className="max-w-40 truncate">{dash(row.location)}</TableCell>
               <TableCell>{dash(row.towerType)}</TableCell>
+              {towerFields.map((field) => (
+                <TableCell key={field.id} className={field.type === "number" ? "text-right tabular-nums" : undefined}>
+                  {dash(formatCustomFieldValue({ ...field, unit: undefined }, row.towerFields[field.id]))}
+                </TableCell>
+              ))}
               {row.cells.map((cell) => (
                 <TableCell key={cell.activity} className="text-center">
                   <span
@@ -702,7 +804,7 @@ function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
                         cell.status !== "Ready" &&
                         "ring-1 ring-amber-400",
                     )}
-                    title={`${TOWER_ACTIVITY_DEFINITIONS[cell.activity].label}: ${cell.status}${
+                    title={`${activityDefinition(cell.activity).label}: ${cell.status}${
                       cell.completedDate ? ` · ${formatTowerDate(cell.completedDate)}` : ""
                     }`}
                   >
@@ -1243,6 +1345,12 @@ function PhotoPagesReport({ ctx }: { ctx: ReportContext }) {
   const limited = ctx.print ? ctx.towers : ctx.towers.slice(0, PHOTO_PAGE_SCREEN_LIMIT);
   const pages = buildTowerPhotoPages(limited, ctx.updates, ctx.settings);
   const truncated = !ctx.print && ctx.towers.length > limited.length;
+  const towerFields = registerFieldDefs(ctx.settings.towerFields);
+  // A "Details" column only when some activity shows fields of its own.
+  const activityFields = new Map(
+    TOWER_ACTIVITY_LIST.map((definition) => [definition.key, registerFieldDefs(definition.fields)]),
+  );
+  const hasActivityFields = Array.from(activityFields.values()).some((fields) => fields.length > 0);
 
   return (
     <div className="space-y-8">
@@ -1285,6 +1393,12 @@ function PhotoPagesReport({ ctx }: { ctx: ReportContext }) {
                 {dash(page.tower.contractor)}
               </p>
             ) : null}
+            {towerFields.map((field) => (
+              <p key={field.id}>
+                <span className="text-muted-foreground">{field.label}:</span>{" "}
+                {dash(formatCustomFieldValue(field, page.tower.customFields?.[field.id]))}
+              </p>
+            ))}
           </div>
 
           {ctx.include.status ? (
@@ -1294,6 +1408,7 @@ function PhotoPagesReport({ ctx }: { ctx: ReportContext }) {
                   <TableHead>Activity</TableHead>
                   <TableHead>Status</TableHead>
                   {ctx.include.dates ? <TableHead>Completion date</TableHead> : null}
+                  {hasActivityFields ? <TableHead>Details</TableHead> : null}
                   <TableHead className="text-center">Evidence</TableHead>
                 </TableRow>
               </TableHeader>
@@ -1304,6 +1419,11 @@ function PhotoPagesReport({ ctx }: { ctx: ReportContext }) {
                     <TableCell>{statusCell(entry.status)}</TableCell>
                     {ctx.include.dates ? (
                       <TableCell>{formatTowerDate(entry.completedDate)}</TableCell>
+                    ) : null}
+                    {hasActivityFields ? (
+                      <TableCell className="text-xs">
+                        {dash(fieldSummary(activityFields.get(entry.activity) ?? [], entry.customFields))}
+                      </TableCell>
                     ) : null}
                     <TableCell className="text-center">
                       {entry.evidenceComplete ? (
@@ -1356,10 +1476,17 @@ function PhotoPagesReport({ ctx }: { ctx: ReportContext }) {
 /** Before / After (§14). */
 function BeforeAfterReport({ ctx }: { ctx: ReportContext }) {
   const rows = buildBeforeAfterRows(ctx.towers, ctx.updates, ctx.settings);
+  // Survey beside erection on a standard line; the project's own pair otherwise.
+  const pair = beforeAfterActivities();
+  const beforeKey = pair.before ?? defaultTowerActivity();
+  const afterKey = pair.after ?? defaultTowerActivity();
+  const beforeLabel = activityDefinition(beforeKey).label;
+  const afterLabel = activityDefinition(afterKey).label;
   if (!rows.length) {
     return (
       <p className="p-6 text-center text-sm text-muted-foreground">
-        No tower yet has both a survey photograph and a completed-tower photograph
+        No tower yet has both a {beforeLabel.toLowerCase()} photograph and a{" "}
+        {afterLabel.toLowerCase()} photograph
         {ctx.settings.clientReportsRequireApprovedPhotos ? " that has been verified" : ""}.
       </p>
     );
@@ -1375,43 +1502,43 @@ function BeforeAfterReport({ ctx }: { ctx: ReportContext }) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Before — survey
+                Before — {beforeLabel}
               </p>
               {row.before ? (
                 <TowerReportPhoto
                   url={row.before.photo.url}
                   towerNo={row.towerNo}
-                  activity="survey"
+                  activity={beforeKey}
                   progressDate={row.before.progressDate}
                   gps={row.before.photo.gps}
                   uploadedByName={row.before.uploadedByName}
                   verified={row.before.verified}
                 />
               ) : (
-                <MissingPhotoPlate label="Survey" />
+                <MissingPhotoPlate label={beforeLabel} />
               )}
             </div>
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                After — tower erected
+                After — {afterLabel}
               </p>
               {row.after ? (
                 <TowerReportPhoto
                   url={row.after.photo.url}
                   towerNo={row.towerNo}
-                  activity="erection"
+                  activity={afterKey}
                   progressDate={row.after.progressDate}
                   gps={row.after.photo.gps}
                   uploadedByName={row.after.uploadedByName}
                   verified={row.after.verified}
                 />
               ) : (
-                <MissingPhotoPlate label="Erection" />
+                <MissingPhotoPlate label={afterLabel} />
               )}
             </div>
           </div>
           <p className="text-sm">
-            Survey date: {formatTowerDate(row.surveyDate)} · Tower erection:{" "}
+            {beforeLabel}: {formatTowerDate(row.surveyDate)} · {afterLabel}:{" "}
             {formatTowerDate(row.erectionDate)}
             {row.constructionDays !== undefined
               ? ` · Total construction time: ${row.constructionDays} days`
@@ -1699,13 +1826,38 @@ const HEADER_SECTION: Record<string, keyof ReportInclude> = {
   "After photo": "photos",
 };
 
+/**
+ * Headings named after the project's own activities ("Survey completed", "Erection date") are
+ * date columns too, whatever the activities are called.
+ */
+function activityDateSections(): Record<string, keyof ReportInclude> {
+  return Object.fromEntries(
+    TOWER_ACTIVITY_LIST.flatMap((definition) => [
+      [`${definition.label} completed`, "dates"],
+      [`${definition.label} date`, "dates"],
+    ]),
+  ) as Record<string, keyof ReportInclude>;
+}
+
 const sheetFrom = (
   name: string,
   rows: Array<Record<string, unknown>>,
   include: ReportInclude = ALL_SECTIONS_INCLUDED,
 ): ExcelSheet => {
-  const headers = Object.keys(rows[0] ?? {}).filter((header) => {
-    const section = HEADER_SECTION[header];
+  const dynamic = activityDateSections();
+  // Every row's headings, in first-seen order: rows may carry different custom-field headings.
+  const allHeaders: string[] = [];
+  const seen = new Set<string>();
+  rows.forEach((row) =>
+    Object.keys(row).forEach((header) => {
+      if (!seen.has(header)) {
+        seen.add(header);
+        allHeaders.push(header);
+      }
+    }),
+  );
+  const headers = allHeaders.filter((header) => {
+    const section = HEADER_SECTION[header] ?? dynamic[header];
     return section ? include[section] : true;
   });
   return {
@@ -1768,6 +1920,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
   }
 
   if (definition.kind === "matrix") {
+    const towerFields = registerFieldDefs(ctx.settings.towerFields);
     return [
       sheet(
         "Tower Status",
@@ -1777,9 +1930,13 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
           Type: row.towerType,
           Section: row.section,
           Contractor: row.contractor,
+          ...fieldExcel(towerFields, row.towerFields, {
+            Tower: 1, Location: 1, Type: 1, Section: 1, Contractor: 1, "Overall %": 1, "Evidence gap": 1,
+            ...Object.fromEntries(row.cells.map((cell) => [activityDefinition(cell.activity).label, 1])),
+          }),
           ...Object.fromEntries(
             row.cells.map((cell) => [
-              TOWER_ACTIVITY_DEFINITIONS[cell.activity].label,
+              activityDefinition(cell.activity).label,
               cell.status,
             ]),
           ),
@@ -1867,6 +2024,11 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
 
   if (definition.kind === "photo-pages") {
     const pages = buildTowerPhotoPages(ctx.towers, ctx.updates, ctx.settings);
+    const towerFields = registerFieldDefs(ctx.settings.towerFields);
+    const reserved = {
+      Tower: 1, Location: 1, "Tower type": 1, Contractor: 1, Activity: 1, Status: 1,
+      "Completion date": 1, Details: 1, "Evidence complete": 1, "Photo date": 1, "Photo URL": 1,
+    };
     return [
       sheet(
         "Tower Photos",
@@ -1876,9 +2038,11 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
             Location: page.tower.location ?? "",
             "Tower type": page.tower.towerType ?? "",
             Contractor: page.tower.contractor ?? "",
+            ...fieldExcel(towerFields, page.tower.customFields, reserved),
             Activity: entry.label,
             Status: entry.status,
             "Completion date": entry.completedDate,
+            Details: fieldSummary(registerFieldDefs(activityDefinition(entry.activity).fields), entry.customFields),
             "Evidence complete": entry.evidenceComplete ? "Yes" : "No",
             "Photo date": entry.photo?.progressDate ?? "",
             "Photo URL": entry.photo?.photo.url ?? "",
@@ -1889,14 +2053,17 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
   }
 
   if (definition.kind === "before-after") {
+    const pair = beforeAfterActivities();
+    const beforeLabel = activityDefinition(pair.before ?? defaultTowerActivity()).label;
+    const afterLabel = activityDefinition(pair.after ?? defaultTowerActivity()).label;
     return [
       sheet(
         "Before After",
         buildBeforeAfterRows(ctx.towers, ctx.updates, ctx.settings).map((row) => ({
           Tower: row.towerNo,
           Location: row.location,
-          "Survey date": row.surveyDate,
-          "Erection date": row.erectionDate,
+          [`${beforeLabel} date`]: row.surveyDate,
+          [`${afterLabel} date`]: row.erectionDate,
           "Construction days": row.constructionDays ?? "",
           "Before photo": row.before?.photo.url ?? "",
           "After photo": row.after?.photo.url ?? "",

@@ -77,6 +77,12 @@ export const HERO_BANDS = {
     "radial-gradient(520px 260px at 35% 150%, rgba(34, 211, 238, 0.63), transparent 65%)",
     "linear-gradient(115deg, #064e3b, #059669 45%, #0e7490)",
   ],
+  /** Tower Progress — ember into crimson, the module's orange-to-red. */
+  ember: [
+    "radial-gradient(520px 230px at 92% 0%, rgba(253, 224, 71, 0.63), transparent 65%)",
+    "radial-gradient(520px 260px at 40% 150%, rgba(244, 63, 94, 0.63), transparent 65%)",
+    "linear-gradient(115deg, #7c2d12, #ea580c 45%, #be123c)",
+  ],
   /** Field Control. */
   sky: [
     "radial-gradient(520px 230px at 92% 0%, rgba(103, 232, 249, 0.63), transparent 65%)",

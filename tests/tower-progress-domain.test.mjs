@@ -5,6 +5,18 @@ import {
   DEFAULT_ACTIVITY_WEIGHTS,
   DEFAULT_TOWER_PROGRESS_SETTINGS,
   TOWER_ACTIVITIES,
+  TOWER_ACTIVITY_DEFINITIONS,
+  TOWER_ACTIVITY_LIST,
+  applyTowerActivityConfig,
+  cleanCustomFieldValues,
+  defaultTowerActivityConfig,
+  formatCustomFieldValue,
+  makeTowerConfigKey,
+  parseCustomFieldInput,
+  parseFlexibleDateKey,
+  photoKindLabel,
+  towerFieldSetting,
+  validateCustomFieldValues,
   activityFromRouteSegment,
   activityStatusCredit,
   addDaysToKey,
@@ -40,8 +52,8 @@ import {
   filterTowers,
   recomputeActivityState,
   selectReportPhoto,
-  TOWER_REPORTS,
   towerReportById,
+  towerReports,
 } from '../src/lib/project-management-tower-reports.ts';
 import {
   buildTowerRouteMap,
@@ -105,25 +117,40 @@ const photo = (id, kind, extra = {}) => ({
 /* ── Progress weighting ─────────────────────────────────────────────────────────────────────── */
 
 test('default weights reproduce the specification worked example exactly', () => {
+  // Structure was folded into erection on 2026-12-01; its weight moved with it, so the worked
+  // example's states that still exist keep their percentages.
   const complete = 'Completed';
   const t01 = makeTower('T-01', {
-    survey: complete, row: complete, foundation: complete, structure: complete,
+    survey: complete, row: complete, foundation: complete,
     erection: complete, stringing: complete, opgw: complete,
   });
   const t02 = makeTower('T-02', {
-    survey: complete, row: complete, foundation: complete, structure: complete,
+    survey: complete, row: complete, foundation: complete,
     erection: complete, stringing: 'In Progress', opgw: 'In Progress',
   });
   const t03 = makeTower('T-03', {
-    survey: complete, row: complete, foundation: complete, structure: complete,
+    survey: complete, row: complete, foundation: complete,
     erection: 'In Progress',
   });
   const t04 = makeTower('T-04', { survey: complete });
 
   assert.equal(computeTowerProgressPct(t01), 100);
   assert.equal(computeTowerProgressPct(t02), 85);
-  assert.equal(computeTowerProgressPct(t03), 65);
+  assert.equal(computeTowerProgressPct(t03), 60, 'through foundation, erection (with assembly) half done');
   assert.equal(computeTowerProgressPct(t04), 15);
+});
+
+test('the six activities run in the order the site records them', () => {
+  assert.deepEqual(TOWER_ACTIVITIES, ['survey', 'row', 'foundation', 'erection', 'stringing', 'opgw']);
+  assert.deepEqual(
+    TOWER_ACTIVITIES.map((activity) => TOWER_ACTIVITY_DEFINITIONS[activity].shortLabel),
+    ['Survey', 'ROW', 'Foundation', 'Erection', 'Conductor-Stringing', 'OPGW-Stringing'],
+  );
+  assert.equal(TOWER_ACTIVITY_DEFINITIONS.erection.prerequisite, 'foundation');
+  assert.ok(
+    TOWER_ACTIVITY_DEFINITIONS.erection.optionalPhotoKinds.includes('structure-assembled'),
+    'erection offers the assembly photographs it absorbed',
+  );
 });
 
 test('default weights total 100 and every activity carries one', () => {
@@ -150,7 +177,7 @@ test('weights are normalised by their own total, so a zeroed activity still yiel
   // A line with no fibre scope: OPGW zeroed. A tower complete through stringing must read 100.
   const weights = { ...DEFAULT_ACTIVITY_WEIGHTS, opgw: 0 };
   const tower = makeTower('T-10', {
-    survey: 'Completed', row: 'Completed', foundation: 'Completed', structure: 'Completed',
+    survey: 'Completed', row: 'Completed', foundation: 'Completed',
     erection: 'Completed', stringing: 'Completed',
   });
   assert.equal(computeTowerProgressPct(tower, weights), 100);
@@ -158,7 +185,7 @@ test('weights are normalised by their own total, so a zeroed activity still yiel
   // Misconfigured weights that do not total 100 still produce a sane percentage.
   const half = TOWER_ACTIVITIES.reduce((map, a) => ({ ...map, [a]: 7 }), {});
   assert.equal(computeTowerProgressPct(makeTower('T-11'), half), 0);
-  assert.equal(computeTowerProgressPct(tower, half), 86);
+  assert.equal(computeTowerProgressPct(tower, half), 83);
 });
 
 /* ── Transitions ────────────────────────────────────────────────────────────────────────────── */
@@ -288,7 +315,7 @@ test('out-of-sequence work warns but is never refused', () => {
       photoKinds: ['erection-progress', 'tower-complete'],
     },
     {
-      tower: makeTower('T-45', { erection: 'In Progress' }), // structure still Not Started
+      tower: makeTower('T-45', { erection: 'In Progress' }), // foundation still Not Started
       settings: { evidenceEnforcement: 'block', requireGps: false },
       today: new Date('2026-08-24T00:00:00'),
     },
@@ -434,7 +461,8 @@ test('a stored tower document is read tolerantly', () => {
   assert.equal(tower.latitude, 20.3456);
   assert.equal(tower.activities.foundation.status, 'Not Started', 'unknown status degrades safely');
   assert.equal(tower.activities.foundation.photoCount, 4);
-  assert.deepEqual(tower.activities.foundation.presentPhotoKinds, ['excavation']);
+  // A project's own photo slots have generated kinds, so any key is kept; only required kinds count.
+  assert.deepEqual(tower.activities.foundation.presentPhotoKinds, ['excavation', 'junk']);
   assert.equal(tower.activities.opgw.status, 'Not Started', 'absent activities are filled in');
 });
 
@@ -606,7 +634,7 @@ test('the period report collects the constraints raised in the window', () => {
 
 test('pending excludes work whose predecessor is not done', () => {
   const ready = makeTower('T-45', {
-    survey: 'Completed', row: 'Completed', foundation: 'Completed', structure: 'Completed',
+    survey: 'Completed', row: 'Completed', foundation: 'Completed',
     erection: { status: 'Ready', statusSince: '2026-08-16', reason: '' },
   });
   const notReady = makeTower('T-46', { survey: 'Completed' }); // foundation blocked behind ROW
@@ -614,7 +642,7 @@ test('pending excludes work whose predecessor is not done', () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].towerNo, 'T-45');
   assert.equal(rows[0].daysWaiting, 8);
-  assert.match(rows[0].predecessorStatuses, /Structure: ✓/);
+  assert.match(rows[0].predecessorStatuses, /Foundation: ✓/);
 });
 
 test('survey has no predecessor so it is always considered ready', () => {
@@ -673,7 +701,7 @@ test('the no-evidence report separates missing photographs from unverified ones'
   assert.equal(rows[0].towerNo, 'T-22', 'the worst gap sorts first');
 });
 
-test('completed towers require all seven activities and report construction time', () => {
+test('completed towers require all six activities and report construction time', () => {
   const all = TOWER_ACTIVITIES.reduce(
     (map, a) => ({ ...map, [a]: { status: 'Completed', completedDate: '2026-08-20' } }),
     {},
@@ -974,6 +1002,28 @@ test('stored settings are read tolerantly and fall back to defaults', () => {
   assert.deepEqual(empty.activityWeights, DEFAULT_ACTIVITY_WEIGHTS);
 });
 
+test('a project saved with the old structure weight folds it into erection', () => {
+  const legacy = resolveTowerProgressSettings({
+    activityWeights: { survey: 10, row: 10, foundation: 30, structure: 15, erection: 5, stringing: 20, opgw: 10 },
+  });
+  assert.equal(legacy.activityWeights.erection, 20);
+  assert.equal('structure' in legacy.activityWeights, false);
+  assert.deepEqual(validateTowerProgressSettings({ ...SETTINGS, activityWeights: legacy.activityWeights }), []);
+
+  // Without a stored erection weight the default already includes structure's share.
+  const partial = resolveTowerProgressSettings({ activityWeights: { structure: 10 } });
+  assert.equal(partial.activityWeights.erection, DEFAULT_ACTIVITY_WEIGHTS.erection);
+});
+
+test('stored structure state is ignored when a tower is read', () => {
+  const tower = readTower('t1', {
+    towerNo: 'T-01',
+    activities: { structure: { status: 'Completed' }, erection: { status: 'In Progress' } },
+  });
+  assert.equal('structure' in tower.activities, false);
+  assert.equal(tower.activities.erection.status, 'In Progress');
+});
+
 test('settings validation insists the weights total 100', () => {
   assert.deepEqual(validateTowerProgressSettings(SETTINGS), []);
   const bad = validateTowerProgressSettings({
@@ -983,7 +1033,7 @@ test('settings validation insists the weights total 100', () => {
   assert.equal(bad.length, 1);
   assert.match(bad[0].message, /must total 100/);
 
-  const thirds = TOWER_ACTIVITIES.reduce((map, a, index) => ({ ...map, [a]: index < 6 ? 14.29 : 14.26 }), {});
+  const thirds = TOWER_ACTIVITIES.reduce((map, a, index) => ({ ...map, [a]: index < 5 ? 16.67 : 16.65 }), {});
   assert.deepEqual(
     validateTowerProgressSettings({ ...SETTINGS, activityWeights: thirds }),
     [],
@@ -1023,26 +1073,235 @@ test('activity route segments round-trip and match the report ids', () => {
     // `/reports/foundation` cannot drift apart.
     assert.ok(towerReportById(segment), `no report at /reports/${segment}`);
   });
-  assert.equal(ACTIVITY_ROUTE_SEGMENTS.structure, 'tower-structure');
+  // The retired structure screen's old address lands on erection, which absorbed it.
+  assert.equal(activityFromRouteSegment('tower-structure'), 'erection');
   assert.equal(activityFromRouteSegment('structure'), undefined);
   assert.equal(activityFromRouteSegment('nonsense'), undefined);
 });
 
 test('the report registry has unique ids and every report a renderer', () => {
+  const TOWER_REPORTS = towerReports();
   const ids = TOWER_REPORTS.map((report) => report.id);
   assert.equal(new Set(ids).size, ids.length, 'report ids double as routes and must be unique');
   TOWER_REPORTS.forEach((report) => {
     assert.ok(report.title && report.description && report.kind, `${report.id} is incomplete`);
-    assert.equal(towerReportById(report.id), report);
+    assert.equal(towerReportById(report.id)?.id, report.id);
   });
   // The routes the specification names must all resolve.
   [
     'tower-status', 'photo-progress', 'daily-progress', 'weekly-progress', 'monthly-progress',
     'foundation', 'erection', 'stringing', 'opgw', 'pending', 'delayed', 'missing-evidence',
-    'survey', 'row', 'tower-structure', 'latest-photos', 'before-after', 'photo-timeline', 'map',
+    'survey', 'row', 'latest-photos', 'before-after', 'photo-timeline', 'map',
     'completed-towers', 'row-blocked', 'project-summary',
   ].forEach((id) => {
     assert.ok(towerReportById(id), `report route ${id} is missing`);
   });
   assert.equal(towerReportById('not-a-report'), undefined);
+  assert.equal(towerReportById('tower-structure')?.id, 'erection', 'old structure links still open');
+  assert.equal(towerReportById('structure-pending')?.id, 'erection-pending');
+});
+
+/* ── Per-project configuration ──────────────────────────────────────────────────────────────── */
+
+test('a project can add, rename, reorder and switch off activities', (t) => {
+  t.after(() => applyTowerActivityConfig(defaultTowerActivityConfig()));
+  const config = defaultTowerActivityConfig();
+  const opgw = config.find((activity) => activity.key === 'opgw');
+  opgw.enabled = false;
+  const foundation = config.find((activity) => activity.key === 'foundation');
+  foundation.label = 'Foundation & Stub';
+  const pile = {
+    key: 'c-piling-ab12',
+    label: 'Piling',
+    shortLabel: 'Piling',
+    measure: 'tower',
+    enabled: true,
+    accent: 'teal',
+    photoSlots: [{ kind: 'p-pile-cap-x1y2', label: 'Pile cap', required: true }],
+    fields: [
+      { id: 'f-pile-depth-aa11', label: 'Pile depth', type: 'number', options: [], unit: 'm', required: true, enabled: true, showInRegister: true },
+    ],
+  };
+  config.splice(2, 0, pile);
+  applyTowerActivityConfig(config);
+
+  assert.deepEqual(TOWER_ACTIVITIES, ['survey', 'row', 'c-piling-ab12', 'foundation', 'erection', 'stringing']);
+  assert.equal(TOWER_ACTIVITY_LIST.length, 6);
+  assert.equal(TOWER_ACTIVITY_DEFINITIONS.foundation.label, 'Foundation & Stub');
+  assert.equal(TOWER_ACTIVITY_DEFINITIONS.foundation.prerequisite, 'c-piling-ab12', 'prerequisite follows the order');
+  assert.equal(TOWER_ACTIVITY_DEFINITIONS['c-piling-ab12'].prerequisite, 'row');
+  assert.equal(TOWER_ACTIVITY_DEFINITIONS.opgw.enabled, false, 'a switched-off activity keeps its name for history');
+  assert.equal(photoKindLabel('p-pile-cap-x1y2'), 'Pile cap');
+  assert.equal(activityFromRouteSegment('c-piling-ab12'), 'c-piling-ab12');
+  assert.equal(activityFromRouteSegment('opgw'), undefined, 'a switched-off activity has no screen');
+
+  const ids = towerReports().map((report) => report.id);
+  assert.ok(ids.includes('c-piling-ab12'), 'the new activity gets its report');
+  assert.ok(ids.includes('foundation-pending'));
+  assert.equal(ids.includes('opgw'), false);
+
+  const tower = readTower('t1', { towerNo: 'T-01', activities: { survey: { status: 'Completed' } } });
+  assert.equal(tower.activities['c-piling-ab12'].status, 'Not Started', 'an added activity starts empty on old towers');
+  assert.equal('opgw' in tower.activities, false);
+
+  const missingDepth = validateTowerProgressUpdate(
+    {
+      activity: 'c-piling-ab12', fromStatus: 'Not Started', toStatus: 'In Progress',
+      progressDate: '2026-11-30', remarks: '', reason: '', photoKinds: [], customFields: {},
+    },
+    { tower, settings: SETTINGS, today: new Date('2026-12-01T00:00:00') },
+  );
+  assert.ok(missingDepth.errors.some((error) => /Pile depth is required/.test(error)));
+});
+
+test('stored activity lists are read tolerantly', () => {
+  const resolved = resolveTowerProgressSettings({
+    activities: [
+      { key: 'survey', label: 'Route survey', enabled: true },
+      { key: 'survey', label: 'Duplicate' },
+      { key: 'structure', label: 'Retired' },
+      { key: 'Bad Key!', label: 'Rejected' },
+      { key: 'c-testing-zz99', label: 'Testing', measure: 'span', accent: 'nonsense' },
+    ],
+    activityWeights: { survey: 60, 'c-testing-zz99': 40 },
+  });
+  assert.deepEqual(resolved.activities.map((activity) => activity.key), ['survey', 'c-testing-zz99']);
+  assert.equal(resolved.activities[0].label, 'Route survey');
+  assert.equal(resolved.activities[0].photoSlots[0].kind, 'survey-location', 'built-in slots fill in');
+  assert.equal(resolved.activities[1].measure, 'span');
+  assert.equal(resolved.activities[1].accent, 'orange');
+  assert.deepEqual(resolved.activityWeights, { survey: 60, 'c-testing-zz99': 40 });
+  assert.deepEqual(validateTowerProgressSettings(resolved), []);
+
+  const allOff = resolveTowerProgressSettings({ activities: [{ key: 'survey', enabled: false }] });
+  assert.equal(allOff.activities.length, 6, 'a list with nothing switched on falls back to the standard six');
+});
+
+test('settings validation checks activities and custom fields', () => {
+  const settings = resolveTowerProgressSettings(undefined);
+  settings.activities[1].label = 'Survey';
+  settings.towerFields = [
+    { id: 'f-a-0001', label: 'Village', type: 'text', options: [], required: false, enabled: true, showInRegister: false },
+    { id: 'f-b-0002', label: 'village', type: 'select', options: [], required: false, enabled: true, showInRegister: false },
+  ];
+  const messages = validateTowerProgressSettings(settings).map((issue) => issue.message).join(' | ');
+  assert.match(messages, /Two activities are called/);
+  assert.match(messages, /two fields called/);
+  assert.match(messages, /drop-down with no choices/);
+});
+
+test('custom field values parse, validate, format and survive being switched off', () => {
+  const depth = { id: 'f-depth-0001', label: 'Depth', type: 'number', options: [], unit: 'm', required: true, enabled: true, showInRegister: false };
+  const soil = { id: 'f-soil-0002', label: 'Soil', type: 'select', options: ['Normal', 'Rock'], required: false, enabled: true, showInRegister: false };
+  const cast = { id: 'f-cast-0003', label: 'Cast on', type: 'date', options: [], required: false, enabled: true, showInRegister: false };
+  const tested = { id: 'f-test-0004', label: 'Tested', type: 'checkbox', options: [], required: false, enabled: true, showInRegister: false };
+  const old = { id: 'f-old-0005', label: 'Old', type: 'text', options: [], required: false, enabled: false, showInRegister: false };
+
+  assert.equal(parseCustomFieldInput(depth, '1,250.5'), 1250.5);
+  assert.deepEqual(parseCustomFieldInput(depth, 'deep'), { error: 'Depth must be a number.' });
+  assert.equal(parseCustomFieldInput(soil, 'rock'), 'Rock');
+  assert.equal(parseCustomFieldInput(cast, '10-08-2026'), '2026-08-10');
+  assert.equal(parseCustomFieldInput(cast, '10-Aug-2026'), '2026-08-10');
+  assert.equal(parseCustomFieldInput(tested, 'yes'), true);
+  assert.equal(parseFlexibleDateKey('31-02-2026'), undefined, 'no 31st of February');
+
+  const issues = validateCustomFieldValues([depth, soil], { [soil.id]: 'Clay' });
+  assert.deepEqual(issues.map((issue) => issue.fieldId), [depth.id, soil.id]);
+
+  const cleaned = cleanCustomFieldValues(
+    [depth, soil, cast, tested, old],
+    { [depth.id]: '3.5', [soil.id]: '', [cast.id]: '2026-08-10', [tested.id]: false },
+    { [old.id]: 'kept', [soil.id]: 'Normal' },
+  );
+  assert.deepEqual(cleaned, { [old.id]: 'kept', [depth.id]: 3.5, [cast.id]: '2026-08-10', [tested.id]: false });
+  assert.equal(formatCustomFieldValue(depth, 3.5), '3.5 m');
+  assert.equal(formatCustomFieldValue(tested, false), 'No');
+  assert.equal(formatCustomFieldValue(cast, '2026-08-10'), '10-Aug-2026');
+});
+
+test('field control relabels and requires fields, but never unlocks a locked one', () => {
+  const control = {
+    tower: { towerNo: { label: 'Location No', required: false, visible: false }, contractor: { required: true }, section: { visible: false, required: true } },
+    update: { remarks: { required: true, label: 'Site note' } },
+  };
+  assert.deepEqual(towerFieldSetting(control, 'tower', 'towerNo'), { visible: true, required: true, label: 'Location No' });
+  assert.equal(towerFieldSetting(control, 'tower', 'contractor').required, true);
+  assert.equal(towerFieldSetting(control, 'tower', 'section').required, false, 'a hidden field cannot be required');
+
+  const errors = validateTowerDraft({ towerNo: 'T-09' }, [], { fieldControl: control, towerFields: [] });
+  assert.deepEqual(errors.map((error) => error.field), ['contractor']);
+
+  const tower = makeTower('T-09');
+  const result = validateTowerProgressUpdate(
+    { activity: 'survey', fromStatus: 'Not Started', toStatus: 'In Progress', progressDate: '2026-11-30', remarks: ' ', reason: '', photoKinds: [] },
+    { tower, settings: { ...SETTINGS, fieldControl: control }, today: new Date('2026-12-01T00:00:00') },
+  );
+  assert.ok(result.errors.includes('Site note is required.'));
+});
+
+test('recompute carries the latest value of each progress field', () => {
+  const updates = [
+    makeUpdate({ id: 'a', activity: 'erection', progressDate: '2026-08-01', toStatus: 'In Progress', customFields: { 'f-x': 1, 'f-y': 'first' } }),
+    makeUpdate({ id: 'b', activity: 'erection', progressDate: '2026-08-05', toStatus: 'Completed', customFields: { 'f-x': 2 } }),
+  ];
+  const state = recomputeActivityState('erection', updates, makeTower('T-37').activities.erection);
+  assert.deepEqual(state.customFields, { 'f-x': 2, 'f-y': 'first' });
+});
+
+test('new configuration keys are prefixed, slugged and unique', () => {
+  const key = makeTowerConfigKey('c', 'Stub Setting / Template', ['c-stub-setting-template-aaaa']);
+  assert.match(key, /^c-stub-setting-template-[a-z0-9]+$/);
+  assert.notEqual(key, 'c-stub-setting-template-aaaa');
+});
+
+/* ── Import: the project's own tower fields ─────────────────────────────────────────────────── */
+
+test('import reads a project\'s own tower fields by name, typed, ahead of a built-in alias', () => {
+  const village = { id: 'f-village-0001', label: 'Village', type: 'text', options: [], required: false, enabled: true, showInRegister: false };
+  const soil = { id: 'f-soil-0002', label: 'Soil Type', type: 'select', options: ['Normal', 'Rock'], required: true, enabled: true, showInRegister: false };
+  const chainage = { id: 'f-chainage-0003', label: 'Chainage (km)', type: 'number', options: [], required: false, enabled: true, showInRegister: false };
+  const off = { id: 'f-off-0004', label: 'Old Field', type: 'text', options: [], required: false, enabled: false, showInRegister: false };
+  const config = {
+    towerFields: [village, soil, chainage, off],
+    fieldControl: { tower: { contractor: { label: 'Agency Name', required: true } }, update: {} },
+  };
+  const result = parseTowerImportRows(
+    [
+      ['Tower No', 'Village', 'Soil type', 'Chainage (km)', 'Agency Name', 'Old Field'],
+      ['T-001', 'Village ABC', 'rock', '12.5', 'ABC Infra', 'ignored'],
+      ['T-002', 'Village XYZ', 'Clay', '13', 'ABC Infra', ''],
+      ['T-003', 'Village PQR', 'Normal', 'thirteen', 'ABC Infra', ''],
+      ['T-004', 'Village LMN', '', '14', 'ABC Infra', ''],
+      ['T-005', 'Village JKL', 'Normal', '15', '', ''],
+    ],
+    [],
+    config,
+  );
+  assert.deepEqual(result.customColumnMap, {
+    [village.id]: 'Village',
+    [soil.id]: 'Soil type',
+    [chainage.id]: 'Chainage (km)',
+  });
+  assert.equal(result.columnMap.location, undefined, 'the project field takes the Village column');
+  assert.equal(result.columnMap.contractor, 'Agency Name', 'a relabelled built-in answers to its new name');
+  assert.deepEqual(result.unmappedHeadings, ['Old Field'], 'a switched-off field is not read');
+  assert.equal(result.towers.length, 1);
+  assert.deepEqual(result.towers[0].customFields, {
+    [village.id]: 'Village ABC',
+    [soil.id]: 'Rock',
+    [chainage.id]: 12.5,
+  });
+  assert.equal(result.towers[0].contractor, 'ABC Infra');
+  const messages = result.issues.map((issue) => `${issue.towerNo}: ${issue.message}`);
+  assert.deepEqual(messages, [
+    'T-002: Soil Type must be one of: Normal, Rock.',
+    'T-003: Chainage (km) must be a number.',
+    'T-004: Soil Type is required.',
+    'T-005: Agency Name is required.',
+  ]);
+
+  // Without the project's configuration the importer behaves as it always did.
+  const plain = parseTowerImportRows([['Tower No', 'Village'], ['T-001', 'Village ABC']]);
+  assert.equal(plain.towers[0].location, 'Village ABC');
+  assert.equal(plain.towers[0].customFields, undefined);
 });

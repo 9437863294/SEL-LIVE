@@ -2,7 +2,7 @@
 
 /**
  * The formal per-tower report (§16) — the document that goes into a file or to a client for one
- * tower: its details, its seven activities, and the photograph backing each of them.
+ * tower: its details, its six activities, and the photograph backing each of them.
  *
  * Rendered on a `/print` route so the application shell is out of the way and this is a real A4
  * sheet. The photographs carry the project watermark, so a page that leaves this system still says

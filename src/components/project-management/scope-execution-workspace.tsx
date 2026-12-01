@@ -849,7 +849,7 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
         {/* Phones: the two sub-registers share the first row, refresh and export go icon-only
             beside them, and the primary action takes the full width beneath. */}
         <div className="flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto">
-          {/* Tower Progress is the erection lane's tower-wise execution register — the seven
+          {/* Tower Progress is the erection lane's tower-wise execution register — the six
               construction activities per tower with their photographic evidence, and the reporting
               engine over them (see src/lib/project-management-tower-progress.ts). Erection only:
               a civil scope has no tower schedule to run it against. */}

@@ -39,6 +39,7 @@ import {
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { PM_JMC_BASE_PATH } from "@/lib/jmc-module";
 import {
+  TOWER_PROGRESS_BASE_PATH,
   TOWER_PROGRESS_PERMISSION_RESOURCE,
   towerProgressHref,
 } from "@/lib/project-management-tower-progress";
@@ -100,8 +101,9 @@ function ProjectManagementBottomNavInner() {
     can("View", `${MODULE_NAME}.Clients`);
   const canViewTowerProgress = can("View", TOWER_PROGRESS_PERMISSION_RESOURCE);
 
-  // Daily Progress has its own module shell, whose phone bar would otherwise stack on this one.
-  if (under(pathname, [`${BASE}/dpr`])) return null;
+  // Daily Progress and Tower Progress have their own module shells, whose phone bars would otherwise
+  // stack on this one.
+  if (under(pathname, [`${BASE}/dpr`, TOWER_PROGRESS_BASE_PATH])) return null;
 
   // The hub is Access Denied without View Module, and so is everything it links to.
   if (!canViewModule) return null;

@@ -1,9 +1,10 @@
 "use client";
 
 /**
- * Shared chrome for the Tower Progress screens: the page shell, header, sub-navigation, the three
+ * Shared chrome for the Tower Progress screens: the content column, the headline band, the three
  * guard states every screen needs, and the primitives that appear on nearly every one of them —
- * the activity status tones and a watermarked report photograph.
+ * the activity status tones and a watermarked report photograph. The screens themselves are listed
+ * in the module sidebar (module-layout-shell.tsx), not on each page.
  *
  * Collected here rather than repeated per page because there are ten screens plus a report engine,
  * and the guards in particular have to behave identically on all of them: a screen that renders an
@@ -13,22 +14,14 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import {
-  BarChart3,
   CheckCircle2,
   Download,
   ImageOff,
-  LayoutDashboard,
-  ListTree,
   Loader2,
-  MapPin,
-  Settings as SettingsIcon,
   ShieldAlert,
-  ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,84 +40,85 @@ import {
   type WatermarkContext,
 } from "@/lib/project-management-tower-watermark";
 import { useToast } from "@/hooks/use-toast";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import {
+  HERO_PRIMARY_BUTTON,
+  HERO_SECONDARY_BUTTON,
+  HERO_SEARCH_INPUT,
+  HeroBand,
+  type HeroBandColour,
+  type HeroCrumb,
+} from "@/components/project-management/hero-band";
 import { useTowerProgress } from "./tower-progress-provider";
 
 export const TOWER_PROGRESS_GRADIENT = "from-orange-500 to-red-600";
 
 /* ── Shell ──────────────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * A page's content column. The module shell (module-layout-shell.tsx) provides the page padding and
+ * the `<main>` landmark, so this is only the vertical rhythm. Phones take 1rem card padding instead
+ * of the density default (1.5rem), so a card's content is not framed in 48px of air on a 360px screen.
+ */
 export function TowerProgressShell({ children }: { children: ReactNode }) {
-  // Phones take 1rem card padding instead of the density default (1.5rem), so a card's content is
-  // not framed in 48px of air on a 360px screen.
-  return (
-    <main className="min-h-[calc(100dvh-4rem)] min-w-0 space-y-4 p-4 max-sm:[--card-pad:1rem] sm:space-y-5 sm:p-6">
-      {children}
-    </main>
-  );
+  return <div className="min-w-0 space-y-4 max-sm:[--card-pad:1rem] sm:space-y-5">{children}</div>;
 }
 
-interface NavItem {
-  label: string;
-  sub: string;
+/**
+ * The headline band every Tower Progress screen opens with: back arrow (following history), icon,
+ * "Tower Progress / {project}" and the page title, the page's actions, and an optional row beneath
+ * (tabs, a search). No description line — the app-wide rule since 2026-11-27.
+ */
+export function TowerProgressHero({
+  title,
+  icon,
+  band = "ember",
+  backTo,
+  crumbs,
+  actions,
+  inlineActions,
+  children,
+}: {
+  title: string;
   icon: LucideIcon;
-  show: boolean;
+  band?: HeroBandColour;
+  /** Where the arrow leads when there is no history to follow; defaults to the dashboard. */
+  backTo?: string;
+  /** Crumbs after "Tower Progress"; the project name is added before the title by default. */
+  crumbs?: HeroCrumb[];
+  actions?: ReactNode;
+  inlineActions?: boolean;
+  children?: ReactNode;
+}) {
+  const { mappingId, project } = useTowerProgress();
+  const back = useBackNavigation(backTo ?? towerProgressHref(mappingId));
+  return (
+    <HeroBand
+      back={back}
+      icon={icon}
+      band={band}
+      title={title}
+      crumbs={[
+        { label: "Tower Progress", href: towerProgressHref(mappingId) },
+        ...(crumbs ?? (project ? [{ label: project.projectName }] : [])),
+      ]}
+      actions={actions}
+      inlineActions={inlineActions}
+    >
+      {children}
+    </HeroBand>
+  );
 }
 
-/** Sub-navigation across the Tower Progress screens, active state derived from the pathname so it
- *  cannot drift from where the user actually is. */
+/** The band's own buttons, re-exported so screens import one module. */
+export { HERO_PRIMARY_BUTTON, HERO_SECONDARY_BUTTON, HERO_SEARCH_INPUT };
+
+/**
+ * Retired: the screens are now listed in the module sidebar (module-layout-shell.tsx). Kept as a
+ * no-op so a screen that still renders it compiles; remove the call when touching the screen.
+ */
 export function TowerProgressNav() {
-  const { mappingId, permissions, updates } = useTowerProgress();
-  const pathname = usePathname() ?? "";
-  const pendingVerifications = updates.filter(
-    (update) => update.verificationState === "Pending",
-  ).length;
-
-  const items: NavItem[] = [
-    { label: "Dashboard", sub: "", icon: LayoutDashboard, show: true },
-    { label: "Towers", sub: "towers", icon: ListTree, show: true },
-    { label: "Verify", sub: "verify", icon: ShieldCheck, show: permissions.verifyProgress },
-    { label: "Map", sub: "reports/map", icon: MapPin, show: permissions.viewReports },
-    { label: "Reports", sub: "reports", icon: BarChart3, show: permissions.viewReports },
-    { label: "Settings", sub: "settings", icon: SettingsIcon, show: permissions.viewSettings },
-  ];
-
-  // One swipeable row on a phone — bled to the screen edges — rather than two or three wrapped rows
-  // of pills above every screen; the wrapping row from `sm`.
-  return (
-    <nav className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto border-b px-4 pb-3 max-sm:pt-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
-      {items
-        .filter((item) => item.show)
-        .map((item) => {
-          const href = towerProgressHref(mappingId, item.sub);
-          const target = href.split("?")[0];
-          // "Reports" must not light up while a specific report or the map is open, so the hub is
-          // matched exactly and everything else by prefix.
-          const active =
-            item.sub === "" || item.sub === "reports"
-              ? pathname === target
-              : pathname.startsWith(target);
-          return (
-            <Button
-              key={item.label}
-              variant={active ? "default" : "outline"}
-              size="sm"
-              asChild
-              className="relative shrink-0"
-            >
-              <Link href={href}>
-                <item.icon className="mr-2 h-4 w-4" />
-                {item.label}
-                {item.sub === "verify" && pendingVerifications > 0 && (
-                  <Badge variant="warning" className="ml-2 px-1.5 py-0 tabular-nums">
-                    {pendingVerifications}
-                  </Badge>
-                )}
-              </Link>
-            </Button>
-          );
-        })}
-    </nav>
-  );
+  return null;
 }
 
 /* ── Guards ─────────────────────────────────────────────────────────────────────────────────── */

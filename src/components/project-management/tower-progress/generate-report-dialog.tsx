@@ -43,7 +43,7 @@ import {
   weekStartKey,
 } from "@/lib/project-management-tower-progress";
 import {
-  TOWER_REPORTS,
+  towerReports,
   TOWER_REPORT_GROUPS,
   filterTowers,
   towerReportById,
@@ -88,7 +88,9 @@ export function GenerateReportDialog({
   const [format, setFormat] = useState<OutputFormat>("screen");
   const [isWorking, setIsWorking] = useState(false);
 
-  const definition = towerReportById(reportId);
+  // Held stable between renders; looked up again when the project’s settings (and so its activity
+  // reports) change.
+  const definition = useMemo(() => towerReportById(reportId), [reportId, settings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filters: TowerReportFilters = useMemo(() => {
     if (scope === "specific") {
@@ -201,7 +203,7 @@ export function GenerateReportDialog({
                 {TOWER_REPORT_GROUPS.map((group) => (
                   <SelectGroup key={group}>
                     <SelectLabel>{group}</SelectLabel>
-                    {TOWER_REPORTS.filter((report) => report.group === group).map((report) => (
+                    {towerReports().filter((report) => report.group === group).map((report) => (
                       <SelectItem key={report.id} value={report.id}>
                         {report.title}
                       </SelectItem>

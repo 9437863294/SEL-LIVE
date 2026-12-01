@@ -3,19 +3,22 @@
 /**
  * The report engine.
  *
- * One route serves all twenty-two reports. The registry in project-management-tower-reports.ts says
- * what a report is and which renderer it uses; this page supplies the filter bar, the export and the
- * print link. That is why `/reports/tower-status`, `/reports/foundation` and `/reports/missing-evidence`
- * all read as their own URLs while sharing one implementation — adding a report is a registry entry
- * and a builder, not another page to keep in step with the other twenty-one.
+ * One route serves every report. The registry in project-management-tower-reports.ts says what a
+ * report is and which renderer it uses — and, since activities are configured per project, which
+ * activity reports exist — while this page supplies the band, the filter bar, the export and the
+ * print link. That is why `/reports/tower-status`, `/reports/foundation` and
+ * `/reports/missing-evidence` read as their own URLs while sharing one implementation.
+ *
+ * Laid out like the Daily Progress reports: a violet band (sky for the map) carrying the report's
+ * title, Print / PDF and Excel, and chips for what is in scope; the report itself in one card under
+ * its filter bar. What the report answers sits behind the (i) on the band.
  */
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { BarChart3, Download, FileSpreadsheet, Loader2, Printer } from "lucide-react";
+import { Camera, FileSpreadsheet, ListTree, Loader2, Printer, SearchX } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { exportWorkbook } from "@/lib/report-excel";
 import { towerProgressHref } from "@/lib/project-management-tower-progress";
@@ -31,11 +34,19 @@ import {
   type ReportContext,
 } from "@/components/project-management/tower-progress/report-views";
 import {
+  HERO_PRIMARY_BUTTON,
+  HERO_SECONDARY_BUTTON,
   TowerProgressGuard,
-  TowerProgressNav,
+  TowerProgressHero,
   TowerProgressShell,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
-import { PageHeader } from "@/components/shared/page-header";
+import {
+  BandChip,
+  REPORT_GROUP_META,
+  reportIcon,
+} from "@/components/project-management/tower-progress/reports-parts";
+import { DprReportZero } from "@/components/project-management/dpr/reports-parts";
+import { InfoTip } from "@/components/shared/info-tip";
 import { TableCard } from "@/components/shared/table-card";
 
 export default function TowerReportPage() {
@@ -50,11 +61,13 @@ export default function TowerReportPage() {
 function ReportScreen() {
   const params = useParams();
   const reportId = String(params?.reportId ?? "");
-  const definition = towerReportById(reportId);
   const { mappingId, project, towers, updates, settings, permissions } = useTowerProgress();
+  // Read per render: the registry follows the project's activities, refilled when settings load.
+  const definition = useMemo(() => towerReportById(reportId), [reportId, settings]); // eslint-disable-line react-hooks/exhaustive-deps
   const filterState = useReportFilters();
   const { toast } = useToast();
   const [isExporting, setIsExporting] = useState(false);
+  const reportsHref = towerProgressHref(mappingId, "reports");
 
   const filtered = useMemo(
     () =>
@@ -101,19 +114,27 @@ function ReportScreen() {
   if (!definition) {
     return (
       <TowerProgressShell>
-        <Card>
-          <CardHeader>
-            <CardTitle>Report not found</CardTitle>
-            <CardDescription>
-              &ldquo;{reportId}&rdquo; is not one of this module&apos;s reports.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
+        <TowerProgressHero
+          title="Report not found"
+          icon={SearchX}
+          band="violet"
+          backTo={reportsHref}
+          crumbs={[{ label: "Reports", href: reportsHref }]}
+        />
+        <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
+          <DprReportZero
+            icon={SearchX}
+            colours={["#8b5cf6", "#6d28d9"]}
+            glow={["rgba(139, 92, 246, 0.25)", "rgba(14, 116, 144, 0.2)"]}
+            title={`“${reportId}” is not one of this project's reports`}
+            text="An activity's reports go when the activity is switched off in Settings. Pick a report from the list."
+          />
+          <div className="flex justify-center pb-6">
             <Button asChild>
-              <Link href={towerProgressHref(mappingId, "reports")}>Back to reports</Link>
+              <Link href={reportsHref}>Back to reports</Link>
             </Button>
-          </CardContent>
-        </Card>
+          </div>
+        </div>
       </TowerProgressShell>
     );
   }
@@ -144,61 +165,77 @@ function ReportScreen() {
   const printHref = `${towerProgressHref(mappingId, `reports/${definition.id}/print`)}${
     filterState.queryString ? `&${filterState.queryString}` : ""
   }`;
+  const isMap = definition.kind === "map";
+  const flush = definition.kind === "rows" || definition.kind === "matrix" || definition.kind === "photo-rows";
 
   return (
     <TowerProgressShell>
-      <PageHeader
+      <TowerProgressHero
         title={definition.title}
-        description={
-          project
-            ? `${filtered.length} of ${towers.length} towers · ${project.projectName}`
-            : definition.description
-        }
-        icon={BarChart3}
-        backHref={towerProgressHref(mappingId, "reports")}
+        icon={reportIcon(definition)}
+        band={isMap ? "sky" : "violet"}
+        backTo={reportsHref}
+        crumbs={[
+          { label: "Reports", href: reportsHref },
+          ...(project ? [{ label: project.projectName }] : []),
+        ]}
+        inlineActions
         actions={
           <>
-            <Button variant="outline" asChild>
-              <Link href={printHref} target="_blank">
-                <Printer className="mr-2 h-4 w-4" />
-                Print / PDF
+            <Button variant="outline" className={HERO_SECONDARY_BUTTON} asChild>
+              <Link href={printHref} target="_blank" aria-label="Print or save as PDF">
+                <Printer className="h-4 w-4 sm:mr-2" />
+                <span className="hidden sm:inline">Print / PDF</span>
               </Link>
             </Button>
             {permissions.export ? (
-              <Button variant="outline" onClick={() => void handleExport()} disabled={isExporting}>
+              <Button
+                className={HERO_PRIMARY_BUTTON}
+                onClick={() => void handleExport()}
+                disabled={isExporting}
+                aria-label="Export to Excel"
+              >
                 {isExporting ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin sm:mr-2" />
                 ) : (
-                  <FileSpreadsheet className="mr-2 h-4 w-4" />
+                  <FileSpreadsheet className="h-4 w-4 sm:mr-2" />
                 )}
-                Excel
+                <span className="hidden sm:inline">Excel</span>
               </Button>
             ) : null}
           </>
         }
-      />
-
-      <TowerProgressNav />
-
-      <p className="text-sm text-muted-foreground">{definition.description}</p>
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <BandChip icon={ListTree}>
+            {filtered.length} of {towers.length} towers
+          </BandChip>
+          <BandChip icon={REPORT_GROUP_META[definition.group].icon}>{definition.group} report</BandChip>
+          {definition.clientFacing ? <BandChip icon={Camera}>Client-facing</BandChip> : null}
+          <InfoTip
+            label={`About “${definition.title}”`}
+            className="h-7 w-7 rounded-full border border-white/25 bg-white/10 text-white hover:bg-white/20 hover:text-white focus-visible:ring-white"
+          >
+            <p>{definition.description}</p>
+            {definition.clientFacing && settings.clientReportsRequireApprovedPhotos ? (
+              <p className="mt-2">
+                This project holds unverified photographs back from client-facing reports, so a tower
+                whose evidence is still in the verification queue shows no photograph here. Print or
+                export reproduces exactly what is on screen.
+              </p>
+            ) : null}
+          </InfoTip>
+        </div>
+      </TowerProgressHero>
 
       <TableCard
         toolbar={<ReportFilterBar definition={definition} towers={towers} state={filterState} />}
         scroll="natural"
       >
-        <div className={definition.kind === "rows" || definition.kind === "matrix" || definition.kind === "photo-rows" ? undefined : "p-4 sm:p-6"}>
+        <div className={flush ? undefined : "p-4 sm:p-6"}>
           {ctx ? <TowerReportBody ctx={ctx} /> : null}
         </div>
       </TableCard>
-
-      {definition.clientFacing && settings.clientReportsRequireApprovedPhotos ? (
-        <p className="flex items-start gap-2 text-xs text-muted-foreground">
-          <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          This project holds unverified photographs back from client-facing reports, so a tower whose
-          evidence is still in the verification queue shows no photograph here. Print or export
-          reproduces exactly what is on screen.
-        </p>
-      ) : null}
     </TowerProgressShell>
   );
 }

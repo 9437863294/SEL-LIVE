@@ -53,17 +53,18 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { exportWorkbook } from "@/lib/report-excel";
 import {
+  TOWER_ACTIVITIES,
+  formatCustomFieldValue,
   validateTowerDraft,
   type ProjectTower,
   type ProjectTowerDraft,
 } from "@/lib/project-management-tower-progress";
 import {
-  TOWER_IMPORT_COLUMNS,
-  TOWER_IMPORT_TEMPLATE_HEADERS,
-  TOWER_IMPORT_TEMPLATE_SAMPLE,
   detectDelimiter,
   parseDelimitedText,
   parseTowerImportRows,
+  towerImportRecognisedColumns,
+  towerImportTemplate,
   type TowerImportResult,
 } from "@/lib/project-management-tower-import";
 import {
@@ -98,6 +99,8 @@ const draftOf = (tower: ProjectTower): ProjectTowerDraft => ({
   longitude: tower.longitude,
   contractor: tower.contractor ?? "",
   spanToNextM: tower.spanToNextM,
+  // Not edited here, but an edit rewrites the tower's custom values whole — so they ride along.
+  customFields: { ...tower.customFields },
 });
 
 /** Empty means "not recorded", which is different from zero — so a blank never becomes 0. */
@@ -181,7 +184,7 @@ export function TowerFormDialog({
           <DialogDescription>
             {tower
               ? "Editing tower details never changes recorded progress or photographs."
-              : "A tower starts with all seven activities Not Started."}
+              : `A tower starts with all ${TOWER_ACTIVITIES.length} activities Not Started.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -405,10 +408,19 @@ export function TowerImportDialog({
   onOpenChange: (open: boolean) => void;
   onImported?: () => void;
 }) {
-  const { project, towers, actor, reload } = useTowerProgress();
+  const { project, towers, settings, actor, reload } = useTowerProgress();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
+  /** The project's field control and own tower fields: extra columns, renamed headings, requirements. */
+  const importConfig = useMemo(
+    () => ({ fieldControl: settings.fieldControl, towerFields: settings.towerFields }),
+    [settings.fieldControl, settings.towerFields],
+  );
+  const ownFields = useMemo(
+    () => settings.towerFields.filter((field) => field.enabled),
+    [settings.towerFields],
+  );
   const [result, setResult] = useState<TowerImportResult | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -431,7 +443,7 @@ export function TowerImportDialog({
       const rows = isExcel
         ? await readWorkbookRows(file)
         : await file.text().then((text) => parseDelimitedText(text, detectDelimiter(text)));
-      setResult(parseTowerImportRows(rows, existingTowerNos));
+      setResult(parseTowerImportRows(rows, existingTowerNos, importConfig));
     } catch (error) {
       console.error("Failed to read the tower schedule:", error);
       toast({
@@ -446,20 +458,18 @@ export function TowerImportDialog({
   };
 
   const handleTemplate = async () => {
+    const template = towerImportTemplate(importConfig);
     await exportWorkbook("tower-import-template.xlsx", [
       {
         name: "Towers",
-        columns: TOWER_IMPORT_TEMPLATE_HEADERS.map((header) => ({
+        columns: template.headers.map((header) => ({
           header,
           key: header,
           width: Math.max(14, header.length + 4),
         })),
         rows: [
           Object.fromEntries(
-            TOWER_IMPORT_TEMPLATE_HEADERS.map((header, index) => [
-              header,
-              TOWER_IMPORT_TEMPLATE_SAMPLE[index] ?? "",
-            ]),
+            template.headers.map((header, index) => [header, template.sample[index] ?? ""]),
           ),
         ],
       },
@@ -537,11 +547,7 @@ export function TowerImportDialog({
 
           <div className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">Recognised columns</p>
-            <p className="mt-1">
-              {TOWER_IMPORT_COLUMNS.map((column) => `${column.label}${column.required ? " (required)" : ""}`).join(
-                " · ",
-              )}
-            </p>
+            <p className="mt-1">{towerImportRecognisedColumns(importConfig).join(" · ")}</p>
           </div>
 
           {result ? (
@@ -615,6 +621,13 @@ export function TowerImportDialog({
                           <TableHead>GPS</TableHead>
                           <TableHead>Contractor</TableHead>
                           <TableHead className="text-right">Span (m)</TableHead>
+                          {ownFields.map((field) =>
+                            result.customColumnMap[field.id] ? (
+                              <TableHead key={field.id} className="whitespace-nowrap">
+                                {field.label}
+                              </TableHead>
+                            ) : null,
+                          )}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -633,6 +646,13 @@ export function TowerImportDialog({
                             </TableCell>
                             <TableCell>{tower.contractor || "—"}</TableCell>
                             <TableCell className="text-right tabular-nums">{tower.spanToNextM ?? "—"}</TableCell>
+                            {ownFields.map((field) =>
+                              result.customColumnMap[field.id] ? (
+                                <TableCell key={field.id}>
+                                  {formatCustomFieldValue(field, tower.customFields?.[field.id]) || "—"}
+                                </TableCell>
+                              ) : null,
+                            )}
                           </TableRow>
                         ))}
                       </TableBody>

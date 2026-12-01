@@ -13,7 +13,7 @@
  *
  *  2. **The denormalised tower state is always derivable from the update register.** Every write
  *     path — new update, verification decision, deletion — re-reads that tower's updates and
- *     recomputes all seven activity states from scratch, then commits the tower document in a
+ *     recomputes all six activity states from scratch, then commits the tower document in a
  *     transaction. No incremental counter arithmetic, so a corrected or deleted update leaves no
  *     residue in the counters the dashboard and reports read.
  *
@@ -25,6 +25,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  FieldPath,
   getDoc,
   getDocs,
   query,
@@ -45,19 +46,23 @@ import {
   TOWER_SETTINGS_COLLECTION,
   TOWER_SETTINGS_DOC_ID,
   TOWER_UPDATE_COLLECTION,
+  applyTowerActivityConfig,
   computeTowerProgressPct,
   emptyTowerActivities,
   isTowerActivity,
   isTowerPhotoKind,
   parseTowerSequence,
+  readCustomFieldValues,
   readTower,
   resolveTowerProgressSettings,
+  serialiseTowerConfig,
   toDateKey,
   type ProjectTower,
   type ProjectTowerDraft,
   type TowerActivity,
   type TowerActivityState,
   type TowerActivityStatus,
+  type TowerCustomFieldValues,
   type TowerGpsFix,
   type TowerPhoto,
   type TowerPhotoKind,
@@ -161,6 +166,15 @@ const readPhotos = (raw: unknown): TowerPhoto[] => {
     .filter((photo): photo is TowerPhoto => Boolean(photo));
 };
 
+/**
+ * Whether a stored update belongs to one of the tracked activities. Updates recorded against the
+ * retired structure activity stay in the register untouched but are left out of every read — the
+ * fallback in readTowerProgressUpdate would otherwise file them under survey, and a structure
+ * completion would then overwrite the tower's survey status on its next recompute.
+ */
+const isTrackedUpdate = (raw: unknown): boolean =>
+  isTowerActivity((raw as Record<string, unknown> | undefined)?.activity);
+
 /** Tolerant read of a stored progress update. */
 export function readTowerProgressUpdate(id: string, raw: unknown): TowerProgressUpdate {
   const stored = (raw ?? {}) as Record<string, unknown>;
@@ -192,6 +206,7 @@ export function readTowerProgressUpdate(id: string, raw: unknown): TowerProgress
     verifiedAt: stored.verifiedAt ? String(stored.verifiedAt) : undefined,
     verificationRemarks: stored.verificationRemarks ? String(stored.verificationRemarks) : undefined,
     evidenceShortfall: stored.evidenceShortfall === true,
+    customFields: stored.customFields ? readCustomFieldValues(stored.customFields) : undefined,
     createdBy: String(stored.createdBy ?? ""),
     createdByName: String(stored.createdByName ?? ""),
     createdAt: stored.createdAt,
@@ -220,14 +235,24 @@ export async function loadTowerProgressWorkspace(
     getDocs(updatesRef(globalProjectId)),
     getDoc(settingsRef(globalProjectId)),
   ]);
+  const settings = resolveTowerProgressSettings(
+    settingsSnapshot.exists() ? settingsSnapshot.data() : undefined,
+  );
+  // The project’s own activity list becomes the active one before a single tower or update is
+  // read: readTower fills a state per activity, and the update filter keeps only its activities.
+  applyTowerActivityConfig(settings.activities);
   return {
-    towers: towerSnapshot.docs.map((towerDoc) => readTower(towerDoc.id, towerDoc.data())),
-    updates: updateSnapshot.docs.map((updateDoc) =>
-      readTowerProgressUpdate(updateDoc.id, updateDoc.data()),
-    ),
-    settings: resolveTowerProgressSettings(
-      settingsSnapshot.exists() ? settingsSnapshot.data() : undefined,
-    ),
+    // The stored percentage is only refreshed when a tower is written, so it goes stale when the
+    // weights or the activity list change. Recomputing it here is cheap and keeps the register, the
+    // tower page and the exports in step with the dashboard, which already computes it live.
+    towers: towerSnapshot.docs.map((towerDoc) => {
+      const tower = readTower(towerDoc.id, towerDoc.data());
+      return { ...tower, overallProgressPct: computeTowerProgressPct(tower, settings.activityWeights) };
+    }),
+    updates: updateSnapshot.docs
+      .filter((updateDoc) => isTrackedUpdate(updateDoc.data()))
+      .map((updateDoc) => readTowerProgressUpdate(updateDoc.id, updateDoc.data())),
+    settings,
   };
 }
 
@@ -246,13 +271,35 @@ export async function saveTowerProgressSettings(
       requireVerification: settings.requireVerification,
       clientReportsRequireApprovedPhotos: settings.clientReportsRequireApprovedPhotos,
       delayThresholdDays: settings.delayThresholdDays,
-      activityWeights: settings.activityWeights,
+      // Replaced whole (mergeFields below), which also drops the retired structure weight — left
+      // stored, it would be added to erection again on the next read.
+      activityWeights: { ...settings.activityWeights },
       watermarkOrganisation: settings.watermarkOrganisation.trim(),
+      // Arrays replace what is stored; the field-control map is rewritten whole (see below).
+      ...serialiseTowerConfig(settings),
       updatedAt: serverTimestamp(),
       updatedBy: actor.id,
       updatedByName: actor.name,
     },
-    { merge: true },
+    // A plain merge keeps map keys it is not given, so a cleared field-control override or a
+    // removed activity’s weight would survive. Every key written here is replaced whole.
+    {
+      mergeFields: [
+        "evidenceEnforcement",
+        "requireGps",
+        "requireVerification",
+        "clientReportsRequireApprovedPhotos",
+        "delayThresholdDays",
+        "activityWeights",
+        "watermarkOrganisation",
+        "activities",
+        "towerFields",
+        "fieldControl",
+        "updatedAt",
+        "updatedBy",
+        "updatedByName",
+      ],
+    },
   );
   void logUserActivity({
     userId: actor.id,
@@ -282,7 +329,27 @@ const towerPayload = (draft: ProjectTowerDraft) => ({
   contractor: draft.contractor?.trim() ?? "",
   spanToNextM: draft.spanToNextM ?? null,
   sequence: parseTowerSequence(draft.towerNo),
+  // Primitives only and no blanks; the caller has already merged in values of switched-off fields
+  // (cleanCustomFieldValues), so this map is the tower’s complete set and replaces the stored one.
+  customFields: readCustomFieldValues(draft.customFields ?? {}),
 });
+
+/** Top-level fields an edit rewrites whole — a merge would keep custom values that were cleared. */
+const TOWER_EDIT_FIELDS = [
+  "towerNo",
+  "towerType",
+  "section",
+  "location",
+  "latitude",
+  "longitude",
+  "contractor",
+  "spanToNextM",
+  "sequence",
+  "customFields",
+  "updatedAt",
+  "updatedBy",
+  "updatedByName",
+];
 
 /** Creates or edits one tower. Activity state is only initialised on create, so editing a tower's
  *  location or contractor can never reset its recorded progress. */
@@ -308,7 +375,7 @@ export async function saveTower(
           updatedBy: actor.id,
           updatedByName: actor.name,
         },
-        { merge: true },
+        { mergeFields: TOWER_EDIT_FIELDS },
       );
     });
   } else {
@@ -368,7 +435,7 @@ export async function saveTowerPlannedDates(
         updatedBy: actor.id,
         updatedByName: actor.name,
       },
-      { merge: true },
+      { mergeFields: [...activityFieldMask(), "updatedAt", "updatedBy", "updatedByName"] },
     );
   });
   void logUserActivity({
@@ -421,6 +488,8 @@ export async function importTowers(
   context: TowerProjectContext,
   drafts: readonly ProjectTowerDraft[],
   actor: TowerActor,
+  /** "Add Towers" when they come from the Add towers page rather than a file. */
+  options: { action?: string } = {},
 ): Promise<number> {
   let written = 0;
   for (let index = 0; index < drafts.length; index += BATCH_LIMIT) {
@@ -447,7 +516,7 @@ export async function importTowers(
     userName: actor.name,
     userEmail: actor.email,
     module: "Project Management",
-    action: "Import Towers",
+    action: options.action ?? "Import Towers",
     details: { project: context.projectName, towerCount: written },
     recordRef: context.projectName,
   });
@@ -520,7 +589,8 @@ async function uploadPhotos(
 /* ── Recompute ──────────────────────────────────────────────────────────────────────────────── */
 
 /** Firestore rejects `undefined`, so optional fields are dropped rather than written as null — a
- *  null `completedDate` would read back as a value and defeat the tolerant readers. */
+ *  null `completedDate` would read back as a value and defeat the tolerant readers. Each state is
+ *  written whole (activityFieldMask), so a dropped field is removed rather than left stale. */
 function serialiseActivityState(state: TowerActivityState): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     status: state.status,
@@ -543,11 +613,21 @@ function serialiseActivityState(state: TowerActivityState): Record<string, unkno
     ["statusSince", state.statusSince],
     ["lastUpdatedAt", state.lastUpdatedAt],
     ["lastUpdatedByName", state.lastUpdatedByName],
+    ["customFields", state.customFields],
   ];
   optional.forEach(([key, value]) => {
     if (value !== undefined && value !== "") payload[key] = value;
   });
   return payload;
+}
+
+/**
+ * The field mask for writing activity states: each of the open project’s activities is replaced
+ * whole — a plain merge would keep a completion date after the work was reopened, or a progress
+ * field since cleared — while states of switched-off (or retired) activities are left untouched.
+ */
+function activityFieldMask(): FieldPath[] {
+  return TOWER_ACTIVITIES.map((activity) => new FieldPath("activities", activity));
 }
 
 function serialiseActivities(
@@ -575,9 +655,9 @@ async function recomputeTower(
   const historySnapshot = await getDocs(
     query(updatesRef(globalProjectId), where("towerId", "==", towerId)),
   );
-  const history = historySnapshot.docs.map((updateDoc) =>
-    readTowerProgressUpdate(updateDoc.id, updateDoc.data()),
-  );
+  const history = historySnapshot.docs
+    .filter((updateDoc) => isTrackedUpdate(updateDoc.data()))
+    .map((updateDoc) => readTowerProgressUpdate(updateDoc.id, updateDoc.data()));
 
   await runTransaction(db, async (transaction) => {
     const reference = towerRef(globalProjectId, towerId);
@@ -600,7 +680,15 @@ async function recomputeTower(
         updatedBy: actor.id,
         updatedByName: actor.name,
       },
-      { merge: true },
+      {
+        mergeFields: [
+          ...activityFieldMask(),
+          "overallProgressPct",
+          "updatedAt",
+          "updatedBy",
+          "updatedByName",
+        ],
+      },
     );
   });
 }
@@ -620,6 +708,8 @@ export interface RecordProgressInput {
   photos: PhotoUploadInput[];
   /** True when the update was saved short of its evidence set under `warn` enforcement. */
   evidenceShortfall: boolean;
+  /** The activity’s progress-field values, already parsed (cleanCustomFieldValues). */
+  customFields?: TowerCustomFieldValues;
 }
 
 /**
@@ -670,6 +760,8 @@ export async function recordTowerProgressUpdate(
   if (input.quantityM !== undefined && Number.isFinite(input.quantityM)) {
     payload.quantityM = input.quantityM;
   }
+  const customFields = readCustomFieldValues(input.customFields ?? {});
+  if (Object.keys(customFields).length) payload.customFields = customFields;
   if (verificationState === "Approved") {
     payload.verifiedById = actor.id;
     payload.verifiedByName = actor.name;

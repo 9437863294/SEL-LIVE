@@ -18,7 +18,7 @@
  */
 
 import {
-  TOWER_ACTIVITY_DEFINITIONS,
+  activityDefinition,
   formatGps,
   type TowerActivity,
   type TowerGpsFix,
@@ -45,7 +45,7 @@ export function watermarkLines(context: WatermarkContext): string[] {
     context.organisation.toUpperCase(),
     context.projectName ? `Project: ${context.projectName}` : "",
     `Tower: ${context.towerNo}`,
-    `Activity: ${TOWER_ACTIVITY_DEFINITIONS[context.activity].label}`,
+    `Activity: ${activityDefinition(context.activity).label}`,
     `Date: ${formatWatermarkDate(context.progressDate, context.gps?.capturedAt)}`,
     context.gps ? `GPS: ${formatGps(context.gps)}` : "GPS: not recorded",
   ];
