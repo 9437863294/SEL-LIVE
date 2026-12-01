@@ -206,6 +206,7 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
     () => buildDprSiteProgressReport({ tree, items: site.items, entries: site.entries, plan, range, scope: scopeFilter }),
     [tree, site.items, site.entries, plan, range, scopeFilter],
   );
+  const progressById = useMemo(() => new Map(progress.rows.map((row) => [row.node.id, row])), [progress.rows]);
   const daily = useMemo(
     () => buildDprSiteDailyRegister({ tree, entries: site.entries, range, scope: scopeFilter }),
     [tree, site.entries, range, scopeFilter],
@@ -272,7 +273,7 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
         };
       case "daily":
         return {
-          headers: ["Scope", "SL No", "Item / sub-item", "Parent", "Unit", "Total", ...daily.dates],
+          headers: ["Scope", "SL No", "Item / sub-item", "Parent", "Unit", "Scope qty", "Done to date", "% of scope", `This ${periodWords.noun}`, ...daily.dates],
           rows: daily.rows
             .filter((row) => row.total !== 0)
             .map((row) => [
@@ -281,6 +282,9 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
               row.node.description,
               row.node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()).join(" › "),
               row.node.unit,
+              qty(progressById.get(row.node.id)?.totalQty ?? null),
+              qty(progressById.get(row.node.id)?.toDateQty ?? 0),
+              pct(progressById.get(row.node.id)?.progressPct ?? null),
               qty(row.total),
               ...daily.dates.map((date) => (row.byDate.has(date) ? qty(row.byDate.get(date) ?? 0) : "")),
             ]),
@@ -329,14 +333,15 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
             "Item / sub-item",
             "Parent",
             "Unit",
+            "Scope qty",
+            "Scope given",
+            "Done to date",
+            "% of scope",
+            "Balance",
             "Planned",
             "Done",
             "Variance",
             "Achievement %",
-            "To date",
-            "Whole qty",
-            "% done",
-            "Balance",
             "Days worked",
             "Last worked",
           ],
@@ -347,14 +352,15 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
             row.node.description,
             row.node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()).join(" › "),
             row.node.unit,
+            qty(row.totalQty),
+            row.scopeGiven ? "Yes" : "No (1 unit)",
+            qty(row.toDateQty),
+            pct(row.progressPct),
+            qty(row.balanceQty),
             qty(row.plannedQty),
             qty(row.doneQty),
             qty(row.varianceQty),
             pct(row.achievementPct),
-            qty(row.toDateQty),
-            qty(row.totalQty),
-            pct(row.progressPct),
-            qty(row.balanceQty),
             row.workedDays,
             row.lastWorkedDate,
           ]),
@@ -462,6 +468,7 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
           decimalsFor={decimalsFor}
           subtitle={`${scopeLabel} · ${periodLabel}`}
           periodNoun={periodWords.noun}
+          against={progressById}
         />
       ) : view === "manpower" ? (
         <DprManpowerView
@@ -588,6 +595,20 @@ function NameCell({ node, fold, badge }: { node: DprBreakdownNode; fold: Fold; b
   );
 }
 
+/** Done to date as a share of the scope: the figure, with a thin bar under it. */
+function ScopeShare({ pct }: { pct: number | null }) {
+  if (pct === null) return <span className="text-muted-foreground">—</span>;
+  const width = Math.max(0, Math.min(100, pct));
+  return (
+    <span className="inline-flex w-full flex-col items-end gap-1">
+      <span className={cn("text-sm font-bold tabular-nums", pct >= 100 - 1e-9 ? "text-emerald-700" : "text-foreground")}>{formatPct(pct)}</span>
+      <span className="h-1 w-full max-w-[64px] overflow-hidden rounded-full bg-muted" aria-hidden="true">
+        <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${width}%` }} />
+      </span>
+    </span>
+  );
+}
+
 function AchievementBadge({ pct }: { pct: number | null }) {
   if (pct === null) return <span className="text-muted-foreground">—</span>;
   return (
@@ -627,7 +648,9 @@ function ProgressReport({
   const shown = rows.filter((row) => fold.isShown(row.node.id));
   const slNoWidth = dprSlNoColumnWidth(shown.map((row) => row.node.slNo));
   // The fixed columns, and at least 300px for the item's name: a narrower screen scrolls the table in its box.
-  const minWidth = slNoWidth + 300 + (showScopes ? 92 : 0) + 64 + 96 * 3 + 84 + 100 + 100 + 76 + 96 + 60 + 84;
+  const minWidth = slNoWidth + 280 + (showScopes ? 92 : 0) + 64 + 100 + 100 + 92 + 96 * 4 + 84 + 60 + 84;
+  /** Items with no quantity given: their scope is read as 1 unit of the item. */
+  const missingScope = rows.filter((row) => row.node.depth === 0 && !row.scopeGiven).length;
 
   if (!hasItems || rows.length === 0) {
     return (
@@ -694,28 +717,41 @@ function ProgressReport({
           <span className="flex flex-wrap items-center gap-2">
             <FoldAllButton fold={fold} />
             <InfoTip label="About item progress">
-              Planned is what the item&apos;s projections put in the period; a sub-item&apos;s is its share by its quantity per
-              unit of the item. Done is submitted site work in the period — every parent follows its sub-items by their share,
-              as on the daily entry. To date is everything submitted up to the period&apos;s end, against the item&apos;s whole
-              quantity where one is given. Drafts do not count. Each figure is in its own row&apos;s unit.
+              Scope qty is the item&apos;s quantity (given on Items &amp; sub-items) — 1 unit of it when none is given, shown in
+              grey — and a sub-item&apos;s is that times its quantity per unit of the item. Done to date is everything submitted up to the period&apos;s end, read against the scope as a
+              % and a balance. Planned is what the item&apos;s projections put in the period, a sub-item its share. Done is
+              submitted site work in the period — every parent follows its sub-items by their share, as on the daily entry.
+              Drafts do not count. Each figure is in its own row&apos;s unit.
             </InfoTip>
           </span>
         }
       >
+        {missingScope > 0 ? (
+          // Done against scope needs the item's quantity: say which are missing it, and where it is given.
+          <p className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900 sm:px-5">
+            {missingScope === summary.items
+              ? "No item has a quantity given, so each is read as 1 unit (1 Lot, 1 Rmt…) and its sub-items by their quantity per unit — shown in grey."
+              : `${plural(missingScope, "item")} of ${summary.items} ${missingScope === 1 ? "has" : "have"} no quantity given, so ${missingScope === 1 ? "it is" : "they are"} read as 1 unit (1 Lot, 1 Rmt…) and ${missingScope === 1 ? "its" : "their"} sub-items by their quantity per unit — shown in grey.`}{" "}
+            <Link href={itemsHref} className="underline underline-offset-2">
+              Give the quantity on Items &amp; sub-items
+            </Link>{" "}
+            if it is more than one.
+          </p>
+        ) : null}
         <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
           <colgroup>
             <col style={{ width: slNoWidth }} />
             <col />
             {showScopes ? <col className="w-[92px]" /> : null}
             <col className="w-[64px]" />
+            <col className="w-[100px]" />
+            <col className="w-[100px]" />
+            <col className="w-[92px]" />
+            <col className="w-[96px]" />
             <col className="w-[96px]" />
             <col className="w-[96px]" />
             <col className="w-[96px]" />
             <col className="w-[84px]" />
-            <col className="w-[100px]" />
-            <col className="w-[100px]" />
-            <col className="w-[76px]" />
-            <col className="w-[96px]" />
             <col className="w-[60px]" />
             <col className="w-[84px]" />
           </colgroup>
@@ -725,6 +761,18 @@ function ProgressReport({
               <TableHead className="truncate">Item / sub-item</TableHead>
               {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
               <TableHead className="truncate">Unit</TableHead>
+              <TableHead className="whitespace-normal text-right leading-tight" title="The item's quantity, carried down to its sub-items by their quantity per unit">
+                Scope qty
+              </TableHead>
+              <TableHead className="whitespace-normal text-right leading-tight" title="Everything submitted up to the period's end">
+                Done to date
+              </TableHead>
+              <TableHead className="whitespace-normal text-right leading-tight" title="Done to date ÷ scope quantity">
+                % of scope
+              </TableHead>
+              <TableHead className="truncate text-right" title="Scope quantity less done to date">
+                Balance
+              </TableHead>
               <TableHead className="truncate text-right" title="Projected for the period">
                 Planned
               </TableHead>
@@ -736,18 +784,6 @@ function ProgressReport({
               </TableHead>
               <TableHead className="truncate text-right" title="Achievement: done ÷ planned">
                 Ach.
-              </TableHead>
-              <TableHead className="truncate text-right" title="Everything submitted up to the period's end">
-                To date
-              </TableHead>
-              <TableHead className="truncate text-right" title="The item's whole quantity, carried down to its sub-items">
-                Whole qty
-              </TableHead>
-              <TableHead className="truncate text-right" title="To date ÷ whole quantity">
-                % done
-              </TableHead>
-              <TableHead className="truncate text-right" title="Whole quantity less to date">
-                Balance
               </TableHead>
               <TableHead className="truncate text-right" title="Days worked in the period">
                 Days
@@ -763,6 +799,7 @@ function ProgressReport({
               const qty = (value: number) => formatQtyFixed(value, decimalsFor(node.unit));
               const variance = `${row.varianceQty > 0 ? "+" : ""}${qty(row.varianceQty)}`;
               const strong = node.depth === 0;
+              const none = <span className="text-muted-foreground">—</span>;
               return (
                 <TableRow
                   key={node.id}
@@ -781,21 +818,28 @@ function ProgressReport({
                   <TableCell className={lineCell} title={node.unit}>
                     {node.unit || "—"}
                   </TableCell>
-                  <TableCell className={numberCell}>{row.plannedQty ? qty(row.plannedQty) : <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell
+                    className={cn(numberCell, strong && "font-semibold", !row.scopeGiven && "text-muted-foreground")}
+                    title={row.scopeGiven ? undefined : "The item has no quantity given: read as 1 unit of it, this by its quantity per unit"}
+                  >
+                    {qty(row.totalQty)}
+                  </TableCell>
+                  <TableCell className={cn(numberCell, strong ? "font-bold" : "font-medium")}>{qty(row.toDateQty)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-right">
+                    <ScopeShare pct={row.progressPct} />
+                  </TableCell>
+                  <TableCell className={cn(numberCell, !row.scopeGiven && "text-muted-foreground")}>{qty(row.balanceQty)}</TableCell>
+                  <TableCell className={numberCell}>{row.plannedQty ? qty(row.plannedQty) : none}</TableCell>
                   <TableCell className={cn(numberCell, strong ? "font-bold" : "font-medium")}>{qty(row.doneQty)}</TableCell>
                   <TableCell
                     className={cn(numberCell, row.varianceQty < 0 ? "text-destructive" : row.varianceQty > 0 ? "text-emerald-600" : "")}
                     title={variance}
                   >
-                    {row.plannedQty || row.doneQty ? variance : <span className="text-muted-foreground">—</span>}
+                    {row.plannedQty || row.doneQty ? variance : none}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right">
                     <AchievementBadge pct={row.achievementPct} />
                   </TableCell>
-                  <TableCell className={numberCell}>{qty(row.toDateQty)}</TableCell>
-                  <TableCell className={numberCell}>{row.totalQty === null ? <span className="text-muted-foreground">—</span> : qty(row.totalQty)}</TableCell>
-                  <TableCell className={numberCell}>{formatPct(row.progressPct)}</TableCell>
-                  <TableCell className={numberCell}>{row.balanceQty === null ? <span className="text-muted-foreground">—</span> : qty(row.balanceQty)}</TableCell>
                   <TableCell className={numberCell}>{row.workedDays || "—"}</TableCell>
                   <TableCell className={cn(lineCell, "tabular-nums")} title={row.lastWorkedDate ? formatDisplayDate(row.lastWorkedDate) : undefined}>
                     {row.lastWorkedDate ? dprShortDate(row.lastWorkedDate) : "—"}
@@ -819,6 +863,7 @@ function DailyReport({
   decimalsFor,
   subtitle,
   periodNoun,
+  against,
 }: {
   dates: readonly string[];
   rows: ReturnType<typeof buildDprSiteDailyRegister>["rows"];
@@ -826,6 +871,8 @@ function DailyReport({
   decimalsFor: (unit: string) => number;
   subtitle: string;
   periodNoun: string;
+  /** Each row's scope quantity and done to date (`buildDprSiteProgressReport`, same period). */
+  against: ReadonlyMap<string, DprSiteProgressRow>;
 }) {
   /** Only what was worked (and the items above it), unless every line is asked for. */
   const [everyLine, setEveryLine] = useState(false);
@@ -834,7 +881,7 @@ function DailyReport({
   const fold = useFold(nodes);
   const shown = listed.filter((row) => fold.isShown(row.node.id));
   const slNoWidth = dprSlNoColumnWidth(shown.map((row) => row.node.slNo));
-  const fixed = 380 + (showScopes ? 92 : 0) + 64 + 96;
+  const fixed = 380 + (showScopes ? 92 : 0) + 64 + 100 + 100 + 92 + 96;
 
   if (dates.length === 0) {
     return (
@@ -882,6 +929,9 @@ function DailyReport({
           <col className="w-[260px]" />
           {showScopes ? <col className="w-[92px]" /> : null}
           <col className="w-[64px]" />
+          <col className="w-[100px]" />
+          <col className="w-[100px]" />
+          <col className="w-[92px]" />
           <col className="w-[96px]" />
           {dates.map((date) => (
             <col key={date} className="w-[76px]" />
@@ -893,8 +943,17 @@ function DailyReport({
             <TableHead className="truncate">Item / sub-item</TableHead>
             {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
             <TableHead className="truncate">Unit</TableHead>
+            <TableHead className="whitespace-normal text-right leading-tight" title="The item's quantity, carried down to its sub-items by their quantity per unit">
+              Scope qty
+            </TableHead>
+            <TableHead className="whitespace-normal text-right leading-tight" title="Everything submitted up to the period's end">
+              Done to date
+            </TableHead>
+            <TableHead className="whitespace-normal text-right leading-tight" title="Done to date ÷ scope quantity">
+              % of scope
+            </TableHead>
             <TableHead className="truncate text-right" title={`Everything done this ${periodNoun}`}>
-              Total
+              This {periodNoun}
             </TableHead>
             {dates.map((date) => (
               <TableHead key={date} className="truncate text-right tabular-nums" title={formatDisplayDate(date)}>
@@ -908,6 +967,7 @@ function DailyReport({
             const { node } = row;
             const qty = (value: number) => formatQtyFixed(value, decimalsFor(node.unit));
             const strong = node.depth === 0;
+            const standing = against.get(node.id);
             return (
               <TableRow
                 key={node.id}
@@ -925,6 +985,22 @@ function DailyReport({
                 ) : null}
                 <TableCell className={lineCell} title={node.unit}>
                   {node.unit || "—"}
+                </TableCell>
+                <TableCell className={cn(numberCell, strong && "font-semibold")}>
+                  {standing ? (
+                    <span
+                      className={cn(!standing.scopeGiven && "text-muted-foreground")}
+                      title={standing.scopeGiven ? undefined : "The item has no quantity given: read as 1 unit of it, this by its quantity per unit"}
+                    >
+                      {qty(standing.totalQty)}
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </TableCell>
+                <TableCell className={cn(numberCell, "font-medium")}>{qty(standing?.toDateQty ?? 0)}</TableCell>
+                <TableCell className="whitespace-nowrap text-right">
+                  <ScopeShare pct={standing?.progressPct ?? null} />
                 </TableCell>
                 <TableCell className={cn(numberCell, "font-bold")}>{row.total ? qty(row.total) : <span className="text-muted-foreground">—</span>}</TableCell>
                 {dates.map((date) => {

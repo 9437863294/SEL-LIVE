@@ -16,9 +16,13 @@
  * Props only: the page does the writes and the navigation, so both render from fabricated data.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Eye,
   History,
   ListChecks,
@@ -797,6 +801,64 @@ function RecordBody({
 
   const slNoWidth = dprSlNoColumnWidth(groups.map(({ item }) => item?.slNo));
 
+  /**
+   * Items and parent sub-items opened to show what is under them. The day opens folded — each item
+   * with its day's total — as the items list does; each opens a level at a time, or all at once.
+   */
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const foldable = useMemo(() => {
+    const ids = new Set<string>();
+    for (const { id, lines } of groups) {
+      const subLines = lines.filter((line) => line.boqItemId !== id);
+      if (subLines.length === 0) continue;
+      ids.add(id);
+      const entered = new Set(subLines.map((line) => line.boqItemId));
+      for (const line of subLines) {
+        let parentId = tree.nodes.get(line.boqItemId)?.parentId ?? null;
+        while (parentId && parentId !== id) {
+          if (!entered.has(parentId)) ids.add(parentId);
+          parentId = tree.nodes.get(parentId)?.parentId ?? null;
+        }
+      }
+    }
+    return ids;
+  }, [groups, tree]);
+  const anyExpanded = [...foldable].some((foldId) => expanded.has(foldId));
+  const toggle = (foldId: string) =>
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(foldId)) next.delete(foldId);
+      else next.add(foldId);
+      return next;
+    });
+  /** A row under an item shows once the item and every sub-item between them are open. */
+  const isShownUnder = (rootId: string, parentId: string | null): boolean => {
+    if (!expanded.has(rootId)) return false;
+    let current = parentId;
+    while (current && current !== rootId) {
+      if (!expanded.has(current)) return false;
+      current = tree.nodes.get(current)?.parentId ?? null;
+    }
+    return true;
+  };
+  const foldButton = (foldId: string, slNo: string) => {
+    const open = expanded.has(foldId);
+    return (
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          toggle(foldId);
+        }}
+        aria-expanded={open}
+        aria-label={`${open ? "Hide" : "Show"} what is under ${slNo || "it"}`}
+        className="-ml-1 shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {open ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+      </button>
+    );
+  };
+
   return (
     <div className="space-y-4">
       {/* Back to the list, and which day this is. */}
@@ -851,6 +913,18 @@ function RecordBody({
         subtitle={`${entry.scope} · ${dayLabel(entry.date)}${entry.preparedByName ? ` · entered by ${entry.preparedByName}` : ""}`}
         aside={
           <>
+            {foldable.size > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 rounded-[11px] px-3 text-[12.5px] font-extrabold"
+                onClick={() => setExpanded(anyExpanded ? new Set() : new Set(foldable))}
+              >
+                {anyExpanded ? <ChevronsDownUp className="mr-1.5 h-4 w-4" aria-hidden="true" /> : <ChevronsUpDown className="mr-1.5 h-4 w-4" aria-hidden="true" />}
+                {anyExpanded ? "Collapse all" : "Expand all"}
+              </Button>
+            ) : null}
             <InfoTip label="About this day's work">
               The site enters the lowest sub-items of each item, each in its own unit; the item&apos;s figure adds them up
               by each sub-item&apos;s share, in the item&apos;s unit. Edit opens a draft in the daily form; a submitted day is
@@ -935,12 +1009,19 @@ function RecordBody({
                 const subLines = lines.filter((line) => line.boqItemId !== id);
                 const itemRemark = subLines.length === 0 ? (direct[0]?.remarks ?? "") : "";
                 return [
-                  <TableRow key={id} className="border-t-2 border-border/60 bg-muted/30 hover:bg-muted/30">
+                  <TableRow
+                    key={id}
+                    className={cn("border-t-2 border-border/60 bg-muted/30 hover:bg-muted/30", foldable.has(id) && "cursor-pointer")}
+                    onClick={foldable.has(id) ? () => toggle(id) : undefined}
+                  >
                     <TableCell className="py-1.5">
                       <DprSlNoPill slNo={item?.slNo || "?"} seed={id} />
                     </TableCell>
-                    <TableCell className="truncate text-[13px] font-bold" title={item?.description}>
-                      {item?.description ?? "An item no longer in the site's list"}
+                    <TableCell className="text-[13px] font-bold" title={item?.description}>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {foldable.has(id) ? foldButton(id, item?.slNo ?? "") : null}
+                        <span className="min-w-0 truncate">{item?.description ?? "An item no longer in the site's list"}</span>
+                      </span>
                     </TableCell>
                     <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell>
                     <TableCell className="text-right text-sm font-extrabold tabular-nums">
@@ -951,28 +1032,32 @@ function RecordBody({
                     </TableCell>
                   </TableRow>,
                   ...(subLines.length > 0
-                    ? [...direct, ...subLines].map((line) => {
-                        const node = line.boqItemId !== id ? tree.nodes.get(line.boqItemId) : undefined;
-                        const lineUnit = node?.unit ?? unit;
-                        return (
+                    ? (() => {
+                        // Every sub-item the day's lines sit under is shown too, in tree order — the
+                        // user, 2026-12-01: "missing their parent names, it should keep" — each with the
+                        // day's figure rolled up from its children, as on the daily entry.
+                        const lineById = new Map(subLines.map((line) => [line.boqItemId, line]));
+                        const shownIds = new Set<string>();
+                        for (const line of subLines) {
+                          let current = tree.nodes.get(line.boqItemId);
+                          while (current && current.id !== id) {
+                            shownIds.add(current.id);
+                            current = current.parentId ? tree.nodes.get(current.parentId) : undefined;
+                          }
+                        }
+                        const shownNodes = [...shownIds]
+                          .map((nodeId) => tree.nodes.get(nodeId))
+                          .filter((node): node is NonNullable<typeof node> => Boolean(node))
+                          .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+                        const gone = subLines.filter((line) => !tree.nodes.has(line.boqItemId));
+                        const indent = (depth: number) => ({ paddingLeft: Math.min(Math.max(0, depth - 1), 12) * 14 + 8 });
+                        const lineRow = (line: (typeof subLines)[number], label: ReactNode, lineUnit: string, depth: number, title?: string) => (
                           <TableRow key={line.key}>
                             <TableCell />
                             <TableCell className="text-[12.5px]">
-                              <span
-                                className="block truncate"
-                                style={{ paddingLeft: Math.min(Math.max(0, (node?.depth ?? 1) - 1), 12) * 14 + 8 }}
-                                title={node ? dprSiteItemLabel(node) : undefined}
-                              >
-                                {line.boqItemId === id ? (
-                                  <span className="text-muted-foreground">On the item itself</span>
-                                ) : node ? (
-                                  <>
-                                    <span className="mr-1.5 tabular-nums text-muted-foreground">{node.slNo}</span>
-                                    {node.description}
-                                  </>
-                                ) : (
-                                  <span className="text-muted-foreground">A sub-item no longer in the list</span>
-                                )}
+                              <span className="flex min-w-0 items-center gap-1" style={indent(depth)} title={title}>
+                                <span className="w-4 shrink-0" aria-hidden="true" />
+                                <span className="min-w-0 truncate">{label}</span>
                               </span>
                             </TableCell>
                             <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">
@@ -986,7 +1071,43 @@ function RecordBody({
                             </TableCell>
                           </TableRow>
                         );
-                      })
+                        return [
+                          ...(expanded.has(id) ? direct : []).map((line) =>
+                            lineRow(line, <span className="text-muted-foreground">On the item itself</span>, unit, 1),
+                          ),
+                          ...shownNodes.filter((node) => isShownUnder(id, node.parentId)).map((node) => {
+                            const line = lineById.get(node.id);
+                            const name = (
+                              <>
+                                <span className="tabular-nums text-muted-foreground">{node.slNo}</span> {node.description}
+                              </>
+                            );
+                            if (line) return lineRow(line, name, node.unit || unit, node.depth, dprSiteItemLabel(node));
+                            // A sub-item above the day's lines: its children's figures, rolled up in its unit.
+                            return (
+                              <TableRow key={`group-${node.id}`} className="cursor-pointer bg-muted/10" onClick={() => toggle(node.id)}>
+                                <TableCell />
+                                <TableCell className="text-[12.5px] font-semibold">
+                                  <span className="flex min-w-0 items-center gap-1" style={indent(node.depth)} title={dprSiteItemLabel(node)}>
+                                    {foldButton(node.id, node.slNo)}
+                                    <span className="min-w-0 truncate">{name}</span>
+                                  </span>
+                                </TableCell>
+                                <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">
+                                  {node.unit || unit || "—"}
+                                </TableCell>
+                                <TableCell className="text-right text-sm font-bold tabular-nums">
+                                  {formatQtyFixed(totals.get(node.id) ?? 0, DPR_SITE_QTY_DECIMALS)}
+                                </TableCell>
+                                <TableCell className="truncate text-xs text-muted-foreground">Sub-group total</TableCell>
+                              </TableRow>
+                            );
+                          }),
+                          ...(expanded.has(id) ? gone : []).map((line) =>
+                            lineRow(line, <span className="text-muted-foreground">A sub-item no longer in the list</span>, unit, 1),
+                          ),
+                        ];
+                      })()
                     : []),
                 ];
               })}

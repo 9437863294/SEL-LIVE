@@ -61,8 +61,14 @@ test('progress: every item and sub-item over the period — planned by share, do
   const expectedRoad = items.rollUpDprSiteFigures(tree, (id) => ({ 'gsb-a': 50, wmm: 40 })[id] ?? 0).get('road');
   assert.equal(of('road').doneQty, Math.round(expectedRoad * 1e6) / 1e6);
   assert.equal(of('road').workedDays, 2);
-  // No whole quantity: no balance or % — and nothing planned is no achievement, not 0%.
-  assert.deepEqual([of('kerb').totalQty, of('kerb').progressPct, of('kerb').balanceQty, of('stone').achievementPct, of('stone').doneQty], [null, null, null, null, 0]);
+  // No quantity given: the item is read as 1 unit, its sub-items by their quantity per unit (Kerb stone 2 Nos per Rmt).
+  assert.deepEqual(
+    [of('kerb').totalQty, of('kerb').scopeGiven, of('kerb').progressPct, of('kerb').balanceQty, of('stone').totalQty, of('stone').scopeGiven],
+    [1, false, 0, 1, 2, false],
+  );
+  assert.equal(of('road').scopeGiven, true);
+  // Nothing planned is no achievement, not 0%.
+  assert.deepEqual([of('stone').achievementPct, of('stone').doneQty], [null, 0]);
 
   assert.equal(summary.items, 3);
   assert.equal(summary.planned, 2);
@@ -132,4 +138,38 @@ test("the site's days carry their diary to the shared builders: lost time, weath
   const lost = buildDprLostTime(sheets, { scope: 'Civil', range: NOV });
   assert.deepEqual(lost.map((row) => [row.date, row.hours, row.reason, row.weather]), [['2026-11-19', 2, 'Rain', 'Rain']]);
   assert.deepEqual(buildDprHindrances(sheets, { scope: 'Civil', range: NOV }).map((row) => row.hindrances), ['Cement short']);
+});
+
+test("an item with no quantity given is read as 1 unit, so its sub-items' scopes still show (the user's switchyard)", () => {
+  // A. Switchyard Foundation, 1 Lot (no quantity given) → 220KV side 1 Nos per Lot → P1S column 7 per Nos → raft 7 per Nos.
+  const yard = items.buildDprSiteBreakdown(
+    [{ id: 'yard', scope: 'Civil', slNo: 'A', description: 'Switchyard foundation', unit: 'Lot', qty: 0 }],
+    [
+      {
+        itemId: 'yard',
+        nodes: [
+          node('kv220', null, '220KV side', 1, { unit: 'Nos', share: 50 }),
+          node('p1s', 'kv220', 'P1S column', 7),
+          node('raft', 'p1s', 'Raft', 7),
+        ],
+      },
+    ],
+  );
+  const raftDone = [day('Civil', '2026-11-20', 'Submitted', [['raft', 7]])];
+  const { rows, summary } = reports.buildDprSiteProgressReport({
+    tree: yard,
+    items: [{ id: 'yard', qty: 0 }],
+    entries: raftDone,
+    plan: { qtyInRange: () => 0 },
+    range: NOV,
+  });
+  const of = (id) => rows.find((row) => row.node.id === id);
+  assert.deepEqual(
+    ['yard', 'kv220', 'p1s', 'raft'].map((id) => [of(id).totalQty, of(id).scopeGiven]),
+    [[1, false], [1, false], [7, false], [49, false]],
+  );
+  assert.equal(of('raft').toDateQty, 7);
+  assert.equal(Math.round(of('raft').progressPct * 100) / 100, 14.29);
+  assert.equal(of('raft').balanceQty, 42);
+  assert.equal(summary.completed, 0);
 });

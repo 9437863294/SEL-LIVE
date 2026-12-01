@@ -8,8 +8,8 @@
  *
  *  - **Progress** (`buildDprSiteProgressReport`): every item and sub-item over a period — planned
  *    (the item's projections; a sub-item its share by its quantity per unit of the item), done,
- *    variance, achievement, done to date, against the item's whole quantity where one is given, the
- *    days worked. Parents follow their children (`rollUpDprSiteFigures`).
+ *    variance, achievement, done to date, against the scope — the item's quantity, or 1 unit of it
+ *    when none is given — the days worked. Parents follow their children (`rollUpDprSiteFigures`).
  *  - **Day by day** (`buildDprSiteDailyRegister`): what was done on each day the site recorded, item
  *    by item and sub-item by sub-item.
  *  - **Recording** (`buildDprSiteRecordingStatus`): each day a scope was due, or entered — submitted,
@@ -62,8 +62,14 @@ const totalOf = (perDate: ReadonlyMap<string, number> | undefined): number =>
 
 export interface DprSiteProgressRow {
   node: DprBreakdownNode;
-  /** The whole quantity: the item's own, a sub-item's carried down its per-unit chain; null without one. */
-  totalQty: number | null;
+  /**
+   * The scope: the item's quantity, a sub-item's that times its quantity per unit of the item. An item
+   * with no quantity given is read as 1 unit (1 Lot), so its sub-items still have theirs
+   * (`scopeGiven` false) — as the sub-items page and the daily entry read it.
+   */
+  totalQty: number;
+  /** The item's quantity was given; false: read as 1 unit of the item. */
+  scopeGiven: boolean;
   /** Projected for the period: the item's projections; a sub-item its share of them by quantity. */
   plannedQty: number;
   /** Submitted work in the period, every parent rolled up from its children. */
@@ -73,9 +79,9 @@ export interface DprSiteProgressRow {
   achievementPct: number | null;
   /** Submitted work up to the period's end. */
   toDateQty: number;
-  /** To date ÷ the whole quantity; null without one. */
+  /** To date ÷ the scope; null with a scope of 0. */
   progressPct: number | null;
-  balanceQty: number | null;
+  balanceQty: number;
   /** Days anything was done on it, or under it, in the period. */
   workedDays: number;
   lastWorkedDate: string;
@@ -94,7 +100,7 @@ export interface DprSiteProgressSummary {
   behind: number;
   /** Items worked without anything projected for the period. */
   unplanned: number;
-  /** Items with a whole quantity, done in full by the period's end. */
+  /** Items done in full against their scope by the period's end. */
   completed: number;
   /** Days with submitted work in the period. */
   daysWorked: number;
@@ -134,7 +140,9 @@ export function buildDprSiteProgressReport(input: {
     // A sub-item's quantity is its share of one unit of the item times the item's (`buildDprSiteBreakdown`).
     const ofItem = node.depth === 0 ? 1 : root.qty > 0 ? node.qty / root.qty : 0;
     const itemQty = qtyByItem.get(root.id) ?? 0;
-    const totalQty = itemQty > 0 ? tidy(itemQty * ofItem) : null;
+    // No quantity given: one unit of the item, as its sub-items are entered per unit of it.
+    const scopeGiven = itemQty > 0;
+    const totalQty = tidy((scopeGiven ? itemQty : 1) * ofItem);
     const plannedQty = tidy(plannedOfItem(root.id) * ofItem);
     const doneQty = tidy(done.get(node.id) ?? 0);
     const toDateQty = tidy(upToEnd.get(node.id) ?? 0);
@@ -147,13 +155,14 @@ export function buildDprSiteProgressReport(input: {
     rows.push({
       node,
       totalQty,
+      scopeGiven,
       plannedQty,
       doneQty,
       varianceQty: tidy(doneQty - plannedQty),
       achievementPct: plannedQty > EPSILON ? (doneQty / plannedQty) * 100 : null,
       toDateQty,
-      progressPct: totalQty !== null && totalQty > EPSILON ? (toDateQty / totalQty) * 100 : null,
-      balanceQty: totalQty === null ? null : tidy(Math.max(0, totalQty - toDateQty)),
+      progressPct: totalQty > EPSILON ? (toDateQty / totalQty) * 100 : null,
+      balanceQty: tidy(Math.max(0, totalQty - toDateQty)),
       workedDays: sorted.length,
       lastWorkedDate: sorted[sorted.length - 1] ?? "",
     });
@@ -170,7 +179,7 @@ export function buildDprSiteProgressReport(input: {
       onPlan: plannedRoots.filter((row) => row.doneQty >= row.plannedQty - EPSILON).length,
       behind: plannedRoots.filter((row) => row.doneQty < row.plannedQty - EPSILON).length,
       unplanned: roots.filter((row) => row.plannedQty <= EPSILON && row.doneQty > EPSILON).length,
-      completed: roots.filter((row) => row.totalQty !== null && row.toDateQty >= row.totalQty - EPSILON).length,
+      completed: roots.filter((row) => row.totalQty > EPSILON && row.toDateQty >= row.totalQty - EPSILON).length,
       daysWorked: daysWorked.size,
     },
   };
