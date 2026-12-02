@@ -79,7 +79,9 @@ import {
 } from "@/lib/project-management-dpr-site";
 import {
   buildDprSiteDayItems,
+  dprSiteBefore,
   dprSiteItemLabel,
+  rollUpDprSiteChange,
   type DprSiteDayItem,
   type DprSiteDayLeaf,
 } from "@/lib/project-management-dpr-site-items";
@@ -622,11 +624,18 @@ function SiteEntryForm({
     return map;
   }, [cards, progress, monthRange]);
 
-  /** Today's typed figures rolled up the tree, each in its own unit. */
-  const todayRolled = useMemo(
-    () => data.siteTree.rollUp((id) => typedQty(rows[id]?.qty)),
-    [data.siteTree, rows],
-  );
+  /**
+   * Today's typed figures rolled up the tree, each in its own unit — where all sub-items are needed,
+   * the units today completes on top of the days before it.
+   */
+  const todayRolled = useMemo(() => {
+    const before = dprSiteBefore(validDate ? date : "");
+    return rollUpDprSiteChange(
+      data.siteTree,
+      (id) => progress.line(id, before),
+      (id) => typedQty(rows[id]?.qty),
+    );
+  }, [data.siteTree, rows, progress, date, validDate]);
 
   /**
    * Lines on the stored entry that are no longer a place to type — a sub-item given sub-items of its

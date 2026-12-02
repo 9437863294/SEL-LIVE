@@ -30,6 +30,8 @@ import {
   dprMonthRange,
   dprSiteQtyDecimals,
   indexDprSiteProgress,
+  readDprSiteCountBy,
+  type DprSiteCountBy,
   type DprSiteNode,
 } from "@/lib/project-management-dpr-site";
 import {
@@ -118,6 +120,8 @@ export interface DprSiteItemEditRequest {
   existing: DprSiteItem;
   /** Its whole breakdown as checked here; left out when the sub-items did not change. */
   nodes?: readonly DprSiteNode[];
+  /** With `nodes`: how the top sub-items make the item done. */
+  countBy?: DprSiteCountBy;
 }
 
 export interface DprSiteItemEditProps {
@@ -155,10 +159,9 @@ export function DprSiteItemEdit({
   // Site figures: 2 decimals in every unit (`dprSiteQtyDecimals`).
   const decimalsFor = dprSiteQtyDecimals;
   const item = useMemo(() => site.items.find((candidate) => candidate.id === itemId) ?? null, [site.items, itemId]);
-  const storedNodes = useMemo(
-    () => site.breakdowns.find((breakdown) => breakdown.itemId === itemId)?.nodes ?? [],
-    [site.breakdowns, itemId],
-  );
+  const storedBreakdown = useMemo(() => site.breakdowns.find((breakdown) => breakdown.itemId === itemId) ?? null, [site.breakdowns, itemId]);
+  const storedNodes = useMemo(() => storedBreakdown?.nodes ?? [], [storedBreakdown]);
+  const storedCountBy = readDprSiteCountBy(storedBreakdown?.countBy);
   /** Every id the site entered work against, in any status, on any day: those stay as they are. */
   const recorded = useMemo(() => {
     const ids = new Set<string>();
@@ -221,6 +224,7 @@ export function DprSiteItemEdit({
       item={item}
       items={site.items}
       storedNodes={storedNodes}
+      storedCountBy={storedCountBy}
       siteTree={siteTree}
       use={dprSiteSubtreeUse(siteTree, item.id, uses)}
       recorded={recorded}
@@ -252,6 +256,7 @@ function EditForm({
   item,
   items,
   storedNodes,
+  storedCountBy,
   siteTree,
   use,
   recorded,
@@ -269,6 +274,8 @@ function EditForm({
   items: readonly DprSiteItem[];
   /** Its sub-items as stored, per unit of each parent. */
   storedNodes: readonly DprSiteNode[];
+  /** How its top sub-items make it done, as stored. */
+  storedCountBy: DprSiteCountBy;
   siteTree: DprSiteRegister["siteTree"];
   /** What stands on the item and under it. */
   use: DprSiteItemUse;
@@ -290,6 +297,7 @@ function EditForm({
   const [values, setValues] = useState<SiteItemCardValues>(() => valuesOf(item));
   const [boqLink, setBoqLink] = useState<DprSiteBoqLink | null>(item.boqLink ?? null);
   const [drafts, setDrafts] = useState<NodeDraft[]>(() => storedNodes.map(nodeToDraft));
+  const [countBy, setCountBy] = useState<DprSiteCountBy>(storedCountBy);
   const [baseline] = useState(() => ({
     item: itemFingerprint(item.scope, valuesOf(item), item.boqLink ?? null),
     nodes: nodeDraftsFingerprint(storedNodes.map(nodeToDraft)),
@@ -306,7 +314,7 @@ function EditForm({
   const units = useMemo(() => dprUnitOptions(settings, siteTree.ordered.map((node) => node.unit)), [settings, siteTree]);
 
   const nodes = useMemo(() => drafts.map(draftToNode), [drafts]);
-  const tree = useMemo(() => buildDprSiteTree(nodes, unit), [nodes, unit]);
+  const tree = useMemo(() => buildDprSiteTree(nodes, unit, countBy), [nodes, unit, countBy]);
   const draftById = useMemo(() => new Map(drafts.map((draft) => [draft.id, draft])), [drafts]);
   const draft: DprSiteItemDraft = useMemo(
     () => ({
@@ -334,8 +342,10 @@ function EditForm({
         recorded,
         stored: storedNodes,
         itemDone: directEver,
+        countBy,
+        storedCountBy,
       }),
-    [nodes, target, draft.slNo, item.slNo, unit, month, settings, recorded, storedNodes, directEver],
+    [nodes, target, draft.slNo, item.slNo, unit, month, settings, recorded, storedNodes, directEver, countBy, storedCountBy],
   );
   /** Another item or sub-item in the scope by the name now typed (only once the name or scope changes). */
   const sameName = useMemo(() => {
@@ -355,7 +365,7 @@ function EditForm({
   ];
 
   const itemChanged = itemFingerprint(scope, values, boqLink) !== baseline.item;
-  const nodesChanged = nodeDraftsFingerprint(drafts) !== baseline.nodes;
+  const nodesChanged = nodeDraftsFingerprint(drafts) !== baseline.nodes || countBy !== storedCountBy;
   const dirty = itemChanged || nodesChanged;
   const failing = attempted && errors.length > 0;
 
@@ -391,6 +401,7 @@ function EditForm({
     setValues(valuesOf(item));
     setBoqLink(item.boqLink ?? null);
     setDrafts(storedNodes.map(nodeToDraft));
+    setCountBy(storedCountBy);
     setAttempted(false);
   };
 
@@ -411,7 +422,7 @@ function EditForm({
     try {
       // The sub-items go too when they changed, or when the scope they are filed under did.
       const withNodes = nodesChanged || (scope !== item.scope && storedNodes.length > 0);
-      const saved = await onSave({ draft, existing: item, ...(withNodes ? { nodes: savedSiteNodes(tree, draftById) } : {}) });
+      const saved = await onSave({ draft, existing: item, ...(withNodes ? { nodes: savedSiteNodes(tree, draftById), countBy } : {}) });
       // Saved: back to the items, where the change now shows (nothing is left to confirm).
       if (saved) onBack();
     } finally {
@@ -480,6 +491,8 @@ function EditForm({
         unitOptions={units}
         tree={tree}
         draftById={draftById}
+        countBy={countBy}
+        onCountBy={setCountBy}
         recorded={recorded}
         decimalsFor={decimalsFor}
         errors={errors}

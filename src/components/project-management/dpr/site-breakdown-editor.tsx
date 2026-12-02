@@ -18,7 +18,8 @@
  * all of it average, other units count equally (`dprSiteSiblingWeights`). `checkDprSitePlan`
  * decides, live, what can be saved. A sub-item the site recorded against cannot be deleted, split or
  * given another unit, so no progress is lost or counted twice. Without the Break Down action the page
- * only shows the sub-items.
+ * only shows the sub-items. The item, and every sub-item with sub-items, can instead be counted done
+ * only when all its sub-items are — the least done (the user, 2026-12-02; `DprSiteCountBy`).
  *
  * It edits a copy: nothing is stored until Save. Leaving with changes asks first — Back and Cancel
  * confirm, and the browser's own leave-page prompt covers a reload or a closed tab. After a save the
@@ -49,21 +50,24 @@ import {
   buildDprSiteTree,
   checkDprSitePlan,
   dprMonthRange,
-  dprSiteItemValue,
+  dprSiteDoneChange,
   dprSiteQtyDecimals,
-  dprSiteRollUp,
   formatDprMonth,
   indexDprSiteProgress,
+  readDprSiteCountBy,
+  type DprSiteCountBy,
   type DprSiteNode,
   type DprSiteProgressIndex,
 } from "@/lib/project-management-dpr-site";
-import { dprSiteItemLine, dprSiteUnitWarnings, type DprSiteItem } from "@/lib/project-management-dpr-site-items";
+import { dprSiteBefore, dprSiteItemLine, dprSiteUnitWarnings, type DprSiteItem } from "@/lib/project-management-dpr-site-items";
 import type { DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import type { DprSiteBreakdownSaveRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
 import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
 import { DprMessages, dprHref, dprScopeTone, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import {
+  SiteAllNeededChip,
+  SiteCountByToggle,
   SiteSubItemRows,
   addNodeDraft,
   draftToNode,
@@ -116,10 +120,10 @@ export function DprSiteBreakdownEditor({ data, site, month, itemId, canBreakDown
   const decimalsFor = dprSiteQtyDecimals;
   const item = useMemo(() => site.items.find((candidate) => candidate.id === itemId) ?? null, [site.items, itemId]);
   /** Its sub-items as stored, per unit of each parent; none yet is an empty list. */
-  const storedNodes = useMemo(
-    () => site.breakdowns.find((breakdown) => breakdown.itemId === itemId)?.nodes ?? [],
-    [site.breakdowns, itemId],
-  );
+  const storedBreakdown = useMemo(() => site.breakdowns.find((breakdown) => breakdown.itemId === itemId) ?? null, [site.breakdowns, itemId]);
+  const storedNodes = useMemo(() => storedBreakdown?.nodes ?? [], [storedBreakdown]);
+  /** How its top sub-items make it done, as stored. */
+  const storedCountBy = readDprSiteCountBy(storedBreakdown?.countBy);
   const progress = useMemo(() => indexDprSiteProgress(site.entries), [site.entries]);
   /** Every id the site entered work against, in any status, on any day: those stay as they are. */
   const recorded = useMemo(() => {
@@ -175,13 +179,14 @@ export function DprSiteBreakdownEditor({ data, site, month, itemId, canBreakDown
   }
 
   // Keyed by the stored sub-items: after a save the form starts again from what is stored.
-  const storedKey = `${item.id}~${nodeDraftsFingerprint(storedNodes.map(nodeToDraft))}`;
+  const storedKey = `${item.id}~${storedCountBy}~${nodeDraftsFingerprint(storedNodes.map(nodeToDraft))}`;
   return (
     <BreakdownForm
       key={storedKey}
       item={item}
       target={target}
       storedNodes={storedNodes}
+      storedCountBy={storedCountBy}
       month={month}
       settings={settings}
       decimalsFor={decimalsFor}
@@ -209,6 +214,7 @@ function BreakdownForm({
   item: siteItem,
   target,
   storedNodes,
+  storedCountBy,
   month,
   settings,
   decimalsFor,
@@ -223,6 +229,8 @@ function BreakdownForm({
   target: number;
   /** Its sub-items as stored, per unit of each parent. */
   storedNodes: readonly DprSiteNode[];
+  /** How its top sub-items make it done, as stored. */
+  storedCountBy: DprSiteCountBy;
   month: string;
   settings: Pick<DprSettings, "wholeNumberUnits" | "units">;
   decimalsFor: (unit: string) => number;
@@ -237,6 +245,7 @@ function BreakdownForm({
   const item = useMemo(() => dprSiteItemLine(siteItem), [siteItem]);
   const [drafts, setDrafts] = useState<NodeDraft[]>(() => storedNodes.map(nodeToDraft));
   const [baseline] = useState(() => nodeDraftsFingerprint(storedNodes.map(nodeToDraft)));
+  const [countBy, setCountBy] = useState<DprSiteCountBy>(storedCountBy);
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   /** A row just added: its description box takes the focus once it is on screen. */
@@ -251,23 +260,28 @@ function BreakdownForm({
 
   const nodes = useMemo(() => drafts.map(draftToNode), [drafts]);
   // Each sub-item's unit (its own or its parent's), its share, and its quantity per unit of the item.
-  const tree = useMemo(() => buildDprSiteTree(nodes, unit), [nodes, unit]);
+  const tree = useMemo(() => buildDprSiteTree(nodes, unit, countBy), [nodes, unit, countBy]);
   const draftById = useMemo(() => new Map(drafts.map((draft) => [draft.id, draft])), [drafts]);
   /** The units offered: Settings' list (Daily Progress › Settings › Lists), then any other this item already uses. */
   const units = useMemo(() => dprUnitOptions(settings, [unit, ...tree.ordered.map((node) => node.unit)]), [settings, unit, tree]);
   const unitWarnings = useMemo(() => dprSiteUnitWarnings(drafts.map((draft) => draft.unit), settings), [drafts, settings]);
-  /** Done this month per sub-item, in its unit: a leaf's own, a parent's followed from its children. */
-  const doneByNode = useMemo(
-    () => dprSiteRollUp(tree, (node) => progress.line(node.id, monthRange)),
-    [tree, progress, monthRange],
-  );
+  /**
+   * Done this month per sub-item and on the item, in each one's unit: a leaf's own, a parent's
+   * followed from its children — where all are needed, the units completed this month.
+   */
+  const monthDone = useMemo(() => {
+    const before = dprSiteBefore(monthRange.startDate);
+    return dprSiteDoneChange(
+      tree,
+      (node) => progress.line(node.id, before),
+      (node) => progress.line(node.id, monthRange),
+    );
+  }, [tree, progress, monthRange]);
+  const doneByNode = monthDone.byNode;
   /** Counted on the item itself — before it had sub-items, or since, without any. */
   const directDone = progress.line(item.id, monthRange);
   /** Done this month on the item, in its unit, by the sub-items as they stand on screen. */
-  const itemDone = useMemo(
-    () => directDone + (tree.leaves.length > 0 ? dprSiteItemValue(tree, (leaf) => progress.line(leaf.id, monthRange)) : 0),
-    [directDone, tree, progress, monthRange],
-  );
+  const itemDone = directDone + (tree.leaves.length > 0 ? monthDone.item : 0);
   /** Work counted on the item itself in any month: a warning once it is split. */
   const directEver = progress.line(item.id);
 
@@ -282,10 +296,12 @@ function BreakdownForm({
         recorded: recordedIds,
         stored: storedNodes,
         itemDone: directEver,
+        countBy,
+        storedCountBy,
       }),
-    [nodes, target, item, month, settings, recordedIds, storedNodes, directEver],
+    [nodes, target, item, month, settings, recordedIds, storedNodes, directEver, countBy, storedCountBy],
   );
-  const dirty = nodeDraftsFingerprint(drafts) !== baseline;
+  const dirty = nodeDraftsFingerprint(drafts) !== baseline || countBy !== storedCountBy;
   const editing = canBreakDown && dirty;
 
   useEffect(() => {
@@ -314,7 +330,10 @@ function BreakdownForm({
   const removeNode = (id: string) => setDrafts((previous) => removeNodeDrafts(previous, tree, id));
   const editNode = (id: string, patch: Partial<NodeDraft>) =>
     setDrafts((previous) => previous.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)));
-  const undoChanges = () => setDrafts(storedNodes.map(nodeToDraft));
+  const undoChanges = () => {
+    setDrafts(storedNodes.map(nodeToDraft));
+    setCountBy(storedCountBy);
+  };
 
   const requestBack = () => {
     if (saving) return;
@@ -333,7 +352,7 @@ function BreakdownForm({
     try {
       // Saved, the page stays: the stored sub-items come back through the reload and the form,
       // keyed by them, starts again from them.
-      await onSave({ item: siteItem, nodes: saved });
+      await onSave({ item: siteItem, nodes: saved, countBy });
     } finally {
       setSaving(false);
     }
@@ -427,6 +446,18 @@ function BreakdownForm({
             : `${tree.ordered.length} sub-item${tree.ordered.length === 1 ? "" : "s"} · the site records against ${tree.leaves.length}`
         }
         aside={
+          <span className="flex flex-wrap items-center justify-end gap-2">
+            {/* How the item counts as done from its top sub-items; a sub-item with sub-items has its own on its row. */}
+            {tree.ordered.length > 0 ? (
+              canBreakDown ? (
+                <span className="flex items-center gap-1">
+                  <span className="text-xs font-semibold text-muted-foreground">Item done</span>
+                  <SiteCountByToggle value={countBy} onChange={setCountBy} label={itemSlNo ? `Item ${itemSlNo}` : "The item"} />
+                </span>
+              ) : countBy === "all" ? (
+                <SiteAllNeededChip />
+              ) : null
+            ) : null}
           <InfoTip label="About sub-items">
             Enter each sub-item&apos;s quantity for ONE unit of its parent, not for the whole item: for a 100 m road, what 1 m
             takes — four layers at 1 m each, kerb 2 m, excavation 0.45 Cum. A sub-item takes its parent&apos;s unit unless you
@@ -438,8 +469,12 @@ function BreakdownForm({
             Blank shares are worked out — sub-items in the parent&apos;s unit by quantity (parts add up, stages covering all of
             it count equally), others equally — and split whatever the typed ones leave. Shares under one parent can be at most
             100% together. Numbered 1, 1.1, 1.1.1 and on, as deep as the work needs — use + on a row to add one under it. A
-            lock marks a sub-item the site recorded against: it cannot be deleted, split or given another unit.
+            lock marks a sub-item the site recorded against: it cannot be deleted, split or given another unit. Item done
+            — and the same switch on a sub-item with sub-items — sets how it counts as done: By share, as above, or All
+            needed: a unit is done only when every sub-item under it has done its part, so the least done counts (X done 5
+            and Y done 7, 1 of each per unit, make 5). Shares do not apply then.
           </InfoTip>
+          </span>
         }
       >
         <div className="min-w-0 overflow-x-auto">

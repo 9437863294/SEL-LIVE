@@ -27,7 +27,13 @@ import { ArrowLeft, CheckCircle2, ClipboardPaste, Loader2, Lock, PencilLine, Plu
 import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
 import { dprUnitOptions } from "@/lib/project-management-dpr-plan";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
-import { buildDprSiteTree, checkDprSitePlan, dprSiteQtyDecimals, type DprSiteTree } from "@/lib/project-management-dpr-site";
+import {
+  buildDprSiteTree,
+  checkDprSitePlan,
+  dprSiteQtyDecimals,
+  type DprSiteCountBy,
+  type DprSiteTree,
+} from "@/lib/project-management-dpr-site";
 import {
   checkDprSiteItem,
   dprSiteBoqLinkOf,
@@ -89,6 +95,8 @@ interface ItemRow {
   qty: string;
   remarks: string;
   nodes: NodeDraft[];
+  /** How its top sub-items make it done: by share, or when all are done. */
+  countBy: DprSiteCountBy;
   /** The BOQ line it is linked to, if any — for reference only. */
   boqLink: DprSiteBoqLink | null;
   /** "Add as new item" was chosen over an item of the same name already there. */
@@ -103,6 +111,7 @@ const blankRow = (): ItemRow => ({
   qty: "",
   remarks: "",
   nodes: [],
+  countBy: "share",
   boqLink: null,
   confirmedNew: false,
 });
@@ -211,7 +220,7 @@ export function DprSiteItemsAdd({
         boqLink: row.boqLink,
       };
       const nodes = row.nodes.map(draftToNode);
-      const tree = buildDprSiteTree(nodes, row.unit.trim());
+      const tree = buildDprSiteTree(nodes, row.unit.trim(), row.countBy);
       const draftById = new Map(row.nodes.map((node) => [node.id, node]));
       const matches = row.description.trim() ? findDprSiteMatches(siteTree, { text: row.description, scope }) : { exact: [], similar: [] };
       const errors: string[] = [];
@@ -225,6 +234,7 @@ export function DprSiteItemsAdd({
           month,
           settings,
           recorded: NO_RECORDS,
+          countBy: row.countBy,
         });
         errors.push(...itemCheck.errors, ...plan.errors);
         warnings.push(
@@ -315,7 +325,9 @@ export function DprSiteItemsAdd({
     }
     setSaving(true);
     try {
-      const saved = await onSave(filled.map((model) => ({ draft: model.draft, nodes: savedSiteNodes(model.tree, model.draftById) })));
+      const saved = await onSave(
+        filled.map((model) => ({ draft: model.draft, nodes: savedSiteNodes(model.tree, model.draftById), countBy: model.row.countBy })),
+      );
       // Saved: back to the items, where the new ones now are (nothing is left to confirm).
       if (saved) onBack();
     } finally {
@@ -426,6 +438,8 @@ export function DprSiteItemsAdd({
                 unitOptions={units}
                 tree={model.tree}
                 draftById={model.draftById}
+                countBy={row.countBy}
+                onCountBy={(next) => editRow(row.key, { countBy: next })}
                 decimalsFor={decimalsFor}
                 errors={model.errors}
                 warnings={model.warnings}

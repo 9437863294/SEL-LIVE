@@ -24,6 +24,7 @@
 
 import {
   DPR_SCOPES,
+  addDays,
   dprNumber,
   type DprBoqLike,
   type DprDateRange,
@@ -44,6 +45,8 @@ import type { DprBreakdown, DprBreakdownNode } from "./project-management-dpr-br
 import {
   buildDprSiteTree,
   dprSiteEntryCounts,
+  readDprSiteCountBy,
+  type DprSiteCountBy,
   type DprSiteEntry,
   type DprSiteNode,
   type DprSiteProgressIndex,
@@ -109,6 +112,8 @@ export interface DprSiteItemBreakdown {
   itemId: string;
   scope: DprScope;
   nodes: DprSiteNode[];
+  /** How the top sub-items make the item done (`DprSiteCountBy`); absent is by share. */
+  countBy?: DprSiteCountBy;
   updatedAt?: unknown;
   updatedBy?: string;
   updatedByName?: string;
@@ -196,6 +201,7 @@ export function sanitizeDprSiteItemBreakdown(raw: Record<string, unknown> & { id
     id: raw.id,
     itemId: text(raw.itemId) || raw.id,
     scope: (DPR_SCOPES as readonly unknown[]).includes(raw.scope) ? (raw.scope as DprScope) : "Civil",
+    countBy: readDprSiteCountBy(raw.countBy),
     nodes: nodes
       .filter((node): node is Record<string, unknown> => Boolean(node) && typeof node === "object")
       .map((node, index) => ({
@@ -206,6 +212,8 @@ export function sanitizeDprSiteItemBreakdown(raw: Record<string, unknown> & { id
         unit: typeof node.unit === "string" ? node.unit : "",
         share: typeof node.share === "number" && Number.isFinite(node.share) && node.share > 0 ? node.share : null,
         order: node.order === undefined ? index : dprNumber(node.order),
+        // By share is the default, left out; only "all needed" is carried.
+        ...(readDprSiteCountBy(node.countBy) === "all" ? { countBy: "all" as const } : {}),
       }))
       .filter((node) => node.id),
   };
@@ -251,30 +259,45 @@ export function dprSiteItemLine(item: DprSiteItem): DprSiteItemLine {
 /** An item's sub-items as a tree (quantities per unit, shares worked out); empty without any. */
 export function dprSiteItemTree(
   item: Pick<DprSiteItem, "id" | "unit">,
-  breakdowns: readonly Pick<DprSiteItemBreakdown, "itemId" | "nodes">[],
+  breakdowns: readonly Pick<DprSiteItemBreakdown, "itemId" | "nodes" | "countBy">[],
 ): DprSiteTree {
   const own = breakdowns.find((breakdown) => breakdown.itemId === item.id);
-  return buildDprSiteTree(own?.nodes ?? [], item.unit);
+  return buildDprSiteTree(own?.nodes ?? [], item.unit, own?.countBy);
 }
+
+/** The site's items and sub-items in the main module's shape, with how each parent counts as done. */
+export interface DprSiteBreakdown extends DprBreakdown {
+  /**
+   * Items and sub-items counted done only when every sub-item under them is (`DprSiteCountBy`
+   * "all"): the least done of them. `rollUp` reads them so; every other parent goes by share.
+   */
+  allNeeded: ReadonlySet<string>;
+}
+
+const tidy = (value: number): number => Math.round(value * 1e6) / 1e6;
 
 /**
  * The site's items with their sub-items as one tree in the main module's shape, to any depth. Each
  * sub-item's quantity there is its share of the item's (per-unit quantities down its path × the
  * item's quantity, or × 1 where the item has none), its weight the share worked out for it, and its
  * SL No the item's followed by its place ("2.1.3") — so that rolling figures up gives what the
- * per-unit breakdown gives, and the lowest level is what the site records against.
+ * per-unit breakdown gives, and the lowest level is what the site records against. A parent counted
+ * when all its sub-items are done (`allNeeded`) rolls up to the least done of them.
  */
 export function buildDprSiteBreakdown(
   items: readonly DprSiteItem[],
-  breakdowns: readonly Pick<DprSiteItemBreakdown, "itemId" | "nodes">[],
-): DprBreakdown {
+  breakdowns: readonly Pick<DprSiteItemBreakdown, "itemId" | "nodes" | "countBy">[],
+): DprSiteBreakdown {
   const sorted = sortDprSiteItems(items);
   const lines = sorted.map((item) => ({ ...dprSiteItemLine(item), boqQty: item.qty > 0 ? item.qty : 1 }));
   const subs: BreakdownSubItem[] = [];
+  const allNeeded = new Set<string>();
   for (const item of sorted) {
     const tree = dprSiteItemTree(item, breakdowns);
     const base = item.qty > 0 ? item.qty : 1;
+    if (tree.countBy === "all" && tree.roots.length > 0) allNeeded.add(item.id);
     for (const node of tree.ordered) {
+      if (!node.isLeaf && node.countBy === "all") allNeeded.add(node.id);
       subs.push({
         id: node.id,
         boqItemId: item.id,
@@ -288,13 +311,41 @@ export function buildDprSiteBreakdown(
       });
     }
   }
-  return buildBreakdown<DprScope>(lines, subs, { maxDepth: Number.POSITIVE_INFINITY });
+  const tree = buildBreakdown<DprScope>(lines, subs, { maxDepth: Number.POSITIVE_INFINITY });
+  if (allNeeded.size === 0) return { ...tree, allNeeded };
+
+  // The tree's roll-up, with the least done of the sub-items where all of them are needed.
+  const rollUp = (perLeaf: (leafId: string) => number): Map<string, number> => {
+    const values = new Map<string, number>();
+    /** Progress as a fraction of the node's own quantity. */
+    const fraction = (node: DprBreakdownNode): number => {
+      if (node.isLeaf) {
+        const value = dprNumber(perLeaf(node.id));
+        values.set(node.id, value);
+        return node.qty > 0 ? value / node.qty : 0;
+      }
+      const parts = tree.childrenOf(node.id).map((child) => ({ child, fraction: fraction(child) }));
+      let sum = 0;
+      if (allNeeded.has(node.id)) {
+        const counted = parts.filter((part) => part.child.qty > 0).map((part) => part.fraction);
+        sum = counted.length > 0 ? Math.min(...counted) : 0;
+      } else {
+        for (const part of parts) sum += part.child.weight * part.fraction;
+      }
+      values.set(node.id, tidy(sum * node.qty));
+      return sum;
+    };
+    for (const node of tree.ordered) if (node.depth === 0) fraction(node);
+    return values;
+  };
+  return { ...tree, rollUp, allNeeded };
 }
 
 /**
- * Figures rolled up the tree by share — every parent from its children — with what was entered on
- * an item itself before it had sub-items kept in the item's total (the tree's own roll-up reads a
- * parent from its children only). Sub-items cannot take work of their own once split.
+ * Figures rolled up the tree — every parent from its children, by share or, where all are needed,
+ * the least done — with what was entered on an item itself before it had sub-items kept in the
+ * item's total (the tree's own roll-up reads a parent from its children only). Sub-items cannot
+ * take work of their own once split. For a period's figures use `rollUpDprSiteChange`.
  */
 export function rollUpDprSiteFigures(
   tree: Pick<DprBreakdown, "nodes" | "rollUp">,
@@ -307,6 +358,36 @@ export function rollUpDprSiteFigures(
     if (direct) rolled.set(node.id, Math.round(((rolled.get(node.id) ?? 0) + direct) * 1e6) / 1e6);
   }
   return rolled;
+}
+
+/** The tree as the site's figures need it: its nodes, its roll-up, and the parents counted when all are done. */
+export type DprSiteRollUpTree = Pick<DprBreakdown, "nodes" | "rollUp"> & { allNeeded?: ReadonlySet<string> };
+
+/**
+ * What a period's figures (`during` — a day, a month) add on top of everything counted before it
+ * (`before`), at every level. By share that is the period's own figures rolled up. A parent counted
+ * when all its sub-items are done gains only the units completed in the period — x done one day and
+ * y the next completes them on the second (the user, 2026-12-02: "if we completed x = 5 and y = 7
+ * … it should show 5 qty of a") — so it is read from the totals: after the period less before it.
+ */
+export function rollUpDprSiteChange(
+  tree: DprSiteRollUpTree,
+  before: (id: string) => number,
+  during: (id: string) => number,
+): Map<string, number> {
+  if (!tree.allNeeded || tree.allNeeded.size === 0) return rollUpDprSiteFigures(tree, during);
+  const was = rollUpDprSiteFigures(tree, before);
+  const now = rollUpDprSiteFigures(tree, (id) => dprNumber(before(id)) + dprNumber(during(id)));
+  const change = new Map<string, number>();
+  for (const [id, value] of now) change.set(id, tidy(value - (was.get(id) ?? 0)));
+  return change;
+}
+
+/** The range up to the day before a date: what was counted before it (nothing, without a date). */
+export function dprSiteBefore(isoDate: string): DprDateRange {
+  const dayBefore = isoDate ? addDays(isoDate, -1) : "";
+  // A blank end is no end at all, so a date that cannot be read takes in nothing.
+  return { startDate: "", endDate: dayBefore && dayBefore !== isoDate ? dayBefore : "0000-00-00" };
 }
 
 /** "1.2 GSB layer" — a node as messages and tooltips name it. */
@@ -563,16 +644,37 @@ export function readDprSitePastedRows(
  */
 export function dprSiteEntriesAsSheets(
   entries: readonly DprSiteEntry[],
-  input: { tree: Pick<DprBreakdown, "nodes" | "rollUp">; unitOf: (itemId: string) => string },
+  input: { tree: DprSiteRollUpTree; unitOf: (itemId: string) => string },
 ): DprEntry[] {
   const { tree } = input;
-  return entries.map((entry) => {
+  const linesOf = (entry: DprSiteEntry): Map<string, number> => {
     const byLine = new Map<string, number>();
     for (const line of entry.lines ?? []) {
       if (!line?.boqItemId) continue;
       byLine.set(line.boqItemId, (byLine.get(line.boqItemId) ?? 0) + dprNumber(line.qty));
     }
-    const rolled = rollUpDprSiteFigures(tree, (id) => byLine.get(id) ?? 0);
+    return byLine;
+  };
+  /**
+   * Where a parent is counted when all its sub-items are done, a day's figure is the units it
+   * completed that day: counted work before the day's date, totted up in date order, is needed.
+   */
+  const countedBefore = new Map<string, ReadonlyMap<string, number>>();
+  if (tree.allNeeded && tree.allNeeded.size > 0) {
+    const running = new Map<string, number>();
+    const counted = entries.filter(dprSiteEntryCounts);
+    for (const date of [...new Set(entries.map((entry) => entry.date))].sort()) {
+      countedBefore.set(date, new Map(running));
+      for (const entry of counted) {
+        if (entry.date !== date) continue;
+        for (const [id, qty] of linesOf(entry)) running.set(id, tidy((running.get(id) ?? 0) + qty));
+      }
+    }
+  }
+  return entries.map((entry) => {
+    const byLine = linesOf(entry);
+    const before = countedBefore.get(entry.date);
+    const rolled = rollUpDprSiteChange(tree, (id) => before?.get(id) ?? 0, (id) => byLine.get(id) ?? 0);
     const roots = [...new Set([...byLine.keys()].map((id) => tree.nodes.get(id)?.boqItemId ?? id))];
     return {
       id: entry.id,
@@ -635,14 +737,20 @@ export interface DprSiteDayItem<T> {
  */
 export function buildDprSiteDayItems<T extends { id: string; scope: DprScope }>(input: {
   items: readonly T[];
-  breakdown: Pick<DprBreakdown, "nodes" | "descendantIds" | "leavesUnder" | "rollUp">;
+  breakdown: Pick<DprBreakdown, "nodes" | "descendantIds" | "leavesUnder" | "rollUp"> & { allNeeded?: ReadonlySet<string> };
   plan: Pick<DprPlan, "qtyInRange">;
   range: DprDateRange;
   scope?: DprScope;
   progress: Pick<DprSiteProgressIndex, "line">;
 }): Array<DprSiteDayItem<T>> {
   const { items, breakdown, plan, range, scope, progress } = input;
-  const done = rollUpDprSiteFigures(breakdown, (id) => progress.line(id, range));
+  // Where all sub-items are needed, the month's figure is the units completed in it.
+  const before = dprSiteBefore(range.startDate);
+  const done = rollUpDprSiteChange(
+    breakdown,
+    (id) => progress.line(id, before),
+    (id) => progress.line(id, range),
+  );
   const result: Array<DprSiteDayItem<T>> = [];
   for (const item of items) {
     if (scope && item.scope !== scope) continue;

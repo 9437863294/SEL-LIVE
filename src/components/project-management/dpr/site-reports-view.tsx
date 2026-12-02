@@ -73,6 +73,7 @@ import { dprSiteQtyDecimals } from "@/lib/project-management-dpr-site";
 import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
+import { SiteAllNeededChip } from "@/components/project-management/dpr/site-sub-item-rows";
 import { DPR_HERO_PRIMARY, DprReportsHero, type DprReportTab } from "@/components/project-management/dpr/reports-hero";
 import { DprManpowerView } from "@/components/project-management/dpr/reports-manpower";
 import { DprShareTrendView } from "@/components/project-management/dpr/reports-trend";
@@ -447,6 +448,7 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
           dayNoun={dayNoun}
           hasItems={site.items.length > 0}
           itemsHref={dprHref(DPR_SITE_PATHS.targets, mappingId, { view: "items" })}
+          allNeeded={tree.allNeeded}
         />
       ) : view === "trend" ? (
         <DprShareTrendView
@@ -469,6 +471,7 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
           subtitle={`${scopeLabel} · ${periodLabel}`}
           periodNoun={periodWords.noun}
           against={progressById}
+          allNeeded={tree.allNeeded}
         />
       ) : view === "manpower" ? (
         <DprManpowerView
@@ -564,8 +567,19 @@ function SlNoCell({ node }: { node: DprBreakdownNode }) {
   );
 }
 
-/** The name cell: the fold arrow, the level marker, the name. */
-function NameCell({ node, fold, badge }: { node: DprBreakdownNode; fold: Fold; badge?: ReactNode }) {
+/** The name cell: the fold arrow, the level marker, the name — and "All needed" on a parent counted so. */
+function NameCell({
+  node,
+  fold,
+  badge,
+  allNeeded,
+}: {
+  node: DprBreakdownNode;
+  fold: Fold;
+  badge?: ReactNode;
+  /** Parents counted done only when all their sub-items are (the least done). */
+  allNeeded?: ReadonlySet<string>;
+}) {
   const open = fold.isOpen(node.id);
   return (
     <span className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: indentFor(node.depth) }}>
@@ -590,6 +604,7 @@ function NameCell({ node, fold, badge }: { node: DprBreakdownNode; fold: Fold; b
       <span className={cn("min-w-0 truncate", node.depth === 0 ? "font-bold" : !node.isLeaf ? "font-semibold" : "")} title={pathOf(node)}>
         {node.description || "—"}
       </span>
+      {allNeeded?.has(node.id) ? <SiteAllNeededChip /> : null}
       {badge}
     </span>
   );
@@ -631,6 +646,7 @@ function ProgressReport({
   dayNoun,
   hasItems,
   itemsHref,
+  allNeeded,
 }: {
   rows: readonly DprSiteProgressRow[];
   summary: ReturnType<typeof buildDprSiteProgressReport>["summary"];
@@ -642,6 +658,8 @@ function ProgressReport({
   dayNoun: string;
   hasItems: boolean;
   itemsHref: string;
+  /** Parents counted done only when all their sub-items are. */
+  allNeeded: ReadonlySet<string>;
 }) {
   const nodes = useMemo(() => rows.map((row) => row.node), [rows]);
   const fold = useFold(nodes);
@@ -810,7 +828,7 @@ function ProgressReport({
                     <SlNoCell node={node} />
                   </TableCell>
                   <TableCell className="text-sm">
-                    <NameCell node={node} fold={fold} />
+                    <NameCell node={node} fold={fold} allNeeded={allNeeded} />
                   </TableCell>
                   {showScopes ? (
                     <TableCell className="py-1.5">{strong ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}</TableCell>
@@ -864,6 +882,7 @@ function DailyReport({
   subtitle,
   periodNoun,
   against,
+  allNeeded,
 }: {
   dates: readonly string[];
   rows: ReturnType<typeof buildDprSiteDailyRegister>["rows"];
@@ -873,6 +892,8 @@ function DailyReport({
   periodNoun: string;
   /** Each row's scope quantity and done to date (`buildDprSiteProgressReport`, same period). */
   against: ReadonlyMap<string, DprSiteProgressRow>;
+  /** Parents counted done only when all their sub-items are. */
+  allNeeded: ReadonlySet<string>;
 }) {
   /** Only what was worked (and the items above it), unless every line is asked for. */
   const [everyLine, setEveryLine] = useState(false);
@@ -978,7 +999,7 @@ function DailyReport({
                   <SlNoCell node={node} />
                 </TableCell>
                 <TableCell className="text-sm">
-                  <NameCell node={node} fold={fold} />
+                  <NameCell node={node} fold={fold} allNeeded={allNeeded} />
                 </TableCell>
                 {showScopes ? (
                   <TableCell className="py-1.5">{strong ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}</TableCell>

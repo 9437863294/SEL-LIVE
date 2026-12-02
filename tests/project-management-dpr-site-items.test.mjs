@@ -312,3 +312,128 @@ test('units come from Settings: offered first, matched in any case, a unit outsi
   ]);
   assert.deepEqual(items.dprSiteUnitWarnings(['Mtr'], { units: [] }), []);
 });
+
+/* ── All needed (the user, 2026-12-02): an item done only when every sub-item has done its part ── */
+
+const yNode = (id, parentId, description, qty, extra = {}) => ({ id, parentId, description, qty, unit: '', share: null, order: 0, ...extra });
+const aItem = { id: 'a', scope: 'Civil', slNo: '1', description: 'A', unit: 'Nos', qty: 7 };
+const xy = [yNode('x', null, 'X', 1, { order: 0 }), yNode('y', null, 'Y', 1, { order: 1 })];
+const day = (date, lines, status = 'Submitted') => ({
+  id: `Civil-${date}`,
+  scope: 'Civil',
+  date,
+  status,
+  lines: Object.entries(lines).map(([id, qty]) => ({ key: id, boqItemId: id, nodeId: '', qty })),
+});
+
+test('all needed: A = 7, 1 X and 1 Y per unit — X 5 and Y 7, or X 7 and Y 5, make 5 of A; by share they make 6', () => {
+  const all = items.buildDprSiteBreakdown([aItem], [{ itemId: 'a', countBy: 'all', nodes: xy }]);
+  const byShare = items.buildDprSiteBreakdown([aItem], [{ itemId: 'a', nodes: xy }]);
+  assert.deepEqual([...all.allNeeded], ['a']);
+  assert.equal(byShare.allNeeded.size, 0);
+  const a = (tree, figures) => items.rollUpDprSiteFigures(tree, (id) => figures[id] ?? 0).get('a');
+  assert.equal(a(all, { x: 5, y: 7 }), 5);
+  assert.equal(a(all, { x: 7, y: 5 }), 5);
+  assert.equal(a(all, { x: 7, y: 7 }), 7);
+  assert.equal(a(all, { x: 7 }), 0);
+  assert.equal(a(byShare, { x: 5, y: 7 }), 6);
+
+  // The same on the sub-items page's own tree (per unit of the item).
+  const perUnit = site.buildDprSiteTree(xy, 'Nos', 'all');
+  assert.equal(site.dprSiteCountsAll(perUnit), true);
+  assert.equal(site.dprSiteItemValue(perUnit, (leaf) => ({ x: 5, y: 7 })[leaf.id]), 5);
+  assert.equal(site.dprSiteItemValue(site.buildDprSiteTree(xy, 'Nos'), (leaf) => ({ x: 5, y: 7 })[leaf.id]), 6);
+});
+
+test('all needed on a sub-item, at any depth: its least done, then by share above it', () => {
+  // B, 10 Nos: P (half of B, all needed: 1 R and 2 S per P) and Q (the other half).
+  const nodes = [
+    yNode('p', null, 'P', 1, { order: 0, share: 50, countBy: 'all' }),
+    yNode('q', null, 'Q', 1, { order: 1, share: 50 }),
+    yNode('r', 'p', 'R', 1, { order: 0 }),
+    yNode('s', 'p', 'S', 2, { order: 1 }),
+  ];
+  const tree = items.buildDprSiteBreakdown([{ ...aItem, id: 'b', qty: 10 }], [{ itemId: 'b', nodes }]);
+  assert.deepEqual([...tree.allNeeded], ['p']);
+  const rolled = items.rollUpDprSiteFigures(tree, (id) => ({ r: 6, s: 8, q: 10 })[id] ?? 0);
+  // R 6 of 10, S 8 of 20: 4 P complete; B = half of 4/10 + half of 10/10 = 7.
+  assert.deepEqual([rolled.get('p'), rolled.get('b')], [4, 7]);
+  const perUnit = site.buildDprSiteTree(nodes, 'Nos');
+  const perUnitRolled = site.dprSiteRollUp(perUnit, (node) => ({ r: 6, s: 8, q: 10 })[node.id] ?? 0);
+  assert.deepEqual([perUnitRolled.get('p'), site.dprSiteItemValue(perUnit, (node) => ({ r: 6, s: 8, q: 10 })[node.id] ?? 0)], [4, 7]);
+});
+
+test('all needed over days: X one day and Y the next complete the units on the second day', () => {
+  const tree = items.buildDprSiteBreakdown([aItem], [{ itemId: 'a', countBy: 'all', nodes: xy }]);
+  const change = (before, during) => items.rollUpDprSiteChange(tree, (id) => before[id] ?? 0, (id) => during[id] ?? 0).get('a');
+  assert.equal(change({}, { x: 5 }), 0);
+  assert.equal(change({ x: 5 }, { y: 7 }), 5);
+  assert.equal(change({ x: 5, y: 7 }, { x: 2 }), 2);
+  // By share a period's figure is the period's own, rolled up.
+  const byShare = items.buildDprSiteBreakdown([aItem], [{ itemId: 'a', nodes: xy }]);
+  assert.equal(items.rollUpDprSiteChange(byShare, () => 99, (id) => ({ x: 5 })[id] ?? 0).get('a'), 2.5);
+
+  // The site's days as sheets (Projections, trend): 0 on the 18th, 5 on the 20th; a draft never counts.
+  const entries = [day('2026-11-20', { y: 7 }), day('2026-11-18', { x: 5 }), day('2026-11-19', { x: 2 }, 'Draft')];
+  const sheets = items.dprSiteEntriesAsSheets(entries, { tree, unitOf: () => 'Nos' });
+  assert.deepEqual(
+    sheets.map((sheet) => [sheet.date, sheet.lines.find((line) => line.boqItemId === 'a')?.actualQty]),
+    [['2026-11-20', 5], ['2026-11-18', 0], ['2026-11-19', 0]],
+  );
+
+  // The sub-items page's month figure: X before the month, Y in it.
+  const perUnit = site.buildDprSiteTree(xy, 'Nos', 'all');
+  const month = site.dprSiteDoneChange(perUnit, (node) => ({ x: 5 })[node.id] ?? 0, (node) => ({ y: 7 })[node.id] ?? 0);
+  assert.deepEqual([month.item, month.byNode.get('y')], [5, 7]);
+
+  // The daily entry's month: what is done before the month is not this month's.
+  const progress = site.indexDprSiteProgress([day('2026-10-30', { x: 5 }), day('2026-11-04', { y: 7 })]);
+  const [dayItem] = items.buildDprSiteDayItems({
+    items: [aItem],
+    breakdown: tree,
+    plan: { qtyInRange: () => 7 },
+    range: { startDate: '2026-11-01', endDate: '2026-11-30' },
+    progress,
+  });
+  assert.equal(dayItem.done.get('a'), 5);
+  assert.deepEqual(items.dprSiteBefore('2026-11-01'), { startDate: '', endDate: '2026-10-31' });
+  assert.deepEqual(items.dprSiteBefore(''), { startDate: '', endDate: '0000-00-00' });
+});
+
+test('all needed: shares do not apply under it, and switching with work recorded under it is flagged', () => {
+  const typedShares = [yNode('x', null, 'X', 1, { share: 150 }), yNode('y', null, 'Y', 1, { share: 20 })];
+  const base = { target: 0, item: { boqSlNo: '1', erpSlNo: '', unit: 'Nos' }, month: '2026-11', recorded: new Set() };
+  const byShare = site.checkDprSitePlan({ ...base, nodes: typedShares });
+  assert.ok(byShare.errors.some((error) => error.includes('at most 100%')));
+  const all = site.checkDprSitePlan({ ...base, nodes: typedShares, countBy: 'all' });
+  assert.deepEqual(all.errors, []);
+  assert.deepEqual(all.warnings, []);
+
+  const switched = site.checkDprSitePlan({ ...base, nodes: xy, stored: xy, countBy: 'all', storedCountBy: 'share', recorded: new Set(['x']) });
+  assert.deepEqual(switched.errors, []);
+  assert.ok(switched.warnings.some((warning) => warning.startsWith('Item 1 is now counted another way')));
+  // Not also the generic "counts differently" for the same change.
+  assert.ok(!switched.warnings.some((warning) => warning.includes('will count differently')));
+  const unchanged = site.checkDprSitePlan({ ...base, nodes: xy, stored: xy, countBy: 'all', storedCountBy: 'all', recorded: new Set(['x']) });
+  assert.deepEqual(unchanged.warnings, []);
+
+  // A sub-item switched, with work under it.
+  const p = [yNode('p', null, 'P', 1), yNode('r', 'p', 'R', 1), yNode('s', 'p', 'S', 1)];
+  const pAll = p.map((node) => (node.id === 'p' ? { ...node, countBy: 'all' } : node));
+  const subSwitched = site.checkDprSitePlan({ ...base, nodes: pAll, stored: p, recorded: new Set(['r']) });
+  assert.ok(subSwitched.warnings.some((warning) => warning.startsWith('1 P is now counted another way')));
+});
+
+test('all needed is stored on the item\'s sub-items record and on a sub-item; anything else reads as by share', () => {
+  const read = items.sanitizeDprSiteItemBreakdown({
+    id: 'a',
+    countBy: 'all',
+    nodes: [{ id: 'p', countBy: 'all' }, { id: 'q', countBy: 'odd' }, { id: 'r', parentId: 'p' }],
+  });
+  assert.equal(read.countBy, 'all');
+  assert.deepEqual(read.nodes.map((node) => node.countBy ?? 'share'), ['all', 'share', 'share']);
+  assert.equal(items.sanitizeDprSiteItemBreakdown({ id: 'a', nodes: [] }).countBy, 'share');
+  // A leaf is never counted one way or the other.
+  const tree = site.buildDprSiteTree([yNode('p', null, 'P', 1, { countBy: 'all' })], 'Nos');
+  assert.equal(tree.nodes.get('p').countBy, 'share');
+});

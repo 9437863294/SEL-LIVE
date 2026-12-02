@@ -152,7 +152,28 @@ export interface DprSiteNode {
   share?: number | null;
   /** Position among its siblings. */
   order: number;
+  /**
+   * How its own sub-items make it done (`DprSiteCountBy`); on a sub-item with sub-items only. Absent
+   * is by share.
+   */
+  countBy?: DprSiteCountBy;
 }
+
+/**
+ * How a parent — an item, or a sub-item with sub-items of its own — counts as done from its
+ * sub-items (the user, 2026-12-02: "to complete a = 1 qty we need to do x = 1 and y = 1, so if we
+ * completed x = 5 and y = 7 … it should show 5 qty of a is complete … keep a button for this in
+ * item", and "for main item and sub item or sub of sub where we want"):
+ *
+ *  - **"share"** (the default): each sub-item adds its share of the parent — x at 5 and y at 7 of
+ *    7, half each, make 6.
+ *  - **"all"**: a unit of the parent is done only when every sub-item under it has done its part
+ *    for that unit — the least done of them, x at 5 and y at 7 make 5. Shares do not apply.
+ */
+export type DprSiteCountBy = "share" | "all";
+
+/** A stored counting rule: "all", or by share for anything else (absent included). */
+export const readDprSiteCountBy = (value: unknown): DprSiteCountBy => (value === "all" ? "all" : "share");
 
 /** An item's breakdown for one month. */
 export interface DprSitePlan {
@@ -258,9 +279,12 @@ export interface DprSiteTreeNode extends DprSiteNode {
   share: number | null;
   /**
    * Its share of its parent when progress rolls up, 0–1 (`dprSiteSiblingWeights`): the share typed,
-   * or one worked out.
+   * or one worked out. Under a parent counted when all its sub-items are done ("all"), shares do not
+   * apply: an equal split, never used to roll up.
    */
   weight: number;
+  /** How its own sub-items make it done; "share" on a leaf. */
+  countBy: DprSiteCountBy;
   /** Its quantity per one unit of the item: the per-unit quantities down its path multiplied. */
   perItemUnit: number;
   /** What one unit of it is worth in the item's unit: weight ÷ per-unit quantity, down its path. */
@@ -275,6 +299,8 @@ export interface DprSiteTree {
   leaves: DprSiteTreeNode[];
   /** Records the tree cannot place (a missing parent, a loop): never shown, never counted. */
   orphans: DprSiteNode[];
+  /** How the top sub-items make the item done. */
+  countBy: DprSiteCountBy;
 }
 
 const unitKey = (unit: unknown): string =>
@@ -323,8 +349,11 @@ export function dprSiteSiblingWeights(
   );
 }
 
-/** The breakdown as a tree, with each sub-item's unit, share and worth in the item's unit. */
-export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = ""): DprSiteTree {
+/**
+ * The breakdown as a tree, with each sub-item's unit, share and worth in the item's unit. `countBy`
+ * is how the top sub-items make the item done (stored beside the sub-items, not on one of them).
+ */
+export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = "", countBy: DprSiteCountBy = "share"): DprSiteTree {
   const valid = nodes.filter((node) => node && typeof node.id === "string" && node.id);
   const ids = new Set(valid.map((node) => node.id));
   const byParent = new Map<string | null, DprSiteNode[]>();
@@ -349,7 +378,15 @@ export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = ""): 
   const leaves: DprSiteTreeNode[] = [];
   const placeUnder = (
     parentId: string | null,
-    parent: { unit: string; depth: number; slNo: string; ancestorIds: string[]; perItemUnit: number; toItem: number },
+    parent: {
+      unit: string;
+      depth: number;
+      slNo: string;
+      ancestorIds: string[];
+      perItemUnit: number;
+      toItem: number;
+      countBy: DprSiteCountBy;
+    },
   ): DprSiteTreeNode[] => {
     const siblings = childrenOf(parentId).map((sibling) => {
       const unit = String(sibling.unit ?? "").trim() || parent.unit;
@@ -358,7 +395,9 @@ export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = ""): 
       const qtyAuto = typed === 0 && byParent.has(sibling.id) && unitKey(unit) === unitKey(parent.unit);
       return { node: sibling, unit, qty: qtyAuto ? 1 : typed, qtyAuto, share: typedShare(sibling.share) };
     });
-    const weights = dprSiteSiblingWeights(siblings, parent.unit);
+    // Counted when all are done, shares do not apply: an equal split stands in (never rolled up by).
+    const weights =
+      parent.countBy === "all" ? siblings.map(() => 1 / siblings.length) : dprSiteSiblingWeights(siblings, parent.unit);
     return siblings.map(({ node: sibling, unit, qty, qtyAuto, share }, index) => {
       const weight = weights[index];
       const slNo = parent.slNo ? `${parent.slNo}.${index + 1}` : String(index + 1);
@@ -377,6 +416,7 @@ export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = ""): 
         isLeaf: true,
         ancestorIds: parent.ancestorIds,
         weight,
+        countBy: byParent.has(sibling.id) ? readDprSiteCountBy(sibling.countBy) : "share",
         perItemUnit: parent.perItemUnit * qty,
         toItem: qty > 0 ? (parent.toItem * weight) / qty : 0,
       };
@@ -389,16 +429,47 @@ export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = ""): 
         ancestorIds: [...parent.ancestorIds, sibling.id],
         perItemUnit: placed.perItemUnit,
         toItem: placed.toItem,
+        countBy: placed.countBy,
       });
       placed.isLeaf = placed.children.length === 0;
       if (placed.isLeaf) leaves.push(placed);
       return placed;
     });
   };
-  const roots = placeUnder(null, { unit: itemUnit, depth: 0, slNo: "", ancestorIds: [], perItemUnit: 1, toItem: 1 });
+  const itemCountBy = readDprSiteCountBy(countBy);
+  const roots = placeUnder(null, {
+    unit: itemUnit,
+    depth: 0,
+    slNo: "",
+    ancestorIds: [],
+    perItemUnit: 1,
+    toItem: 1,
+    countBy: itemCountBy,
+  });
   // A loop (A under B under A) is never reached from the top: count it as an orphan.
   for (const node of valid) if (!map.has(node.id) && !orphans.includes(node)) orphans.push(node);
-  return { roots, nodes: map, ordered, leaves, orphans };
+  return { roots, nodes: map, ordered, leaves, orphans, countBy: itemCountBy };
+}
+
+/** Any level of the tree — the item, or a sub-item — counted done only when all its sub-items are. */
+export const dprSiteCountsAll = (tree: Pick<DprSiteTree, "countBy" | "ordered" | "roots">): boolean =>
+  (tree.countBy === "all" && tree.roots.length > 0) || tree.ordered.some((node) => !node.isLeaf && node.countBy === "all");
+
+/**
+ * A parent's figure in its own unit from its sub-items' (`value`, each in its own): by share, each
+ * one's figure ÷ its quantity per unit of the parent × its share, added up; counted when all are
+ * done, the least of those — the units every sub-item has done its part of. A sub-item with no
+ * quantity holds nothing back.
+ */
+export function dprSiteCombine(
+  parts: ReadonlyArray<{ qty: number; weight: number; value: number }>,
+  countBy: DprSiteCountBy,
+): number {
+  if (countBy === "all") {
+    const units = parts.filter((part) => part.qty > 0).map((part) => part.value / part.qty);
+    return units.length > 0 ? Math.min(...units) : 0;
+  }
+  return parts.reduce((total, part) => total + (part.qty > 0 ? (part.weight * part.value) / part.qty : 0), 0);
 }
 
 /** Every node below `id`, depth first. */
@@ -431,13 +502,17 @@ export function dprSiteAllocation(tree: DprSiteTree): DprSiteAllocation {
  * children's turned into its unit (each child's figure ÷ its per-unit quantity × its share) and
  * added up — the parent follows its children (the user: "the parent will auto update based on the
  * child"). Parts of it add up, stages each covering all of it average, other units count equally.
+ * A parent counted when all its sub-items are done takes the least of them (`dprSiteCombine`).
  */
 export function dprSiteRollUp(tree: DprSiteTree, leafQty: (node: DprSiteTreeNode) => number): Map<string, number> {
   const rolled = new Map<string, number>();
   const value = (node: DprSiteTreeNode): number => {
     const own = node.isLeaf
       ? dprNumber(leafQty(node))
-      : node.children.reduce((total, child) => total + (child.qty > 0 ? (child.weight * value(child)) / child.qty : 0), 0);
+      : dprSiteCombine(
+          node.children.map((child) => ({ qty: child.qty, weight: child.weight, value: value(child) })),
+          node.countBy,
+        );
     rolled.set(node.id, tidy(own));
     return own;
   };
@@ -447,7 +522,34 @@ export function dprSiteRollUp(tree: DprSiteTree, leafQty: (node: DprSiteTreeNode
 
 /** The leaves' figures in the item's unit — what the item stands at. */
 export function dprSiteItemValue(tree: DprSiteTree, leafQty: (node: DprSiteTreeNode) => number): number {
-  return tidy(tree.leaves.reduce((sum, leaf) => sum + dprNumber(leafQty(leaf)) * leaf.toItem, 0));
+  if (!dprSiteCountsAll(tree)) return tidy(tree.leaves.reduce((sum, leaf) => sum + dprNumber(leafQty(leaf)) * leaf.toItem, 0));
+  const rolled = dprSiteRollUp(tree, leafQty);
+  return tidy(
+    dprSiteCombine(
+      tree.roots.map((root) => ({ qty: root.qty, weight: root.weight, value: rolled.get(root.id) ?? 0 })),
+      tree.countBy,
+    ),
+  );
+}
+
+/**
+ * What the figures of a period (`during`) add on top of what was done before it (`before`), at every
+ * level and on the item. By share that is simply the period's own figures rolled up. A parent
+ * counted when all its sub-items are done gains only the units completed in the period — x done one
+ * day and y the next completes the units on the second — so it is read from the totals: after the
+ * period less before it.
+ */
+export function dprSiteDoneChange(
+  tree: DprSiteTree,
+  before: (node: DprSiteTreeNode) => number,
+  during: (node: DprSiteTreeNode) => number,
+): { byNode: Map<string, number>; item: number } {
+  if (!dprSiteCountsAll(tree)) return { byNode: dprSiteRollUp(tree, during), item: dprSiteItemValue(tree, during) };
+  const after = (node: DprSiteTreeNode) => dprNumber(before(node)) + dprNumber(during(node));
+  const was = dprSiteRollUp(tree, before);
+  const byNode = new Map<string, number>();
+  for (const [id, value] of dprSiteRollUp(tree, after)) byNode.set(id, tidy(value - (was.get(id) ?? 0)));
+  return { byNode, item: tidy(dprSiteItemValue(tree, after) - dprSiteItemValue(tree, before)) };
 }
 
 /** "1.2 Leg A" — a node as messages and tooltips name it. */
@@ -470,6 +572,7 @@ export function copyDprSiteNodes(nodes: readonly DprSiteNode[], newId: () => str
       unit: original?.unit ?? "",
       share: node.share,
       order: node.order,
+      ...(node.countBy === "all" ? { countBy: node.countBy } : {}),
     };
   });
 }
@@ -523,6 +626,9 @@ export function checkDprSitePlan(input: {
   stored?: readonly DprSiteNode[];
   /** Counted site progress on the item itself (entered before it had sub-items). */
   itemDone?: number;
+  /** How the top sub-items make the item done, as set now and as stored (`DprSiteCountBy`). */
+  countBy?: DprSiteCountBy;
+  storedCountBy?: DprSiteCountBy;
 }): DprSiteCheck {
   const { nodes, item, month, recorded } = input;
   const target = dprNumber(input.target);
@@ -531,7 +637,7 @@ export function checkDprSitePlan(input: {
   const itemUnit = item.unit || "";
   const itemLabel = item.boqSlNo || item.erpSlNo || "This item";
   const monthText = formatDprMonth(month);
-  const tree = buildDprSiteTree(nodes, itemUnit);
+  const tree = buildDprSiteTree(nodes, itemUnit, input.countBy);
 
   if (tree.orphans.length > 0) {
     errors.push("A sub-item has lost the line it sat under. Delete it and add it again.");
@@ -555,7 +661,9 @@ export function checkDprSitePlan(input: {
     } else if (!node.qtyAuto && !fitsUnitPrecision(node.qty, 6)) {
       errors.push(`${label}: use at most 6 decimals for a quantity per unit.`);
     }
-    if (node.share !== null) {
+    // Under a parent counted when all its sub-items are done, shares do not apply (nor show).
+    const sharesApply = (parent ? parent.countBy : tree.countBy) !== "all";
+    if (sharesApply && node.share !== null) {
       if (!Number.isFinite(node.share) || node.share <= 0 || node.share > 100) {
         errors.push(`${label}: its share of ${parentName} must be above 0 and at most 100%, or left blank.`);
       } else if (!fitsUnitPrecision(node.share, 2)) {
@@ -571,7 +679,23 @@ export function checkDprSitePlan(input: {
 
   // Deleting a sub-item the site recorded against, or changing its unit, would change what was entered.
   if (input.stored) {
-    const storedTree = buildDprSiteTree(input.stored, itemUnit);
+    const storedTree = buildDprSiteTree(input.stored, itemUnit, input.storedCountBy);
+    /** Under `id` ("" for the item) lies a sub-item the site recorded against. */
+    const holdsWork = (id: string) =>
+      storedTree.leaves.some((leaf) => recorded.has(leaf.id) && (id === "" || leaf.ancestorIds.includes(id)));
+    // A parent now counted the other way (by share, or when all are done), with work under it.
+    const switchedIds = new Set<string>();
+    const switched: string[] = [];
+    if (tree.countBy !== storedTree.countBy && storedTree.roots.length > 0 && tree.roots.length > 0 && holdsWork("")) {
+      switchedIds.add("");
+      switched.push(item.boqSlNo || item.erpSlNo ? `Item ${itemLabel}` : "The item");
+    }
+    for (const node of storedTree.ordered) {
+      const now = tree.nodes.get(node.id);
+      if (node.isLeaf || !now || now.isLeaf || now.countBy === node.countBy || !holdsWork(node.id)) continue;
+      switchedIds.add(node.id);
+      switched.push(dprSiteNodeLabel(now));
+    }
     const recounted: string[] = [];
     for (const node of storedTree.ordered) {
       if (!recorded.has(node.id)) continue;
@@ -582,7 +706,13 @@ export function checkDprSitePlan(input: {
         errors.push(
           `${dprSiteNodeLabel(now)}: site progress is recorded against it in ${node.unit}, so its unit cannot change.`,
         );
-      } else if (now.isLeaf && Math.abs(now.toItem - node.toItem) > 1e-9 * Math.max(1, Math.abs(node.toItem))) {
+      } else if (
+        now.isLeaf &&
+        // Under a parent counted the other way now, that says it.
+        !switchedIds.has("") &&
+        !now.ancestorIds.some((id) => switchedIds.has(id)) &&
+        Math.abs(now.toItem - node.toItem) > 1e-9 * Math.max(1, Math.abs(node.toItem))
+      ) {
         recounted.push(dprSiteNodeLabel(now));
       }
     }
@@ -592,11 +722,17 @@ export function checkDprSitePlan(input: {
         `Site progress already recorded on ${andList(recounted)} will count differently toward ${itemLabel} under the new quantities and shares.`,
       );
     }
+    if (switched.length > 0) {
+      warnings.push(
+        `${andList(switched)} ${switched.length === 1 ? "is" : "are"} now counted another way (by share, or when all ${switched.length === 1 ? "its" : "their"} sub-items are done), so the work already recorded under ${switched.length === 1 ? "it" : "them"} shows a different figure there.`,
+      );
+    }
   }
 
   // What a parent's sub-items cannot complete, and shares that do not add up.
-  const checkLevel = (children: readonly DprSiteTreeNode[], unit: string, name: string) => {
-    if (children.length === 0) return;
+  const checkLevel = (children: readonly DprSiteTreeNode[], unit: string, name: string, countBy: DprSiteCountBy) => {
+    // Counted when all are done: each sub-item done in full completes it, and shares do not apply.
+    if (children.length === 0 || countBy === "all") return;
     const typed = children.filter((child) => child.share !== null);
     if (typed.length === 0) {
       // Parts in the parent's unit that do not cover all of it leave it short of complete.
@@ -625,8 +761,8 @@ export function checkDprSitePlan(input: {
       );
     }
   };
-  checkLevel(tree.roots, itemUnit, itemLabel);
-  for (const node of tree.ordered) if (!node.isLeaf) checkLevel(node.children, node.unit, dprSiteNodeLabel(node));
+  checkLevel(tree.roots, itemUnit, itemLabel, tree.countBy);
+  for (const node of tree.ordered) if (!node.isLeaf) checkLevel(node.children, node.unit, dprSiteNodeLabel(node), node.countBy);
 
   // A sub-item that comes to too little on the target to record: its quantity per unit, or one above
   // it, is likely wrong (a parent at 0.0001 per unit). Only the first on a branch is named.

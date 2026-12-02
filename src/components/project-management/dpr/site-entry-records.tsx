@@ -42,13 +42,13 @@ import {
   dprSiteEntryStats,
   DPR_SITE_QTY_DECIMALS,
   dprSiteRecordActions,
+  indexDprSiteProgress,
   sortDprSiteEntries,
   type DprSiteEntry,
   type DprSiteStatus,
 } from "@/lib/project-management-dpr-site";
-import { dprSiteItemLabel } from "@/lib/project-management-dpr-site-items";
+import { dprSiteBefore, dprSiteItemLabel, rollUpDprSiteChange } from "@/lib/project-management-dpr-site-items";
 import type { DprSiteRegister } from "@/components/project-management/dpr/use-dpr-site-register";
-import { rollUpDprSiteFigures } from "@/lib/project-management-dpr-site-items";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import {
   DPR_TABS,
@@ -669,7 +669,8 @@ export function SiteEntryRecordList({
 
 export interface SiteEntryRecordViewProps {
   data: Pick<DprSiteRegister, "siteTree" | "decimalsFor" | "isLoading">;
-  site: Pick<DprSiteDataState, "isLoading">;
+  /** The site's days: where all sub-items are needed, a parent's figure on a day counts the days before it. */
+  site: Pick<DprSiteDataState, "isLoading" | "entries">;
   /** Null when the address names a day that is no longer there (or not read yet). */
   entry: DprSiteEntry | null;
   access: { canRecord: boolean; canReopen?: boolean };
@@ -746,12 +747,17 @@ function RecordBody({
   const locked = !actions.edit.allowed && access.canRecord;
   const ago = agoText(entry.date, today);
 
-  /** Each item's figure in its own unit, rolled up from the day's lines on its lowest sub-items. */
+  /**
+   * Each item's figure in its own unit, rolled up from the day's lines on its lowest sub-items —
+   * where all sub-items are needed, the units the day completed on top of the days before it.
+   */
   const totals = useMemo(() => {
     const byLine = new Map<string, number>();
     for (const line of entry.lines ?? []) byLine.set(line.boqItemId, (byLine.get(line.boqItemId) ?? 0) + dprNumber(line.qty));
-    return rollUpDprSiteFigures(tree, (id) => byLine.get(id) ?? 0);
-  }, [entry, tree]);
+    const progress = indexDprSiteProgress(site.entries ?? [], { excludeEntryId: entry.id });
+    const before = dprSiteBefore(entry.date);
+    return rollUpDprSiteChange(tree, (id) => progress.line(id, before), (id) => byLine.get(id) ?? 0);
+  }, [entry, tree, site.entries]);
   /** The day's work, item by item in register order, each item's lines in its tree's order. */
   const groups = useMemo(
     () =>

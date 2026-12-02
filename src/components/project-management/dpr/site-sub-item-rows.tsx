@@ -10,12 +10,19 @@
  * items at once (`site-items-add.tsx`). Both keep the rows as typed (`NodeDraft`: text, so "1." or a
  * blank box can be edited freely) and read them as nodes (`draftToNode`) for `buildDprSiteTree` and
  * `checkDprSitePlan`; `savedSiteNodes` gives what is stored.
+ *
+ * A sub-item with sub-items of its own carries a switch for how they make it done (`SiteCountByToggle`;
+ * the user, 2026-12-02: "for main item and sub item or sub of sub where we want"): by share, or only
+ * when all of them are done — the least done. Under one counted so, the share column says "All
+ * needed" instead of a share.
  */
 
-import { CornerDownRight, Lock, Plus, Trash2 } from "lucide-react";
+import { CornerDownRight, ListChecks, Lock, PieChart, Plus, Trash2 } from "lucide-react";
 import { dprCanonicalUnit } from "@/lib/project-management-dpr-plan";
 import {
   dprSiteDescendantIds,
+  readDprSiteCountBy,
+  type DprSiteCountBy,
   type DprSiteNode,
   type DprSiteTree,
 } from "@/lib/project-management-dpr-site";
@@ -39,6 +46,8 @@ export interface NodeDraft {
   /** Its share of its parent, in percent; blank is worked out. */
   share: string;
   order: number;
+  /** How its own sub-items make it done; read only while it has some. */
+  countBy: DprSiteCountBy;
 }
 
 export const nodeToDraft = (node: DprSiteNode): NodeDraft => ({
@@ -50,6 +59,7 @@ export const nodeToDraft = (node: DprSiteNode): NodeDraft => ({
   unit: node.unit ?? "",
   share: typeof node.share === "number" && node.share > 0 ? String(node.share) : "",
   order: Number.isFinite(node.order) ? node.order : 0,
+  countBy: readDprSiteCountBy(node.countBy),
 });
 
 /** What a typed quantity reads as for the checks: a blank or a non-number is 0, which they refuse. */
@@ -72,6 +82,7 @@ export const draftToNode = (draft: NodeDraft): DprSiteNode => ({
   unit: draft.unit.trim(),
   share: readShare(draft.share),
   order: draft.order,
+  countBy: draft.countBy,
 });
 
 /** The drafts as compared for "has anything changed": trimmed text, numbers as numbers. */
@@ -86,6 +97,7 @@ export const nodeDraftsFingerprint = (drafts: readonly NodeDraft[]): string =>
         draft.unit.trim(),
         String(readShare(draft.share)),
         draft.order,
+        draft.countBy,
       ])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   );
@@ -95,7 +107,7 @@ export function addNodeDraft(previous: readonly NodeDraft[], parentId: string | 
   const order = previous
     .filter((draft) => (draft.parentId ?? null) === parentId)
     .reduce((highest, draft) => Math.max(highest, draft.order), -1);
-  return [...previous, { id, parentId, description: "", qty: "", unit: "", share: "", order: order + 1 }];
+  return [...previous, { id, parentId, description: "", qty: "", unit: "", share: "", order: order + 1, countBy: "share" }];
 }
 
 /** A sub-item and everything under it, taken out. */
@@ -119,8 +131,88 @@ export function savedSiteNodes(tree: DprSiteTree, draftById: ReadonlyMap<string,
       // The share as typed: blank keeps being worked out.
       share: node.share,
       order: Math.max(0, siblings.findIndex((sibling) => sibling.id === node.id)),
+      // Only a sub-item with sub-items is counted one way or the other.
+      countBy: node.isLeaf ? "share" : node.countBy,
     };
   });
+}
+
+/** The two ways a parent counts as done, as the switch offers them (`DprSiteCountBy`). */
+const COUNT_BY_OPTIONS = [
+  {
+    value: "share",
+    label: "By share",
+    icon: PieChart,
+    title: "Each sub-item adds its share: x done 5 and y done 7 of 7, half each, make 6",
+  },
+  {
+    value: "all",
+    label: "All needed",
+    icon: ListChecks,
+    title: "A unit is done only when every sub-item has done its part for it — the least done: x done 5 and y done 7 make 5",
+  },
+] as const satisfies ReadonlyArray<{ value: DprSiteCountBy; label: string; icon: typeof PieChart; title: string }>;
+
+/**
+ * How an item, or a sub-item with sub-items, counts as done from them: by share, or only when all of
+ * them are done (the least done). Two buttons, the one in force pressed.
+ */
+export function SiteCountByToggle({
+  value,
+  onChange,
+  label,
+  className,
+}: {
+  value: DprSiteCountBy;
+  onChange: (next: DprSiteCountBy) => void;
+  /** What it is for, to a screen reader: "Item 2", "Sub-item 1.2". */
+  label: string;
+  className?: string;
+}) {
+  return (
+    <span
+      role="group"
+      aria-label={`${label}: how it counts as done from its sub-items`}
+      className={cn("inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5", className)}
+    >
+      {COUNT_BY_OPTIONS.map((option) => {
+        const Icon = option.icon;
+        const pressed = value === option.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={pressed}
+            title={option.title}
+            onClick={() => (pressed ? undefined : onChange(option.value))}
+            className={cn(
+              "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              pressed ? "bg-card text-violet-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+            {option.label}
+          </button>
+        );
+      })}
+    </span>
+  );
+}
+
+/** "All needed", where only a view is shown: a parent counted done when all its sub-items are. */
+export function SiteAllNeededChip({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-violet-50 px-1.5 py-px text-[10.5px] font-bold text-violet-700",
+        className,
+      )}
+      title={COUNT_BY_OPTIONS[1].title}
+    >
+      <ListChecks className="h-3 w-3" aria-hidden="true" />
+      All needed
+    </span>
+  );
 }
 
 /** The id a sub-item's description box carries, for the focus to land on a row just added. */
@@ -212,6 +304,8 @@ export function SiteSubItemRows({
           const locked = isRecorded(node.id);
           const kept = holdsProgress(node.id);
           const parentUnit = parentUnitOf(node.parentId);
+          /** Its parent is counted done only when all its sub-items are: shares do not apply. */
+          const allNeeded = (node.parentId ? tree.nodes.get(node.parentId)?.countBy : tree.countBy) === "all";
           /** Its share of its parent in force, typed or worked out: "33.33%". */
           const shareText = `${formatQtyAt(node.weight * 100, 2)}%`;
           const addTitle = locked
@@ -258,6 +352,18 @@ export function SiteSubItemRows({
                   <span title="Site progress is recorded against it" className="shrink-0">
                     <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label="Site progress recorded" />
                   </span>
+                ) : null}
+                {/* A sub-item with sub-items: how they make it done. */}
+                {!node.isLeaf ? (
+                  canEdit ? (
+                    <SiteCountByToggle
+                      value={draft?.countBy ?? node.countBy}
+                      onChange={(next) => onEdit(node.id, { countBy: next })}
+                      label={name(node.slNo)}
+                    />
+                  ) : node.countBy === "all" ? (
+                    <SiteAllNeededChip />
+                  ) : null
                 ) : null}
               </div>
               {/* Its quantity for ONE unit of its parent — "per m" of a road, not the road's 100 m. A
@@ -313,13 +419,17 @@ export function SiteSubItemRows({
               <div
                 className="flex w-32 shrink-0 items-center justify-end gap-1 xl:w-24"
                 title={
-                  node.share === null
-                    ? `Worked out: ${shareText} of ${node.parentId ? "the sub-item above" : "the item"}. Type a share to set it.`
-                    : `${shareText} of ${node.parentId ? "the sub-item above" : "the item"}`
+                  allNeeded
+                    ? `${node.parentId ? "The sub-item above" : "The item"} is done only when all its sub-items are, so shares do not apply.`
+                    : node.share === null
+                      ? `Worked out: ${shareText} of ${node.parentId ? "the sub-item above" : "the item"}. Type a share to set it.`
+                      : `${shareText} of ${node.parentId ? "the sub-item above" : "the item"}`
                 }
               >
                 <span className="mr-auto text-xs text-muted-foreground xl:hidden">Share</span>
-                {canEdit ? (
+                {allNeeded ? (
+                  <span className="whitespace-nowrap text-xs font-semibold text-violet-700">All needed</span>
+                ) : canEdit ? (
                   <Input
                     aria-label={`${name(node.slNo)}: share of its parent, in percent (blank: ${shareText}, worked out)`}
                     inputMode="decimal"
@@ -333,7 +443,7 @@ export function SiteSubItemRows({
                     {formatQtyAt(node.weight * 100, 2)}
                   </span>
                 )}
-                <span className="text-xs text-muted-foreground">%</span>
+                {allNeeded ? null : <span className="text-xs text-muted-foreground">%</span>}
               </div>
               {figures ? (
                 <>

@@ -53,6 +53,7 @@ import type { DprSiteDataState } from "@/components/project-management/dpr/use-d
 import type { DprSiteItemDeleteRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
 import { dprScopeTone, formatQtyAt, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import { DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
+import { SiteAllNeededChip } from "@/components/project-management/dpr/site-sub-item-rows";
 import { DprKpiCard, DprRowFilter, DprScopePills, DprWorkCard } from "@/components/project-management/dpr/sheet-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
@@ -169,7 +170,10 @@ export function DprSiteItemsView({
 
   // Site figures: 2 decimals in every unit, so parts of a unit show (0.7 Nos, not 1).
   const qty = (value: number, unit: string) => formatQtyFixed(value, DPR_SITE_QTY_DECIMALS);
-  const shareText = (node: DprBreakdownNode): string => `${Math.round(node.weight * 10000) / 100}%`;
+  /** Its parent is counted done only when all its sub-items are: no share applies. */
+  const underAllNeeded = (node: DprBreakdownNode): boolean => Boolean(node.parentId && tree.allNeeded.has(node.parentId));
+  const shareText = (node: DprBreakdownNode): string =>
+    underAllNeeded(node) ? "All needed" : `${Math.round(node.weight * 10000) / 100}%`;
   /** A sub-item's quantity for one unit of its parent (in the tree both are the item's share). */
   const perUnitOf = (node: DprBreakdownNode): { value: string; per: string } | null => {
     const parent = node.parentId ? tree.nodes.get(node.parentId) : null;
@@ -293,6 +297,8 @@ export function DprSiteItemsView({
             {plural(below, "sub-item")}
           </span>
         ) : null}
+        {/* Counted done only when all its sub-items are (the least done), not by share. */}
+        {tree.allNeeded.has(node.id) ? <SiteAllNeededChip /> : null}
         {link ? (
           // Its optional BOQ link, for reference: the line's SL No, the rest on hover.
           <span
@@ -353,8 +359,9 @@ export function DprSiteItemsView({
             reference only (the chip beside its name). Projections go on the items. Each item can hold sub-items,
             and any sub-item its own, as deep as the work needs — open them with the sub-items button on the item&apos;s
             row. A sub-item&apos;s quantity is for one unit of its parent. The site enters its daily work on the lowest
-            level; everything above follows it by each sub-item&apos;s share. An item with projections or work on it or
-            under it cannot be deleted.
+            level; everything above follows it by each sub-item&apos;s share — or, where it is marked All needed, only
+            as far as every sub-item under it has gone (the least done). An item with projections or work on it or under it
+            cannot be deleted.
           </InfoTip>
         }
         subtitle={loading ? "Loading…" : `${plural(roots.length, "item")} · ${plural(subCount, "sub-item")}`}
@@ -475,7 +482,8 @@ export function DprSiteItemsView({
                   {scope === "All" ? <col className="w-[96px]" /> : null}
                   <col className="w-[84px]" />
                   <col className="w-[150px]" />
-                  <col className="w-[84px]" />
+                  {/* Wide enough for "All needed" under a parent counted so. */}
+                  <col className="w-[96px]" />
                   <col className="w-[110px]" />
                   <col className="w-[124px]" />
                   <col className={canBreakDown ? "w-[124px]" : "w-[56px]"} />
@@ -541,9 +549,25 @@ export function DprSiteItemsView({
                         </TableCell>
                         <TableCell
                           className="truncate text-right text-sm tabular-nums text-muted-foreground"
-                          title={node.depth > 0 ? (node.weightPct ? "Typed" : "Worked out: no share typed") : undefined}
+                          title={
+                            node.depth === 0
+                              ? undefined
+                              : underAllNeeded(node)
+                                ? "The one above is done only when all its sub-items are: no share applies"
+                                : node.weightPct
+                                  ? "Typed"
+                                  : "Worked out: no share typed"
+                          }
                         >
-                          {node.depth === 0 ? "" : node.weightPct ? <b className="text-foreground">{shareText(node)}</b> : `≈ ${shareText(node)}`}
+                          {node.depth === 0 ? (
+                            ""
+                          ) : underAllNeeded(node) ? (
+                            <span className="text-xs font-semibold text-violet-700">All needed</span>
+                          ) : node.weightPct ? (
+                            <b className="text-foreground">{shareText(node)}</b>
+                          ) : (
+                            `≈ ${shareText(node)}`
+                          )}
                         </TableCell>
                         <TableCell
                           className={cn(

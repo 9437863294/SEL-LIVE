@@ -173,3 +173,32 @@ test("an item with no quantity given is read as 1 unit, so its sub-items' scopes
   assert.equal(of('raft').balanceQty, 42);
   assert.equal(summary.completed, 0);
 });
+
+test("All needed (the user's A = 7 with X and Y): the reports count only units every sub-item has done", () => {
+  const a = items.buildDprSiteBreakdown(
+    [{ id: 'a', scope: 'Civil', slNo: '1', description: 'A', unit: 'Nos', qty: 7 }],
+    [{ itemId: 'a', countBy: 'all', nodes: [node('x', null, 'X', 1, { order: 0 }), node('y', null, 'Y', 1, { order: 1 })] }],
+  );
+  const days = [
+    day('Civil', '2026-10-30', 'Submitted', [['x', 3]]),
+    day('Civil', '2026-11-18', 'Submitted', [['x', 2]]),
+    day('Civil', '2026-11-20', 'Submitted', [['y', 7]]),
+  ];
+  const { rows } = reports.buildDprSiteProgressReport({
+    tree: a,
+    items: [{ id: 'a', qty: 7 }],
+    entries: days,
+    plan: { qtyInRange: () => 7 },
+    range: NOV,
+  });
+  const of = (id) => rows.find((row) => row.node.id === id);
+  // X 5 and Y 7 to date: 5 of A; October's X alone completed none, so all 5 are November's.
+  assert.deepEqual([of('a').toDateQty, of('a').doneQty, of('a').balanceQty], [5, 5, 2]);
+  assert.equal(Math.round(of('a').progressPct * 100) / 100, 71.43);
+
+  const register = reports.buildDprSiteDailyRegister({ tree: a, entries: days, range: NOV });
+  assert.deepEqual(register.dates, ['2026-11-18', '2026-11-20']);
+  const aRow = register.rows.find((row) => row.node.id === 'a');
+  assert.deepEqual([...aRow.byDate], [['2026-11-20', 5]]);
+  assert.equal(aRow.total, 5);
+});

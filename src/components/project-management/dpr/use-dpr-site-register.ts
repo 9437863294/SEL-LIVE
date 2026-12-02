@@ -24,20 +24,24 @@
 
 import { useMemo } from "react";
 import { buildDprPlan, dprCalendar, dprUnitDecimals } from "@/lib/project-management-dpr-plan";
-import { buildDprBreakdown, type DprBreakdown } from "@/lib/project-management-dpr-breakdown";
+import { buildDprBreakdown } from "@/lib/project-management-dpr-breakdown";
 import {
   buildDprSiteBreakdown,
   dprSiteEntriesAsSheets,
   dprSiteItemLine,
   sortDprSiteItems,
+  type DprSiteBreakdown,
 } from "@/lib/project-management-dpr-site-items";
 import type { DprBoqItem, DprDataState } from "@/components/project-management/dpr/use-dpr-data";
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 
 /** The site's register: the main items as the Projections screens' lines, and the sub-item tree. */
 export type DprSiteRegister = DprDataState & {
-  /** Every item with its sub-items to any depth; its leaves are what the site records against. */
-  siteTree: DprBreakdown;
+  /**
+   * Every item with its sub-items to any depth; its leaves are what the site records against. Its
+   * `allNeeded` parents count done only when all their sub-items are.
+   */
+  siteTree: DprSiteBreakdown;
 };
 
 export function useDprSiteRegister(data: DprDataState, site: DprSiteDataState): DprSiteRegister {

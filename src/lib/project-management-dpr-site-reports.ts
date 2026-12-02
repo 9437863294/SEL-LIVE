@@ -26,7 +26,13 @@
 import { dprNumber, type DprDateRange, type DprScope } from "./project-management-dpr.ts";
 import type { DprBreakdown, DprBreakdownNode } from "./project-management-dpr-breakdown.ts";
 import { dprSiteEntryCounts, type DprSiteEntry } from "./project-management-dpr-site.ts";
-import { rollUpDprSiteFigures, type DprSiteItem } from "./project-management-dpr-site-items.ts";
+import {
+  dprSiteBefore,
+  rollUpDprSiteChange,
+  rollUpDprSiteFigures,
+  type DprSiteItem,
+  type DprSiteRollUpTree,
+} from "./project-management-dpr-site-items.ts";
 
 const EPSILON = 1e-9;
 const tidy = (value: number): number => Math.round(value * 1e6) / 1e6;
@@ -107,8 +113,8 @@ export interface DprSiteProgressSummary {
 }
 
 export function buildDprSiteProgressReport(input: {
-  /** The site's items and sub-items (`DprSiteRegister.siteTree`). */
-  tree: DprBreakdown;
+  /** The site's items and sub-items (`DprSiteRegister.siteTree`), with the parents counted when all are done. */
+  tree: DprBreakdown & Pick<DprSiteRollUpTree, "allNeeded">;
   items: readonly Pick<DprSiteItem, "id" | "qty">[];
   entries: readonly DprSiteEntry[];
   /** The site's plan (its projections): what an item is planned to do over a range. */
@@ -119,7 +125,13 @@ export function buildDprSiteProgressReport(input: {
   const { tree, range, scope } = input;
   const inPeriod = countedByIdAndDate(input.entries, { scope, range });
   const toDate = countedByIdAndDate(input.entries, { scope, range: { endDate: range.endDate } });
-  const done = rollUpDprSiteFigures(tree, (id) => totalOf(inPeriod.get(id)));
+  const beforePeriod = countedByIdAndDate(input.entries, { scope, range: dprSiteBefore(range.startDate) });
+  // Where all sub-items are needed, the period's figure is the units completed in it.
+  const done = rollUpDprSiteChange(
+    tree,
+    (id) => totalOf(beforePeriod.get(id)),
+    (id) => totalOf(inPeriod.get(id)),
+  );
   const upToEnd = rollUpDprSiteFigures(tree, (id) => totalOf(toDate.get(id)));
   const qtyByItem = new Map(input.items.map((item) => [item.id, dprNumber(item.qty)]));
   const plannedByItem = new Map<string, number>();
@@ -194,9 +206,12 @@ export interface DprSiteDailyRow {
   total: number;
 }
 
-/** What the site did on each day it recorded in the period, line by line. */
+/**
+ * What the site did on each day it recorded in the period, line by line. A parent counted when all
+ * its sub-items are done shows, on a day, the units completed that day.
+ */
 export function buildDprSiteDailyRegister(input: {
-  tree: DprBreakdown;
+  tree: DprBreakdown & Pick<DprSiteRollUpTree, "allNeeded">;
   entries: readonly DprSiteEntry[];
   range: DprDateRange;
   scope?: DprScope;
@@ -204,9 +219,27 @@ export function buildDprSiteDailyRegister(input: {
   const { tree, range, scope } = input;
   const counted = countedByIdAndDate(input.entries, { scope, range });
   const dates = [...new Set([...counted.values()].flatMap((perDate) => [...perDate.keys()]))].sort();
-  const rolledByDate = new Map(
-    dates.map((date) => [date, rollUpDprSiteFigures(tree, (id) => counted.get(id)?.get(date) ?? 0)]),
-  );
+  const rolledByDate = new Map<string, Map<string, number>>();
+  if (!tree.allNeeded || tree.allNeeded.size === 0) {
+    for (const date of dates) rolledByDate.set(date, rollUpDprSiteFigures(tree, (id) => counted.get(id)?.get(date) ?? 0));
+  } else {
+    // Counted work before each day, from before the period on, in date order.
+    const running = new Map<string, number>();
+    for (const [id, perDate] of countedByIdAndDate(input.entries, { scope, range: dprSiteBefore(range.startDate) })) {
+      running.set(id, totalOf(perDate));
+    }
+    for (const date of dates) {
+      const before = new Map(running);
+      rolledByDate.set(
+        date,
+        rollUpDprSiteChange(tree, (id) => before.get(id) ?? 0, (id) => counted.get(id)?.get(date) ?? 0),
+      );
+      for (const [id, perDate] of counted) {
+        const qty = perDate.get(date);
+        if (qty) running.set(id, tidy((running.get(id) ?? 0) + qty));
+      }
+    }
+  }
   const rows: DprSiteDailyRow[] = [];
   for (const node of tree.ordered) {
     if (scope && node.scope !== scope) continue;

@@ -32,6 +32,8 @@ import {
   dprSiteEntryEditable,
   dprSiteEntryId,
   dprSiteLineKey,
+  readDprSiteCountBy,
+  type DprSiteCountBy,
   type DprSiteEntry,
   type DprSiteLine,
   type DprSiteNode,
@@ -65,6 +67,8 @@ export interface DprSiteItemSaveRequest {
    * Left out, its sub-items stay as stored.
    */
   nodes?: readonly DprSiteNode[];
+  /** With `nodes`: how the top sub-items make the item done (by share, or when all are done). */
+  countBy?: DprSiteCountBy;
 }
 
 export interface DprSiteBreakdownSaveRequest {
@@ -72,12 +76,16 @@ export interface DprSiteBreakdownSaveRequest {
   item: Pick<DprSiteItem, "id" | "scope" | "slNo" | "description">;
   /** Its whole breakdown as the editor checked it; none clears it. */
   nodes: readonly DprSiteNode[];
+  /** How the top sub-items make the item done (by share, or when all are done). */
+  countBy?: DprSiteCountBy;
 }
 
 /** A new item from the Add items page, with the sub-items typed under it (none is fine). */
 export interface DprSiteNewItem {
   draft: DprSiteItemDraft;
   nodes: readonly DprSiteNode[];
+  /** How the top sub-items make the item done (by share, or when all are done). */
+  countBy?: DprSiteCountBy;
 }
 
 export interface DprSiteItemDeleteRequest {
@@ -138,6 +146,8 @@ const storedNodes = (nodes: readonly DprSiteNode[]) =>
     unit: String(node.unit ?? "").trim(),
     share: shareOf(node.share ?? null),
     order: Number.isFinite(node.order) ? node.order : index,
+    // Counted when all its sub-items are done; by share (the default) is left out.
+    ...(readDprSiteCountBy(node.countBy) === "all" ? { countBy: "all" as const } : {}),
   }));
 
 /** "1 Approach road" — an item as toasts and the log name it. */
@@ -215,7 +225,7 @@ export function useDprSiteActions({
   /* ── Items and sub-items ────────────────────────────────────────────────────────────────── */
 
   const saveItem = useCallback(
-    async ({ draft, existing, targets, nodes }: DprSiteItemSaveRequest): Promise<boolean> => {
+    async ({ draft, existing, targets, nodes, countBy }: DprSiteItemSaveRequest): Promise<boolean> => {
       if (!globalProjectId || !user || !canBreakDown) return false;
       const fields = {
         scope: draft.scope,
@@ -246,6 +256,7 @@ export function useDprSiteActions({
               /** Each quantity is for one unit of its parent (the item, or the sub-item above). */
               basis: "perUnit",
               nodes: storedNodes(nodes),
+              countBy: readDprSiteCountBy(countBy),
               ...who("updated"),
             });
           }
@@ -288,7 +299,7 @@ export function useDprSiteActions({
       try {
         const batch = writeBatch(db);
         let subItems = 0;
-        for (const { draft, nodes } of newItems) {
+        for (const { draft, nodes, countBy } of newItems) {
           const ref = doc(collection(db, "projects", globalProjectId, DPR_SITE_ITEM_COLLECTION));
           batch.set(ref, {
             scope: draft.scope,
@@ -309,6 +320,7 @@ export function useDprSiteActions({
             /** Each quantity is for one unit of its parent (the item, or the sub-item above). */
             basis: "perUnit",
             nodes: storedNodes(nodes),
+            countBy: readDprSiteCountBy(countBy),
             ...who("updated"),
           });
         }
@@ -356,7 +368,7 @@ export function useDprSiteActions({
   );
 
   const saveBreakdown = useCallback(
-    async ({ item, nodes }: DprSiteBreakdownSaveRequest): Promise<boolean> => {
+    async ({ item, nodes, countBy }: DprSiteBreakdownSaveRequest): Promise<boolean> => {
       if (!globalProjectId || !user || !canBreakDown) return false;
       try {
         await setDoc(doc(db, "projects", globalProjectId, DPR_SITE_BREAKDOWN_COLLECTION, item.id), {
@@ -365,9 +377,15 @@ export function useDprSiteActions({
           /** Each quantity is for one unit of its parent (the item, or the sub-item above). */
           basis: "perUnit",
           nodes: storedNodes(nodes),
+          countBy: readDprSiteCountBy(countBy),
           ...who("updated"),
         });
-        log("Save Site Progress Sub-items", { scope: item.scope, item: itemLabel(item), subItems: nodes.length });
+        log("Save Site Progress Sub-items", {
+          scope: item.scope,
+          item: itemLabel(item),
+          subItems: nodes.length,
+          countBy: readDprSiteCountBy(countBy),
+        });
         toast({
           title: nodes.length > 0 ? "Sub-items saved" : "Sub-items cleared",
           description: `${itemLabel(item)}: ${nodes.length} sub-item${nodes.length === 1 ? "" : "s"}.`,

@@ -8,16 +8,20 @@
  * Edit item page (one card — `site-item-edit.tsx`; the user, 2026-11-28: "make edit also a page like
  * add"), so the two read and work the same. Change the card here once.
  *
+ * With sub-items, the card carries the item's switch for how they make it done (`SiteCountByToggle`;
+ * the user, 2026-12-02: "keep a button for this in item"): by share, or only when all of them are done.
+ *
  * Props only: the page keeps what is typed and decides what can be saved.
  */
 
 import type { ReactNode } from "react";
 import { ListTree, Lock, Plus, Trash2 } from "lucide-react";
 import { dprCanonicalUnit } from "@/lib/project-management-dpr-plan";
-import type { DprSiteTree } from "@/lib/project-management-dpr-site";
+import type { DprSiteCountBy, DprSiteTree } from "@/lib/project-management-dpr-site";
 import { DPR_SITE_ITEM_LIMITS } from "@/lib/project-management-dpr-site-items";
 import { DprMessages } from "@/components/project-management/dpr/dpr-shell";
-import { SiteSubItemRows, type NodeDraft } from "@/components/project-management/dpr/site-sub-item-rows";
+import { SiteCountByToggle, SiteSubItemRows, type NodeDraft } from "@/components/project-management/dpr/site-sub-item-rows";
+import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -55,6 +59,9 @@ export interface SiteItemCardProps {
   unitOptions?: readonly string[];
   tree: DprSiteTree;
   draftById: ReadonlyMap<string, NodeDraft>;
+  /** How the item's top sub-items make it done; the tree is built with it. */
+  countBy: DprSiteCountBy;
+  onCountBy: (next: DprSiteCountBy) => void;
   /** Sub-items the site recorded against: no delete, no split, no unit change. */
   recorded?: ReadonlySet<string>;
   decimalsFor: (unit: string) => number;
@@ -88,6 +95,8 @@ export function SiteItemCard({
   unitOptions,
   tree,
   draftById,
+  countBy,
+  onCountBy,
   recorded,
   decimalsFor,
   errors,
@@ -220,6 +229,19 @@ export function SiteItemCard({
               ? "None — the site records against the item"
               : `${plural(tree.ordered.length, "sub-item")} · per 1 ${unit || "unit"} of the item`}
           </span>
+          {tree.ordered.length > 0 ? (
+            // How the item counts as done from its top sub-items; each sub-item with sub-items has its own.
+            <span className="flex shrink-0 items-center gap-1">
+              <span className="text-xs font-semibold text-muted-foreground">Item done</span>
+              <SiteCountByToggle value={countBy} onChange={onCountBy} label={label} />
+              <InfoTip label="How an item counts as done">
+                By share: each sub-item adds its share of the item — if 1 unit of A needs 1 of X and 1 of Y, X done 5 and Y
+                done 7 of 7 make 6 of A. All needed: a unit of A is done only when every sub-item has done its part for it,
+                so the least done counts — X done 5 and Y done 7 (or X 7 and Y 5) make 5 of A. Shares do not apply then. A
+                sub-item with sub-items of its own has the same switch on its row.
+              </InfoTip>
+            </span>
+          ) : null}
           <Button
             type="button"
             variant="outline"
