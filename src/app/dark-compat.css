@@ -1291,9 +1291,11 @@
     background-color: rgb(139 92 246 / 0.120);
   }
   .dark :where(.hover\:bg-violet-50:not(.keep-light, .keep-light *)):hover,
+  .dark :where(.hover\:bg-violet-50\/40:not(.keep-light, .keep-light *)):hover,
   .dark :where(.bg-violet-100:not(.keep-light, .keep-light *)) {
     background-color: rgb(139 92 246 / 0.180);
   }
+  .dark :where(.bg-violet-50\/20:not(.keep-light, .keep-light *)),
   .dark :where(.bg-violet-50\/40:not(.keep-light, .keep-light *)),
   .dark :where(.bg-violet-50\/50:not(.keep-light, .keep-light *)),
   .dark :where(.bg-violet-50\/60:not(.keep-light, .keep-light *)) {

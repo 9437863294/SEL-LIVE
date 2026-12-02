@@ -109,12 +109,15 @@ export function ProgressUpdateDialog({
   open,
   onOpenChange,
   onSaved,
+  initialStatus,
 }: {
   tower: ProjectTower | null;
   activity: TowerActivity;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved?: () => void;
+  /** The status to start on, when it is a step the activity allows from where it stands. */
+  initialStatus?: TowerActivityStatus;
 }) {
   const { project, settings, actor, reload } = useTowerProgress();
   const { toast } = useToast();
@@ -176,9 +179,14 @@ export function ProgressUpdateDialog({
     () => nextActivityStatuses(fromStatus, definition.recording),
     [fromStatus, definition.recording],
   );
+  // A status the caller asked for (the pictorial view's buttons) wins when the step is allowed.
   useEffect(() => {
-    setToStatus(allowedStatuses[0] ?? fromStatus);
-  }, [allowedStatuses, fromStatus, selectedActivity]);
+    setToStatus(
+      initialStatus && selectedActivity === activity && allowedStatuses.includes(initialStatus)
+        ? initialStatus
+        : allowedStatuses[0] ?? fromStatus,
+    );
+  }, [allowedStatuses, fromStatus, selectedActivity, initialStatus, activity]);
 
   useEffect(() => () => clearPhotos(), [clearPhotos]);
 

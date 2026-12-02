@@ -25,7 +25,9 @@ import {
   RefreshCw,
   ShieldCheck,
   Upload,
+  UtilityPole,
 } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +50,7 @@ import {
   type ActivitySummary,
 } from "@/lib/project-management-tower-progress";
 import { buildLatestPhotoRows } from "@/lib/project-management-tower-reports";
+import { TowerPictorialView } from "@/components/project-management/tower-progress/line-view";
 import { useTowerProgress } from "@/components/project-management/tower-progress/tower-progress-provider";
 import {
   ACTIVITY_STATUS_TONE,
@@ -92,8 +95,24 @@ function barParts(activity: ActivitySummary) {
   );
 }
 
+/** The dashboard's tabs: the figures, and the line drawn tower by tower (the user, 2026-12-02: "keep
+ *  this in this page with different tab"). The open one stays in the address (`?view=pictorial`). */
+const DASHBOARD_VIEWS = [
+  { key: "overview", label: "Overview", icon: Gauge },
+  { key: "pictorial", label: "Pictorial", icon: UtilityPole },
+] as const;
+type DashboardView = (typeof DASHBOARD_VIEWS)[number]["key"];
+
 function Dashboard() {
   const { mappingId, towers, updates, summary, permissions, reload, error, towerById } = useTowerProgress();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const view: DashboardView = searchParams?.get("view") === "pictorial" ? "pictorial" : "overview";
+  const showView = (next: DashboardView) =>
+    router.replace(
+      next === "overview" ? towerProgressHref(mappingId) : `${towerProgressHref(mappingId)}&view=${next}`,
+      { scroll: false },
+    );
 
   const pendingVerification = updates.filter((update) => update.verificationState === "Pending");
   const latestPhotos = buildLatestPhotoRows(towers, updates)
@@ -168,6 +187,31 @@ function Dashboard() {
         ) : null}
       </TowerProgressHero>
 
+      {towers.length ? (
+        <div
+          className="inline-flex max-w-full overflow-x-auto rounded-xl border border-border/60 bg-muted p-1"
+          role="tablist"
+          aria-label="Dashboard"
+        >
+          {DASHBOARD_VIEWS.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={view === key}
+              onClick={() => showView(key)}
+              className={cn(
+                "flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition",
+                view === key ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {error ? (
         <Alert variant="destructive">
           <AlertTitle>Register unavailable</AlertTitle>
@@ -194,6 +238,8 @@ function Dashboard() {
             }
           />
         </TpCard>
+      ) : view === "pictorial" ? (
+        <TowerPictorialView />
       ) : (
         <>
           <TpFigureRow count={6}>
