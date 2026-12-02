@@ -52,6 +52,7 @@ import {
   isTowerActivity,
   isTowerPhotoKind,
   parseTowerSequence,
+  readActivityStatus,
   readCustomFieldValues,
   readTower,
   resolveTowerProgressSettings,
@@ -68,6 +69,7 @@ import {
   type TowerPhotoKind,
   type TowerProgressSettings,
   type TowerProgressUpdate,
+  type TowerStretchRef,
   type TowerVerificationState,
 } from "@/lib/project-management-tower-progress";
 import { recomputeActivityState } from "@/lib/project-management-tower-reports";
@@ -175,6 +177,25 @@ const readPhotos = (raw: unknown): TowerPhoto[] => {
 const isTrackedUpdate = (raw: unknown): boolean =>
   isTowerActivity((raw as Record<string, unknown> | undefined)?.activity);
 
+/** Tolerant read of an update's stretch reference; anything incomplete reads as no stretch. */
+const readStretchRef = (raw: unknown): TowerStretchRef | undefined => {
+  if (!raw || typeof raw !== "object") return undefined;
+  const stored = raw as Record<string, unknown>;
+  const text = (value: unknown) => (value === undefined || value === null ? "" : String(value));
+  const id = text(stored.id);
+  if (!id) return undefined;
+  return {
+    id,
+    fromTowerId: text(stored.fromTowerId),
+    toTowerId: text(stored.toTowerId),
+    fromLocationNo: text(stored.fromLocationNo),
+    toLocationNo: text(stored.toLocationNo),
+    fromTowerNo: text(stored.fromTowerNo),
+    toTowerNo: text(stored.toTowerNo),
+    spans: Number(stored.spans) || 0,
+  };
+};
+
 /** Tolerant read of a stored progress update. */
 export function readTowerProgressUpdate(id: string, raw: unknown): TowerProgressUpdate {
   const stored = (raw ?? {}) as Record<string, unknown>;
@@ -184,12 +205,14 @@ export function readTowerProgressUpdate(id: string, raw: unknown): TowerProgress
     id,
     towerId: String(stored.towerId ?? ""),
     towerNo: String(stored.towerNo ?? ""),
+    locationNo: stored.locationNo ? String(stored.locationNo) : undefined,
+    stretch: readStretchRef(stored.stretch),
     towerType: stored.towerType ? String(stored.towerType) : undefined,
     location: stored.location ? String(stored.location) : undefined,
     contractor: stored.contractor ? String(stored.contractor) : undefined,
     activity,
-    fromStatus: String(stored.fromStatus ?? "Not Started") as TowerActivityStatus,
-    toStatus: String(stored.toStatus ?? "Not Started") as TowerActivityStatus,
+    fromStatus: readActivityStatus(stored.fromStatus),
+    toStatus: readActivityStatus(stored.toStatus),
     progressDate: String(stored.progressDate ?? ""),
     remarks: stored.remarks ? String(stored.remarks) : undefined,
     reason: stored.reason ? String(stored.reason) : undefined,
@@ -243,11 +266,11 @@ export async function loadTowerProgressWorkspace(
   applyTowerActivityConfig(settings.activities);
   return {
     // The stored percentage is only refreshed when a tower is written, so it goes stale when the
-    // weights or the activity list change. Recomputing it here is cheap and keeps the register, the
+    // activity list changes. Recomputing it here is cheap and keeps the register, the
     // tower page and the exports in step with the dashboard, which already computes it live.
     towers: towerSnapshot.docs.map((towerDoc) => {
       const tower = readTower(towerDoc.id, towerDoc.data());
-      return { ...tower, overallProgressPct: computeTowerProgressPct(tower, settings.activityWeights) };
+      return { ...tower, overallProgressPct: computeTowerProgressPct(tower) };
     }),
     updates: updateSnapshot.docs
       .filter((updateDoc) => isTrackedUpdate(updateDoc.data()))
@@ -271,9 +294,6 @@ export async function saveTowerProgressSettings(
       requireVerification: settings.requireVerification,
       clientReportsRequireApprovedPhotos: settings.clientReportsRequireApprovedPhotos,
       delayThresholdDays: settings.delayThresholdDays,
-      // Replaced whole (mergeFields below), which also drops the retired structure weight — left
-      // stored, it would be added to erection again on the next read.
-      activityWeights: { ...settings.activityWeights },
       watermarkOrganisation: settings.watermarkOrganisation.trim(),
       // Arrays replace what is stored; the field-control map is rewritten whole (see below).
       ...serialiseTowerConfig(settings),
@@ -281,8 +301,9 @@ export async function saveTowerProgressSettings(
       updatedBy: actor.id,
       updatedByName: actor.name,
     },
-    // A plain merge keeps map keys it is not given, so a cleared field-control override or a
-    // removed activity’s weight would survive. Every key written here is replaced whole.
+    // A plain merge keeps map keys it is not given, so a cleared field-control override would
+    // survive. Every key written here is replaced whole. (Weights, retired 2026-12-02, are no longer
+    // written or read; a project's old activityWeights map is left stored.)
     {
       mergeFields: [
         "evidenceEnforcement",
@@ -290,7 +311,6 @@ export async function saveTowerProgressSettings(
         "requireVerification",
         "clientReportsRequireApprovedPhotos",
         "delayThresholdDays",
-        "activityWeights",
         "watermarkOrganisation",
         "activities",
         "towerFields",
@@ -320,6 +340,7 @@ export async function saveTowerProgressSettings(
 /* ── Tower master ───────────────────────────────────────────────────────────────────────────── */
 
 const towerPayload = (draft: ProjectTowerDraft) => ({
+  locationNo: draft.locationNo?.trim() ?? "",
   towerNo: draft.towerNo.trim(),
   towerType: draft.towerType?.trim() ?? "",
   section: draft.section?.trim() ?? "",
@@ -336,6 +357,7 @@ const towerPayload = (draft: ProjectTowerDraft) => ({
 
 /** Top-level fields an edit rewrites whole — a merge would keep custom values that were cleared. */
 const TOWER_EDIT_FIELDS = [
+  "locationNo",
   "towerNo",
   "towerType",
   "section",
@@ -649,7 +671,6 @@ function serialiseActivities(
 async function recomputeTower(
   globalProjectId: string,
   towerId: string,
-  weights: Record<TowerActivity, number>,
   actor: TowerActor,
 ): Promise<void> {
   const historySnapshot = await getDocs(
@@ -675,7 +696,7 @@ async function recomputeTower(
       reference,
       {
         activities: serialiseActivities(activities),
-        overallProgressPct: computeTowerProgressPct({ activities }, weights),
+        overallProgressPct: computeTowerProgressPct({ activities }),
         updatedAt: serverTimestamp(),
         updatedBy: actor.id,
         updatedByName: actor.name,
@@ -740,6 +761,7 @@ export async function recordTowerProgressUpdate(
   const payload: Record<string, unknown> = {
     towerId: input.tower.id,
     towerNo: input.tower.towerNo,
+    locationNo: input.tower.locationNo ?? "",
     towerType: input.tower.towerType ?? "",
     location: input.tower.location ?? "",
     contractor: input.tower.contractor ?? "",
@@ -779,7 +801,7 @@ export async function recordTowerProgressUpdate(
     throw error;
   }
 
-  await recomputeTower(context.globalProjectId, input.tower.id, settings.activityWeights, actor);
+  await recomputeTower(context.globalProjectId, input.tower.id, actor);
 
   void logUserActivity({
     userId: actor.id,
@@ -842,7 +864,7 @@ export async function decideTowerProgressUpdate(
     );
   });
 
-  await recomputeTower(context.globalProjectId, update.towerId, settings.activityWeights, actor);
+  await recomputeTower(context.globalProjectId, update.towerId, actor);
 
   void logUserActivity({
     userId: actor.id,
@@ -875,7 +897,7 @@ export async function setReportPhoto(
     isReportPhoto: photo.id === photoId,
   }));
   await setDoc(updateRef(context.globalProjectId, update.id), { photos }, { merge: true });
-  await recomputeTower(context.globalProjectId, update.towerId, settings.activityWeights, actor);
+  await recomputeTower(context.globalProjectId, update.towerId, actor);
   void logUserActivity({
     userId: actor.id,
     userName: actor.name,
@@ -907,7 +929,7 @@ export async function deleteTowerProgressUpdate(
       .filter((photo) => photo.storagePath)
       .map((photo) => deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined)),
   );
-  await recomputeTower(context.globalProjectId, update.towerId, settings.activityWeights, actor);
+  await recomputeTower(context.globalProjectId, update.towerId, actor);
   void logUserActivity({
     userId: actor.id,
     userName: actor.name,

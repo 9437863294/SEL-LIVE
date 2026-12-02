@@ -199,12 +199,10 @@ export function TowerProgressGuard({
 /* ── Small primitives ───────────────────────────────────────────────────────────────────────── */
 
 /**
- * The one activity status this module means more by than the word says: "Ready" is a tower whose
- * predecessors are done and can start, not an idle one. Pass as `StatusBadge`'s `tone`.
+ * Tone overrides for activity statuses, passed as `StatusBadge`'s `tone`. Empty since "Ready" was
+ * retired (2026-12-02): every remaining status reads right from its word.
  */
-export const ACTIVITY_STATUS_TONE: Partial<Record<TowerActivityStatus, StatusTone>> = {
-  Ready: "info",
-};
+export const ACTIVITY_STATUS_TONE: Partial<Record<TowerActivityStatus, StatusTone>> = {};
 
 export function MetricCard({
   label,

@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import {
   TOWER_ACTIVITIES,
   TOWER_ACTIVITY_LIST,
+  activityFormUse,
   activityDefinition,
   activityStatusNeedsReason,
   cleanCustomFieldValues,
@@ -141,6 +142,11 @@ export function ProgressUpdateDialog({
   const quantityField = towerFieldSetting(settings.fieldControl, "update", "quantityM");
   const reasonField = towerFieldSetting(settings.fieldControl, "update", "reason");
   const remarksField = towerFieldSetting(settings.fieldControl, "update", "remarks");
+  // Which standard parts this activity's form shows and requires (Settings › Activities › Progress
+  // form), falling back to the project's own settings.
+  const gpsUse = activityFormUse(definition, "gps", settings);
+  const photosUse = activityFormUse(definition, "photos", settings);
+  const remarksUse = activityFormUse(definition, "remarks", settings);
 
   /** Object URLs have to be released by hand or every dialog open leaks its previews. */
   const clearPhotos = useCallback(() => {
@@ -163,11 +169,15 @@ export function ProgressUpdateDialog({
   }, [open, activity, clearPhotos]);
 
   // The default next status is the most likely one: the first allowed transition, which for an
-  // activity in progress is Completed and for a fresh one is Ready.
+  // activity in progress is Completed and for a fresh one In Progress — or Completed, for an
+  // activity the project records as "Completed only" (its recording style, Settings › Activities).
+  const allowedStatuses = useMemo(
+    () => nextActivityStatuses(fromStatus, definition.recording),
+    [fromStatus, definition.recording],
+  );
   useEffect(() => {
-    const allowed = nextActivityStatuses(fromStatus);
-    setToStatus(allowed[0] ?? fromStatus);
-  }, [fromStatus, selectedActivity]);
+    setToStatus(allowedStatuses[0] ?? fromStatus);
+  }, [allowedStatuses, fromStatus, selectedActivity]);
 
   useEffect(() => () => clearPhotos(), [clearPhotos]);
 
@@ -192,10 +202,11 @@ export function ProgressUpdateDialog({
     [fieldIssues],
   );
 
-  // A project that mandates GPS gets the fix requested as the dialog opens, so the engineer is not
+  // An activity that requires GPS gets the fix requested as the dialog opens, so the engineer is not
   // left pressing a button after filling the form in.
+  const gpsRequired = gpsUse === "required";
   useEffect(() => {
-    if (!open || !settings.requireGps || gps) return;
+    if (!open || !gpsRequired || gps) return;
     let cancelled = false;
     setIsCapturingGps(true);
     void captureGpsFix().then((fix) => {
@@ -206,7 +217,7 @@ export function ProgressUpdateDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, settings.requireGps, gps]);
+  }, [open, gpsRequired, gps]);
 
   const stagedKinds = useMemo(() => photos.map((photo) => photo.kind), [photos]);
 
@@ -445,24 +456,25 @@ export function ProgressUpdateDialog({
 
             <div className="space-y-2">
               <Label>{statusField.label}</Label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge status={fromStatus} tone={ACTIVITY_STATUS_TONE[fromStatus]} />
                 <span className="text-muted-foreground">→</span>
-                <Select
-                  value={toStatus}
-                  onValueChange={(value) => setToStatus(value as TowerActivityStatus)}
-                >
-                  <SelectTrigger className="min-w-0 flex-1">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {nextActivityStatuses(fromStatus).map((status) => (
-                      <SelectItem key={status} value={status}>
-                        {status}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {/* Buttons, not a picker: the simple recording styles leave one or two choices. */}
+                <div role="radiogroup" aria-label={statusField.label} className="flex flex-wrap gap-2">
+                  {allowedStatuses.map((status) => (
+                    <Button
+                      key={status}
+                      type="button"
+                      role="radio"
+                      aria-checked={toStatus === status}
+                      size="sm"
+                      variant={toStatus === status ? "default" : "outline"}
+                      onClick={() => setToStatus(status)}
+                    >
+                      {status === "Not Started" && fromStatus !== "Blocked" ? "Back to Not Started" : status}
+                    </Button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -498,31 +510,33 @@ export function ProgressUpdateDialog({
               </div>
             ) : null}
 
-            <div className="space-y-2">
-              <Label>
-                Location fix{settings.requireGps ? " *" : ""}
-              </Label>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => void handleCaptureGps()}
-                  disabled={isCapturingGps}
-                >
-                  {isCapturingGps ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : (
-                    <Crosshair className="mr-2 h-4 w-4" />
-                  )}
-                  {gps ? "Recapture" : "Capture GPS"}
-                </Button>
-                <span className="min-w-0 truncate text-xs text-muted-foreground">
-                  {gps ? `${formatGps(gps)}${gps.accuracyM ? ` ±${gps.accuracyM}m` : ""}` : "Not recorded"}
-                </span>
+            {gpsUse !== "hidden" ? (
+              <div className="space-y-2">
+                <Label>
+                  Location fix{gpsRequired ? " *" : ""}
+                </Label>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    onClick={() => void handleCaptureGps()}
+                    disabled={isCapturingGps}
+                  >
+                    {isCapturingGps ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <Crosshair className="mr-2 h-4 w-4" />
+                    )}
+                    {gps ? "Recapture" : "Capture GPS"}
+                  </Button>
+                  <span className="min-w-0 truncate text-xs text-muted-foreground">
+                    {gps ? `${formatGps(gps)}${gps.accuracyM ? ` ±${gps.accuracyM}m` : ""}` : "Not recorded"}
+                  </span>
+                </div>
               </div>
-            </div>
+            ) : null}
 
             {needsReason ? (
               <div className="space-y-2 sm:col-span-2">
@@ -537,11 +551,11 @@ export function ProgressUpdateDialog({
               </div>
             ) : null}
 
-            {remarksField.visible ? (
+            {remarksUse !== "hidden" ? (
               <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor="progress-remarks">
                   {remarksField.label}
-                  {remarksField.required ? " *" : ""}
+                  {remarksUse === "required" ? " *" : ""}
                 </Label>
                 <Textarea
                   id="progress-remarks"
@@ -569,108 +583,112 @@ export function ProgressUpdateDialog({
           ) : null}
 
           {/* ── Evidence ───────────────────────────────────────────────────────────────────── */}
-          <div className="space-y-3 rounded-lg border p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-sm font-semibold">Site photographs</p>
-                <p className="text-xs text-muted-foreground">
-                  {settings.evidenceEnforcement === "block"
-                    ? "This project requires the full set before an activity can be completed."
-                    : "Completion is allowed without the full set, but the tower is flagged until it arrives."}
-                </p>
-              </div>
-              {/* Full width on a phone: the one control the engineer is on site to press. */}
-              <div className="flex w-full gap-2 sm:w-auto">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  multiple
-                  className="hidden"
-                  onChange={(event) => handleFiles(event.target.files)}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full border-dashed max-sm:h-12 sm:w-auto sm:border-solid"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={photos.length >= MAX_PHOTOS_PER_UPDATE}
-                >
-                  <Camera className="mr-2 h-4 w-4" />
-                  Add photographs
-                </Button>
-              </div>
-            </div>
-
-            {evidence.length ? (
-              <div className="flex flex-wrap gap-1.5">
-                {evidence.map((entry) => (
-                  <StatusBadge
-                    key={entry.kind}
-                    tone={entry.onRecord ? "success" : entry.staged ? "info" : "danger"}
+          {photosUse !== "hidden" ? (
+            <div className="space-y-3 rounded-lg border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold">Site photographs</p>
+                  <p className="text-xs text-muted-foreground">
+                    {!definition.requiredPhotoKinds.length
+                      ? "Optional — add any that are useful."
+                      : definition.form.photos === "required" || settings.evidenceEnforcement === "block"
+                        ? "The full set is needed before this activity can be completed."
+                        : "Completion is allowed without the full set, but the tower is flagged until it arrives."}
+                  </p>
+                </div>
+                {/* Full width on a phone: the one control the engineer is on site to press. */}
+                <div className="flex w-full gap-2 sm:w-auto">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    multiple
+                    className="hidden"
+                    onChange={(event) => handleFiles(event.target.files)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full border-dashed max-sm:h-12 sm:w-auto sm:border-solid"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={photos.length >= MAX_PHOTOS_PER_UPDATE}
                   >
-                    {entry.onRecord || entry.staged ? "✓" : "✗"} {entry.label}
-                    {entry.staged && !entry.onRecord ? " (attaching)" : ""}
-                  </StatusBadge>
-                ))}
+                    <Camera className="mr-2 h-4 w-4" />
+                    Add photographs
+                  </Button>
+                </div>
               </div>
-            ) : null}
 
-            {photos.length ? (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {photos.map((photo) => (
-                  <div key={photo.id} className="flex gap-2 rounded-md border p-2">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={photo.previewUrl}
-                      alt={photo.file.name}
-                      className="h-20 w-24 shrink-0 rounded object-cover"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <Select
-                        value={photo.kind}
-                        onValueChange={(value) => updatePhoto(photo.id, { kind: value as TowerPhotoKind })}
-                      >
-                        <SelectTrigger className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {photoKindsForActivity(selectedActivity).map((kind) => (
-                            <SelectItem key={kind} value={kind}>
-                              <span className="block truncate">{photoKindLabel(kind)}</span>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground max-sm:min-h-9 max-sm:pr-2 max-sm:text-xs">
-                          <Checkbox
-                            checked={photo.isReportPhoto}
-                            onCheckedChange={(checked) =>
-                              updatePhoto(photo.id, { isReportPhoto: checked === true })
-                            }
-                          />
-                          Report photo
-                        </label>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="hr-inline-action h-9 w-9 sm:h-6 sm:w-6"
-                          onClick={() => removePhoto(photo.id)}
-                          aria-label={`Remove ${photo.file.name}`}
+              {evidence.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {evidence.map((entry) => (
+                    <StatusBadge
+                      key={entry.kind}
+                      tone={entry.onRecord ? "success" : entry.staged ? "info" : "danger"}
+                    >
+                      {entry.onRecord || entry.staged ? "✓" : "✗"} {entry.label}
+                      {entry.staged && !entry.onRecord ? " (attaching)" : ""}
+                    </StatusBadge>
+                  ))}
+                </div>
+              ) : null}
+
+              {photos.length ? (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {photos.map((photo) => (
+                    <div key={photo.id} className="flex gap-2 rounded-md border p-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={photo.previewUrl}
+                        alt={photo.file.name}
+                        className="h-20 w-24 shrink-0 rounded object-cover"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <Select
+                          value={photo.kind}
+                          onValueChange={(value) => updatePhoto(photo.id, { kind: value as TowerPhotoKind })}
                         >
-                          <X className="h-3.5 w-3.5" />
-                        </Button>
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {photoKindsForActivity(selectedActivity).map((kind) => (
+                              <SelectItem key={kind} value={kind}>
+                                <span className="block truncate">{photoKindLabel(kind)}</span>
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground max-sm:min-h-9 max-sm:pr-2 max-sm:text-xs">
+                            <Checkbox
+                              checked={photo.isReportPhoto}
+                              onCheckedChange={(checked) =>
+                                updatePhoto(photo.id, { isReportPhoto: checked === true })
+                              }
+                            />
+                            Report photo
+                          </label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="hr-inline-action h-9 w-9 sm:h-6 sm:w-6"
+                            onClick={() => removePhoto(photo.id)}
+                            aria-label={`Remove ${photo.file.name}`}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {summaryErrors.length ? (
             <Alert variant="destructive">
@@ -702,6 +720,7 @@ export function ProgressUpdateDialog({
 
           {!validation.errors.length &&
           isActivityComplete(toStatus) &&
+          definition.requiredPhotoKinds.length > 0 &&
           !missingRequiredPhotoKinds(selectedActivity, [
             ...(state?.presentPhotoKinds ?? []),
             ...stagedKinds,

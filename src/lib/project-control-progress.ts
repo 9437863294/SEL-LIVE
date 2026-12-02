@@ -171,7 +171,7 @@ export function computeCivilEarnedPct(certifiedQty: number, approvedQty: number)
 export interface TowerProgressFact {
   towerId: string;
   towerNo: string;
-  /** `computeTowerProgressPct(tower, weights)` — includes work awaiting verification. */
+  /** `computeTowerProgressPct(tower)` — includes work awaiting verification. */
   progressPct: number;
   /** The same roll-up counting only `Approved` activities. */
   verifiedProgressPct: number;

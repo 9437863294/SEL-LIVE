@@ -41,19 +41,21 @@ import { cn } from "@/lib/utils";
 import { exportRowsToExcel } from "@/lib/report-excel";
 import {
   TOWER_ACTIVITY_LIST,
-  TOWER_ACTIVITY_STATUSES,
   activityStatusStyles,
   activityStatusToken,
   defaultTowerActivity,
   formatCustomFieldValue,
   formatTowerDate,
+  activityFormUse,
   hasCompleteEvidence,
+  statusesInUse,
   isActivityComplete,
   towerFieldSetting,
   towerProgressHref,
   type ProjectTower,
   type TowerActivity,
   type TowerActivityStatus,
+  type TowerProgressSettings,
 } from "@/lib/project-management-tower-progress";
 import { distinctValues, filterTowers } from "@/lib/project-management-tower-reports";
 import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
@@ -78,6 +80,18 @@ import {
   TpSectionHeading,
 } from "@/components/project-management/tower-progress/pages-parts";
 import { FilterBar } from "@/components/shared/filter-bar";
+
+/** The hero chip on photographs: the project rule, as each activity’s progress form applies it. */
+function photoRuleChip(settings: TowerProgressSettings): string {
+  const total = TOWER_ACTIVITY_LIST.length;
+  const required = TOWER_ACTIVITY_LIST.filter(
+    (definition) =>
+      definition.requiredPhotoKinds.length > 0 && activityFormUse(definition, "photos", settings) === "required",
+  ).length;
+  if (total && required === total) return "Photos required to complete";
+  if (required) return `Photos required on ${required} of ${total} activities`;
+  return settings.evidenceEnforcement === "warn" ? "Photos flagged, not required" : "Photos optional";
+}
 
 export default function TowerRegisterPage() {
   return (
@@ -125,6 +139,11 @@ function TowerRegister() {
   const sections = useMemo(() => distinctValues(towers, "section"), [towers]);
   const towerTypes = useMemo(() => distinctValues(towers, "towerType"), [towers]);
   const contractors = useMemo(() => distinctValues(towers, "contractor"), [towers]);
+  // Only the statuses the activities’ recording styles use (or a tower still holds).
+  const usedStatuses = useMemo(
+    () => statusesInUse(towers, settings.activities.filter((entry) => entry.enabled)),
+    [towers, settings.activities],
+  );
 
   const filtered = useMemo(
     () => filterTowers(towers, { search, section, towerType, contractor, status }),
@@ -435,7 +454,7 @@ function TowerRegister() {
           <HeroChip>{towers.length} towers</HeroChip>
           <HeroChip>{TOWER_ACTIVITY_LIST.length} activities</HeroChip>
           <HeroChip>
-            {settings.evidenceEnforcement === "block" ? "Photos required to complete" : "Photos flagged, not required"}
+            {photoRuleChip(settings)}
           </HeroChip>
         </div>
       </TowerProgressHero>
@@ -499,7 +518,7 @@ function TowerRegister() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="All">Any status</SelectItem>
-              {TOWER_ACTIVITY_STATUSES.map((entry) => (
+              {usedStatuses.map((entry) => (
                 <SelectItem key={entry} value={entry}>
                   Has {entry}
                 </SelectItem>
@@ -551,7 +570,7 @@ function TowerRegister() {
         {/* Legend, because the matrix is deliberately terse. */}
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span className="font-bold">Legend:</span>
-          {TOWER_ACTIVITY_STATUSES.map((entry) => (
+          {usedStatuses.map((entry) => (
             <Badge key={entry} className={cn(activityStatusStyles[entry], "text-[10px]")}>
               {activityStatusToken[entry]} {entry}
             </Badge>

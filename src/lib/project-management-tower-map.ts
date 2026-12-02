@@ -213,7 +213,7 @@ export function buildTowerRouteMap(
       // Latitude increases northward, SVG y increases downward, so the y axis is inverted.
       x: offsetX + (tower.longitude - bounds.minLon) * lonScale * scale,
       y: offsetY + (bounds.maxLat - tower.latitude) * scale,
-      progressPct: computeTowerProgressPct(tower, settings.activityWeights),
+      progressPct: computeTowerProgressPct(tower),
       status: routeStatusOf(tower, settings, today),
       location: tower.location ?? "",
     }))

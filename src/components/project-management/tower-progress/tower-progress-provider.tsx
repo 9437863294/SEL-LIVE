@@ -165,8 +165,9 @@ export function TowerProgressProvider({ children }: { children: ReactNode }) {
   }, [isAuthLoading, permissions.view, load]);
 
   const summary = useMemo(
-    () => calculateTowerProgressSummary(towers, settings),
-    [towers, settings],
+    // Towers are reloaded with the settings, so they already reflect the activity list.
+    () => calculateTowerProgressSummary(towers),
+    [towers],
   );
 
   const towerById = useCallback(

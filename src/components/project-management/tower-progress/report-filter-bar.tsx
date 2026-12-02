@@ -23,7 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  TOWER_ACTIVITY_STATUSES,
+  statusesInUse,
   toDateKey,
   weekStartKey,
   type ProjectTower,
@@ -206,6 +206,8 @@ export function ReportFilterBar({
   const sections = useMemo(() => distinctValues(towers, "section"), [towers]);
   const towerTypes = useMemo(() => distinctValues(towers, "towerType"), [towers]);
   const contractors = useMemo(() => distinctValues(towers, "contractor"), [towers]);
+  // The statuses the activities’ recording styles use, plus any a tower still holds.
+  const statuses = useMemo(() => statusesInUse(towers), [towers]);
   const isMonthly = definition.id === "monthly-progress";
   const isWeekly = definition.id === "weekly-progress";
   const isDaily = definition.kind === "daily";
@@ -298,7 +300,7 @@ export function ReportFilterBar({
           label="Status"
           value={String(state.filters.status ?? "All")}
           onChange={(value) => state.update("status", value)}
-          options={[...TOWER_ACTIVITY_STATUSES]}
+          options={statuses}
           allLabel="Any status"
         />
 

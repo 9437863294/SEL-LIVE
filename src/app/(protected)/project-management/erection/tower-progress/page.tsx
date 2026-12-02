@@ -208,7 +208,7 @@ function Dashboard() {
               colours={TP_COLOURS.violet}
               label="Overall progress"
               value={`${summary.overallProgressPct}%`}
-              detail={`Weighted across ${TOWER_ACTIVITY_LIST.length} activities`}
+              detail={`Averaged across ${TOWER_ACTIVITY_LIST.length} activities`}
             />
             <TpFigureTile
               icon={CheckCircle2}

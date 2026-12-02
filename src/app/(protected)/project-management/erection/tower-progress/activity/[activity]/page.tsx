@@ -38,7 +38,6 @@ import { cn } from "@/lib/utils";
 import {
   ACTIVITY_ROUTE_SEGMENTS,
   TOWER_ACTIVITY_LIST,
-  TOWER_ACTIVITY_STATUSES,
   activityDefinition,
   activityFromRouteSegment,
   calculateTowerProgressSummary,
@@ -48,6 +47,7 @@ import {
   formatTowerDate,
   isActivityComplete,
   missingRequiredPhotoKinds,
+  statusesInUse,
   photoKindLabel,
   towerFieldSetting,
   towerProgressHref,
@@ -124,8 +124,9 @@ function ActivityWorkspace() {
   );
 
   const summary = useMemo(
-    () => calculateTowerProgressSummary(towers, settings),
-    [towers, settings],
+    // Towers are reloaded with the settings, so they already reflect the activity list.
+    () => calculateTowerProgressSummary(towers),
+    [towers],
   );
 
   const activityHref = (key: string) =>
@@ -518,7 +519,7 @@ function ActivityWorkspace() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="All">Any status</SelectItem>
-              {TOWER_ACTIVITY_STATUSES.map((entry) => (
+              {statusesInUse(towers, [definition]).map((entry) => (
                 <SelectItem key={entry} value={entry}>
                   {entry}
                 </SelectItem>

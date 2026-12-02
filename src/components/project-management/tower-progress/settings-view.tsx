@@ -83,17 +83,16 @@ function editableCopy(settings: TowerProgressSettings): TowerProgressSettings {
       activities: settings.activities,
       towerFields: settings.towerFields,
       fieldControl: settings.fieldControl,
-      activityWeights: settings.activityWeights,
     }),
-  ) as Pick<TowerProgressSettings, "activities" | "towerFields" | "fieldControl" | "activityWeights">;
+  ) as Pick<TowerProgressSettings, "activities" | "towerFields" | "fieldControl">;
   return { ...settings, ...config };
 }
 
 const trimFields = (fields: readonly TowerCustomFieldDef[]): TowerCustomFieldDef[] =>
   fields.map((field) => ({ ...field, label: field.label.trim() }));
 
-/** The draft as it is saved: names trimmed, weights only for activities still on the list, field
- *  control reduced to what differs from the defaults. */
+/** The draft as it is saved: names trimmed, field control reduced to what differs from the
+ *  defaults. */
 function settingsToSave(draft: TowerProgressSettings): TowerProgressSettings {
   const activities = draft.activities.map((activity) => {
     const label = activity.label.trim();
@@ -105,14 +104,10 @@ function settingsToSave(draft: TowerProgressSettings): TowerProgressSettings {
       fields: trimFields(activity.fields),
     };
   });
-  const activityWeights = Object.fromEntries(
-    activities.map((activity) => [activity.key, Number(draft.activityWeights[activity.key]) || 0]),
-  );
   return {
     ...draft,
     watermarkOrganisation: draft.watermarkOrganisation.trim(),
     activities,
-    activityWeights,
     towerFields: trimFields(draft.towerFields),
     fieldControl: normaliseFieldControl(draft.fieldControl),
   };
@@ -152,7 +147,7 @@ export function TowerSettingsView({
   const unsavedAreas = useMemo(() => {
     const changed: Record<TowerSettingsArea, boolean> = {
       general: GENERAL_SETTINGS_KEYS.some((key) => !same(toSave[key], saved[key])),
-      activities: !same(toSave.activities, saved.activities) || !same(toSave.activityWeights, saved.activityWeights),
+      activities: !same(toSave.activities, saved.activities),
       fields: !same(toSave.towerFields, saved.towerFields),
       control: !same(toSave.fieldControl, saved.fieldControl),
     };
@@ -163,7 +158,7 @@ export function TowerSettingsView({
   const issues = useMemo(() => validateTowerProgressSettings(toSave), [toSave]);
   /** The tab an issue is fixed on. */
   const areaOf = useMemo(() => {
-    const activityIds = new Set<string>(["activities", "activityWeights"]);
+    const activityIds = new Set<string>(["activities"]);
     draft.activities.forEach((activity) => {
       activityIds.add(activity.key);
       activity.fields.forEach((field) => activityIds.add(field.id));
@@ -324,9 +319,8 @@ export function TowerSettingsView({
         <TabsContent value="activities" className="mt-0 min-w-0">
           <ActivitiesSettings
             activities={draft.activities}
-            weights={draft.activityWeights}
             onActivitiesChange={(activities) => set("activities", activities)}
-            onWeightsChange={(weights) => set("activityWeights", weights)}
+            formDefaults={draft}
             disabled={disabled}
             savedActivities={settings.activities}
             takenFieldIds={takenFieldIds}

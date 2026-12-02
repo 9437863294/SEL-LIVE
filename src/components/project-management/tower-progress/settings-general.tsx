@@ -68,6 +68,12 @@ export function GeneralSettings({
         colours={["#fda4af", "#e11d48"]}
         title="Photographic evidence"
         subtitle="When an activity is marked complete without its photographs"
+        aside={
+          <InfoTip label="About the evidence rule">
+            The project-wide rule. An activity can make its photographs required, optional or hidden
+            under Activities › Progress form.
+          </InfoTip>
+        }
       >
         <div className="space-y-4 px-4 py-4 sm:px-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Evidence rule">
@@ -113,7 +119,7 @@ export function GeneralSettings({
             <SettingsSwitchRow
               id="tp-require-gps"
               label="Require a GPS fix"
-              tip="Every progress update must carry coordinates from the device that recorded it."
+              tip="Every progress update must carry coordinates from the device that recorded it. An activity can choose otherwise under Activities › Progress form."
               checked={draft.requireGps}
               onChange={(value) => set("requireGps", value)}
               disabled={disabled}

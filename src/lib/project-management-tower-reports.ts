@@ -359,6 +359,7 @@ export function filterTowers(
       if (!term) return true;
       return (
         matchesText(tower.towerNo, term) ||
+        matchesText(tower.locationNo, term) ||
         matchesText(tower.location, term) ||
         matchesText(tower.towerType, term) ||
         matchesText(tower.section, term) ||
@@ -514,7 +515,7 @@ export function buildTowerStatusRows(
       section: tower.section ?? "",
       contractor: tower.contractor ?? "",
       cells,
-      overallPct: computeTowerProgressPct(tower, settings.activityWeights),
+      overallPct: computeTowerProgressPct(tower),
       evidenceGap: cells.some(
         (cell) => isActivityComplete(cell.status) && !cell.evidenceComplete,
       ),
@@ -785,7 +786,7 @@ export function buildPeriodProgressReport(
   const overallProgressPct = totalTowers
     ? Math.round(
         towers.reduce(
-          (sum, tower) => sum + computeTowerProgressPct(tower, settings.activityWeights),
+          (sum, tower) => sum + computeTowerProgressPct(tower),
           0,
         ) / totalTowers,
       )
@@ -1115,7 +1116,7 @@ export function buildTowerPhotoPages(
     });
     return {
       tower,
-      overallPct: computeTowerProgressPct(tower, settings.activityWeights),
+      overallPct: computeTowerProgressPct(tower),
       activities,
       photos: activities
         .map((entry) => entry.photo)

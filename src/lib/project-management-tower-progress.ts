@@ -18,10 +18,8 @@
  *     per-tower fan-out. The append-only `towerProgressUpdates` register remains the source of truth
  *     for history, photographs and the audit trail, and the map is recomputed from it on every write.
  *
- *  2. Progress is a weighted roll-up, not a count of ticked boxes. The default weights below
- *     reproduce the percentages in the module specification exactly (see DEFAULT_ACTIVITY_WEIGHTS)
- *     and are editable per project, because the balance between foundation and stringing genuinely
- *     differs between a 132kV line and a 765kV one.
+ *  2. Progress counts every activity the same (no weights since 2026-12-02, the user: "dont keep %
+ *     wise, just keep it simple"): a finished activity earns its full share, a started one half.
  *
  * Pure — no Firebase, no React — so every rule in here is unit-testable with `node --test`.
  * The Firestore/Storage write side lives in project-management-tower-service.ts, and the report
@@ -63,8 +61,7 @@ export function towerProgressHref(mappingId: string, sub = ""): string {
  * A new project starts with the six standard activities below (the user, 2026-12-01: "Survey, ROW,
  * Foundation, Erection, Conductor-Stringing, OPGW-Stringing"). There used to be a seventh,
  * `structure` (tower assembly), between foundation and erection; it was folded into erection the
- * same day, which took its weight and offers its photo slots. Data recorded against it is left
- * stored and not read, except that a stored structure weight is added to erection's.
+ * same day, which offers its photo slots. Data recorded against it is left stored and not read.
  *
  * How the active project's list reaches the rest of the code: `TOWER_ACTIVITIES`,
  * `TOWER_ACTIVITY_LIST` and `TOWER_ACTIVITY_DEFINITIONS` describe *the project currently open*.
@@ -218,6 +215,43 @@ const isAccent = (value: unknown): value is TowerActivityAccent =>
   typeof value === "string" && Object.prototype.hasOwnProperty.call(TOWER_ACTIVITY_ACCENTS, value);
 
 /** One activity as a project configures it (stored in `towerProgressSettings/config.activities`). */
+/**
+ * The standard parts of a progress form an activity can hide or require, each on its own (the
+ * user, 2026-12-02: "this must configure able like what fields i want where"). A part an activity
+ * leaves unset follows the project: Location fix → General › Require GPS, Site photographs →
+ * General › Evidence rule, Remarks → Field control. Status, progress date, the span length and the
+ * Hold/Blocked reason are not optional — the register cannot do without them.
+ */
+export const TOWER_UPDATE_FORM_PARTS = [
+  { key: "gps", label: "Location fix" },
+  { key: "photos", label: "Site photographs" },
+  { key: "remarks", label: "Remarks" },
+] as const;
+export type TowerUpdateFormPart = (typeof TOWER_UPDATE_FORM_PARTS)[number]["key"];
+
+export const TOWER_FIELD_USES = ["hidden", "optional", "required"] as const;
+export type TowerFieldUse = (typeof TOWER_FIELD_USES)[number];
+export const TOWER_FIELD_USE_LABELS: Record<TowerFieldUse, string> = {
+  hidden: "Hidden",
+  optional: "Optional",
+  required: "Required",
+};
+
+/** An activity's own choices; a part left out follows the project setting. */
+export type TowerActivityFormControl = Partial<Record<TowerUpdateFormPart, TowerFieldUse>>;
+
+const isFieldUse = (value: unknown): value is TowerFieldUse =>
+  TOWER_FIELD_USES.includes(value as TowerFieldUse);
+
+function readActivityFormControl(raw: unknown): TowerActivityFormControl {
+  const stored = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const form: TowerActivityFormControl = {};
+  TOWER_UPDATE_FORM_PARTS.forEach(({ key }) => {
+    if (isFieldUse(stored[key])) form[key] = stored[key];
+  });
+  return form;
+}
+
 export interface TowerActivityConfig {
   key: TowerActivity;
   label: string;
@@ -227,6 +261,10 @@ export interface TowerActivityConfig {
   measure: "tower" | "span";
   /** Switched off: hidden everywhere and left out of progress; its recorded data is kept. */
   enabled: boolean;
+  /** How much of the status flow it uses: completed only, start and complete, or the full set. */
+  recording: TowerRecordingMode;
+  /** Which standard parts its progress form shows or requires (unset = the project's setting). */
+  form: TowerActivityFormControl;
   accent: TowerActivityAccent;
   photoSlots: TowerPhotoSlot[];
   /** Extra fields on this activity's progress form. */
@@ -254,6 +292,10 @@ export interface TowerActivityDefinition {
   fields: TowerCustomFieldDef[];
   /** False for an activity the project has switched off (kept so its history still has a name). */
   enabled: boolean;
+  /** Which statuses its progress form offers (statusesForMode / nextActivityStatuses). */
+  recording: TowerRecordingMode;
+  /** Its progress form's own choices — resolve with `activityFormUse`. */
+  form: TowerActivityFormControl;
 }
 
 const slot = (kind: string, required: boolean): TowerPhotoSlot => ({
@@ -275,6 +317,8 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     shortLabel: "Survey",
     measure: "tower",
     enabled: true,
+    recording: "full",
+    form: {},
     accent: "sky",
     photoSlots: [slot("survey-location", true), slot("benchmark", false), slot("other", false)],
     fields: [],
@@ -285,6 +329,8 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     shortLabel: "ROW",
     measure: "tower",
     enabled: true,
+    recording: "full",
+    form: {},
     accent: "lime",
     photoSlots: [slot("row-cleared", true), slot("row-before", false), slot("other", false)],
     fields: [],
@@ -295,6 +341,8 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     shortLabel: "Foundation",
     measure: "tower",
     enabled: true,
+    recording: "full",
+    form: {},
     accent: "stone",
     photoSlots: [
       slot("excavation", true),
@@ -311,6 +359,8 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     shortLabel: "Erection",
     measure: "tower",
     enabled: true,
+    recording: "full",
+    form: {},
     accent: "orange",
     photoSlots: [
       slot("erection-progress", true),
@@ -327,6 +377,8 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     shortLabel: "Conductor-Stringing",
     measure: "span",
     enabled: true,
+    recording: "full",
+    form: {},
     accent: "violet",
     photoSlots: [slot("conductor-pulling", true), slot("span-complete", true), slot("other", false)],
     fields: [],
@@ -337,6 +389,8 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     shortLabel: "OPGW-Stringing",
     measure: "span",
     enabled: true,
+    recording: "full",
+    form: {},
     accent: "fuchsia",
     photoSlots: [slot("opgw-installation", true), slot("opgw-complete", true), slot("other", false)],
     fields: [],
@@ -358,17 +412,26 @@ export function buildActivityDefinitions(
 ): TowerActivityDefinition[] {
   let previous: TowerActivity | undefined;
   return config.map((activity) => {
+    const photosOptional = activity.form?.photos === "optional" || activity.form?.photos === "hidden";
     const definition: TowerActivityDefinition = {
       key: activity.key,
       label: activity.label,
       shortLabel: activity.shortLabel || activity.label,
       measure: activity.measure,
       prerequisite: activity.enabled ? previous : undefined,
-      requiredPhotoKinds: activity.photoSlots.filter((entry) => entry.required).map((entry) => entry.kind),
-      optionalPhotoKinds: activity.photoSlots.filter((entry) => !entry.required).map((entry) => entry.kind),
+      // Photographs made optional or hidden for the activity require nothing — no block, no
+      // No Evidence flag — though the slots still name any photograph that is taken.
+      requiredPhotoKinds: photosOptional
+        ? []
+        : activity.photoSlots.filter((entry) => entry.required).map((entry) => entry.kind),
+      optionalPhotoKinds: activity.photoSlots
+        .filter((entry) => photosOptional || !entry.required)
+        .map((entry) => entry.kind),
       accent: TOWER_ACTIVITY_ACCENTS[activity.accent] ?? TOWER_ACTIVITY_ACCENTS.orange,
       fields: activity.fields.filter((field) => field.enabled),
       enabled: activity.enabled,
+      recording: activity.recording,
+      form: { ...activity.form },
     };
     if (activity.enabled) previous = activity.key;
     return definition;
@@ -435,6 +498,8 @@ export function activityDefinition(activity: TowerActivity): TowerActivityDefini
       accent: TOWER_ACTIVITY_ACCENTS.stone,
       fields: [],
       enabled: false,
+      recording: "full",
+      form: {},
     }
   );
 }
@@ -504,15 +569,13 @@ export function makeTowerConfigKey(
 /* ── Statuses ───────────────────────────────────────────────────────────────────────────────── */
 
 /**
- * Nine statuses rather than a done/not-done flag, because "where is this stuck?" is the question
- * management actually asks. Blocked and Hold are distinct on purpose: Blocked means an external
- * dependency (ROW, material, crane) is stopping work that has not usefully begun, Hold means work
- * started and was paused. That distinction is what makes the exception reports actionable — and it
- * is why they earn different progress credit below.
+ * Activity statuses. Blocked and Hold are distinct on purpose: Blocked means an external dependency
+ * (ROW, material, crane) is stopping work that has not usefully begun, Hold means work started and
+ * was paused. There is no "Ready" (the user, 2026-12-02: "dont keep ready, just keep completed");
+ * records saved with it before then read as Not Started, which earned the same nothing.
  */
 export const TOWER_ACTIVITY_STATUSES = [
   "Not Started",
-  "Ready",
   "In Progress",
   "Completed",
   "Under Verification",
@@ -523,6 +586,33 @@ export const TOWER_ACTIVITY_STATUSES = [
 ] as const;
 
 export type TowerActivityStatus = (typeof TOWER_ACTIVITY_STATUSES)[number];
+
+/** A stored status, tolerantly: the retired "Ready" and anything unknown read as Not Started. */
+export function readActivityStatus(value: unknown): TowerActivityStatus {
+  return TOWER_ACTIVITY_STATUSES.includes(value as TowerActivityStatus)
+    ? (value as TowerActivityStatus)
+    : "Not Started";
+}
+
+/**
+ * How much of a status flow an activity uses, chosen per activity (Settings › Activities): some work
+ * is simply done or not, some is worth recording when it starts and when it finishes, and some needs
+ * the full set — hold, blocked, verification.
+ */
+export const TOWER_RECORDING_MODES = ["completeOnly", "startComplete", "full"] as const;
+export type TowerRecordingMode = (typeof TOWER_RECORDING_MODES)[number];
+
+export const TOWER_RECORDING_MODE_LABELS: Record<TowerRecordingMode, { label: string; hint: string }> = {
+  completeOnly: { label: "Completed only", hint: "One step: mark it completed." },
+  startComplete: { label: "Start and complete", hint: "Two steps: when it starts, and when it is completed." },
+  full: {
+    label: "Full status",
+    hint: "In progress, hold, blocked, completed, and the verification statuses.",
+  },
+};
+
+export const isRecordingMode = (value: unknown): value is TowerRecordingMode =>
+  TOWER_RECORDING_MODES.includes(value as TowerRecordingMode);
 
 /** Statuses whose work is physically finished on the ground. */
 const COMPLETE_STATUSES: readonly TowerActivityStatus[] = [
@@ -557,13 +647,12 @@ export function activityStatusNeedsReason(status: TowerActivityStatus): boolean 
 }
 
 /**
- * Fraction of an activity's weight a status earns.
+ * The share of an activity a status earns towards a tower's progress. Every activity counts the same
+ * (no weights — the user, 2026-12-02: "dont keep % wise, just keep it simple").
  *
  * Finished work earns full credit even while it waits for verification — the tower is built whether
- * or not a signature has landed, and hiding that would make the dashboard lag reality by days.
- * Blocked and Rejected earn nothing: a blocked ROW has produced nothing usable, and rejected work
- * has to be redone, so crediting either would overstate the line. Hold earns half, because work was
- * genuinely under way when it paused.
+ * or not a signature has landed. Blocked and Rejected earn nothing: a blocked ROW has produced nothing
+ * usable, and rejected work has to be redone. Started work (In Progress, or paused on Hold) earns half.
  */
 export function activityStatusCredit(status: TowerActivityStatus): number {
   if (isActivityComplete(status)) return 1;
@@ -572,34 +661,87 @@ export function activityStatusCredit(status: TowerActivityStatus): number {
 }
 
 /**
- * Which status changes are allowed. Status moves through explicit actions, never by editing a
- * dropdown to an arbitrary value: a Completed activity cannot quietly become Not Started, and an
- * Approved one cannot be edited at all without being reopened first.
+ * Which status changes each recording style allows. Status moves through explicit actions, never by
+ * editing a dropdown to an arbitrary value: under the full flow a Completed activity cannot quietly
+ * become Not Started, and an Approved one cannot be edited without being reopened first. The two
+ * simple styles let a mistaken "started" or "completed" be taken back, as a recorded update.
  */
-const ALLOWED_ACTIVITY_TRANSITIONS: Record<TowerActivityStatus, TowerActivityStatus[]> = {
-  "Not Started": ["Ready", "In Progress", "Hold", "Blocked"],
-  Ready: ["In Progress", "Hold", "Blocked", "Not Started"],
-  "In Progress": ["Completed", "Hold", "Blocked"],
-  Completed: ["Under Verification", "Approved", "In Progress"],
-  "Under Verification": ["Approved", "Rejected", "Completed"],
-  Approved: ["Under Verification"],
-  Hold: ["In Progress", "Ready", "Blocked"],
-  Blocked: ["Ready", "In Progress", "Hold"],
-  Rejected: ["In Progress"],
+const TRANSITIONS: Record<TowerRecordingMode, Partial<Record<TowerActivityStatus, TowerActivityStatus[]>>> = {
+  full: {
+    "Not Started": ["In Progress", "Hold", "Blocked"],
+    "In Progress": ["Completed", "Hold", "Blocked"],
+    Completed: ["Under Verification", "Approved", "In Progress"],
+    "Under Verification": ["Approved", "Rejected", "Completed"],
+    Approved: ["Under Verification"],
+    Hold: ["In Progress", "Blocked"],
+    Blocked: ["In Progress", "Hold", "Not Started"],
+    Rejected: ["In Progress"],
+  },
+  startComplete: {
+    "Not Started": ["In Progress"],
+    "In Progress": ["Completed", "Not Started"],
+    Completed: ["In Progress"],
+  },
+  completeOnly: {
+    "Not Started": ["Completed"],
+    Completed: ["Not Started"],
+  },
 };
 
-export function canTransitionActivity(from: TowerActivityStatus, to: TowerActivityStatus): boolean {
-  if (from === to) return true;
-  return ALLOWED_ACTIVITY_TRANSITIONS[from].includes(to);
+/**
+ * Where an activity can go from a status its style does not use — one recorded under the full flow
+ * before the project simplified it (on Hold, say, or Approved): straight on to the style's own steps.
+ */
+const FALLBACK_TRANSITIONS: Record<TowerRecordingMode, TowerActivityStatus[]> = {
+  full: ["In Progress", "Completed"],
+  startComplete: ["In Progress", "Completed", "Not Started"],
+  completeOnly: ["Completed", "Not Started"],
+};
+
+/** The statuses a recording style uses — for its form, filters and legend. */
+export function statusesForMode(mode: TowerRecordingMode): TowerActivityStatus[] {
+  return TOWER_ACTIVITY_STATUSES.filter((status) => status in TRANSITIONS[mode]);
 }
 
-export function nextActivityStatuses(from: TowerActivityStatus): TowerActivityStatus[] {
-  return ALLOWED_ACTIVITY_TRANSITIONS[from];
+/**
+ * The statuses worth offering in a filter or legend: those the given activities' recording styles
+ * use, plus any a tower actually holds (recorded before an activity was simplified), in the
+ * standard order. Defaults to every switched-on activity.
+ */
+export function statusesInUse(
+  towers: readonly Pick<ProjectTower, "activities">[] = [],
+  definitions: readonly Pick<TowerActivityDefinition, "key" | "recording">[] = TOWER_ACTIVITY_LIST,
+): TowerActivityStatus[] {
+  const used = new Set<TowerActivityStatus>();
+  definitions.forEach((definition) => {
+    statusesForMode(definition.recording).forEach((status) => used.add(status));
+    towers.forEach((tower) => {
+      const status = tower.activities[definition.key]?.status;
+      if (status) used.add(status);
+    });
+  });
+  return TOWER_ACTIVITY_STATUSES.filter((status) => used.has(status));
+}
+
+export function nextActivityStatuses(
+  from: TowerActivityStatus,
+  mode: TowerRecordingMode = "full",
+): TowerActivityStatus[] {
+  const allowed = TRANSITIONS[mode][from] ?? FALLBACK_TRANSITIONS[mode];
+  return allowed.filter((status) => status !== from);
+}
+
+export function canTransitionActivity(
+  from: TowerActivityStatus,
+  to: TowerActivityStatus,
+  mode: TowerRecordingMode = "full",
+): boolean {
+  if (from === to) return true;
+  return nextActivityStatuses(from, mode).includes(to);
 }
 
 export const activityStatusStyles: Record<TowerActivityStatus, string> = {
   "Not Started": "bg-slate-100 text-slate-700",
-  Ready: "bg-sky-100 text-sky-700",
   "In Progress": "bg-blue-100 text-blue-700",
   Completed: "bg-emerald-100 text-emerald-700",
   "Under Verification": "bg-amber-100 text-amber-800",
@@ -612,7 +754,6 @@ export const activityStatusStyles: Record<TowerActivityStatus, string> = {
 /** Compact status token for the tower-status matrix, where a full badge per cell is unreadable. */
 export const activityStatusToken: Record<TowerActivityStatus, string> = {
   "Not Started": "—",
-  Ready: "RDY",
   "In Progress": "WIP",
   Completed: "✓",
   "Under Verification": "UV",
@@ -658,11 +799,32 @@ export interface TowerPhoto {
   caption?: string;
 }
 
+/**
+ * The stretch a span update was recorded as part of (Stringing › Record stretch): one entry of
+ * "Loc 1 to Loc 12 completed" writes an update on every span in between, each carrying this, so the
+ * stretch can be listed, verified and removed as one (`groupTowerStretches`).
+ */
+export interface TowerStretchRef {
+  id: string;
+  fromTowerId: string;
+  toTowerId: string;
+  fromLocationNo: string;
+  toLocationNo: string;
+  fromTowerNo: string;
+  toTowerNo: string;
+  /** Spans the stretch covers — the updates written for it, before any was removed. */
+  spans: number;
+}
+
 export interface TowerProgressUpdate {
   id: string;
   towerId: string;
   /** Denormalised so the daily/weekly reports and the verification queue need no tower join. */
   towerNo: string;
+  /** The tower's Location No when the update was recorded. */
+  locationNo?: string;
+  /** Set on the updates a stretch entry wrote. */
+  stretch?: TowerStretchRef;
   towerType?: string;
   location?: string;
   contractor?: string;
@@ -723,6 +885,12 @@ export interface TowerActivityState {
 
 export interface ProjectTower {
   id: string;
+  /**
+   * The tower's position on the line — "1", "2", "12A" — which the site calls the tower by (the user,
+   * 2026-12-02: "Tower Location No … we will use this as our tower mapping"). Unique within a project
+   * when given; it orders the line (compareTowers) and names the ends of a stringing stretch.
+   */
+  locationNo?: string;
   /** Unique within a project. Displayed everywhere, so it is stored exactly as entered. */
   towerNo: string;
   towerType?: string;
@@ -738,7 +906,7 @@ export interface ProjectTower {
   /** Values of the project’s own tower fields (Settings › Tower fields), by field id. */
   customFields: TowerCustomFieldValues;
   activities: Record<TowerActivity, TowerActivityState>;
-  /** Denormalised weighted roll-up, recomputed on every progress write. */
+  /** Denormalised roll-up (equal shares), recomputed on every progress write and on load. */
   overallProgressPct: number;
   createdAt?: unknown;
   createdBy?: string;
@@ -750,6 +918,7 @@ export interface ProjectTower {
 
 export type ProjectTowerDraft = Pick<
   ProjectTower,
+  | "locationNo"
   | "towerNo"
   | "towerType"
   | "section"
@@ -795,6 +964,7 @@ export const TOWER_FORM_FIELDS: Record<TowerFormKey, { title: string; fields: To
   tower: {
     title: "Tower",
     fields: [
+      { key: "locationNo", defaultLabel: "Tower Location No", defaultRequired: false },
       { key: "towerNo", defaultLabel: "Tower No", defaultRequired: true, locked: true },
       { key: "towerType", defaultLabel: "Tower Type", defaultRequired: false },
       { key: "section", defaultLabel: "Section", defaultRequired: false },
@@ -851,6 +1021,33 @@ export function towerFieldSetting(
   };
 }
 
+/** The project settings an activity's unset form parts fall back to. */
+export type TowerFormDefaults = Pick<TowerProgressSettings, "evidenceEnforcement" | "requireGps"> &
+  Partial<Pick<TowerProgressSettings, "fieldControl">>;
+
+/** What the project itself asks of a form part — an activity's "As project" choice. */
+export function projectFormUse(part: TowerUpdateFormPart, settings: TowerFormDefaults): TowerFieldUse {
+  if (part === "gps") return settings.requireGps ? "required" : "optional";
+  if (part === "photos") return settings.evidenceEnforcement === "block" ? "required" : "optional";
+  const remarks = towerFieldSetting(settings.fieldControl, "update", "remarks");
+  return !remarks.visible ? "hidden" : remarks.required ? "required" : "optional";
+}
+
+/**
+ * Whether an activity's progress form shows a part, and whether it must be filled: the activity's
+ * own choice, else the project's. For photographs, "required" means the slots marked required must
+ * be there before completion; the project's `warn` rule reads as optional here, though it still
+ * flags the tower until they arrive.
+ */
+export function activityFormUse(
+  activity: TowerActivity | Pick<TowerActivityDefinition, "form">,
+  part: TowerUpdateFormPart,
+  settings: TowerFormDefaults,
+): TowerFieldUse {
+  const definition = typeof activity === "string" ? activityDefinition(activity) : activity;
+  return definition.form?.[part] ?? projectFormUse(part, settings);
+}
+
 /* ── Settings ───────────────────────────────────────────────────────────────────────────────── */
 
 export interface TowerProgressSettings {
@@ -863,8 +1060,6 @@ export interface TowerProgressSettings {
   clientReportsRequireApprovedPhotos: boolean;
   /** Days an activity may sit in a non-complete status before the Delayed report picks it up. */
   delayThresholdDays: number;
-  /** Per-activity contribution to a tower's overall progress; the enabled ones must total 100. */
-  activityWeights: Record<TowerActivity, number>;
   /** Company name burnt into the report photograph caption. */
   watermarkOrganisation: string;
   /** The project's activities, in order, switched-off ones included. */
@@ -878,39 +1073,12 @@ export interface TowerProgressSettings {
   updatedByName?: string;
 }
 
-/**
- * Default weights of the standard activities.
- *
- * These are not invented: they are the weights that reproduce the specification's own worked
- * example exactly, with in-progress work credited at half weight —
- *
- *   T-01  all seven complete                                     → 100%
- *   T-02  through erection complete, stringing + OPGW in progress →  85%
- *   T-03  through structure complete, erection in progress        →  65%
- *   T-04  survey complete only                                    →  15%
- *
- * Solving those four cases pinned survey at 15, erection at 10, the ROW→structure band at 45 and the
- * stringing+OPGW band at 30. Since structure was folded into erection (2026-12-01) its 10 sits on
- * erection, so the first, second and fourth cases still hold; the third no longer exists as a state.
- * They are editable per project because the balance shifts with voltage class and terrain; anything
- * summing to 100 is valid. An activity a project adds starts at 0.
- */
-export const DEFAULT_ACTIVITY_WEIGHTS: Record<TowerActivity, number> = {
-  survey: 15,
-  row: 10,
-  foundation: 25,
-  erection: 20,
-  stringing: 20,
-  opgw: 10,
-};
-
 export const DEFAULT_TOWER_PROGRESS_SETTINGS: TowerProgressSettings = {
   evidenceEnforcement: "block",
   requireGps: false,
   requireVerification: true,
   clientReportsRequireApprovedPhotos: true,
   delayThresholdDays: 7,
-  activityWeights: { ...DEFAULT_ACTIVITY_WEIGHTS },
   watermarkOrganisation: "SIDHARTHA ENGINEERING LIMITED",
   activities: defaultTowerActivityConfig(),
   towerFields: [],
@@ -1000,6 +1168,8 @@ export function readActivityConfig(raw: unknown): TowerActivityConfig[] {
           ? stored.measure
           : builtIn?.measure ?? "tower",
       enabled: stored.enabled !== false,
+      recording: isRecordingMode(stored.recording) ? stored.recording : builtIn?.recording ?? "full",
+      form: readActivityFormControl(stored.form),
       accent: isAccent(stored.accent) ? stored.accent : builtIn?.accent ?? "orange",
       photoSlots: slots,
       fields: readCustomFieldDefs(stored.fields),
@@ -1032,26 +1202,6 @@ function readFieldControl(raw: unknown): TowerFieldControl {
 export function resolveTowerProgressSettings(raw: unknown): TowerProgressSettings {
   const stored = (raw ?? {}) as Partial<TowerProgressSettings> & Record<string, unknown>;
   const activities = readActivityConfig(stored.activities);
-  const storedWeights = (stored.activityWeights ?? {}) as Record<string, unknown>;
-  const weights: Record<TowerActivity, number> = {};
-  activities.forEach((activity) => {
-    const weight = finiteNumber(storedWeights[activity.key]);
-    weights[activity.key] =
-      weight !== undefined && weight >= 0 ? weight : DEFAULT_ACTIVITY_WEIGHTS[activity.key] ?? 0;
-  });
-  // A project configured while structure was its own activity still carries its weight. Erection
-  // absorbed the activity, so it absorbs the weight too and the total stays at 100. Saving the
-  // settings deletes the stored key, so this only ever happens once per project.
-  // (Only when erection's own weight is stored: the default erection weight already includes it.)
-  const legacyStructureWeight = finiteNumber(storedWeights.structure);
-  if (
-    legacyStructureWeight !== undefined &&
-    legacyStructureWeight > 0 &&
-    weights.erection !== undefined &&
-    finiteNumber(storedWeights.erection) !== undefined
-  ) {
-    weights.erection += legacyStructureWeight;
-  }
   const delay = finiteNumber(stored.delayThresholdDays);
   return {
     evidenceEnforcement: EVIDENCE_ENFORCEMENT_MODES.includes(
@@ -1075,7 +1225,6 @@ export function resolveTowerProgressSettings(raw: unknown): TowerProgressSetting
       delay !== undefined && delay > 0
         ? Math.round(delay)
         : DEFAULT_TOWER_PROGRESS_SETTINGS.delayThresholdDays,
-    activityWeights: weights,
     watermarkOrganisation:
       String(stored.watermarkOrganisation ?? "").trim() ||
       DEFAULT_TOWER_PROGRESS_SETTINGS.watermarkOrganisation,
@@ -1161,23 +1310,6 @@ export function validateTowerProgressSettings(
   });
   validateFieldDefs(settings.towerFields ?? [], "Tower fields", errors);
 
-  enabled.forEach((activity) => {
-    const weight = settings.activityWeights[activity.key];
-    if (!Number.isFinite(weight) || weight < 0) {
-      errors.push({ field: activity.key, message: `${activity.label} weight must be zero or more.` });
-    }
-  });
-  const total = enabled.reduce(
-    (sum, activity) => sum + (Number(settings.activityWeights[activity.key]) || 0),
-    0,
-  );
-  // Rounded before comparing so 33.33 × 3 does not read as invalid.
-  if (enabled.length && Math.round(total * 100) / 100 !== 100) {
-    errors.push({
-      field: "activityWeights",
-      message: `Activity weights must total 100. They currently total ${Math.round(total * 100) / 100}.`,
-    });
-  }
   if (!Number.isFinite(settings.delayThresholdDays) || settings.delayThresholdDays < 1) {
     errors.push({ field: "delayThresholdDays", message: "The delay threshold must be at least one day." });
   }
@@ -1363,9 +1495,7 @@ const optionalText = (value: unknown): string | undefined => {
  *  than throwing, so one malformed document cannot take down a 186-tower register. */
 export function readActivityState(raw: unknown): TowerActivityState {
   const stored = (raw ?? {}) as Record<string, unknown>;
-  const status = TOWER_ACTIVITY_STATUSES.includes(stored.status as TowerActivityStatus)
-    ? (stored.status as TowerActivityStatus)
-    : "Not Started";
+  const status = readActivityStatus(stored.status);
   const presentKinds = Array.isArray(stored.presentPhotoKinds)
     ? stored.presentPhotoKinds.filter(isTowerPhotoKind)
     : [];
@@ -1407,11 +1537,27 @@ export function parseTowerSequence(towerNo: string): number {
   return match ? Number(match[0]) : Number.MAX_SAFE_INTEGER;
 }
 
-/** Sorts by numeric sequence, then by label, so "T-37" and "T-37/A" stay adjacent and in order. */
+/** Orders two Location Nos: by number, then by label, so "12" comes before "12A" and "13". */
+export function compareLocationNos(a: string, b: string): number {
+  const difference = parseTowerSequence(a) - parseTowerSequence(b);
+  if (difference) return difference;
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+/**
+ * The line order. Towers with a Location No come first, in location order; the rest follow by the
+ * numeric sequence of their tower number, then by label, so "T-37" and "T-37/A" stay adjacent.
+ */
 export function compareTowers(
-  a: Pick<ProjectTower, "sequence" | "towerNo">,
-  b: Pick<ProjectTower, "sequence" | "towerNo">,
+  a: Pick<ProjectTower, "sequence" | "towerNo"> & { locationNo?: string },
+  b: Pick<ProjectTower, "sequence" | "towerNo"> & { locationNo?: string },
 ): number {
+  if (a.locationNo && b.locationNo) {
+    const byLocation = compareLocationNos(a.locationNo, b.locationNo);
+    if (byLocation) return byLocation;
+  } else if (a.locationNo || b.locationNo) {
+    return a.locationNo ? -1 : 1;
+  }
   if (a.sequence !== b.sequence) return a.sequence - b.sequence;
   return a.towerNo.localeCompare(b.towerNo, undefined, { numeric: true, sensitivity: "base" });
 }
@@ -1431,6 +1577,7 @@ export function readTower(id: string, raw: unknown): ProjectTower {
   const sequence = finiteNumber(stored.sequence) ?? parseTowerSequence(towerNo);
   return {
     id,
+    locationNo: optionalText(stored.locationNo),
     towerNo,
     towerType: optionalText(stored.towerType),
     section: optionalText(stored.section),
@@ -1455,26 +1602,17 @@ export function readTower(id: string, raw: unknown): ProjectTower {
 /* ── Progress ───────────────────────────────────────────────────────────────────────────────── */
 
 /**
- * A tower's weighted progress, rounded to a whole percent.
- *
- * Weights are normalised by their own total rather than assumed to be 100, so a project that has
- * been misconfigured — or one deliberately zeroing an activity it does not run, such as OPGW on a
- * line without a fibre scope — still reports a sane 0–100 figure.
+ * A tower's progress, rounded to a whole percent: each of the project's activities is an equal
+ * share, earned in full when complete and half when started (activityStatusCredit). A project that
+ * does not run an activity switches it off, which takes it out of the count.
  */
-export function computeTowerProgressPct(
-  tower: Pick<ProjectTower, "activities">,
-  weights: Record<TowerActivity, number> = DEFAULT_ACTIVITY_WEIGHTS,
-): number {
-  let earned = 0;
-  let available = 0;
-  TOWER_ACTIVITIES.forEach((activity) => {
-    const weight = Number(weights[activity]) || 0;
-    if (weight <= 0) return;
-    available += weight;
-    earned += weight * activityStatusCredit(tower.activities[activity].status);
-  });
-  if (available <= 0) return 0;
-  return Math.round((earned / available) * 100);
+export function computeTowerProgressPct(tower: Pick<ProjectTower, "activities">): number {
+  if (!TOWER_ACTIVITIES.length) return 0;
+  const earned = TOWER_ACTIVITIES.reduce(
+    (sum, activity) => sum + activityStatusCredit(tower.activities[activity]?.status ?? "Not Started"),
+    0,
+  );
+  return Math.round((earned / TOWER_ACTIVITIES.length) * 100);
 }
 
 /** Days an activity has sat in its current status. Returns undefined when nothing is recorded. */
@@ -1596,9 +1734,9 @@ export function validateTowerProgressUpdate(
   const today = options.today ?? new Date();
   const definition = activityDefinition(input.activity);
 
-  if (!canTransitionActivity(input.fromStatus, input.toStatus)) {
+  if (!canTransitionActivity(input.fromStatus, input.toStatus, definition.recording)) {
     errors.push(
-      `${definition.label} cannot move from ${input.fromStatus} to ${input.toStatus}. Allowed: ${nextActivityStatuses(input.fromStatus).join(", ")}.`,
+      `${definition.label} cannot move from ${input.fromStatus} to ${input.toStatus}. Allowed: ${nextActivityStatuses(input.fromStatus, definition.recording).join(", ")}.`,
     );
   }
 
@@ -1623,12 +1761,12 @@ export function validateTowerProgressUpdate(
     }
   }
 
-  if (settings.requireGps && !input.gps) {
-    errors.push("This project requires a GPS fix with every progress update.");
+  if (activityFormUse(definition, "gps", settings) === "required" && !input.gps) {
+    errors.push(`${definition.label} needs a GPS fix with every progress update.`);
   }
 
   const remarks = towerFieldSetting(settings.fieldControl, "update", "remarks");
-  if (remarks.required && !input.remarks.trim()) {
+  if (activityFormUse(definition, "remarks", settings) === "required" && !input.remarks.trim()) {
     errors.push(`${remarks.label} is required.`);
   }
 
@@ -1646,7 +1784,8 @@ export function validateTowerProgressUpdate(
     const missing = missingRequiredPhotoKinds(input.activity, combined);
     if (missing.length) {
       const names = missing.map((kind) => photoKindLabel(kind)).join(", ");
-      if (settings.evidenceEnforcement === "block") {
+      // An activity that requires its photographs blocks whatever the project rule says.
+      if (definition.form.photos === "required" || settings.evidenceEnforcement === "block") {
         errors.push(
           `${definition.label} cannot be completed without photographic evidence. Missing: ${names}.`,
         );
@@ -1689,8 +1828,19 @@ export function validateTowerDraft(
   existingTowerNos: readonly string[] = [],
   /** The project’s field control and tower fields; without them only the built-in rules apply. */
   config?: Partial<Pick<TowerProgressSettings, "fieldControl" | "towerFields">>,
+  /** Location Nos already used by the project's other towers. */
+  existingLocationNos: readonly string[] = [],
 ): TowerValidationError[] {
   const errors: TowerValidationError[] = [];
+  const locationNo = draft.locationNo?.trim() ?? "";
+  if (locationNo.length > 20) {
+    errors.push({ field: "locationNo", message: "Location No must be 20 characters or fewer." });
+  } else if (
+    locationNo &&
+    existingLocationNos.some((existing) => existing.trim().toLowerCase() === locationNo.toLowerCase())
+  ) {
+    errors.push({ field: "locationNo", message: `Location No ${locationNo} is already used by another tower.` });
+  }
   const towerNo = draft.towerNo?.trim() ?? "";
   if (!towerNo) {
     errors.push({ field: "towerNo", message: "Tower number is required." });
@@ -1781,12 +1931,11 @@ export interface TowerProgressSummary {
  *
  * Span activities are counted against spans rather than towers: on a 186-tower line there are 185
  * spans to string, and reporting stringing as "92 of 186" would understate it by a whole span every
- * time. Overall progress is the mean of the towers' own weighted progress, so it moves smoothly as
+ * time. Overall progress is the mean of the towers' own progress, so it moves smoothly as
  * work advances instead of jumping when an activity finishes across the whole line.
  */
 export function calculateTowerProgressSummary(
   towers: readonly ProjectTower[],
-  settings: Pick<TowerProgressSettings, "activityWeights"> = DEFAULT_TOWER_PROGRESS_SETTINGS,
 ): TowerProgressSummary {
   const totalTowers = towers.length;
   const totalSpans = totalTowers > 0 ? totalTowers - 1 : 0;
@@ -1851,7 +2000,7 @@ export function calculateTowerProgressSummary(
   const overallProgressPct = totalTowers
     ? Math.round(
         towers.reduce(
-          (sum, tower) => sum + computeTowerProgressPct(tower, settings.activityWeights),
+          (sum, tower) => sum + computeTowerProgressPct(tower),
           0,
         ) / totalTowers,
       )
@@ -1869,6 +2018,11 @@ export function calculateTowerProgressSummary(
 }
 
 /* ── Formatting helpers shared by screens and reports ───────────────────────────────────────── */
+
+/** How a tower is named on screen: "Loc 12 · T-37", or just the tower number without a location. */
+export function towerLabel(tower: { locationNo?: string; towerNo: string }): string {
+  return tower.locationNo ? `Loc ${tower.locationNo} · ${tower.towerNo}` : tower.towerNo;
+}
 
 /** `10-Aug-2026`, the form every progress report in this business uses. */
 export function formatTowerDate(value?: string): string {

@@ -673,7 +673,7 @@ function rowsTableFor(ctx: ReportContext): GenericTable {
 /* ── Renderers ──────────────────────────────────────────────────────────────────────────────── */
 
 function ProjectSummaryReport({ ctx }: { ctx: ReportContext }) {
-  const summary = calculateTowerProgressSummary(ctx.towers, ctx.settings);
+  const summary = calculateTowerProgressSummary(ctx.towers);
   return (
     <div className="space-y-4">
       {ctx.include.summary ? (
@@ -801,7 +801,6 @@ function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
                       !cell.evidenceComplete &&
                         cell.token !== "—" &&
                         cell.status !== "Not Started" &&
-                        cell.status !== "Ready" &&
                         "ring-1 ring-amber-400",
                     )}
                     title={`${activityDefinition(cell.activity).label}: ${cell.status}${
@@ -1084,7 +1083,7 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
   const towerIds = new Set(ctx.towers.map((tower) => tower.id));
   const scopedUpdates = ctx.updates.filter((update) => towerIds.has(update.towerId));
   const report = buildPeriodProgressReport(ctx.towers, scopedUpdates, range, ctx.settings);
-  const summary = calculateTowerProgressSummary(ctx.towers, ctx.settings);
+  const summary = calculateTowerProgressSummary(ctx.towers);
   const delayed = buildDelayedReport(ctx.towers, ctx.settings);
 
   // Section 14: activities whose planned window opens in the month after the reporting month.
@@ -1888,7 +1887,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
     sheetFrom(name, rows, ctx.include);
 
   if (definition.kind === "summary") {
-    const summary = calculateTowerProgressSummary(ctx.towers, ctx.settings);
+    const summary = calculateTowerProgressSummary(ctx.towers);
     return [
       sheet(
         "Summary",

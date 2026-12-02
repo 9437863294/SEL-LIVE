@@ -2,8 +2,9 @@
 
 /**
  * Settings › Activities: the project's own activity list. One compact card per activity — its
- * colour, name, what it counts, its weight and an on/off switch — that opens to edit its names,
- * measure, colour, photograph slots and progress-form fields. Order is the execution order: it is
+ * colour, name, what it counts, how it is recorded and an on/off switch — that opens to edit its names,
+ * measure, colour, which standard parts its progress form shows or requires, photograph slots and
+ * progress-form fields. Order is the execution order: it is
  * the register's column order, and each activity follows the one switched on before it.
  *
  * Built-in activities can only be switched off (their data and photo kinds are shared with the
@@ -11,29 +12,38 @@
  */
 
 import { useMemo, useState } from "react";
+import { Camera, ChevronDown, ClipboardList, ListChecks, ListPlus, Plus, Trash2 } from "lucide-react";
 import {
-  Camera,
-  ChevronDown,
-  Layers,
-  ListPlus,
-  Percent,
-  Plus,
-  RotateCcw,
-  Trash2,
-} from "lucide-react";
-import {
-  DEFAULT_ACTIVITY_WEIGHTS,
   makeTowerConfigKey,
+  projectFormUse,
+  statusesForMode,
   TOWER_ACTIVITY_ACCENTS,
+  TOWER_FIELD_USE_LABELS,
+  TOWER_FIELD_USES,
+  TOWER_RECORDING_MODE_LABELS,
+  TOWER_RECORDING_MODES,
+  TOWER_UPDATE_FORM_PARTS,
   type TowerActivityAccent,
   type TowerActivityConfig,
+  type TowerActivityFormControl,
+  type TowerFieldUse,
+  type TowerFormDefaults,
   type TowerPhotoSlot,
+  type TowerRecordingMode,
+  type TowerUpdateFormPart,
 } from "@/lib/project-management-tower-progress";
 import { DprReportCard } from "@/components/project-management/dpr/reports-parts";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import {
@@ -59,22 +69,40 @@ const ACCENT_NAMES: Record<TowerActivityAccent, string> = {
 };
 const ACCENTS = Object.keys(TOWER_ACTIVITY_ACCENTS) as TowerActivityAccent[];
 
-const round2 = (value: number) => Math.round(value * 100) / 100;
+/** The steps a recording style walks through, for its tip: "Not Started → Completed". */
+const STYLE_STEPS: Record<TowerRecordingMode, string> = {
+  completeOnly: "Not Started → Completed",
+  startComplete: "Not Started → In Progress → Completed",
+  full: statusesForMode("full").join(", "),
+};
+
+/** "As project" clears the activity's own choice rather than storing one. */
+const AS_PROJECT = "project";
+
+function withFormPart(
+  form: TowerActivityFormControl,
+  part: TowerUpdateFormPart,
+  value: string,
+): TowerActivityFormControl {
+  const next = { ...form };
+  if (value === AS_PROJECT) delete next[part];
+  else next[part] = value as TowerFieldUse;
+  return next;
+}
 
 export function ActivitiesSettings({
   activities,
-  weights,
   onActivitiesChange,
-  onWeightsChange,
+  formDefaults,
   disabled,
   savedActivities,
   takenFieldIds,
   errorKeys,
 }: {
   activities: TowerActivityConfig[];
-  weights: Record<string, number>;
   onActivitiesChange: (activities: TowerActivityConfig[]) => void;
-  onWeightsChange: (weights: Record<string, number>) => void;
+  /** The project settings an activity's "As project" form parts follow (the draft, unsaved edits included). */
+  formDefaults: TowerFormDefaults;
   disabled: boolean;
   /** The stored list — what tells a saved field (type-change warning) from a new one. */
   savedActivities: readonly TowerActivityConfig[];
@@ -91,8 +119,6 @@ export function ActivitiesSettings({
     () => new Set(savedActivities.flatMap((activity) => activity.fields.map((field) => field.id))),
     [savedActivities],
   );
-  const enabled = activities.filter((activity) => activity.enabled);
-  const total = round2(enabled.reduce((sum, activity) => sum + (Number(weights[activity.key]) || 0), 0));
 
   const patch = (key: string, next: Partial<TowerActivityConfig>) =>
     onActivitiesChange(activities.map((activity) => (activity.key === key ? { ...activity, ...next } : activity)));
@@ -115,65 +141,53 @@ export function ActivitiesSettings({
       shortLabel: label.slice(0, 40),
       measure: "tower",
       enabled: true,
+      recording: "full",
+      form: {},
       accent: ACCENTS.find((accent) => !used.has(accent)) ?? "orange",
       photoSlots: [{ kind: "other", label: "Other", required: false }],
       fields: [],
     };
     onActivitiesChange([...activities, activity]);
-    onWeightsChange({ ...weights, [activity.key]: 0 });
     setExpanded((current) => new Set(current).add(activity.key));
     setNewLabel("");
   };
 
-  const spreadEvenly = () => {
-    if (!enabled.length) return;
-    const share = Math.floor((100 / enabled.length) * 100) / 100;
-    const next = { ...weights };
-    enabled.forEach((activity, index) => {
-      next[activity.key] = index === enabled.length - 1 ? round2(100 - share * (enabled.length - 1)) : share;
-    });
-    onWeightsChange(next);
-  };
-
-  const standardWeights = () => {
-    const next = { ...weights };
-    activities.forEach((activity) => {
-      next[activity.key] = DEFAULT_ACTIVITY_WEIGHTS[activity.key] ?? 0;
-    });
-    onWeightsChange(next);
-  };
+  const setEveryStyle = (recording: TowerRecordingMode) =>
+    onActivitiesChange(activities.map((activity) => ({ ...activity, recording })));
+  const sharedStyle = activities.every((activity) => activity.recording === activities[0]?.recording)
+    ? activities[0]?.recording
+    : undefined;
 
   return (
     <div className="min-w-0 space-y-4">
       <DprReportCard
-        icon={Percent}
+        icon={ListChecks}
         colours={["#fdba74", "#ea580c"]}
-        title="Progress weighting"
-        subtitle="What each activity adds to a tower's overall percentage"
+        title="Progress recording"
+        subtitle="Which steps each activity records — set every activity at once, or each one below"
         aside={
-          <>
-            <SettingsPill tone={total === 100 ? "success" : "danger"}>
-              Total {total}%{total === 100 ? " ✓" : " — must be 100"}
-            </SettingsPill>
-            <InfoTip label="About progress weighting">
-              Finished work (Completed, Under Verification, Approved) earns the activity&apos;s full
-              weight; In Progress and Hold earn half; Blocked and Rejected earn nothing. Only
-              activities that are switched on count, and their weights must add up to 100. The
-              standard weights reproduce a standard transmission-line progress table: survey complete
-              reads 15%, and through erection with both stringings under way reads 85%.
-            </InfoTip>
-          </>
+          <InfoTip label="About progress recording">
+            Completed only: {STYLE_STEPS.completeOnly}. Start and complete: {STYLE_STEPS.startComplete}.
+            Full status: {STYLE_STEPS.full}. Every activity that is switched on counts the same towards
+            a tower&apos;s progress — a completed one its full share, one in progress half. A mistaken
+            step can be taken back from the progress form.
+          </InfoTip>
         }
       >
-        <div className="flex flex-wrap gap-2 px-4 py-3 sm:px-5">
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={standardWeights}>
-            <RotateCcw className="mr-2 h-4 w-4" />
-            Standard weights
-          </Button>
-          <Button type="button" variant="outline" size="sm" disabled={disabled || !enabled.length} onClick={spreadEvenly}>
-            <Layers className="mr-2 h-4 w-4" />
-            Spread evenly
-          </Button>
+        <div className="flex flex-wrap gap-2 px-4 py-3 sm:px-5" role="group" aria-label="Set every activity to">
+          {TOWER_RECORDING_MODES.map((mode) => (
+            <Button
+              key={mode}
+              type="button"
+              size="sm"
+              variant={sharedStyle === mode ? "default" : "outline"}
+              disabled={disabled || !activities.length}
+              onClick={() => setEveryStyle(mode)}
+            >
+              {sharedStyle === mode ? "All: " : "Set all to "}
+              {TOWER_RECORDING_MODE_LABELS[mode].label}
+            </Button>
+          ))}
         </div>
       </DprReportCard>
 
@@ -183,7 +197,9 @@ export function ActivitiesSettings({
           const hasError =
             errorKeys.has(activity.key) || activity.fields.some((field) => errorKeys.has(field.id));
           const open = expanded.has(activity.key) || hasError;
-          const requiredPhotos = activity.photoSlots.filter((entry) => entry.required).length;
+          const photosUse = activity.form.photos ?? projectFormUse("photos", formDefaults);
+          const requiredPhotos =
+            photosUse === "required" ? activity.photoSlots.filter((entry) => entry.required).length : 0;
           const enabledFields = activity.fields.filter((field) => field.enabled).length;
           const base = `activity-${activity.key}`;
           return (
@@ -219,11 +235,16 @@ export function ActivitiesSettings({
                   </span>
                   <span className="mt-1 flex flex-wrap gap-1.5">
                     {!activity.enabled ? <SettingsPill tone="warning">Off</SettingsPill> : null}
+                    {activity.recording !== "full" ? (
+                      <SettingsPill tone="success">{STYLE_STEPS[activity.recording]}</SettingsPill>
+                    ) : null}
                     <SettingsPill tone={activity.measure === "span" ? "violet" : "neutral"}>
                       {activity.measure === "span" ? "Per span · metres" : "Per tower"}
                     </SettingsPill>
                     <SettingsPill>
-                      {requiredPhotos} required photo{requiredPhotos === 1 ? "" : "s"}
+                      {photosUse === "hidden"
+                        ? "No photographs"
+                        : `${requiredPhotos} required photo${requiredPhotos === 1 ? "" : "s"}`}
                     </SettingsPill>
                     {enabledFields ? (
                       <SettingsPill>
@@ -235,30 +256,31 @@ export function ActivitiesSettings({
                 </button>
 
                 <div className="flex w-full flex-wrap items-center justify-end gap-x-3 gap-y-2 sm:w-auto">
-                  <div className="flex items-center gap-1.5">
-                    <Label htmlFor={`${base}-weight`} className="sr-only">
-                      {activity.label} weight
-                    </Label>
-                    <div className="relative">
-                      <Input
-                        id={`${base}-weight`}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="any"
-                        value={weights[activity.key] ?? 0}
-                        disabled={disabled || !activity.enabled}
-                        title={activity.enabled ? "Weight" : "Not counted while switched off"}
-                        onChange={(event) =>
-                          onWeightsChange({ ...weights, [activity.key]: Number(event.target.value) || 0 })
-                        }
-                        className="h-9 w-24 pr-7 text-right tabular-nums"
-                      />
-                      <span className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-xs text-muted-foreground">
-                        %
+                  <Label htmlFor={`${base}-recording`} className="sr-only">
+                    {activity.label} recording
+                  </Label>
+                  <Select
+                    value={activity.recording}
+                    disabled={disabled}
+                    onValueChange={(value) => patch(activity.key, { recording: value as TowerRecordingMode })}
+                  >
+                    <SelectTrigger
+                      id={`${base}-recording`}
+                      className="h-9 w-44 text-left"
+                      title={TOWER_RECORDING_MODE_LABELS[activity.recording].hint}
+                    >
+                      <span className="truncate">
+                        <SelectValue />
                       </span>
-                    </div>
-                  </div>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TOWER_RECORDING_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {TOWER_RECORDING_MODE_LABELS[mode].label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <label className="flex items-center gap-2 text-xs font-semibold">
                     <Switch
                       checked={activity.enabled}
@@ -382,6 +404,57 @@ export function ActivitiesSettings({
                     </div>
                   </div>
 
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <ClipboardList className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                      <span className="text-sm font-bold">Progress form</span>
+                      <InfoTip label="About the progress form">
+                        Which of these the progress form shows for this activity, and which must be
+                        filled in. &ldquo;As project&rdquo; follows Settings › General (location fix,
+                        photographs) and Field control (remarks). Required photographs are the slots
+                        marked required below; optional or hidden photographs never stop a completion
+                        or flag the tower. The status and progress date are always asked — with the
+                        length completed for per-span work, and a reason for hold, blocked or rejected.
+                      </InfoTip>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {TOWER_UPDATE_FORM_PARTS.map((part) => {
+                        const id = `${base}-form-${part.key}`;
+                        const own = activity.form[part.key];
+                        return (
+                          <div key={part.key} className="min-w-0 space-y-1.5 rounded-xl border border-border/60 p-2.5">
+                            <Label htmlFor={id} className="text-xs font-semibold">
+                              {part.label}
+                            </Label>
+                            <Select
+                              value={own ?? AS_PROJECT}
+                              disabled={disabled}
+                              onValueChange={(value) =>
+                                patch(activity.key, { form: withFormPart(activity.form, part.key, value) })
+                              }
+                            >
+                              <SelectTrigger id={id} className={cn("h-9 text-left", own && "border-primary/60")}>
+                                <span className="truncate">
+                                  <SelectValue />
+                                </span>
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value={AS_PROJECT}>
+                                  As project ({TOWER_FIELD_USE_LABELS[projectFormUse(part.key, formDefaults)].toLowerCase()})
+                                </SelectItem>
+                                {TOWER_FIELD_USES.map((use) => (
+                                  <SelectItem key={use} value={use}>
+                                    {TOWER_FIELD_USE_LABELS[use]}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <PhotoSlotsEditor
                     idPrefix={base}
                     slots={activity.photoSlots}
@@ -472,9 +545,6 @@ export function ActivitiesSettings({
         onConfirm={() => {
           if (deleting) {
             onActivitiesChange(activities.filter((activity) => activity.key !== deleting.key));
-            const next = { ...weights };
-            delete next[deleting.key];
-            onWeightsChange(next);
           }
           setDeleting(null);
         }}

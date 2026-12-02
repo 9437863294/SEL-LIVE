@@ -2,7 +2,7 @@
 
 /**
  * Per-project Tower Progress settings: General (evidence rules, delay threshold, watermark),
- * Activities (the project's own list, weights, photographs and progress fields), Tower fields (its
+ * Activities (the project's own list, recording styles, photographs and progress fields), Tower fields (its
  * own fields on every tower) and Field control (the built-in form fields). The view is
  * `settings-view.tsx`; this page resolves the open tab from `?tab=` and keeps it there.
  */

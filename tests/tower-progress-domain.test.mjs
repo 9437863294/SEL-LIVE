@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ACTIVITY_ROUTE_SEGMENTS,
-  DEFAULT_ACTIVITY_WEIGHTS,
   DEFAULT_TOWER_PROGRESS_SETTINGS,
   TOWER_ACTIVITIES,
   TOWER_ACTIVITY_DEFINITIONS,
@@ -33,12 +32,19 @@ import {
   isoWeekNumber,
   missingRequiredPhotoKinds,
   parseTowerSequence,
+  readActivityStatus,
   readTower,
   resolveTowerProgressSettings,
   validateTowerDraft,
   validateTowerProgressSettings,
   validateTowerProgressUpdate,
   weekStartKey,
+  TOWER_ACTIVITY_STATUSES,
+  nextActivityStatuses,
+  statusesForMode,
+  statusesInUse,
+  activityFormUse,
+  projectFormUse,
 } from '../src/lib/project-management-tower-progress.ts';
 import {
   buildBeforeAfterRows,
@@ -114,11 +120,10 @@ const photo = (id, kind, extra = {}) => ({
   ...extra,
 });
 
-/* ── Progress weighting ─────────────────────────────────────────────────────────────────────── */
+/* ── Progress (equal shares) ────────────────────────────────────────────────────────────────── */
 
-test('default weights reproduce the specification worked example exactly', () => {
-  // Structure was folded into erection on 2026-12-01; its weight moved with it, so the worked
-  // example's states that still exist keep their percentages.
+test('every activity counts the same: complete earns a full share, started half', () => {
+  // Weights were removed on 2026-12-02 ("dont keep % wise, just keep it simple").
   const complete = 'Completed';
   const t01 = makeTower('T-01', {
     survey: complete, row: complete, foundation: complete,
@@ -135,9 +140,26 @@ test('default weights reproduce the specification worked example exactly', () =>
   const t04 = makeTower('T-04', { survey: complete });
 
   assert.equal(computeTowerProgressPct(t01), 100);
-  assert.equal(computeTowerProgressPct(t02), 85);
-  assert.equal(computeTowerProgressPct(t03), 60, 'through foundation, erection (with assembly) half done');
-  assert.equal(computeTowerProgressPct(t04), 15);
+  assert.equal(computeTowerProgressPct(t02), 83, '4 done + 2 half of 6');
+  assert.equal(computeTowerProgressPct(t03), 58, '3 done + 1 half of 6');
+  assert.equal(computeTowerProgressPct(t04), 17, '1 of 6');
+  assert.equal(computeTowerProgressPct(makeTower('T-05')), 0);
+});
+
+test('a switched-off activity leaves the count, so the rest still reach 100', () => {
+  const config = defaultTowerActivityConfig().map((activity) =>
+    activity.key === 'opgw' ? { ...activity, enabled: false } : activity,
+  );
+  applyTowerActivityConfig(config);
+  try {
+    const tower = makeTower('T-10', {
+      survey: 'Completed', row: 'Completed', foundation: 'Completed',
+      erection: 'Completed', stringing: 'Completed',
+    });
+    assert.equal(computeTowerProgressPct(tower), 100);
+  } finally {
+    applyTowerActivityConfig(defaultTowerActivityConfig());
+  }
 });
 
 test('the six activities run in the order the site records them', () => {
@@ -153,14 +175,6 @@ test('the six activities run in the order the site records them', () => {
   );
 });
 
-test('default weights total 100 and every activity carries one', () => {
-  const total = TOWER_ACTIVITIES.reduce((sum, a) => sum + DEFAULT_ACTIVITY_WEIGHTS[a], 0);
-  assert.equal(total, 100);
-  TOWER_ACTIVITIES.forEach((activity) => {
-    assert.ok(DEFAULT_ACTIVITY_WEIGHTS[activity] > 0, `${activity} has no weight`);
-  });
-});
-
 test('status credit distinguishes stopped work from paused work', () => {
   assert.equal(activityStatusCredit('Completed'), 1);
   assert.equal(activityStatusCredit('Under Verification'), 1, 'built is built, signature or not');
@@ -169,23 +183,7 @@ test('status credit distinguishes stopped work from paused work', () => {
   assert.equal(activityStatusCredit('Hold'), 0.5, 'started then paused');
   assert.equal(activityStatusCredit('Blocked'), 0, 'a blocked ROW has produced nothing');
   assert.equal(activityStatusCredit('Rejected'), 0, 'rejected work must be redone');
-  assert.equal(activityStatusCredit('Ready'), 0);
   assert.equal(activityStatusCredit('Not Started'), 0);
-});
-
-test('weights are normalised by their own total, so a zeroed activity still yields 0-100', () => {
-  // A line with no fibre scope: OPGW zeroed. A tower complete through stringing must read 100.
-  const weights = { ...DEFAULT_ACTIVITY_WEIGHTS, opgw: 0 };
-  const tower = makeTower('T-10', {
-    survey: 'Completed', row: 'Completed', foundation: 'Completed',
-    erection: 'Completed', stringing: 'Completed',
-  });
-  assert.equal(computeTowerProgressPct(tower, weights), 100);
-
-  // Misconfigured weights that do not total 100 still produce a sane percentage.
-  const half = TOWER_ACTIVITIES.reduce((map, a) => ({ ...map, [a]: 7 }), {});
-  assert.equal(computeTowerProgressPct(makeTower('T-11'), half), 0);
-  assert.equal(computeTowerProgressPct(tower, half), 83);
 });
 
 /* ── Transitions ────────────────────────────────────────────────────────────────────────────── */
@@ -201,6 +199,84 @@ test('status only moves along allowed transitions', () => {
   assert.equal(canTransitionActivity('Completed', 'Not Started'), false, 'no silent un-completion');
   assert.equal(canTransitionActivity('Not Started', 'Completed'), false, 'must pass through work');
   assert.equal(canTransitionActivity('Approved', 'In Progress'), false, 'reopen via verification');
+});
+
+test('"Ready" is retired: stored as a status it reads as Not Started', () => {
+  assert.equal(TOWER_ACTIVITY_STATUSES.includes('Ready'), false);
+  assert.equal(readActivityStatus('Ready'), 'Not Started');
+  assert.equal(readActivityStatus('nonsense'), 'Not Started');
+  assert.equal(readActivityStatus('Hold'), 'Hold');
+  const tower = readTower('t1', { towerNo: 'T-01', activities: { erection: { status: 'Ready' } } });
+  assert.equal(tower.activities.erection.status, 'Not Started');
+});
+
+test('"Completed only" is one step, and can be taken back', () => {
+  assert.deepEqual(statusesForMode('completeOnly'), ['Not Started', 'Completed']);
+  assert.deepEqual(nextActivityStatuses('Not Started', 'completeOnly'), ['Completed']);
+  assert.ok(canTransitionActivity('Not Started', 'Completed', 'completeOnly'));
+  assert.ok(canTransitionActivity('Completed', 'Not Started', 'completeOnly'), 'a mistaken tick is undone');
+  assert.equal(canTransitionActivity('Not Started', 'In Progress', 'completeOnly'), false);
+  assert.equal(canTransitionActivity('Completed', 'Under Verification', 'completeOnly'), false);
+  // A status left from the full flow moves straight on to the style's own steps.
+  assert.deepEqual(nextActivityStatuses('Hold', 'completeOnly'), ['Completed', 'Not Started']);
+  assert.deepEqual(nextActivityStatuses('Approved', 'completeOnly'), ['Completed', 'Not Started']);
+});
+
+test('"Start and complete" records when work starts and when it is completed', () => {
+  assert.deepEqual(statusesForMode('startComplete'), ['Not Started', 'In Progress', 'Completed']);
+  assert.deepEqual(nextActivityStatuses('Not Started', 'startComplete'), ['In Progress']);
+  assert.deepEqual(nextActivityStatuses('In Progress', 'startComplete'), ['Completed', 'Not Started']);
+  assert.equal(canTransitionActivity('Not Started', 'Completed', 'startComplete'), false, 'start first');
+  assert.equal(canTransitionActivity('In Progress', 'Hold', 'startComplete'), false);
+  assert.ok(canTransitionActivity('Completed', 'In Progress', 'startComplete'));
+});
+
+test('the progress form follows the activity\'s recording style', () => {
+  const config = defaultTowerActivityConfig().map((activity) =>
+    activity.key === 'survey' ? { ...activity, recording: 'completeOnly' } : activity,
+  );
+  applyTowerActivityConfig(config);
+  try {
+    assert.equal(TOWER_ACTIVITY_DEFINITIONS.survey.recording, 'completeOnly');
+    assert.equal(TOWER_ACTIVITY_DEFINITIONS.row.recording, 'full');
+    const base = {
+      activity: 'survey', progressDate: '2026-12-01', remarks: '', reason: '',
+      photoKinds: ['survey-location'], customFields: {},
+    };
+    const context = {
+      tower: makeTower('T-01'),
+      settings: { evidenceEnforcement: 'warn', requireGps: false },
+      today: new Date('2026-12-02T00:00:00'),
+    };
+    const straight = validateTowerProgressUpdate({ ...base, fromStatus: 'Not Started', toStatus: 'Completed' }, context);
+    assert.equal(straight.errors.some((error) => /cannot move/.test(error)), false);
+    const started = validateTowerProgressUpdate({ ...base, fromStatus: 'Not Started', toStatus: 'In Progress' }, context);
+    assert.ok(started.errors.some((error) => /cannot move from Not Started to In Progress\. Allowed: Completed\./.test(error)));
+
+    // The register's filters list only the statuses in use, plus any a tower still holds.
+    const onHold = makeTower('T-02', { survey: 'Hold' });
+    const surveyOnly = [TOWER_ACTIVITY_DEFINITIONS.survey];
+    assert.deepEqual(statusesInUse([], surveyOnly), ['Not Started', 'Completed']);
+    assert.deepEqual(statusesInUse([onHold], surveyOnly), ['Not Started', 'Completed', 'Hold']);
+  } finally {
+    applyTowerActivityConfig(defaultTowerActivityConfig());
+  }
+});
+
+test('a stored recording style is read, an unknown one falls back to the full flow', () => {
+  const resolved = resolveTowerProgressSettings({
+    activities: [
+      { key: 'survey', recording: 'completeOnly' },
+      { key: 'row', recording: 'startComplete' },
+      { key: 'foundation', recording: 'nonsense' },
+      { key: 'c-testing-zz99', label: 'Testing' },
+    ],
+  });
+  assert.deepEqual(
+    resolved.activities.map((activity) => activity.recording),
+    ['completeOnly', 'startComplete', 'full', 'full'],
+  );
+  assert.deepEqual(defaultTowerActivityConfig().map((activity) => activity.recording), Array(6).fill('full'));
 });
 
 /* ── Evidence enforcement ───────────────────────────────────────────────────────────────────── */
@@ -382,7 +458,7 @@ test('a project can require a GPS fix on every update', () => {
       today: new Date('2026-08-24T00:00:00'),
     },
   );
-  assert.ok(result.errors.some((e) => /requires a GPS fix/.test(e)));
+  assert.ok(result.errors.some((e) => /needs a GPS fix/.test(e)));
 });
 
 test('missing photograph kinds are reported, and the client gate also needs verification', () => {
@@ -570,7 +646,7 @@ test('the daily report counts fresh completions only, never re-saves', () => {
     // Not a completion, and on a different day.
     makeUpdate({
       id: 'd', towerNo: 'T-43', activity: 'erection', progressDate: '2026-08-23',
-      fromStatus: 'Ready', toStatus: 'In Progress',
+      fromStatus: 'Not Started', toStatus: 'In Progress',
     }),
     makeUpdate({
       id: 'e', towerNo: 'T-51', activity: 'stringing', progressDate: '2026-08-24', quantityM: 2800,
@@ -635,7 +711,7 @@ test('the period report collects the constraints raised in the window', () => {
 test('pending excludes work whose predecessor is not done', () => {
   const ready = makeTower('T-45', {
     survey: 'Completed', row: 'Completed', foundation: 'Completed',
-    erection: { status: 'Ready', statusSince: '2026-08-16', reason: '' },
+    erection: { status: 'Not Started', statusSince: '2026-08-16', reason: '' },
   });
   const notReady = makeTower('T-46', { survey: 'Completed' }); // foundation blocked behind ROW
   const rows = buildPendingReport([ready, notReady], 'erection', new Date('2026-08-24T00:00:00'));
@@ -993,26 +1069,9 @@ test('stored settings are read tolerantly and fall back to defaults', () => {
   });
   assert.equal(resolved.evidenceEnforcement, 'block');
   assert.equal(resolved.delayThresholdDays, 10);
-  assert.equal(resolved.activityWeights.survey, 20);
-  assert.equal(resolved.activityWeights.opgw, DEFAULT_ACTIVITY_WEIGHTS.opgw);
+  assert.equal('activityWeights' in resolved, false, 'a stored weights map is no longer read');
   assert.equal(resolved.watermarkOrganisation, DEFAULT_TOWER_PROGRESS_SETTINGS.watermarkOrganisation);
   assert.equal(resolved.requireVerification, true);
-
-  const empty = resolveTowerProgressSettings(undefined);
-  assert.deepEqual(empty.activityWeights, DEFAULT_ACTIVITY_WEIGHTS);
-});
-
-test('a project saved with the old structure weight folds it into erection', () => {
-  const legacy = resolveTowerProgressSettings({
-    activityWeights: { survey: 10, row: 10, foundation: 30, structure: 15, erection: 5, stringing: 20, opgw: 10 },
-  });
-  assert.equal(legacy.activityWeights.erection, 20);
-  assert.equal('structure' in legacy.activityWeights, false);
-  assert.deepEqual(validateTowerProgressSettings({ ...SETTINGS, activityWeights: legacy.activityWeights }), []);
-
-  // Without a stored erection weight the default already includes structure's share.
-  const partial = resolveTowerProgressSettings({ activityWeights: { structure: 10 } });
-  assert.equal(partial.activityWeights.erection, DEFAULT_ACTIVITY_WEIGHTS.erection);
 });
 
 test('stored structure state is ignored when a tower is read', () => {
@@ -1024,21 +1083,8 @@ test('stored structure state is ignored when a tower is read', () => {
   assert.equal(tower.activities.erection.status, 'In Progress');
 });
 
-test('settings validation insists the weights total 100', () => {
+test('settings validation checks the plain settings', () => {
   assert.deepEqual(validateTowerProgressSettings(SETTINGS), []);
-  const bad = validateTowerProgressSettings({
-    ...SETTINGS,
-    activityWeights: { ...DEFAULT_ACTIVITY_WEIGHTS, survey: 5 },
-  });
-  assert.equal(bad.length, 1);
-  assert.match(bad[0].message, /must total 100/);
-
-  const thirds = TOWER_ACTIVITIES.reduce((map, a, index) => ({ ...map, [a]: index < 5 ? 16.67 : 16.65 }), {});
-  assert.deepEqual(
-    validateTowerProgressSettings({ ...SETTINGS, activityWeights: thirds }),
-    [],
-    'rounding does not make a valid split read as invalid',
-  );
 
   const noWatermark = validateTowerProgressSettings({ ...SETTINGS, watermarkOrganisation: ' ' });
   assert.ok(noWatermark.some((issue) => /organisation name/.test(issue.message)));
@@ -1163,14 +1209,12 @@ test('stored activity lists are read tolerantly', () => {
       { key: 'Bad Key!', label: 'Rejected' },
       { key: 'c-testing-zz99', label: 'Testing', measure: 'span', accent: 'nonsense' },
     ],
-    activityWeights: { survey: 60, 'c-testing-zz99': 40 },
   });
   assert.deepEqual(resolved.activities.map((activity) => activity.key), ['survey', 'c-testing-zz99']);
   assert.equal(resolved.activities[0].label, 'Route survey');
   assert.equal(resolved.activities[0].photoSlots[0].kind, 'survey-location', 'built-in slots fill in');
   assert.equal(resolved.activities[1].measure, 'span');
   assert.equal(resolved.activities[1].accent, 'orange');
-  assert.deepEqual(resolved.activityWeights, { survey: 60, 'c-testing-zz99': 40 });
   assert.deepEqual(validateTowerProgressSettings(resolved), []);
 
   const allOff = resolveTowerProgressSettings({ activities: [{ key: 'survey', enabled: false }] });
@@ -1304,4 +1348,66 @@ test('import reads a project\'s own tower fields by name, typed, ahead of a buil
   const plain = parseTowerImportRows([['Tower No', 'Village'], ['T-001', 'Village ABC']]);
   assert.equal(plain.towers[0].location, 'Village ABC');
   assert.equal(plain.towers[0].customFields, undefined);
+});
+
+/* ── Per-activity progress form ─────────────────────────────────────────────────────────────── */
+
+test('an activity\'s form parts follow the project until it chooses its own', () => {
+  const project = { evidenceEnforcement: 'block', requireGps: false, fieldControl: { tower: {}, update: {} } };
+  assert.equal(projectFormUse('gps', project), 'optional');
+  assert.equal(projectFormUse('photos', project), 'required');
+  assert.equal(projectFormUse('remarks', project), 'optional');
+  assert.equal(
+    projectFormUse('remarks', { ...project, fieldControl: { tower: {}, update: { remarks: { visible: false } } } }),
+    'hidden',
+  );
+  assert.equal(activityFormUse({ form: {} }, 'gps', { ...project, requireGps: true }), 'required');
+  assert.equal(activityFormUse({ form: { gps: 'hidden' } }, 'gps', { ...project, requireGps: true }), 'hidden');
+
+  const stored = resolveTowerProgressSettings({
+    activities: [{ key: 'survey', form: { gps: 'required', photos: 'nonsense', remarks: 'hidden', junk: 'required' } }],
+  });
+  assert.deepEqual(stored.activities[0].form, { gps: 'required', remarks: 'hidden' });
+});
+
+test('the progress form enforces each activity\'s own GPS, remarks and photograph choices', () => {
+  const config = defaultTowerActivityConfig().map((activity) => {
+    if (activity.key === 'foundation') {
+      return { ...activity, form: { photos: 'optional', gps: 'required', remarks: 'required' } };
+    }
+    if (activity.key === 'erection') return { ...activity, form: { photos: 'required' } };
+    return activity;
+  });
+  applyTowerActivityConfig(config);
+  try {
+    assert.deepEqual(TOWER_ACTIVITY_DEFINITIONS.foundation.requiredPhotoKinds, [], 'optional photographs require nothing');
+    assert.ok(TOWER_ACTIVITY_DEFINITIONS.erection.requiredPhotoKinds.length > 0);
+
+    const warnProject = { evidenceEnforcement: 'warn', requireGps: false };
+    const base = {
+      fromStatus: 'In Progress', toStatus: 'Completed', progressDate: '2026-12-01',
+      reason: '', remarks: '', photoKinds: [], customFields: {},
+    };
+    const tower = makeTower('T-01', {
+      survey: 'Completed', row: 'Completed', foundation: 'In Progress', erection: 'In Progress',
+    });
+    const today = new Date('2026-12-02T00:00:00');
+
+    const foundation = validateTowerProgressUpdate(
+      { ...base, activity: 'foundation' },
+      { tower, settings: warnProject, today },
+    );
+    assert.ok(foundation.errors.some((error) => /needs a GPS fix/.test(error)));
+    assert.ok(foundation.errors.some((error) => /Remarks is required/.test(error)));
+    assert.equal(foundation.evidenceShortfall, false, 'no photographs needed, none flagged');
+
+    // Erection requires its photographs even though the project only warns.
+    const erection = validateTowerProgressUpdate(
+      { ...base, activity: 'erection' },
+      { tower, settings: warnProject, today },
+    );
+    assert.ok(erection.errors.some((error) => /cannot be completed without photographic evidence/.test(error)));
+  } finally {
+    applyTowerActivityConfig(defaultTowerActivityConfig());
+  }
 });
