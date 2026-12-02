@@ -1727,6 +1727,9 @@ export function validateTowerProgressUpdate(
       Partial<Pick<TowerProgressSettings, "fieldControl">>;
     today?: Date;
   },
+  /** `anyTransition`: a stretch entry (Stringing), whose planner has already decided which spans
+   *  move — a stretch records where the work stands, so a span may go straight to Completed. */
+  rules: { anyTransition?: boolean } = {},
 ): TowerProgressValidation {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -1734,7 +1737,7 @@ export function validateTowerProgressUpdate(
   const today = options.today ?? new Date();
   const definition = activityDefinition(input.activity);
 
-  if (!canTransitionActivity(input.fromStatus, input.toStatus, definition.recording)) {
+  if (!rules.anyTransition && !canTransitionActivity(input.fromStatus, input.toStatus, definition.recording)) {
     errors.push(
       `${definition.label} cannot move from ${input.fromStatus} to ${input.toStatus}. Allowed: ${nextActivityStatuses(input.fromStatus, definition.recording).join(", ")}.`,
     );

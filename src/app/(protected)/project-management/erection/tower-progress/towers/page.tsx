@@ -124,6 +124,7 @@ function TowerRegister() {
 
   // The built-in fields as the project names and shows them (Settings › Field control).
   const field = (key: string) => towerFieldSetting(settings.fieldControl, "tower", key);
+  const locationNoField = field("locationNo");
   const towerNoField = field("towerNo");
   const typeField = field("towerType");
   const sectionField = field("section");
@@ -155,6 +156,7 @@ function TowerRegister() {
       await exportRowsToExcel(
         `${project?.projectName ?? "project"} tower register`,
         filtered.map((tower) => ({
+          ...(locationNoField.visible ? { [locationNoField.label]: tower.locationNo ?? "" } : {}),
           [towerNoField.label]: tower.towerNo,
           ...(typeField.visible ? { [typeField.label]: tower.towerType ?? "" } : {}),
           ...(sectionField.visible ? { [sectionField.label]: tower.section ?? "" } : {}),
@@ -242,11 +244,27 @@ function TowerRegister() {
 
   const editHref = (tower: ProjectTower) => towerProgressHref(mappingId, `towers/${tower.id}/edit`);
 
+  // Location No — the tower's place on the line — is pinned first, Tower No beside it.
+  const showLocationNo = locationNoField.visible;
   const columns: PmListColumn<ProjectTower>[] = [
+    ...(showLocationNo
+      ? [
+          {
+            header: "Loc No",
+            mobile: "omit" as const,
+            className: "sticky left-0 z-10 w-20 min-w-20 max-w-20 bg-card",
+            cell: (tower: ProjectTower) => (
+              <span className="block truncate font-semibold tabular-nums" title={locationNoField.label}>
+                {tower.locationNo || "—"}
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       header: towerNoField.label,
       mobile: "title",
-      className: "sticky left-0 z-10 bg-card",
+      className: cn("sticky z-10 bg-card", showLocationNo ? "left-20" : "left-0"),
       cell: (tower) => {
         const subtitle = [
           typeField.visible ? tower.towerType : undefined,
@@ -260,6 +278,10 @@ function TowerRegister() {
               href={towerProgressHref(mappingId, `towers/${tower.id}`)}
               className="font-medium hover:underline"
             >
+              {/* The phone card has no Loc No column, so its headline carries the location. */}
+              {showLocationNo && tower.locationNo ? (
+                <span className="sm:hidden">Loc {tower.locationNo} · </span>
+              ) : null}
               {tower.towerNo}
             </Link>
             {subtitle ? <p className="text-xs font-normal text-muted-foreground">{subtitle}</p> : null}
@@ -530,8 +552,11 @@ function TowerRegister() {
         <PmDataList
           rows={filtered}
           columns={columns}
-          // The pinned Tower header must be opaque, or the headers scrolled under it show through.
-          tableClassName="[&_th:first-child]:bg-muted"
+          // The pinned headers must be opaque, or the headers scrolled under them show through.
+          tableClassName={cn(
+            "[&_th:first-child]:bg-muted",
+            showLocationNo && "[&_th:nth-child(2)]:bg-muted",
+          )}
           empty={
             !towers.length ? (
               <EmptyState

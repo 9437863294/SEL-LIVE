@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The pieces the Tower Progress Settings tabs share: a titled card (Daily Progress's report card),
+ * The pieces the Tower Progress Settings pages share: a titled card (Daily Progress's report card),
  * a switch row whose explanation sits behind an (i) tip, up/down buttons for ordering a list, and
  * the custom-field editor used both for the project's tower fields and for each activity's
  * progress-form fields.

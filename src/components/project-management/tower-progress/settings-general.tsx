@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * Settings › General: the evidence rules (block or warn, GPS, verification, client photographs),
- * the delay threshold, and the organisation stamped on report photographs — with a preview of the
- * watermark as it will read.
+ * Settings › General (`/settings/general`): the evidence rules (block or warn, GPS, verification,
+ * client photographs), the delay threshold, and the organisation stamped on report photographs —
+ * with a preview of the watermark as it will read.
  */
 
 import { Camera, ShieldCheck, Stamp } from "lucide-react";
@@ -13,9 +13,16 @@ import { InfoTip } from "@/components/shared/info-tip";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+import { useTowerProgress } from "./tower-progress-provider";
+import {
+  SettingsPageFrame,
+  towerSettingsArea,
+  useTowerSettingsPart,
+  type TowerSettingsPart,
+} from "./settings-editor";
 import { SettingsSwitchRow } from "./settings-parts";
 
-type GeneralKey =
+export type GeneralKey =
   | "evidenceEnforcement"
   | "requireGps"
   | "requireVerification"
@@ -47,6 +54,37 @@ const MODES: ReadonlyArray<{ mode: EvidenceEnforcementMode; title: string; line:
   },
 ];
 
+export type GeneralSettingsValues = Pick<TowerProgressSettings, GeneralKey>;
+
+const GENERAL_PART: TowerSettingsPart<GeneralSettingsValues> = {
+  read: (settings) =>
+    Object.fromEntries(GENERAL_SETTINGS_KEYS.map((key) => [key, settings[key]])) as GeneralSettingsValues,
+  normalise: (values) => ({ ...values, watermarkOrganisation: values.watermarkOrganisation.trim() }),
+  merge: (settings, values) => ({ ...settings, ...values }),
+  keys: GENERAL_SETTINGS_KEYS,
+  owns: (issue) => (GENERAL_SETTINGS_KEYS as readonly string[]).includes(issue.field),
+};
+
+/** The General page. */
+export function GeneralSettingsPage() {
+  const { project } = useTowerProgress();
+  const editor = useTowerSettingsPart(GENERAL_PART);
+  const area = towerSettingsArea("general");
+  const { draft } = editor;
+  if (!draft) return null;
+  return (
+    <SettingsPageFrame title={area.title} icon={area.icon} band={area.band} editor={editor}>
+      <GeneralSettings
+        draft={draft}
+        set={(key, value) => editor.setDraft((current) => ({ ...current, [key]: value }))}
+        disabled={editor.disabled}
+        projectName={project?.projectName}
+        errorFields={editor.errorKeys}
+      />
+    </SettingsPageFrame>
+  );
+}
+
 export function GeneralSettings({
   draft,
   set,
@@ -54,7 +92,7 @@ export function GeneralSettings({
   projectName,
   errorFields,
 }: {
-  draft: TowerProgressSettings;
+  draft: GeneralSettingsValues;
   set: <K extends GeneralKey>(key: K, value: TowerProgressSettings[K]) => void;
   disabled: boolean;
   projectName?: string;
@@ -71,7 +109,7 @@ export function GeneralSettings({
         aside={
           <InfoTip label="About the evidence rule">
             The project-wide rule. An activity can make its photographs required, optional or hidden
-            under Activities › Progress form.
+            on its own page under Activities, in Progress form.
           </InfoTip>
         }
       >
@@ -119,7 +157,7 @@ export function GeneralSettings({
             <SettingsSwitchRow
               id="tp-require-gps"
               label="Require a GPS fix"
-              tip="Every progress update must carry coordinates from the device that recorded it. An activity can choose otherwise under Activities › Progress form."
+              tip="Every progress update must carry coordinates from the device that recorded it. An activity can choose otherwise on its own page under Activities, in Progress form."
               checked={draft.requireGps}
               onChange={(value) => set("requireGps", value)}
               disabled={disabled}

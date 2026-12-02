@@ -40,6 +40,8 @@ import {
   isActivityComplete,
   isoWeekNumber,
   parseIsoDate,
+  towerFieldSetting,
+  towerLabel,
   towerProgressHref,
   type ProjectTower,
   type TowerActivity,
@@ -314,6 +316,61 @@ function towerLink(ctx: ReportContext, towerId: string, towerNo: string): ReactN
   );
 }
 
+/* ── Location No (2026-12-02) ───────────────────────────────────────────────────────────────── */
+
+interface TowerLocations {
+  byId: Map<string, string>;
+  /** By lower-cased tower number, for rows built from updates that carry only the number. */
+  byNo: Map<string, string>;
+}
+
+const locationCache = new WeakMap<object, TowerLocations>();
+
+/** The project's Location Nos, worked out once per tower list. */
+function towerLocations(ctx: ReportContext): TowerLocations {
+  const cached = locationCache.get(ctx.allTowers);
+  if (cached) return cached;
+  const built: TowerLocations = { byId: new Map(), byNo: new Map() };
+  ctx.allTowers.forEach((tower) => {
+    if (!tower.locationNo) return;
+    built.byId.set(tower.id, tower.locationNo);
+    built.byNo.set(tower.towerNo.trim().toLowerCase(), tower.locationNo);
+  });
+  locationCache.set(ctx.allTowers, built);
+  return built;
+}
+
+/** Reports carry a Loc No column when the project shows the field and some tower has one. */
+function showLocations(ctx: ReportContext): boolean {
+  return (
+    towerFieldSetting(ctx.settings.fieldControl, "tower", "locationNo").visible &&
+    towerLocations(ctx).byId.size > 0
+  );
+}
+
+function locationOf(ctx: ReportContext, towerId: string | undefined, towerNo: string): string {
+  const { byId, byNo } = towerLocations(ctx);
+  return (towerId ? byId.get(towerId) : undefined) ?? byNo.get(towerNo.trim().toLowerCase()) ?? "";
+}
+
+/** The Loc No column, first in a table, when the report carries one. */
+const locColumns = (ctx: ReportContext): GenericColumn[] =>
+  showLocations(ctx) ? [{ key: "loc", label: "Loc No" }] : [];
+
+const locCell = (ctx: ReportContext, towerId: string | undefined, towerNo: string): Record<string, ReactNode> =>
+  showLocations(ctx) ? { loc: dash(locationOf(ctx, towerId, towerNo)) } : {};
+
+/** The workbook's "Loc No" cell, put before "Tower" by spreading it first. */
+const locExcel = (ctx: ReportContext, towerId: string | undefined, towerNo: string): Record<string, unknown> =>
+  showLocations(ctx) ? { "Loc No": locationOf(ctx, towerId, towerNo) } : {};
+
+/** "Loc 12 · T-037" in a compact spot — a photograph caption, a heading. */
+const towerName = (ctx: ReportContext, towerId: string | undefined, towerNo: string): string =>
+  towerLabel({
+    towerNo,
+    locationNo: showLocations(ctx) ? locationOf(ctx, towerId, towerNo) || undefined : undefined,
+  });
+
 function statusCell(status: TowerActivityStatus): ReactNode {
   return (
     <StatusBadge status={status} tone={ACTIVITY_STATUS_TONE[status]} />
@@ -332,6 +389,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
     headline: `${definition.label}: ${completed} of ${rows.length} recorded complete`,
     emptyMessage: "No towers match the current filters.",
     columns: [
+      ...locColumns(ctx),
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "type", label: "Type" },
@@ -352,6 +410,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
       id: row.towerId,
       tone: row.status === "Blocked" ? "danger" : !row.evidenceComplete && row.completedDate ? "warn" : undefined,
       cells: {
+        ...locCell(ctx, row.towerId, row.towerNo),
         tower: towerLink(ctx, row.towerId, row.towerNo),
         location: dash(row.location),
         type: dash(row.towerType),
@@ -399,6 +458,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
         const activityExcel = fieldExcel(activityFields, row.customFields, { ...base, ...towerExcel });
         // Tower fields sit after Type, the activity's after the dates, as on screen.
         return {
+          ...locExcel(ctx, row.towerId, row.towerNo),
           Tower: base.Tower,
           Location: base.Location,
           Type: base.Type,
@@ -446,6 +506,7 @@ function exceptionTable(
           ? "Nothing is late against plan or stalled beyond the threshold."
           : "Nothing is blocked or on hold.",
     columns: [
+      ...locColumns(ctx),
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "activity", label: "Activity" },
@@ -465,6 +526,7 @@ function exceptionTable(
             ? "warn"
             : undefined,
       cells: {
+        ...locCell(ctx, row.towerId, row.towerNo),
         tower: towerLink(ctx, row.towerId, row.towerNo),
         location: dash(row.location),
         activity: row.activityLabel,
@@ -476,6 +538,7 @@ function exceptionTable(
         reason: dash(row.reason || row.detail),
       },
       excel: {
+        ...locExcel(ctx, row.towerId, row.towerNo),
         Tower: row.towerNo,
         Location: row.location,
         Activity: row.activityLabel,
@@ -502,6 +565,7 @@ function missingEvidenceTable(ctx: ReportContext): GenericTable {
         : `${missingPhotos} completion${missingPhotos === 1 ? "" : "s"} missing photographs, ${rows.length - missingPhotos} awaiting verification`,
     emptyMessage: "Every recorded completion is backed by its minimum photographs.",
     columns: [
+      ...locColumns(ctx),
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "activity", label: "Activity" },
@@ -515,6 +579,7 @@ function missingEvidenceTable(ctx: ReportContext): GenericTable {
       id: `${row.towerId}-${row.activity}`,
       tone: row.missingCount > 0 ? "danger" : "warn",
       cells: {
+        ...locCell(ctx, row.towerId, row.towerNo),
         tower: towerLink(ctx, row.towerId, row.towerNo),
         location: dash(row.location),
         activity: row.activityLabel,
@@ -530,6 +595,7 @@ function missingEvidenceTable(ctx: ReportContext): GenericTable {
         reportedBy: dash(row.reportedByName),
       },
       excel: {
+        ...locExcel(ctx, row.towerId, row.towerNo),
         Tower: row.towerNo,
         Location: row.location,
         Activity: row.activityLabel,
@@ -552,6 +618,7 @@ function completedTowerTable(ctx: ReportContext): GenericTable {
     headline: `Fully completed towers: ${rows.length} / ${ctx.allTowers.length}`,
     emptyMessage: `No tower has all ${TOWER_ACTIVITY_LIST.length} activities complete yet.`,
     columns: [
+      ...locColumns(ctx),
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "type", label: "Type" },
@@ -565,6 +632,7 @@ function completedTowerTable(ctx: ReportContext): GenericTable {
       id: row.towerId,
       tone: row.evidenceComplete ? "good" : "warn",
       cells: {
+        ...locCell(ctx, row.towerId, row.towerNo),
         tower: towerLink(ctx, row.towerId, row.towerNo),
         location: dash(row.location),
         type: dash(row.towerType),
@@ -579,6 +647,7 @@ function completedTowerTable(ctx: ReportContext): GenericTable {
         ),
       },
       excel: {
+        ...locExcel(ctx, row.towerId, row.towerNo),
         Tower: row.towerNo,
         Location: row.location,
         Type: row.towerType,
@@ -602,6 +671,7 @@ function latestPhotoTable(ctx: ReportContext): GenericTable {
     headline: `${rows.length} tower${rows.length === 1 ? "" : "s"} with photographic evidence on record`,
     emptyMessage: "No photographs have been recorded against these towers yet.",
     columns: [
+      ...locColumns(ctx),
       { key: "tower", label: "Tower" },
       { key: "location", label: "Location" },
       { key: "activity", label: "Activity" },
@@ -614,6 +684,7 @@ function latestPhotoTable(ctx: ReportContext): GenericTable {
     rows: rows.map((row) => ({
       id: row.towerId,
       cells: {
+        ...locCell(ctx, row.towerId, row.towerNo),
         tower: towerLink(ctx, row.towerId, row.towerNo),
         location: dash(row.location),
         activity: row.activityLabel,
@@ -634,6 +705,7 @@ function latestPhotoTable(ctx: ReportContext): GenericTable {
         verified: row.verified ? <span className="text-emerald-700">✓</span> : <span className="text-amber-700">⏳</span>,
       },
       excel: {
+        ...locExcel(ctx, row.towerId, row.towerNo),
         Tower: row.towerNo,
         Location: row.location,
         Activity: row.activityLabel,
@@ -751,6 +823,8 @@ function ProjectSummaryReport({ ctx }: { ctx: ReportContext }) {
 function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
   const rows = buildTowerStatusRows(ctx.towers, ctx.settings);
   const towerFields = registerFieldDefs(ctx.settings.towerFields);
+  // Loc No leads when the project uses it, and is the column pinned on a phone.
+  const withLoc = showLocations(ctx);
   return (
     <div className={cn(!ctx.print && "overflow-x-auto")}>
       {!ctx.print && rows.length ? <SwipeHint className="px-4 pt-3" /> : null}
@@ -758,12 +832,13 @@ function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
         className={
           ctx.print
             ? "text-[8pt]"
-            : cn(PHONE_TABLE, phoneMinWidth(4 + towerFields.length + TOWER_ACTIVITY_LIST.length))
+            : cn(PHONE_TABLE, phoneMinWidth(4 + (withLoc ? 1 : 0) + towerFields.length + TOWER_ACTIVITY_LIST.length))
         }
       >
         <TableHeader>
           <TableRow>
-            <TableHead className={cn(!ctx.print && PHONE_STICKY_CELL)}>Tower</TableHead>
+            {withLoc ? <TableHead className={cn(!ctx.print && PHONE_STICKY_CELL)}>Loc No</TableHead> : null}
+            <TableHead className={cn(!ctx.print && !withLoc && PHONE_STICKY_CELL)}>Tower</TableHead>
             <TableHead>Location</TableHead>
             <TableHead>Type</TableHead>
             {towerFields.map((field) => (
@@ -782,7 +857,12 @@ function TowerStatusReport({ ctx }: { ctx: ReportContext }) {
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.towerId} className={row.evidenceGap ? "bg-amber-50/60" : undefined}>
-              <TableCell className={cn(!ctx.print && PHONE_STICKY_CELL)}>
+              {withLoc ? (
+                <TableCell className={cn("font-semibold tabular-nums", !ctx.print && PHONE_STICKY_CELL)}>
+                  {dash(locationOf(ctx, row.towerId, row.towerNo))}
+                </TableCell>
+              ) : null}
+              <TableCell className={cn(!ctx.print && !withLoc && PHONE_STICKY_CELL)}>
                 {towerLink(ctx, row.towerId, row.towerNo)}
               </TableCell>
               <TableCell className="max-w-40 truncate">{dash(row.location)}</TableCell>
@@ -873,6 +953,7 @@ function DailyProgressReport({ ctx }: { ctx: ReportContext }) {
             table={{
               emptyMessage: "",
               columns: [
+                ...locColumns(ctx),
                 { key: "tower", label: "Tower" },
                 { key: "activity", label: "Activity" },
                 { key: "status", label: "Status" },
@@ -881,12 +962,14 @@ function DailyProgressReport({ ctx }: { ctx: ReportContext }) {
               rows: report.otherUpdates.map((entry, index) => ({
                 id: `${entry.towerNo}-${entry.activityLabel}-${index}`,
                 cells: {
+                  ...locCell(ctx, undefined, entry.towerNo),
                   tower: entry.towerNo,
                   activity: entry.activityLabel,
                   status: statusCell(entry.status),
                   remarks: dash(entry.remarks),
                 },
                 excel: {
+                  ...locExcel(ctx, undefined, entry.towerNo),
                   Tower: entry.towerNo,
                   Activity: entry.activityLabel,
                   Status: entry.status,
@@ -914,7 +997,7 @@ function DailyProgressReport({ ctx }: { ctx: ReportContext }) {
                   verified={entry.verified}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {entry.towerNo} · {entry.activityLabel}
+                  {towerName(ctx, entry.towerId, entry.towerNo)} · {entry.activityLabel}
                 </p>
               </div>
             ))}
@@ -1013,6 +1096,7 @@ function PeriodProgressReport({ ctx }: { ctx: ReportContext }) {
               emptyMessage: "",
               columns: [
                 { key: "date", label: "Date" },
+                ...locColumns(ctx),
                 { key: "tower", label: "Tower" },
                 { key: "activity", label: "Activity" },
                 { key: "status", label: "Status" },
@@ -1023,6 +1107,7 @@ function PeriodProgressReport({ ctx }: { ctx: ReportContext }) {
                 tone: entry.status === "Blocked" ? "danger" : "warn",
                 cells: {
                   date: formatTowerDate(entry.date),
+                  ...locCell(ctx, undefined, entry.towerNo),
                   tower: entry.towerNo,
                   activity: entry.activityLabel,
                   status: statusCell(entry.status),
@@ -1030,6 +1115,7 @@ function PeriodProgressReport({ ctx }: { ctx: ReportContext }) {
                 },
                 excel: {
                   Date: entry.date,
+                  ...locExcel(ctx, undefined, entry.towerNo),
                   Tower: entry.towerNo,
                   Activity: entry.activityLabel,
                   Status: entry.status,
@@ -1059,7 +1145,7 @@ function PeriodProgressReport({ ctx }: { ctx: ReportContext }) {
                   verified={entry.verified}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {entry.towerNo} · {entry.activityLabel}
+                  {towerName(ctx, entry.towerId, entry.towerNo)} · {entry.activityLabel}
                 </p>
               </div>
             ))}
@@ -1237,6 +1323,7 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
               emptyMessage: "",
               columns: [
                 { key: "date", label: "Date" },
+                ...locColumns(ctx),
                 { key: "tower", label: "Tower" },
                 { key: "activity", label: "Activity" },
                 { key: "status", label: "Status" },
@@ -1247,6 +1334,7 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
                 tone: entry.status === "Blocked" ? "danger" : "warn",
                 cells: {
                   date: formatTowerDate(entry.date),
+                  ...locCell(ctx, undefined, entry.towerNo),
                   tower: entry.towerNo,
                   activity: entry.activityLabel,
                   status: statusCell(entry.status),
@@ -1254,6 +1342,7 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
                 },
                 excel: {
                   Date: entry.date,
+                  ...locExcel(ctx, undefined, entry.towerNo),
                   Tower: entry.towerNo,
                   Activity: entry.activityLabel,
                   Status: entry.status,
@@ -1284,7 +1373,7 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
                   verified={entry.verified}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {entry.towerNo} · {entry.activityLabel}
+                  {towerName(ctx, entry.towerId, entry.towerNo)} · {entry.activityLabel}
                 </p>
               </div>
             ))}
@@ -1306,6 +1395,7 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
             table={{
               emptyMessage: "",
               columns: [
+                ...locColumns(ctx),
                 { key: "tower", label: "Tower" },
                 { key: "activity", label: "Activity" },
                 { key: "start", label: "Planned start" },
@@ -1314,12 +1404,14 @@ function MonthlyProgressReport({ ctx }: { ctx: ReportContext }) {
               rows: planned.map((entry, index) => ({
                 id: `${entry.towerNo}-${entry.activity}-${index}`,
                 cells: {
+                  ...locCell(ctx, undefined, entry.towerNo),
                   tower: entry.towerNo,
                   activity: entry.label,
                   start: formatTowerDate(entry.plannedStart),
                   planned: formatTowerDate(entry.plannedEnd),
                 },
                 excel: {
+                  ...locExcel(ctx, undefined, entry.towerNo),
                   Tower: entry.towerNo,
                   Activity: entry.label,
                   Start: entry.plannedStart,
@@ -1366,7 +1458,10 @@ function PhotoPagesReport({ ctx }: { ctx: ReportContext }) {
           className="break-inside-avoid space-y-3 border-b pb-6 last:border-b-0 print:break-after-page"
         >
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <h3 className="text-lg font-bold">TOWER {page.tower.towerNo}</h3>
+            <h3 className="text-lg font-bold">
+              TOWER {page.tower.towerNo}
+              {showLocations(ctx) && page.tower.locationNo ? ` · LOC ${page.tower.locationNo}` : ""}
+            </h3>
             <span className="text-sm text-muted-foreground">
               Overall progress {page.overallPct}%
             </span>
@@ -1496,6 +1591,9 @@ function BeforeAfterReport({ ctx }: { ctx: ReportContext }) {
         <section key={row.towerId} className="break-inside-avoid space-y-2 rounded-lg border p-3 sm:p-4">
           <h3 className="text-base font-bold">
             TOWER {row.towerNo}
+            {showLocations(ctx) && locationOf(ctx, row.towerId, row.towerNo)
+              ? ` · LOC ${locationOf(ctx, row.towerId, row.towerNo)}`
+              : ""}
             {row.location ? <span className="ml-2 text-sm font-normal text-muted-foreground">{row.location}</span> : null}
           </h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1568,6 +1666,7 @@ function TimelineReport({ ctx }: { ctx: ReportContext }) {
           <section key={tower.id} className="break-inside-avoid space-y-3">
             <h3 className="text-base font-bold">
               TOWER {tower.towerNo}
+              {showLocations(ctx) && tower.locationNo ? ` · LOC ${tower.locationNo}` : ""}
               {tower.location ? (
                 <span className="ml-2 text-sm font-normal text-muted-foreground">
                   {tower.location}
@@ -1656,7 +1755,7 @@ function MapReport({ ctx }: { ctx: ReportContext }) {
                     strokeWidth={1.5}
                   />
                   <title>
-                    {point.towerNo} — {ROUTE_STATUS_LABELS[point.status]} · {point.progressPct}%
+                    {towerName(ctx, point.towerId, point.towerNo)} — {ROUTE_STATUS_LABELS[point.status]} · {point.progressPct}%
                     {point.location ? ` · ${point.location}` : ""}
                   </title>
                 </g>
@@ -1705,6 +1804,7 @@ function MapReport({ ctx }: { ctx: ReportContext }) {
         table={{
           emptyMessage: "No towers in scope.",
           columns: [
+            ...locColumns(ctx),
             { key: "tower", label: "Tower" },
             { key: "location", label: "Location" },
             { key: "gps", label: "GPS" },
@@ -1714,6 +1814,7 @@ function MapReport({ ctx }: { ctx: ReportContext }) {
           rows: map.points.map((point) => ({
             id: point.towerId,
             cells: {
+              ...locCell(ctx, point.towerId, point.towerNo),
               tower: towerLink(ctx, point.towerId, point.towerNo),
               location: dash(point.location),
               gps: formatGps({ latitude: point.latitude, longitude: point.longitude }),
@@ -1729,6 +1830,7 @@ function MapReport({ ctx }: { ctx: ReportContext }) {
               pct: `${point.progressPct}%`,
             },
             excel: {
+              ...locExcel(ctx, point.towerId, point.towerNo),
               Tower: point.towerNo,
               Location: point.location,
               Latitude: point.latitude,
@@ -1924,13 +2026,14 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
       sheet(
         "Tower Status",
         buildTowerStatusRows(ctx.towers, ctx.settings).map((row) => ({
+          ...locExcel(ctx, row.towerId, row.towerNo),
           Tower: row.towerNo,
           Location: row.location,
           Type: row.towerType,
           Section: row.section,
           Contractor: row.contractor,
           ...fieldExcel(towerFields, row.towerFields, {
-            Tower: 1, Location: 1, Type: 1, Section: 1, Contractor: 1, "Overall %": 1, "Evidence gap": 1,
+            "Loc No": 1, Tower: 1, Location: 1, Type: 1, Section: 1, Contractor: 1, "Overall %": 1, "Evidence gap": 1,
             ...Object.fromEntries(row.cells.map((cell) => [activityDefinition(cell.activity).label, 1])),
           }),
           ...Object.fromEntries(
@@ -1967,6 +2070,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
         "Photographs",
         report.photos.map((entry) => ({
           Date: entry.progressDate,
+          ...locExcel(ctx, entry.towerId, entry.towerNo),
           Tower: entry.towerNo,
           Activity: entry.activityLabel,
           "Uploaded by": entry.uploadedByName,
@@ -2010,6 +2114,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
               "Constraints",
               report.constraints.map((entry) => ({
                 Date: entry.date,
+                ...locExcel(ctx, undefined, entry.towerNo),
                 Tower: entry.towerNo,
                 Activity: entry.activityLabel,
                 Status: entry.status,
@@ -2025,7 +2130,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
     const pages = buildTowerPhotoPages(ctx.towers, ctx.updates, ctx.settings);
     const towerFields = registerFieldDefs(ctx.settings.towerFields);
     const reserved = {
-      Tower: 1, Location: 1, "Tower type": 1, Contractor: 1, Activity: 1, Status: 1,
+      "Loc No": 1, Tower: 1, Location: 1, "Tower type": 1, Contractor: 1, Activity: 1, Status: 1,
       "Completion date": 1, Details: 1, "Evidence complete": 1, "Photo date": 1, "Photo URL": 1,
     };
     return [
@@ -2033,6 +2138,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
         "Tower Photos",
         pages.flatMap((page) =>
           page.activities.map((entry) => ({
+            ...locExcel(ctx, page.tower.id, page.tower.towerNo),
             Tower: page.tower.towerNo,
             Location: page.tower.location ?? "",
             "Tower type": page.tower.towerType ?? "",
@@ -2059,6 +2165,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
       sheet(
         "Before After",
         buildBeforeAfterRows(ctx.towers, ctx.updates, ctx.settings).map((row) => ({
+          ...locExcel(ctx, row.towerId, row.towerNo),
           Tower: row.towerNo,
           Location: row.location,
           [`${beforeLabel} date`]: row.surveyDate,
@@ -2077,6 +2184,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
         "Timeline",
         ctx.towers.flatMap((tower) =>
           buildTowerTimeline(ctx.updates, tower.id).map((entry) => ({
+            ...locExcel(ctx, tower.id, tower.towerNo),
             Tower: tower.towerNo,
             Date: entry.progressDate,
             Activity: entry.activityLabel,
@@ -2102,6 +2210,7 @@ export function reportExcelSheets(ctx: ReportContext): ExcelSheet[] {
       sheet(
         "Map Progress",
         map.points.map((point) => ({
+          ...locExcel(ctx, point.towerId, point.towerNo),
           Tower: point.towerNo,
           Location: point.location,
           Latitude: point.latitude,

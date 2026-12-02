@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * Settings › Field control: the built-in fields of the tower form and the progress-update form —
+ * Settings › Field control (`/settings/field-control`): the built-in fields of the tower form and
+ * the progress-update form —
  * rename any of them, hide one, or make one required — on the same terms as Project Management's
  * Field Control. A locked field is the record's identity or has a rule of its own (a span
  * completion needs its metres, a Hold needs its reason), so only its label changes.
@@ -24,6 +25,13 @@ import { InfoTip } from "@/components/shared/info-tip";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import {
+  cloneSettingsValue,
+  SettingsPageFrame,
+  towerSettingsArea,
+  useTowerSettingsPart,
+  type TowerSettingsPart,
+} from "./settings-editor";
 import { SettingsPill } from "./settings-parts";
 
 const SWITCH_REQUIRED =
@@ -52,6 +60,31 @@ export function normaliseFieldControl(control: TowerFieldControl): TowerFieldCon
     });
   });
   return result;
+}
+
+const FIELD_CONTROL_PART: TowerSettingsPart<TowerFieldControl> = {
+  read: (settings) => cloneSettingsValue(settings.fieldControl),
+  normalise: normaliseFieldControl,
+  merge: (settings, fieldControl) => ({ ...settings, fieldControl }),
+  keys: ["fieldControl"],
+  // Every label, switch and combination here is valid: nothing for a save to refuse.
+  owns: () => false,
+};
+
+/** The Field control page. */
+export function FieldControlSettingsPage() {
+  const editor = useTowerSettingsPart(FIELD_CONTROL_PART);
+  const area = towerSettingsArea("control");
+  if (!editor.draft) return null;
+  return (
+    <SettingsPageFrame title={area.title} icon={area.icon} band={area.band} editor={editor}>
+      <FieldControlSettings
+        control={editor.draft}
+        onChange={(control) => editor.setDraft(() => control)}
+        disabled={editor.disabled}
+      />
+    </SettingsPageFrame>
+  );
 }
 
 export function FieldControlSettings({

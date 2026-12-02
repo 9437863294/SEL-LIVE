@@ -15,7 +15,7 @@ import { Label } from "@/components/ui/label";
 import { InfoTip } from "@/components/shared/info-tip";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
-import { towerProgressHref } from "@/lib/project-management-tower-progress";
+import { towerLabel, towerProgressHref } from "@/lib/project-management-tower-progress";
 import { TOWER_CONCURRENT_UPDATE, saveTower } from "@/lib/project-management-tower-service";
 import { CustomFieldsSection } from "./tower-custom-fields";
 import {
@@ -61,6 +61,14 @@ export function TowerEditView() {
     () => towers.filter((entry) => entry.id !== towerId).map((entry) => entry.towerNo),
     [towers, towerId],
   );
+  const otherLocationNos = useMemo(
+    () =>
+      towers
+        .filter((entry) => entry.id !== towerId)
+        .map((entry) => entry.locationNo ?? "")
+        .filter(Boolean),
+    [towers, towerId],
+  );
 
   const result = useMemo(
     () =>
@@ -68,10 +76,14 @@ export function TowerEditView() {
         ? towerDraftFromValues(
             values,
             { fieldControl: settings.fieldControl, towerFields: settings.towerFields },
-            { existingTowerNos: otherTowerNos, previousCustom: tower.customFields },
+            {
+              existingTowerNos: otherTowerNos,
+              existingLocationNos: otherLocationNos,
+              previousCustom: tower.customFields,
+            },
           )
         : null,
-    [values, tower, settings.fieldControl, settings.towerFields, otherTowerNos],
+    [values, tower, settings.fieldControl, settings.towerFields, otherTowerNos, otherLocationNos],
   );
 
   if (!tower || !values || !result) {
@@ -153,12 +165,12 @@ export function TowerEditView() {
   return (
     <TowerProgressShell>
       <TowerProgressHero
-        title={`Edit ${tower.towerNo}`}
+        title={`Edit ${towerLabel(tower)}`}
         icon={Pencil}
         backTo={towerHref}
         crumbs={[
           ...(project ? [{ label: project.projectName }] : []),
-          { label: tower.towerNo, href: towerHref },
+          { label: towerLabel(tower), href: towerHref },
         ]}
         actions={actions}
       />

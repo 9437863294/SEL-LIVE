@@ -54,6 +54,7 @@ import {
 import { pendingVerificationUpdates } from "@/lib/project-management-tower-reports";
 import { decideTowerProgressUpdate } from "@/lib/project-management-tower-service";
 import { useTowerProgress } from "@/components/project-management/tower-progress/tower-progress-provider";
+import { useUpdateTowerLabel } from "@/components/project-management/tower-progress/tower-labels";
 import {
   ACTIVITY_STATUS_TONE,
   EmptyState,
@@ -86,6 +87,8 @@ export default function VerifyProgressPage() {
 
 function VerifyQueue() {
   const { mappingId, project, updates, settings, actor, reload } = useTowerProgress();
+  // "Loc 12 · T-037": the tower named by its Location No.
+  const labelOf = useUpdateTowerLabel();
   const approvedCount = updates.filter((update) => update.verificationState === "Approved").length;
   const rejectedCount = updates.filter((update) => update.verificationState === "Rejected").length;
   const { toast } = useToast();
@@ -102,12 +105,12 @@ function VerifyQueue() {
       if (activity !== "All" && update.activity !== activity) return false;
       if (!term) return true;
       return (
-        update.towerNo.toLowerCase().includes(term) ||
+        labelOf(update).toLowerCase().includes(term) ||
         String(update.location ?? "").toLowerCase().includes(term) ||
         update.createdByName.toLowerCase().includes(term)
       );
     });
-  }, [updates, search, activity]);
+  }, [updates, search, activity, labelOf]);
 
   const decided = useMemo(
     () =>
@@ -133,7 +136,7 @@ function VerifyQueue() {
     try {
       await decideTowerProgressUpdate(project, update, decision, note, settings, actor);
       toast({
-        title: `${update.towerNo} · ${activityDefinition(update.activity).label} ${decision.toLowerCase()}`,
+        title: `${labelOf(update)} · ${activityDefinition(update.activity).label} ${decision.toLowerCase()}`,
         description:
           decision === "Approved"
             ? "Its photographs can now appear in official reports."
@@ -267,7 +270,7 @@ function VerifyQueue() {
                       href={towerProgressHref(mappingId, `towers/${update.towerId}`)}
                       className="text-base font-extrabold hover:underline"
                     >
-                      {update.towerNo}
+                      {labelOf(update)}
                     </Link>
                     <span className="text-muted-foreground">·</span>
                     <span className="text-sm font-semibold">{definition.label}</span>
@@ -417,7 +420,7 @@ function VerifyQueue() {
                   href={towerProgressHref(mappingId, `towers/${update.towerId}`)}
                   className="font-bold hover:underline"
                 >
-                  {update.towerNo}
+                  {labelOf(update)}
                 </Link>
                 <span className="text-muted-foreground">{activityDefinition(update.activity).label}</span>
                 <StatusBadge status={update.verificationState} />

@@ -165,6 +165,7 @@ function ActivityWorkspace() {
   const definition = activityDefinition(activity);
   const activitySummary = summary.activities.find((entry) => entry.activity === activity);
   const field = (key: string) => towerFieldSetting(settings.fieldControl, "tower", key);
+  const showLocationNo = field("locationNo").visible;
   const locationField = field("location");
   const contractorField = field("contractor");
   const typeField = field("towerType");
@@ -189,6 +190,19 @@ function ActivityWorkspace() {
     });
 
   const columns: PmListColumn<ActivityRow>[] = [
+    // Location No — the tower's place on the line — first; on a phone it heads the card instead.
+    ...(showLocationNo
+      ? [
+          {
+            header: "Loc No",
+            mobile: "omit" as const,
+            className: "w-20 whitespace-nowrap",
+            cell: ({ tower }: ActivityRow) => (
+              <span className="font-semibold tabular-nums">{tower.locationNo || "—"}</span>
+            ),
+          },
+        ]
+      : []),
     {
       header: field("towerNo").label,
       mobile: "title",
@@ -198,6 +212,9 @@ function ActivityWorkspace() {
             href={towerProgressHref(mappingId, `towers/${tower.id}`)}
             className="font-medium hover:underline"
           >
+            {showLocationNo && tower.locationNo ? (
+              <span className="sm:hidden">Loc {tower.locationNo} · </span>
+            ) : null}
             {tower.towerNo}
           </Link>
           {typeField.visible && tower.towerType ? (

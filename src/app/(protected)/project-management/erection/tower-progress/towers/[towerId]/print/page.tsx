@@ -22,6 +22,7 @@ import {
   hasCompleteEvidence,
   isActivityComplete,
   toDateKey,
+  towerFieldSetting,
 } from "@/lib/project-management-tower-progress";
 import {
   buildTowerTimeline,
@@ -116,6 +117,12 @@ export default function TowerReportPrintPage() {
           <section className="mt-3 border border-black text-[9pt]">
             <dl className="grid grid-cols-2 gap-x-6 gap-y-1 p-2">
               <Detail label="Project" value={project?.projectName || "—"} />
+              {towerFieldSetting(settings.fieldControl, "tower", "locationNo").visible ? (
+                <Detail
+                  label={towerFieldSetting(settings.fieldControl, "tower", "locationNo").label}
+                  value={tower.locationNo || "—"}
+                />
+              ) : null}
               <Detail label="Tower number" value={tower.towerNo} />
               <Detail label="Tower type" value={tower.towerType || "—"} />
               <Detail label="Section" value={tower.section || "—"} />

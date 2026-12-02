@@ -65,6 +65,7 @@ import {
   missingRequiredPhotoKinds,
   photoKindLabel,
   towerFieldSetting,
+  towerLabel,
   towerProgressHref,
   type TowerActivity,
   type TowerProgressUpdate,
@@ -399,7 +400,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
   return (
     <TowerProgressShell>
       <TowerProgressHero
-        title={tower.towerNo}
+        title={towerLabel(tower)}
         icon={RadioTower}
         backTo={registerHref}
         crumbs={[
@@ -541,6 +542,12 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       >
         <div className="space-y-4 p-4 sm:p-5">
           <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            {field("locationNo").visible ? (
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{field("locationNo").label}</dt>
+                <dd className="break-words font-medium">{tower.locationNo || "—"}</dd>
+              </div>
+            ) : null}
             <div className="min-w-0">
               <dt className="text-xs text-muted-foreground">{field("towerNo").label}</dt>
               <dd className="break-words font-medium">{tower.towerNo}</dd>
@@ -815,7 +822,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
             <AlertDialogTitle>Remove this progress entry?</AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget
-                ? `${deleteTarget.towerNo} · ${activityDefinition(deleteTarget.activity).label} · ${formatTowerDate(deleteTarget.progressDate)}. Its ${deleteTarget.photos.length} photograph${deleteTarget.photos.length === 1 ? "" : "s"} will be deleted and the tower's status recalculated from what remains. The audit-log entry stays.`
+                ? `${towerLabel(deleteTarget)} · ${activityDefinition(deleteTarget.activity).label} · ${formatTowerDate(deleteTarget.progressDate)}. Its ${deleteTarget.photos.length} photograph${deleteTarget.photos.length === 1 ? "" : "s"} will be deleted and the tower's status recalculated from what remains. The audit-log entry stays.`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

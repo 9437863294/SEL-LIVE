@@ -1289,6 +1289,14 @@ export function pendingVerificationUpdates(
 
 /* ── Recomputing a tower's activity state from its history ──────────────────────────────────── */
 
+/** A stored `createdAt` (a Firestore Timestamp) as milliseconds; 0 when unknown. */
+function createdMillis(value: unknown): number {
+  if (!value || typeof value !== "object") return 0;
+  const stored = value as { toMillis?: () => number; seconds?: number };
+  if (typeof stored.toMillis === "function") return stored.toMillis();
+  return typeof stored.seconds === "number" ? stored.seconds * 1000 : 0;
+}
+
 /**
  * Rebuilds one activity's denormalised state from the update register.
  *
@@ -1302,9 +1310,14 @@ export function recomputeActivityState(
   updates: readonly TowerProgressUpdate[],
   previous: TowerActivityState,
 ): TowerActivityState {
+  // By the date the work happened, then by when it was entered: two updates on one day (started,
+  // then finished) must replay in the order they were made, not in document-id order.
   const relevant = updates
     .filter((update) => update.activity === activity)
-    .sort((a, b) => a.progressDate.localeCompare(b.progressDate));
+    .sort(
+      (a, b) =>
+        a.progressDate.localeCompare(b.progressDate) || createdMillis(a.createdAt) - createdMillis(b.createdAt),
+    );
 
   if (!relevant.length) {
     return {

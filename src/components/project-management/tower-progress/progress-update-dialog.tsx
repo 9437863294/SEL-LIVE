@@ -58,6 +58,7 @@ import {
   photoKindLabel,
   photoKindsForActivity,
   towerFieldSetting,
+  towerLabel,
   validateCustomFieldValues,
   validateTowerProgressUpdate,
   type ProjectTower,
@@ -386,7 +387,7 @@ export function ProgressUpdateDialog({
         actor,
       );
       toast({
-        title: `${tower.towerNo} · ${definition.label} → ${toStatus}`,
+        title: `${towerLabel(tower)} · ${definition.label} → ${toStatus}`,
         description:
           verificationState === "Pending"
             ? "Recorded. It will appear in client reports once the site in-charge verifies it."
@@ -425,7 +426,7 @@ export function ProgressUpdateDialog({
       >
         <DialogHeader className={PM_DIALOG.header}>
           <DialogTitle>
-            {tower.towerNo} · {definition.label}
+            {towerLabel(tower)} · {definition.label}
           </DialogTitle>
           <DialogDescription>
             {[tower.location, tower.towerType, tower.contractor].filter(Boolean).join(" · ") ||

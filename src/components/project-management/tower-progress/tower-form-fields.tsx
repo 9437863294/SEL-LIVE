@@ -30,6 +30,7 @@ import { parseTowerCoordinate, parseTowerNumber } from "@/lib/project-management
 import { useTowerProgress } from "./tower-progress-provider";
 
 export type TowerBuiltInKey =
+  | "locationNo"
   | "towerNo"
   | "towerType"
   | "section"
@@ -40,6 +41,7 @@ export type TowerBuiltInKey =
   | "spanToNextM";
 
 const BUILT_IN_KEYS: readonly TowerBuiltInKey[] = [
+  "locationNo",
   "towerNo",
   "towerType",
   "section",
@@ -55,6 +57,7 @@ const isBuiltInKey = (key: string): key is TowerBuiltInKey =>
 
 /** A tower form as typed: built-in fields as text, the project's own fields by id. */
 export interface TowerFormValues {
+  locationNo: string;
   towerNo: string;
   towerType: string;
   section: string;
@@ -67,6 +70,7 @@ export interface TowerFormValues {
 }
 
 export const emptyTowerFormValues = (): TowerFormValues => ({
+  locationNo: "",
   towerNo: "",
   towerType: "",
   section: "",
@@ -81,6 +85,7 @@ export const emptyTowerFormValues = (): TowerFormValues => ({
 const numberText = (value: number | undefined) => (value === undefined ? "" : String(value));
 
 export const towerFormValuesOf = (tower: ProjectTower): TowerFormValues => ({
+  locationNo: tower.locationNo ?? "",
   towerNo: tower.towerNo,
   towerType: tower.towerType ?? "",
   section: tower.section ?? "",
@@ -193,7 +198,12 @@ export interface TowerFormResult {
 export function towerDraftFromValues(
   values: TowerFormValues,
   settings: Pick<TowerProgressSettings, "fieldControl" | "towerFields">,
-  options: { existingTowerNos: readonly string[]; previousCustom?: TowerCustomFieldValues },
+  options: {
+    existingTowerNos: readonly string[];
+    /** Location Nos of the project's other towers. */
+    existingLocationNos?: readonly string[];
+    previousCustom?: TowerCustomFieldValues;
+  },
 ): TowerFormResult {
   const errors: Record<string, string> = {};
   const label = (key: TowerBuiltInKey) => towerFieldSetting(settings.fieldControl, "tower", key).label;
@@ -213,10 +223,11 @@ export function towerDraftFromValues(
       options.previousCustom ?? {},
     ),
   };
-  const text = (key: "towerType" | "section" | "location" | "contractor") => {
+  const text = (key: "locationNo" | "towerType" | "section" | "location" | "contractor") => {
     const value = values[key].trim();
     if (value) draft[key] = value;
   };
+  text("locationNo");
   text("towerType");
   text("section");
   text("location");
@@ -231,6 +242,7 @@ export function towerDraftFromValues(
     { ...draft, customFields: values.customFields },
     options.existingTowerNos,
     { fieldControl: settings.fieldControl, towerFields: settings.towerFields },
+    options.existingLocationNos ?? [],
   );
   for (const problem of problems) {
     if (!errors[problem.field]) errors[problem.field] = problem.message;
@@ -243,6 +255,7 @@ const BUILT_IN_HINTS: Record<
   TowerBuiltInKey,
   { maxLength: number; placeholder?: string; inputMode?: "decimal" | "text"; width: string }
 > = {
+  locationNo: { maxLength: 20, placeholder: "12", width: "w-24 min-w-24 max-w-24" },
   towerNo: { maxLength: 40, placeholder: "T-037", width: "min-w-28" },
   towerType: { maxLength: 60, placeholder: "DA+3", width: "min-w-28" },
   section: { maxLength: 80, width: "min-w-32" },

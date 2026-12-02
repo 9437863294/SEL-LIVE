@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * Add towers' two bulk helpers: "Fill a series" (T-001 … T-050, with the same type, section or
- * contractor on all of them) and "Paste from Excel" (a block copied from a sheet, by heading or by
- * column order).
+ * Add towers' two bulk helpers: "Fill a series" (T-001 … T-050, numbered along the line with
+ * Location Nos 1 … 50 when the project shows them, and with the same type, section or contractor on
+ * all of them) and "Paste from Excel" (a block copied from a sheet, by heading or by column order).
  */
 
 import { useMemo, useState } from "react";
@@ -37,6 +37,8 @@ import type { TowerFormColumn } from "./tower-form-fields";
 
 export interface TowerSeriesResult {
   towerNos: string[];
+  /** Location Nos, one per tower number, when the series numbers locations too. */
+  locationNos?: string[];
   /** Built-in values to put on every tower of the series (type, section, contractor). */
   shared: Partial<Record<"towerType" | "section" | "contractor", string>>;
 }
@@ -48,6 +50,7 @@ export function TowerSeriesDialog({
   onOpenChange,
   columns,
   existingTowerNos,
+  existingLocationNos,
   onAdd,
 }: {
   open: boolean;
@@ -55,6 +58,8 @@ export function TowerSeriesDialog({
   columns: readonly TowerFormColumn[];
   /** Tower numbers already in the project or on the page, lower-cased. */
   existingTowerNos: ReadonlySet<string>;
+  /** Location Nos already in the project or on the page, lower-cased. */
+  existingLocationNos: ReadonlySet<string>;
   onAdd: (result: TowerSeriesResult) => void;
 }) {
   const [prefix, setPrefix] = useState("T-");
@@ -65,6 +70,12 @@ export function TowerSeriesDialog({
   const [digits, setDigits] = useState("3");
   const [skipExisting, setSkipExisting] = useState(true);
   const [shared, setShared] = useState<Record<string, string>>({});
+  const locationColumn = columns.find((column) => column.builtIn === "locationNo");
+  const [numberLocations, setNumberLocations] = useState(true);
+  const [locationPrefix, setLocationPrefix] = useState("");
+  const [locationStart, setLocationStart] = useState("1");
+  const [locationStep, setLocationStep] = useState("1");
+  const withLocations = Boolean(locationColumn) && numberLocations;
 
   const sharedColumns = columns.filter(
     (column): column is TowerFormColumn & { builtIn: (typeof SHARED_KEYS)[number] } =>
@@ -85,14 +96,37 @@ export function TowerSeriesDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [prefix, suffix, start, count, step, digits],
   );
-  const clashes = numbers.filter((towerNo) => existingTowerNos.has(towerNo.toLowerCase()));
-  const toAdd = skipExisting ? numbers.filter((towerNo) => !existingTowerNos.has(towerNo.toLowerCase())) : numbers;
+  const locationNumbers = useMemo(
+    () =>
+      seriesTowerNumbers({
+        prefix: locationPrefix,
+        suffix: "",
+        start: Number(locationStart) || 0,
+        count: Number(count) || 0,
+        step: Number(locationStep) || 1,
+        digits: 0,
+      }),
+    [locationPrefix, locationStart, locationStep, count],
+  );
+  // Each tower number travels with its Location No, so skipping one skips the pair.
+  const pairs = numbers.map((towerNo, index) => ({
+    towerNo,
+    locationNo: withLocations ? locationNumbers[index] : undefined,
+  }));
+  const inUse = (pair: { towerNo: string; locationNo?: string }) =>
+    existingTowerNos.has(pair.towerNo.toLowerCase()) ||
+    Boolean(pair.locationNo && existingLocationNos.has(pair.locationNo.toLowerCase()));
+  const clashes = pairs.filter(inUse);
+  const toAddPairs = skipExisting ? pairs.filter((pair) => !inUse(pair)) : pairs;
+  const toAdd = toAddPairs.map((pair) => pair.towerNo);
   const countInvalid = !(Number(count) >= 1 && Number(count) <= MAX_SERIES);
 
+  const pairLabel = (pair: { towerNo: string; locationNo?: string }) =>
+    pair.locationNo ? `${pair.locationNo} · ${pair.towerNo}` : pair.towerNo;
   const preview =
-    toAdd.length > 3
-      ? `${toAdd.slice(0, 2).join(", ")} … ${toAdd[toAdd.length - 1]}`
-      : toAdd.join(", ");
+    toAddPairs.length > 3
+      ? `${toAddPairs.slice(0, 2).map(pairLabel).join(", ")} … ${pairLabel(toAddPairs[toAddPairs.length - 1])}`
+      : toAddPairs.map(pairLabel).join(", ");
 
   const handleAdd = () => {
     const values: TowerSeriesResult["shared"] = {};
@@ -100,7 +134,11 @@ export function TowerSeriesDialog({
       const value = shared[column.builtIn]?.trim();
       if (value) values[column.builtIn] = value;
     }
-    onAdd({ towerNos: toAdd, shared: values });
+    onAdd({
+      towerNos: toAdd,
+      ...(withLocations ? { locationNos: toAddPairs.map((pair) => pair.locationNo ?? "") } : {}),
+      shared: values,
+    });
     onOpenChange(false);
   };
 
@@ -150,6 +188,55 @@ export function TowerSeriesDialog({
               <Input id="series-digits" inputMode="numeric" value={digits} onChange={(event) => setDigits(event.target.value)} />
             </div>
           </div>
+
+          {locationColumn ? (
+            <div className="space-y-3 rounded-lg border p-3">
+              <label className="flex items-center gap-2 text-sm font-semibold">
+                <Checkbox
+                  checked={numberLocations}
+                  onCheckedChange={(checked) => setNumberLocations(checked === true)}
+                />
+                Number the {locationColumn.label} too
+                <InfoTip label={`About numbering the ${locationColumn.label}`}>
+                  Gives each tower of the series its place on the line: 1, 2, 3 … beside T-001, T-002,
+                  T-003. A prefix such as AP- gives AP-1, AP-2. A number already used by another tower
+                  is skipped with its tower, or flagged.
+                </InfoTip>
+              </label>
+              {numberLocations ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="series-location-prefix">Prefix</Label>
+                    <Input
+                      id="series-location-prefix"
+                      value={locationPrefix}
+                      maxLength={10}
+                      placeholder="none"
+                      onChange={(event) => setLocationPrefix(event.target.value)}
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="series-location-start">Start at</Label>
+                    <Input
+                      id="series-location-start"
+                      inputMode="numeric"
+                      value={locationStart}
+                      onChange={(event) => setLocationStart(event.target.value)}
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="series-location-step">Step</Label>
+                    <Input
+                      id="series-location-step"
+                      inputMode="numeric"
+                      value={locationStep}
+                      onChange={(event) => setLocationStep(event.target.value)}
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {sharedColumns.length ? (
             <div className="space-y-2 rounded-lg border p-3">

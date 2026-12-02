@@ -55,6 +55,7 @@ import { exportWorkbook } from "@/lib/report-excel";
 import {
   TOWER_ACTIVITIES,
   formatCustomFieldValue,
+  towerLabel,
   validateTowerDraft,
   type ProjectTower,
   type ProjectTowerDraft,
@@ -80,6 +81,7 @@ import { useTowerProgress } from "./tower-progress-provider";
 /* ── Add / edit ─────────────────────────────────────────────────────────────────────────────── */
 
 const emptyDraft = (): ProjectTowerDraft => ({
+  locationNo: "",
   towerNo: "",
   towerType: "",
   section: "",
@@ -91,6 +93,7 @@ const emptyDraft = (): ProjectTowerDraft => ({
 });
 
 const draftOf = (tower: ProjectTower): ProjectTowerDraft => ({
+  locationNo: tower.locationNo ?? "",
   towerNo: tower.towerNo,
   towerType: tower.towerType ?? "",
   section: tower.section ?? "",
@@ -141,7 +144,19 @@ export function TowerFormDialog({
     [towers, tower?.id],
   );
 
-  const errors = useMemo(() => validateTowerDraft(draft, otherTowerNos), [draft, otherTowerNos]);
+  const otherLocationNos = useMemo(
+    () =>
+      towers
+        .filter((entry) => entry.id !== tower?.id)
+        .map((entry) => entry.locationNo ?? "")
+        .filter(Boolean),
+    [towers, tower?.id],
+  );
+
+  const errors = useMemo(
+    () => validateTowerDraft(draft, otherTowerNos, undefined, otherLocationNos),
+    [draft, otherTowerNos, otherLocationNos],
+  );
 
   const set = <K extends keyof ProjectTowerDraft>(key: K, value: ProjectTowerDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }));
@@ -190,6 +205,16 @@ export function TowerFormDialog({
 
         <div className={PM_DIALOG.body}>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="tower-location-no">Tower Location No</Label>
+              <Input
+                id="tower-location-no"
+                value={draft.locationNo ?? ""}
+                onChange={(event) => set("locationNo", event.target.value)}
+                maxLength={20}
+                placeholder="12"
+              />
+            </div>
             <div className="space-y-2">
               <Label htmlFor="tower-no">Tower number *</Label>
               <Input
@@ -342,7 +367,7 @@ export function TowerDeleteDialog({
     <AlertDialog open={Boolean(tower)} onOpenChange={(open) => !open && onOpenChange(false)}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Remove tower {tower?.towerNo}?</AlertDialogTitle>
+          <AlertDialogTitle>Remove tower {tower ? towerLabel(tower) : ""}?</AlertDialogTitle>
           <AlertDialogDescription>
             The tower leaves the register and every report. This is only possible while it holds no
             recorded progress; its audit-log entry remains either way.
@@ -426,6 +451,10 @@ export function TowerImportDialog({
   const [isImporting, setIsImporting] = useState(false);
 
   const existingTowerNos = useMemo(() => towers.map((tower) => tower.towerNo), [towers]);
+  const existingLocationNos = useMemo(
+    () => towers.map((tower) => tower.locationNo ?? "").filter(Boolean),
+    [towers],
+  );
 
   const reset = () => {
     setFileName("");
@@ -443,7 +472,7 @@ export function TowerImportDialog({
       const rows = isExcel
         ? await readWorkbookRows(file)
         : await file.text().then((text) => parseDelimitedText(text, detectDelimiter(text)));
-      setResult(parseTowerImportRows(rows, existingTowerNos, importConfig));
+      setResult(parseTowerImportRows(rows, existingTowerNos, importConfig, existingLocationNos));
     } catch (error) {
       console.error("Failed to read the tower schedule:", error);
       toast({
@@ -614,7 +643,15 @@ export function TowerImportDialog({
                     <Table className="min-w-[640px]" containerClassName="overflow-visible">
                       <TableHeader className="sticky top-0 z-20 bg-slate-100">
                         <TableRow>
-                          <TableHead className="sticky left-0 z-20 bg-slate-100">Tower</TableHead>
+                          {/* The first column is pinned: Loc No when the sheet has one, else Tower. */}
+                          {result.columnMap.locationNo ? (
+                            <TableHead className="sticky left-0 z-20 whitespace-nowrap bg-slate-100">Loc No</TableHead>
+                          ) : null}
+                          <TableHead
+                            className={cn(!result.columnMap.locationNo && "sticky left-0 z-20 bg-slate-100")}
+                          >
+                            Tower
+                          </TableHead>
                           <TableHead>Type</TableHead>
                           <TableHead>Section</TableHead>
                           <TableHead>Location</TableHead>
@@ -633,7 +670,17 @@ export function TowerImportDialog({
                       <TableBody>
                         {result.towers.map((tower) => (
                           <TableRow key={tower.towerNo}>
-                            <TableCell className="sticky left-0 z-10 bg-background font-medium">
+                            {result.columnMap.locationNo ? (
+                              <TableCell className="sticky left-0 z-10 bg-background font-medium tabular-nums">
+                                {tower.locationNo || "—"}
+                              </TableCell>
+                            ) : null}
+                            <TableCell
+                              className={cn(
+                                "font-medium",
+                                !result.columnMap.locationNo && "sticky left-0 z-10 bg-background",
+                              )}
+                            >
                               {tower.towerNo}
                             </TableCell>
                             <TableCell>{tower.towerType || "—"}</TableCell>

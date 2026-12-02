@@ -11,8 +11,10 @@
  * against the other rows, and against the project's field rules. Save writes every ready row in one
  * go; rows that still need attention stay on the page with their problems shown.
  *
- * Desktop is a sideways-scrolling table with the Tower No column pinned; a phone gets one card per
- * row. Only one of the two is mounted, so inputs and pop-overs never exist twice.
+ * Desktop is a sideways-scrolling table with the Location No and Tower No columns pinned; a phone
+ * gets one card per row. Only one of the two is mounted, so inputs and pop-overs never exist twice.
+ * Location Nos (the tower's place on the line) are checked like tower numbers: unique on the project
+ * and on the page.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
@@ -91,6 +93,10 @@ export function AddTowersView() {
   const gridRef = useRef<HTMLDivElement>(null);
 
   const projectTowerNos = useMemo(() => towers.map((tower) => tower.towerNo), [towers]);
+  const projectLocationNos = useMemo(
+    () => towers.map((tower) => tower.locationNo ?? "").filter(Boolean),
+    [towers],
+  );
   const towerConfig = useMemo(
     () => ({ fieldControl: settings.fieldControl, towerFields: settings.towerFields }),
     [settings.fieldControl, settings.towerFields],
@@ -99,22 +105,30 @@ export function AddTowersView() {
   /** Every row checked: against the project's towers, its rules, and the other rows on the page. */
   const evaluated = useMemo<EvaluatedRow[]>(() => {
     const counts = new Map<string, number>();
+    const locationCounts = new Map<string, number>();
     rows.forEach((row) => {
       const towerNo = row.values.towerNo.trim().toLowerCase();
       if (towerNo) counts.set(towerNo, (counts.get(towerNo) ?? 0) + 1);
+      const locationNo = row.values.locationNo.trim().toLowerCase();
+      if (locationNo) locationCounts.set(locationNo, (locationCounts.get(locationNo) ?? 0) + 1);
     });
     return rows.map((row): EvaluatedRow => {
       const { draft, errors } = towerDraftFromValues(row.values, towerConfig, {
         existingTowerNos: projectTowerNos,
+        existingLocationNos: projectLocationNos,
       });
       if (!hasTowerFormContent(row.values)) return { row, status: "empty", draft, errors: {} };
       const towerNo = row.values.towerNo.trim();
       if (towerNo && (counts.get(towerNo.toLowerCase()) ?? 0) > 1 && !errors.towerNo) {
         errors.towerNo = `${towerNo} is entered more than once on this page.`;
       }
+      const locationNo = row.values.locationNo.trim();
+      if (locationNo && (locationCounts.get(locationNo.toLowerCase()) ?? 0) > 1 && !errors.locationNo) {
+        errors.locationNo = `Location No ${locationNo} is entered more than once on this page.`;
+      }
       return { row, status: Object.keys(errors).length ? "invalid" : "ready", draft, errors };
     });
-  }, [rows, towerConfig, projectTowerNos]);
+  }, [rows, towerConfig, projectTowerNos, projectLocationNos]);
 
   const readyCount = evaluated.filter((entry) => entry.status === "ready").length;
   const invalidCount = evaluated.filter((entry) => entry.status === "invalid").length;
@@ -185,13 +199,23 @@ export function AddTowersView() {
     return set;
   }, [projectTowerNos, rows]);
 
-  const handleSeries = ({ towerNos, shared }: TowerSeriesResult) => {
+  const usedLocationNos = useMemo(() => {
+    const set = new Set(projectLocationNos.map((locationNo) => locationNo.trim().toLowerCase()));
+    rows.forEach((row) => {
+      const locationNo = row.values.locationNo.trim().toLowerCase();
+      if (locationNo) set.add(locationNo);
+    });
+    return set;
+  }, [projectLocationNos, rows]);
+
+  const handleSeries = ({ towerNos, locationNos, shared }: TowerSeriesResult) => {
     const towerNoColumn = columns.find((column) => column.builtIn === "towerNo");
     if (!towerNoColumn) return;
     appendRows(
-      towerNos.map((towerNo) => {
+      towerNos.map((towerNo, index) => {
         const row = newTowerRow();
-        row.values = { ...row.values, ...shared, towerNo };
+        const locationNo = locationNos?.[index];
+        row.values = { ...row.values, ...shared, towerNo, ...(locationNo ? { locationNo } : {}) };
         return row;
       }),
     );
@@ -326,6 +350,15 @@ export function AddTowersView() {
         disabled={isSaving}
       />
     );
+  };
+
+  /** The pinned columns: the first, and Tower No beside a Location No column that comes first. */
+  const pinnedClass = (columnIndex: number, header: boolean) => {
+    if (columnIndex === 0) return cn("sticky left-10", header ? "z-20" : "z-10 bg-card");
+    if (columnIndex === 1 && columns[0]?.builtIn === "locationNo" && columns[1]?.builtIn === "towerNo") {
+      return cn("sticky left-[8.5rem]", header ? "z-20" : "z-10 bg-card");
+    }
+    return undefined;
   };
 
   const statusPill = (status: RowStatus) =>
@@ -476,7 +509,7 @@ export function AddTowersView() {
                       className={cn(
                         "border-b bg-muted px-2 py-2 text-left text-xs font-semibold text-muted-foreground",
                         towerColumnWidth(column),
-                        columnIndex === 0 && "sticky left-10 z-20",
+                        pinnedClass(columnIndex, true),
                       )}
                     >
                       {column.label}
@@ -514,7 +547,7 @@ export function AddTowersView() {
                           className={cn(
                             "border-b px-1.5 py-1.5 align-top",
                             towerColumnWidth(column),
-                            columnIndex === 0 && "sticky left-10 z-10 bg-card",
+                            pinnedClass(columnIndex, false),
                           )}
                           onPaste={(event) => handleCellPaste(event, rowIndex, columnIndex)}
                         >
@@ -559,6 +592,7 @@ export function AddTowersView() {
         onOpenChange={setIsSeriesOpen}
         columns={columns}
         existingTowerNos={usedTowerNos}
+        existingLocationNos={usedLocationNos}
         onAdd={handleSeries}
       />
       <TowerPasteDialog open={isPasteOpen} onOpenChange={setIsPasteOpen} columns={columns} onPaste={handlePasteDialog} />

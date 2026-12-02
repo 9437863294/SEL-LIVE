@@ -281,10 +281,27 @@ export async function loadTowerProgressWorkspace(
 
 /* ── Settings ───────────────────────────────────────────────────────────────────────────────── */
 
+/** The settings document's own keys — what a settings page can write. */
+export const TOWER_SETTINGS_KEYS = [
+  "evidenceEnforcement",
+  "requireGps",
+  "requireVerification",
+  "clientReportsRequireApprovedPhotos",
+  "delayThresholdDays",
+  "watermarkOrganisation",
+  "activities",
+  "towerFields",
+  "fieldControl",
+] as const;
+export type TowerSettingsKey = (typeof TOWER_SETTINGS_KEYS)[number];
+
 export async function saveTowerProgressSettings(
   context: TowerProjectContext,
   settings: TowerProgressSettings,
   actor: TowerActor,
+  /** `only`: the keys to write — a settings page writes its own part, so a colleague's change to
+   *  another part, saved meanwhile, is not overwritten with what this page loaded. */
+  options: { only?: readonly TowerSettingsKey[] } = {},
 ): Promise<void> {
   await setDoc(
     settingsRef(context.globalProjectId),
@@ -304,22 +321,7 @@ export async function saveTowerProgressSettings(
     // A plain merge keeps map keys it is not given, so a cleared field-control override would
     // survive. Every key written here is replaced whole. (Weights, retired 2026-12-02, are no longer
     // written or read; a project's old activityWeights map is left stored.)
-    {
-      mergeFields: [
-        "evidenceEnforcement",
-        "requireGps",
-        "requireVerification",
-        "clientReportsRequireApprovedPhotos",
-        "delayThresholdDays",
-        "watermarkOrganisation",
-        "activities",
-        "towerFields",
-        "fieldControl",
-        "updatedAt",
-        "updatedBy",
-        "updatedByName",
-      ],
-    },
+    { mergeFields: [...(options.only ?? TOWER_SETTINGS_KEYS), "updatedAt", "updatedBy", "updatedByName"] },
   );
   void logUserActivity({
     userId: actor.id,
@@ -924,11 +926,19 @@ export async function deleteTowerProgressUpdate(
   actor: TowerActor,
 ): Promise<void> {
   await deleteDoc(updateRef(context.globalProjectId, update.id));
-  await Promise.all(
-    update.photos
-      .filter((photo) => photo.storagePath)
-      .map((photo) => deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined)),
-  );
+  // A stretch's photographs are shared by all its spans: they stay while another span holds them.
+  const shared = update.stretch
+    ? !(await getDocs(
+        query(updatesRef(context.globalProjectId), where("stretch.id", "==", update.stretch.id)),
+      )).empty
+    : false;
+  if (!shared) {
+    await Promise.all(
+      update.photos
+        .filter((photo) => photo.storagePath)
+        .map((photo) => deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined)),
+    );
+  }
   await recomputeTower(context.globalProjectId, update.towerId, actor);
   void logUserActivity({
     userId: actor.id,
@@ -946,6 +956,231 @@ export async function deleteTowerProgressUpdate(
     recordId: update.id,
     recordRef: `${update.towerNo} · ${update.activity}`,
   });
+}
+
+/* ── Stretches (Stringing) ──────────────────────────────────────────────────────────────────── */
+
+/** Runs `task` over `items`, at most `limit` at a time — enough to be quick, few enough that a
+ *  60-span stretch does not open 60 transactions against the same project at once. */
+async function runLimited<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      await task(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
+export interface RecordStretchInput {
+  activity: TowerActivity;
+  /** The towers at the two ends of the stretch, and the spans it covers (from planTowerStretch). */
+  fromTower: ProjectTower;
+  toTower: ProjectTower;
+  /** Every span between the ends, written or not — its count goes on the stretch reference. */
+  spanCount: number;
+  spans: ReadonlyArray<{ tower: ProjectTower; fromStatus: TowerActivityStatus; quantityM?: number }>;
+  toStatus: TowerActivityStatus;
+  progressDate: string;
+  remarks: string;
+  reason: string;
+  gps?: TowerGpsFix | null;
+  photos: PhotoUploadInput[];
+  /** Towers whose span is saved short of its photographs under the project's `warn` rule. */
+  shortfallTowerIds: readonly string[];
+  customFields?: TowerCustomFieldValues;
+}
+
+/**
+ * Records a stretch: one progress update per span, each carrying the stretch, then every tower
+ * recomputed from its history as a single update would be.
+ *
+ * The photographs upload once and are attached to every span's update — one photograph of a strung
+ * stretch is evidence for each span in it — so they are only removed from storage when the last
+ * update that holds them goes (deleteTowerProgressUpdate / deleteTowerStretch).
+ */
+export async function recordTowerStretch(
+  context: TowerProjectContext,
+  input: RecordStretchInput,
+  settings: TowerProgressSettings,
+  actor: TowerActor,
+): Promise<{ stretchId: string; written: number; verificationState: TowerVerificationState }> {
+  if (!input.spans.length) return { stretchId: "", written: 0, verificationState: "Approved" };
+  const stretchId = doc(updatesRef(context.globalProjectId)).id;
+  const photos = input.photos.length
+    ? await uploadPhotos(context.globalProjectId, input.spans[0].tower.id, input.activity, input.photos)
+    : [];
+  const verificationState: TowerVerificationState = settings.requireVerification ? "Pending" : "Approved";
+  const stretch: TowerStretchRef = {
+    id: stretchId,
+    fromTowerId: input.fromTower.id,
+    toTowerId: input.toTower.id,
+    fromLocationNo: input.fromTower.locationNo ?? "",
+    toLocationNo: input.toTower.locationNo ?? "",
+    fromTowerNo: input.fromTower.towerNo,
+    toTowerNo: input.toTower.towerNo,
+    spans: input.spanCount,
+  };
+  const customFields = readCustomFieldValues(input.customFields ?? {});
+  const shortfall = new Set(input.shortfallTowerIds);
+
+  try {
+    for (let index = 0; index < input.spans.length; index += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      input.spans.slice(index, index + BATCH_LIMIT).forEach((span) => {
+        const payload: Record<string, unknown> = {
+          towerId: span.tower.id,
+          towerNo: span.tower.towerNo,
+          locationNo: span.tower.locationNo ?? "",
+          towerType: span.tower.towerType ?? "",
+          location: span.tower.location ?? "",
+          contractor: span.tower.contractor ?? "",
+          activity: input.activity,
+          fromStatus: span.fromStatus,
+          toStatus: input.toStatus,
+          progressDate: input.progressDate,
+          remarks: input.remarks.trim(),
+          reason: input.reason.trim(),
+          photos,
+          gps: input.gps ?? null,
+          verificationState,
+          evidenceShortfall: shortfall.has(span.tower.id),
+          stretch,
+          createdBy: actor.id,
+          createdByName: actor.name,
+          createdAt: serverTimestamp(),
+        };
+        if (span.quantityM !== undefined && Number.isFinite(span.quantityM) && span.quantityM > 0) {
+          payload.quantityM = span.quantityM;
+        }
+        if (Object.keys(customFields).length) payload.customFields = customFields;
+        if (verificationState === "Approved") {
+          payload.verifiedById = actor.id;
+          payload.verifiedByName = actor.name;
+          payload.verifiedAt = new Date().toISOString();
+        }
+        batch.set(doc(updatesRef(context.globalProjectId)), payload);
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    // Nothing written by an earlier chunk is left half-done on purpose: a stretch over 450 spans is
+    // rare, and its written spans are complete updates the page lists and can remove as one.
+    if (input.spans.length <= BATCH_LIMIT) {
+      await Promise.all(
+        photos.map((photo) => deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined)),
+      );
+    }
+    throw error;
+  }
+
+  await runLimited(input.spans, 6, (span) => recomputeTower(context.globalProjectId, span.tower.id, actor));
+
+  void logUserActivity({
+    userId: actor.id,
+    userName: actor.name,
+    userEmail: actor.email,
+    module: "Project Management",
+    action: "Record Stringing Stretch",
+    details: {
+      project: context.projectName,
+      activity: input.activity,
+      from: input.fromTower.locationNo || input.fromTower.towerNo,
+      to: input.toTower.locationNo || input.toTower.towerNo,
+      spans: input.spans.length,
+      toStatus: input.toStatus,
+      progressDate: input.progressDate,
+      photoCount: photos.length,
+    },
+    recordId: stretchId,
+    recordRef: `${input.fromTower.locationNo || input.fromTower.towerNo} → ${input.toTower.locationNo || input.toTower.towerNo} · ${input.activity}`,
+  });
+
+  return { stretchId, written: input.spans.length, verificationState };
+}
+
+/** Approves or rejects every update of a stretch still awaiting a decision, then recomputes. */
+export async function decideTowerStretch(
+  context: TowerProjectContext,
+  updates: readonly TowerProgressUpdate[],
+  decision: Exclude<TowerVerificationState, "Pending">,
+  remarks: string,
+  actor: TowerActor,
+): Promise<number> {
+  const pending = updates.filter((update) => update.verificationState === "Pending");
+  for (let index = 0; index < pending.length; index += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    pending.slice(index, index + BATCH_LIMIT).forEach((update) => {
+      batch.set(
+        updateRef(context.globalProjectId, update.id),
+        {
+          verificationState: decision,
+          verifiedById: actor.id,
+          verifiedByName: actor.name,
+          verifiedAt: new Date().toISOString(),
+          verificationRemarks: remarks.trim(),
+        },
+        { merge: true },
+      );
+    });
+    await batch.commit();
+  }
+  await runLimited(
+    Array.from(new Set(pending.map((update) => update.towerId))),
+    6,
+    (towerId) => recomputeTower(context.globalProjectId, towerId, actor),
+  );
+  const first = pending[0];
+  if (first) {
+    void logUserActivity({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      module: "Project Management",
+      action: `${decision} Stringing Stretch`,
+      details: { project: context.projectName, activity: first.activity, spans: pending.length, remarks: remarks.trim() },
+      recordId: first.stretch?.id,
+      recordRef: first.stretch ? `${first.stretch.fromLocationNo || first.stretch.fromTowerNo} → ${first.stretch.toLocationNo || first.stretch.toTowerNo}` : first.towerNo,
+    });
+  }
+  return pending.length;
+}
+
+/** Removes a stretch — every update it wrote, and its photographs — then recomputes the towers. */
+export async function deleteTowerStretch(
+  context: TowerProjectContext,
+  updates: readonly TowerProgressUpdate[],
+  actor: TowerActor,
+): Promise<void> {
+  for (let index = 0; index < updates.length; index += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    updates.slice(index, index + BATCH_LIMIT).forEach((update) => batch.delete(updateRef(context.globalProjectId, update.id)));
+    await batch.commit();
+  }
+  const paths = Array.from(
+    new Set(updates.flatMap((update) => update.photos.map((photo) => photo.storagePath)).filter(Boolean)),
+  );
+  await Promise.all(paths.map((path) => deleteObject(storageRef(storage, path)).catch(() => undefined)));
+  await runLimited(
+    Array.from(new Set(updates.map((update) => update.towerId))),
+    6,
+    (towerId) => recomputeTower(context.globalProjectId, towerId, actor),
+  );
+  const first = updates[0];
+  if (first) {
+    void logUserActivity({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      module: "Project Management",
+      action: "Delete Stringing Stretch",
+      details: { project: context.projectName, activity: first.activity, spans: updates.length, progressDate: first.progressDate },
+      recordId: first.stretch?.id,
+      recordRef: first.stretch ? `${first.stretch.fromLocationNo || first.stretch.fromTowerNo} → ${first.stretch.toLocationNo || first.stretch.toTowerNo}` : first.towerNo,
+    });
+  }
 }
 
 /* ── Device capture helpers ─────────────────────────────────────────────────────────────────── */

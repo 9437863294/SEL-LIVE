@@ -1,47 +1,45 @@
 "use client";
 
 /**
- * Per-project Tower Progress settings: General (evidence rules, delay threshold, watermark),
- * Activities (the project's own list, recording styles, photographs and progress fields), Tower fields (its
- * own fields on every tower) and Field control (the built-in form fields). The view is
- * `settings-view.tsx`; this page resolves the open tab from `?tab=` and keeps it there.
+ * Per-project Tower Progress settings: the hub (`settings-view.tsx`), with one page per area under
+ * it — General, Activities (and one page per activity), Tower fields and Field control. A link from
+ * before the hub (`?tab=control`) is sent on to the matching page.
  */
 
-import { useState } from "react";
+import { useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { towerProgressHref } from "@/lib/project-management-tower-progress";
 import { useTowerProgress } from "@/components/project-management/tower-progress/tower-progress-provider";
-import { TowerProgressGuard } from "@/components/project-management/tower-progress/tower-progress-ui";
 import {
-  TOWER_SETTINGS_AREAS,
-  TowerSettingsView,
+  TowerProgressGuard,
+  TowerProgressLoading,
+} from "@/components/project-management/tower-progress/tower-progress-ui";
+import { TowerSettingsHubView } from "@/components/project-management/tower-progress/settings-view";
+import {
   isTowerSettingsArea,
-  type TowerSettingsArea,
-} from "@/components/project-management/tower-progress/settings-view";
-
-const FIRST_AREA = TOWER_SETTINGS_AREAS[0].id;
+  towerSettingsArea,
+  towerSettingsHref,
+} from "@/components/project-management/tower-progress/settings-editor";
 
 export default function TowerProgressSettingsPage() {
   const { permissions } = useTowerProgress();
   return (
     <TowerProgressGuard requires={permissions.viewSettings} requiresLabel="Tower Progress settings">
-      <SettingsScreen />
+      <SettingsHubScreen />
     </TowerProgressGuard>
   );
 }
 
-function SettingsScreen() {
+function SettingsHubScreen() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { mappingId } = useTowerProgress();
-  const tabParam = searchParams?.get("tab");
-  const [tab, setTab] = useState<TowerSettingsArea>(() => (isTowerSettingsArea(tabParam) ? tabParam : FIRST_AREA));
+  const tab = searchParams?.get("tab");
+  const target = isTowerSettingsArea(tab) ? towerSettingsHref(mappingId, towerSettingsArea(tab).segment) : null;
 
-  const changeTab = (next: TowerSettingsArea) => {
-    setTab(next);
-    const href = towerProgressHref(mappingId, "settings");
-    router.replace(next === FIRST_AREA ? href : `${href}&tab=${next}`, { scroll: false });
-  };
+  useEffect(() => {
+    if (target) router.replace(target);
+  }, [target, router]);
 
-  return <TowerSettingsView tab={tab} onTabChange={changeTab} />;
+  if (target) return <TowerProgressLoading tiles={4} />;
+  return <TowerSettingsHubView />;
 }

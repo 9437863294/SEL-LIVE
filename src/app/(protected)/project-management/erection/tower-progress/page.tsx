@@ -43,6 +43,7 @@ import {
   activityDefinition,
   formatKm,
   formatTowerDate,
+  towerLabel,
   towerProgressHref,
   type ActivitySummary,
 } from "@/lib/project-management-tower-progress";
@@ -92,7 +93,7 @@ function barParts(activity: ActivitySummary) {
 }
 
 function Dashboard() {
-  const { mappingId, towers, updates, summary, permissions, reload, error } = useTowerProgress();
+  const { mappingId, towers, updates, summary, permissions, reload, error, towerById } = useTowerProgress();
 
   const pendingVerification = updates.filter((update) => update.verificationState === "Pending");
   const latestPhotos = buildLatestPhotoRows(towers, updates)
@@ -476,7 +477,7 @@ function Dashboard() {
                           href={towerProgressHref(mappingId, `towers/${row.towerId}`)}
                           className="truncate text-sm font-bold hover:underline"
                         >
-                          {row.towerNo}
+                          {towerLabel({ towerNo: row.towerNo, locationNo: towerById(row.towerId)?.locationNo })}
                         </Link>
                         <StatusBadge status={row.status} tone={ACTIVITY_STATUS_TONE[row.status]} />
                       </div>

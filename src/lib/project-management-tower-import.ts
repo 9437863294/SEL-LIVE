@@ -1,10 +1,14 @@
 /**
  * Bulk tower import.
  *
- * A tower schedule arrives from the client as a spreadsheet — 186 rows of tower number, type,
- * location, coordinates and contractor — so that is the shape this accepts. Column order is not
- * fixed and headings vary between clients ("Tower No", "Loc No", "Structure No" all mean the same
- * thing), so headings are matched by alias rather than position.
+ * A tower schedule arrives from the client as a spreadsheet — 186 rows of location number, tower
+ * number, type, location, coordinates and contractor — so that is the shape this accepts. Column
+ * order is not fixed and headings vary between clients ("Tower No", "Structure No"; "Loc No",
+ * "Location No"), so headings are matched by alias rather than position.
+ *
+ * Location No (the tower's place on the line, 2026-12-02) has its own column. A schedule whose only
+ * number is a "Loc No" column still imports as before: with no Tower No column, that column is read
+ * as the tower number.
  *
  * The parse is deliberately all-or-nothing per row and never partially applies: a row with a bad
  * coordinate is reported and skipped rather than imported with the coordinate dropped, because a
@@ -21,6 +25,7 @@
  */
 
 import {
+  compareTowers,
   parseCustomFieldInput,
   parseTowerSequence,
   towerFieldSetting,
@@ -44,9 +49,23 @@ export interface TowerImportColumn {
 
 export const TOWER_IMPORT_COLUMNS: TowerImportColumn[] = [
   {
+    key: "locationNo",
+    label: "Location No",
+    aliases: [
+      "locationno",
+      "locno",
+      "locationnumber",
+      "locnumber",
+      "towerlocationno",
+      "towerlocationnumber",
+      "towerlocno",
+      "loc",
+    ],
+  },
+  {
     key: "towerNo",
     label: "Tower No",
-    aliases: ["towerno", "tower", "towernumber", "locno", "locationno", "structureno", "no", "slno"],
+    aliases: ["towerno", "tower", "towernumber", "structureno", "no", "slno"],
     required: true,
   },
   {
@@ -91,6 +110,7 @@ export const TOWER_IMPORT_TEMPLATE_HEADERS = TOWER_IMPORT_COLUMNS.map((column) =
 
 /** A sample row, so the template shows the expected coordinate format rather than describing it. */
 export const TOWER_IMPORT_TEMPLATE_SAMPLE = [
+  "1",
   "T-001",
   "DA+3",
   "Section 1",
@@ -150,6 +170,8 @@ export interface TowerImportIssue {
   message: string;
 }
 
+const foldKey = (value: string) => value.trim().toLowerCase();
+
 export interface TowerImportResult {
   /** Rows that parsed and validated, ready to write. */
   towers: ProjectTowerDraft[];
@@ -204,6 +226,8 @@ export function parseTowerImportRows(
   existingTowerNos: readonly string[] = [],
   /** The project's field control and tower fields; without them only the built-in columns are read. */
   config?: TowerImportConfig,
+  /** Location Nos already on the project's towers — a row repeating one is rejected. */
+  existingLocationNos: readonly string[] = [],
 ): TowerImportResult {
   const result: TowerImportResult = {
     towers: [],
@@ -262,6 +286,15 @@ export function parseTowerImportRows(
     );
   });
 
+  // A schedule numbered only by "Loc No" — the import's old reading — keeps importing: with no Tower
+  // No column, the location column is the tower number, as it always was.
+  if (!indexByField.has("towerNo") && indexByField.has("locationNo")) {
+    indexByField.set("towerNo", indexByField.get("locationNo")!);
+    indexByField.delete("locationNo");
+    result.columnMap.towerNo = result.columnMap.locationNo;
+    delete result.columnMap.locationNo;
+  }
+
   result.unmappedHeadings = headerRow
     .map((heading, columnIndex) => (usedColumns.has(columnIndex) ? "" : String(heading ?? "").trim()))
     .filter(Boolean);
@@ -284,6 +317,9 @@ export function parseTowerImportRows(
   };
 
   const seen = new Set(existingTowerNos.map((towerNo) => towerNo.trim().toLowerCase()));
+  const projectLocations = new Set(existingLocationNos.map(foldKey).filter(Boolean));
+  /** Location Nos taken by earlier rows of this file, with the row that took each. */
+  const fileLocations = new Map<string, number>();
 
   rows.slice(headerIndex + 1).forEach((row, offset) => {
     const rowNumber = headerIndex + 2 + offset;
@@ -338,7 +374,22 @@ export function parseTowerImportRows(
       return;
     }
 
+    const locationNo = cell(row, "locationNo");
+    if (locationNo) {
+      const key = foldKey(locationNo);
+      if (projectLocations.has(key)) {
+        result.issues.push({ row: rowNumber, towerNo, message: `Location No ${locationNo} is already used by another tower.` });
+        return;
+      }
+      const earlier = fileLocations.get(key);
+      if (earlier !== undefined) {
+        result.issues.push({ row: rowNumber, towerNo, message: `Location No ${locationNo} is also on row ${earlier} of this file.` });
+        return;
+      }
+    }
+
     const draft: ProjectTowerDraft = {
+      ...(locationNo ? { locationNo } : {}),
       towerNo,
       towerType: cell(row, "towerType") || undefined,
       section: cell(row, "section") || undefined,
@@ -357,13 +408,16 @@ export function parseTowerImportRows(
     }
 
     seen.add(towerNo.toLowerCase());
+    if (locationNo) fileLocations.set(foldKey(locationNo), rowNumber);
     result.towers.push(draft);
   });
 
-  result.towers.sort(
-    (a, b) =>
-      parseTowerSequence(a.towerNo) - parseTowerSequence(b.towerNo) ||
-      a.towerNo.localeCompare(b.towerNo, undefined, { numeric: true }),
+  // Line order: by Location No where the sheet gives one, then by tower number.
+  result.towers.sort((a, b) =>
+    compareTowers(
+      { ...a, sequence: parseTowerSequence(a.towerNo) },
+      { ...b, sequence: parseTowerSequence(b.towerNo) },
+    ),
   );
 
   return result;

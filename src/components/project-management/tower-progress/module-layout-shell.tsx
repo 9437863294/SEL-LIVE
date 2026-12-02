@@ -16,6 +16,7 @@ import Link from "next/link";
 import {
   ArrowLeft,
   BarChart3,
+  Cable,
   Layers,
   LayoutDashboard,
   ListTree,
@@ -94,6 +95,16 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
             match: (pathname) => under(pathname, "activity"),
             children: activities,
             visible: activities.length > 0,
+          },
+          {
+            // Stretches "Loc 1 → Loc 12" for the activities counted per span (the user, 2026-12-02).
+            id: "stringing",
+            label: "Stringing",
+            href: href("stringing"),
+            icon: Cable,
+            tone: "sky",
+            match: (pathname) => under(pathname, "stringing"),
+            visible: TOWER_ACTIVITY_LIST.some((definition) => definition.measure === "span"),
           },
         ],
       },
