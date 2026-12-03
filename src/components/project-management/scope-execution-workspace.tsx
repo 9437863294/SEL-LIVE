@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  Activity,
   AlertTriangle,
   ArrowLeft,
   CalendarClock,
@@ -13,9 +12,7 @@ import {
   Loader2,
   Pencil,
   Plus,
-  RadioTower,
   RefreshCw,
-  Ruler,
   ShieldAlert,
   Trash2,
 } from "lucide-react";
@@ -31,6 +28,7 @@ import {
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useAuthorization } from "@/hooks/useAuthorization";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
 import { projectBoqValue } from "@/lib/project-management-dashboard";
@@ -50,14 +48,6 @@ import {
 import { reconcileBoqQuantities } from "@/lib/boq-quantity-control";
 import { DEFAULT_VARIATION_TOLERANCE_PCT } from "@/lib/project-management-variations";
 import { isBoqSectionHeader } from "@/lib/project-management-boq-columns";
-// Single source of truth for where the JMC screens live, so this link cannot drift from the routes.
-import { PM_JMC_BASE_PATH } from "@/lib/jmc-module";
-import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
-import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
-import {
-  TOWER_PROGRESS_PERMISSION_RESOURCE,
-  towerProgressHref,
-} from "@/lib/project-management-tower-progress";
 import {
   WORK_PACKAGE_COLLECTION,
   WORK_PACKAGE_PRIORITIES,
@@ -203,19 +193,18 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const { toast } = useToast();
   const resource = `Project Management.${scope}`;
-  // Every right here is this scope's own, or the linked screen's own. BOQ View and BOQ Export used
-  // to stand in for Civil/Erection, and the DPR, JMC and Tower Progress buttons borrowed this scope's
-  // or Billing Recon's rights — while the screens behind them check their own resources.
+  // Every right here is this scope's own. BOQ View and BOQ Export used to stand in for
+  // Civil/Erection. The Daily Progress, JMC and Tower Progress buttons that sat in this header now
+  // live on the scope's hub, each checked against its own screen's right there.
   const canView = can("View", resource);
   const canAdd = can("Add", resource);
   const canEdit = can("Edit", resource);
   const canDelete = can("Delete", resource);
   const canExport = can("Export", resource);
-  const canViewJmc = can("View", "Project Management.JMC");
-  const canViewDpr = can("View", DPR_PERMISSION_RESOURCE);
-  // Site staff with only Site progress open their daily entry instead.
-  const canViewSiteProgress = can("View", DPR_SITE_PERMISSION_RESOURCE);
-  const canViewTowerProgress = can("View", TOWER_PROGRESS_PERMISSION_RESOURCE);
+  // This register is a page of the scope's hub, so its arrow leads back there unless the page was
+  // opened from somewhere else.
+  const hubHref = `/project-management/${scope.toLowerCase()}?project=${encodeURIComponent(mappingId)}`;
+  const back = useBackNavigation(hubHref, { fallbackLabel: `Back to ${scope}` });
 
   const [mapping, setMapping] = useState<ProjectMapping | null>(null);
   const [packages, setPackages] = useState<ProjectWorkPackage[]>([]);
@@ -821,7 +810,7 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex min-w-0 flex-1 basis-72 items-center gap-3">
           <Button variant="ghost" size="icon" className="shrink-0" asChild>
-            <Link href={`/project-management?project=${encodeURIComponent(mappingId)}`} aria-label="Back to Project Management">
+            <Link href={back.href} onClick={back.onClick} aria-label={back.label} title={back.label}>
               <ArrowLeft className="h-5 w-5" />
             </Link>
           </Button>
@@ -831,56 +820,33 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
           >
             <HardHat className="h-4 w-4 text-white sm:h-5 sm:w-5" />
           </div>
-          {/* Path and title only — no description (the user, 2026-11-27). */}
+          {/* Path and title only — no description (the user, 2026-11-27). A phone shows the last
+              two crumbs. Daily Progress, JMC and Tower Progress are on the scope's hub, one up. */}
           <div className="min-w-0">
             <nav aria-label="Breadcrumb" className="truncate text-xs font-medium text-muted-foreground">
+              <span className="hidden sm:inline">
+                <Link href="/project-management" className="hover:text-foreground hover:underline">
+                  Project Management
+                </Link>
+                {" / "}
+              </span>
               <Link
                 href={`/project-management?project=${encodeURIComponent(mappingId)}`}
                 className="hover:text-foreground hover:underline"
               >
-                Project Management
+                {mapping.projectName || "Project"}
               </Link>
               {" / "}
-              <span>{mapping.projectName}</span>
+              <Link href={hubHref} className="hover:text-foreground hover:underline">
+                {scope}
+              </Link>
             </nav>
-            <h1 className="truncate text-xl font-bold sm:text-2xl">{scope} Execution</h1>
+            <h1 className="truncate text-xl font-bold sm:text-2xl">Work packages</h1>
           </div>
         </div>
-        {/* Phones: the two sub-registers share the first row, refresh and export go icon-only
-            beside them, and the primary action takes the full width beneath. */}
+        {/* Phones: refresh and export go icon-only and the primary action fills the rest of the
+            same row; from sm up the three sit at the right of the title. */}
         <div className="flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto">
-          {/* Tower Progress is the erection lane's tower-wise execution register — the six
-              construction activities per tower with their photographic evidence, and the reporting
-              engine over them (see src/lib/project-management-tower-progress.ts). Erection only:
-              a civil scope has no tower schedule to run it against. */}
-          {scope === "Erection" && canViewTowerProgress && (
-            <Button variant="outline" className="flex-1 px-3 sm:flex-none sm:px-4" asChild>
-              <Link href={towerProgressHref(mappingId)}>
-                <RadioTower className="mr-2 h-4 w-4" />Tower Progress
-              </Link>
-            </Button>
-          )}
-          {/* Daily progress against this scope's BOQ lines — projected versus actual, day by day
-              (see src/lib/project-management-dpr.ts). Both lanes run one, so the link carries the
-              scope through and the DPR opens already filtered to it. */}
-          {(canViewDpr || canViewSiteProgress) && (
-            <Button variant="outline" className="flex-1 px-3 sm:flex-none sm:px-4" asChild>
-              <Link
-                href={`${canViewDpr ? DPR_BASE_PATH : DPR_SITE_BASE_PATH}?project=${encodeURIComponent(mappingId)}&scope=${scope}`}
-              >
-                <Activity className="mr-2 h-4 w-4" />Daily Progress
-              </Link>
-            </Button>
-          )}
-          {/* JMC is the civil lane's measurement register — the project register, rendered here
-              against this project (see src/lib/jmc-module.ts). */}
-          {canViewJmc && (
-            <Button variant="outline" className="flex-1 px-3 sm:flex-none sm:px-4" asChild>
-              <Link href={`${PM_JMC_BASE_PATH}?project=${encodeURIComponent(mappingId)}`}>
-                <Ruler className="mr-2 h-4 w-4" />JMC
-              </Link>
-            </Button>
-          )}
           <Button variant="outline" className="px-3 sm:px-4" onClick={() => void loadData()} aria-label="Refresh" title="Refresh">
             <RefreshCw className="h-4 w-4 sm:mr-2" /><span className="hidden sm:inline">Refresh</span>
           </Button>
@@ -890,7 +856,7 @@ export default function ScopeExecutionWorkspace({ mappingId, scope }: ScopeExecu
             </Button>
           )}
           {canAdd && (
-            <Button className="w-full sm:w-auto" onClick={openCreate}>
+            <Button className="flex-1 sm:flex-none" onClick={openCreate}>
               <Plus className="mr-2 h-4 w-4" />Add Work Package
             </Button>
           )}

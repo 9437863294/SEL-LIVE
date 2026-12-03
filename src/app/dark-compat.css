@@ -448,6 +448,9 @@
   .dark :where(.bg-red-200:not(.keep-light, .keep-light *)) {
     background-color: rgb(239 68 68 / 0.260);
   }
+  .dark :where(.bg-red-200\/50:not(.keep-light, .keep-light *)) {
+    background-color: rgb(239 68 68 / 0.156);
+  }
   .dark :where(.border-red-200:not(.keep-light, .keep-light *)),
   .dark :where(.border-red-200\/60:not(.keep-light, .keep-light *)),
   .dark :where(.border-red-200\/70:not(.keep-light, .keep-light *)) {
@@ -1325,6 +1328,9 @@
   }
   .dark :where(.bg-violet-200:not(.keep-light, .keep-light *)) {
     background-color: rgb(139 92 246 / 0.260);
+  }
+  .dark :where(.bg-violet-200\/50:not(.keep-light, .keep-light *)) {
+    background-color: rgb(139 92 246 / 0.156);
   }
   .dark :where(.bg-violet-200\/70:not(.keep-light, .keep-light *)) {
     background-color: rgb(139 92 246 / 0.182);

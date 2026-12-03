@@ -567,7 +567,14 @@ export default function BoqItem360Page() {
   // A link only where the register behind it would open for this person.
   const stageHref = (stage: TraceStage) => {
     const isScopeStage = SCOPE_STAGES.has(stage.key);
-    const route = isScopeStage ? (isErectionScope ? "erection" : "civil") : STAGE_ROUTES[stage.key];
+    // Erection's work packages moved off its hub onto their own page (2026-12-03).
+    const route = isScopeStage
+      ? isErectionScope
+        ? stage.key === "workPackage"
+          ? "erection/work-packages"
+          : "erection"
+        : "civil"
+      : STAGE_ROUTES[stage.key];
     const resource = isScopeStage ? scopeResource : STAGE_RESOURCES[stage.key];
     if (!route || !resource || !can("View", resource)) return undefined;
     return `/project-management/${route}?project=${encodeURIComponent(mappingId)}`;

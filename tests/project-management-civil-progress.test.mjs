@@ -11,6 +11,7 @@ const {
   buildCivilToday,
   buildCivilWorkItems,
   civilBoqValue,
+  measurementItemInScope,
   subcontractorByBoqItem,
 } = await import('../src/lib/project-management-civil-progress.ts');
 
@@ -344,4 +345,189 @@ test('a day that is logged raises no missing-log warning', () => {
     todayDate: '2026-11-05',
   });
   assert.deepEqual(items, []);
+});
+
+/* ── Scopes: the Erection hub ───────────────────────────────────────────────────────────────── */
+
+const erectionBoq = [
+  ...boqItems,
+  { id: 'e1', 'Scope 1': 'Line', 'Scope 2': 'Erection', 'BOQ SL No': '3.1', Description: 'Tower erection', Unit: 'MT', QTY: 200, 'Budget Price': 10_000 },
+  { id: 'e2', 'Scope 1': 'Line', 'Scope 2': ' erection ', 'BOQ SL No': '3.2', Description: 'Stringing', Unit: 'Km', QTY: 10, 'Budget Price': 100_000 },
+  { id: 'eh', 'Scope 2': 'Erection', 'BOQ SL No': 'B', Description: 'SECTION B — ERECTION' },
+];
+
+const erectionEntry = (date, lines, extra = {}) => ({
+  ...dprEntry(date, lines, extra),
+  id: `erection-${date}`,
+  scope: 'Erection',
+});
+
+const erectionTarget = (over = {}) =>
+  target({ id: 'te', scope: 'Erection', boqItemId: 'e1', boqSlNo: '3.1', unit: 'MT', plannedQty: 60, ...over });
+
+test('a scope reads its own BOQ lines, and no scope still means civil', () => {
+  const lines = buildCivilBoqLines(erectionBoq, 'Erection');
+  assert.deepEqual(lines.map((l) => l.id), ['e1', 'e2'], 'the caption row is out; Scope 2 is matched trimmed and case-blind');
+  assert.equal(civilBoqValue(lines), 3_000_000);
+  assert.equal(lines[0].civilKey, 'line__erection__3.1');
+  assert.deepEqual(buildCivilBoqLines(erectionBoq).map((l) => l.id), ['c1', 'c2']);
+  assert.deepEqual(buildCivilBoqLines(erectionBoq, 'Civil').map((l) => l.id), ['c1', 'c2']);
+});
+
+test('erection figures count erection entries and projections only, and civil ignores them', () => {
+  const entries = [
+    dprEntry('2026-11-05', [{ boqItemId: 'c1', actualQty: 4 }]),
+    erectionEntry('2026-11-05', [{ boqItemId: 'e1', actualQty: 20 }]),
+  ];
+  const targets = [target({}), erectionTarget()];
+
+  const erection = buildCivilHeadline({
+    lines: buildCivilBoqLines(erectionBoq, 'Erection'),
+    entries,
+    targets,
+    jmcEntries: [],
+    today: '2026-11-05',
+    scope: 'Erection',
+  });
+  assert.equal(erection.boqValue, 3_000_000);
+  assert.equal(erection.actualValue, 200_000, '20 MT × 10,000; the civil day is not erection work');
+  assert.equal(erection.plannedToDateValue, 100_000, '5 of November\'s 30 days of 60 MT');
+  assert.equal(erection.actualPct, 6.7);
+  assert.equal(erection.plannedToDatePct, 3.3);
+
+  const civil = buildCivilHeadline({
+    lines: buildCivilBoqLines(erectionBoq),
+    entries,
+    targets,
+    jmcEntries: [],
+    today: '2026-11-05',
+  });
+  assert.equal(civil.actualValue, 20_000, 'the erection day is not civil work');
+  assert.equal(civil.plannedToDateValue, 25_000);
+
+  const curve = buildCivilProgressCurve({
+    lines: buildCivilBoqLines(erectionBoq, 'Erection'),
+    entries,
+    targets,
+    certifiedEvents: [],
+    periodType: 'Day',
+    range: { startDate: '2026-11-05', endDate: '2026-11-05' },
+    scope: 'Erection',
+  });
+  assert.equal(curve[0].actualValue, 200_000);
+  assert.equal(curve[0].plannedValue, 100_000);
+});
+
+test('a JMC item counts for the scope of the line it measures; a scope-less one stays with civil', () => {
+  assert.equal(measurementItemInScope({ 'Scope 2': 'Erection' }, 'Erection'), true);
+  assert.equal(measurementItemInScope({ scope2: 'ERECTION' }, 'Erection'), true, 'any spelling of the key, any case');
+  assert.equal(measurementItemInScope({ 'Scope 2': 'Erection' }, 'Civil'), false);
+  assert.equal(measurementItemInScope({ 'Scope 2': 'Supply' }, 'Civil'), false);
+  assert.equal(measurementItemInScope({}, 'Civil'), true, 'saved before scopes, when the register was civil');
+  assert.equal(measurementItemInScope({}, 'Erection'), false);
+});
+
+const mixedJmcs = [
+  {
+    jmcNo: 'J1', jmcDate: '2026-11-04', status: 'Approved',
+    items: [
+      { 'Scope 1': 'Switchyard', 'Scope 2': 'Civil', boqSlNo: '1.1', rate: 5000, certifiedQty: 2 },
+      { 'Scope 1': 'Line', 'Scope 2': 'Erection', boqSlNo: '3.1', rate: 10_000, certifiedQty: 5 },
+    ],
+  },
+  { jmcNo: 'J2', jmcDate: '2026-11-05', status: 'Submitted', items: [{ 'Scope 2': 'Erection', boqSlNo: '3.2', rate: 100_000, certifiedQty: 0 }] },
+  { jmcNo: 'J3', jmcDate: '2026-11-05', status: 'Approved', items: [{ rate: 1000, certifiedQty: 3 }] },
+  { jmcNo: 'J4', jmcDate: '2026-11-05', status: 'Draft', items: [] },
+];
+
+test('certified value and JMC counts follow the scope when one is given', () => {
+  const events = (scope) => buildCivilCertifiedEvents(mixedJmcs, scope).map((e) => [e.date, e.value]);
+  assert.deepEqual(events('Erection'), [['2026-11-04', 50_000]]);
+  assert.deepEqual(events('Civil'), [['2026-11-04', 10_000], ['2026-11-05', 3_000]]);
+  assert.deepEqual(events(undefined), [['2026-11-04', 60_000], ['2026-11-05', 3_000]], 'no scope prices every item, as before');
+
+  const headline = (scope, lines) =>
+    buildCivilHeadline({ lines, entries: [], targets: [], jmcEntries: mixedJmcs, today: '2026-11-05', ...(scope ? { scope } : {}) });
+
+  const erection = headline('Erection', buildCivilBoqLines(erectionBoq, 'Erection'));
+  assert.equal(erection.certifiedValue, 50_000);
+  assert.equal(erection.certifiedEntryCount, 2, 'J1 has an erection item; J2 is erection only');
+  assert.equal(erection.openMeasurementCount, 1, 'the submitted erection JMC');
+
+  const civil = headline('Civil', buildCivilBoqLines(erectionBoq));
+  assert.equal(civil.certifiedValue, 13_000, 'the civil item and the scope-less one');
+  assert.equal(civil.certifiedEntryCount, 3, 'J1, the scope-less J3 and the empty J4');
+  assert.equal(civil.openMeasurementCount, 1, 'the empty draft; the submitted JMC is erection');
+
+  const legacy = headline(undefined, buildCivilBoqLines(erectionBoq));
+  assert.equal(legacy.certifiedValue, 63_000);
+  assert.equal(legacy.certifiedEntryCount, 4);
+  assert.equal(legacy.openMeasurementCount, 2);
+});
+
+test('includeIdle lists the whole BOQ, with the untouched lines as not planned', () => {
+  const input = {
+    lines: buildCivilBoqLines(erectionBoq, 'Erection'),
+    entries: [erectionEntry('2026-11-05', [{ boqItemId: 'e1', actualQty: 20 }])],
+    targets: [erectionTarget()],
+    jmcEntries: [],
+    workOrders: [{ workOrderNo: 'WO/9', subcontractorName: 'Tower Co', status: 'Active', items: [{ boqItemId: 'e2' }] }],
+    today: '2026-11-30',
+    scope: 'Erection',
+  };
+  const items = buildCivilWorkItems({ ...input, includeIdle: true });
+  assert.deepEqual(items.map((i) => i.id), ['e1', 'e2'], 'the line under way first, the idle one after');
+  const [worked, idle] = items;
+  assert.equal(worked.doneQty, 20);
+  assert.equal(worked.planPct, 30, 'all of November\'s 60 MT of 200');
+  assert.equal(worked.statusLabel, 'Behind');
+  assert.equal(worked.value, 2_000_000);
+  assert.equal(worked.rate, 10_000);
+  assert.equal(idle.statusLabel, 'Not planned');
+  assert.equal(idle.tone, 'idle');
+  assert.equal(idle.doneQty, 0);
+  assert.equal(idle.progressPct, 0);
+  assert.equal(idle.planPct, null);
+  assert.equal(idle.gapPoints, null);
+  assert.equal(idle.value, 1_000_000);
+  assert.equal(idle.rate, 100_000);
+  assert.equal(idle.subcontractorName, 'Tower Co', 'a work order with no progress yet still names its holder');
+
+  assert.deepEqual(buildCivilWorkItems(input).map((i) => i.id), ['e1'], 'without includeIdle, only the line under way');
+});
+
+test('an idle line with no quantity has no progress share', () => {
+  const [item] = buildCivilWorkItems({
+    lines: buildCivilBoqLines([{ id: 'ls', 'Scope 2': 'Erection', Unit: 'LS', QTY: 0, 'Total Amount': 50_000 }], 'Erection'),
+    entries: [],
+    targets: [],
+    jmcEntries: [],
+    workOrders: [],
+    today: '2026-11-30',
+    scope: 'Erection',
+    includeIdle: true,
+  });
+  assert.equal(item.statusLabel, 'Not planned');
+  assert.equal(item.progressPct, null);
+  assert.equal(item.value, 50_000);
+});
+
+test('today on site reads the scope it is asked for', () => {
+  const entries = [
+    dprEntry('2026-11-05', [{ boqItemId: 'c1', actualQty: 8 }], { manpower: [{ id: 'm1', trade: 'Mason', count: 30 }] }),
+    erectionEntry('2026-11-04', [{ boqItemId: 'e1', actualQty: 12, unit: 'MT', description: 'Tower erection' }], {
+      manpower: [{ id: 'm2', trade: 'Fitter', count: 18 }],
+    }),
+  ];
+  const erection = buildCivilToday(entries, '2026-11-05', true, 'Erection');
+  assert.equal(erection.date, '2026-11-04');
+  assert.equal(erection.isToday, false, 'the civil log today does not count for erection');
+  assert.equal(erection.manpower, 18);
+  assert.equal(erection.headlineQty, 12);
+  assert.equal(erection.headlineUnit, 'MT');
+
+  const civil = buildCivilToday(entries, '2026-11-05');
+  assert.equal(civil.date, '2026-11-05');
+  assert.equal(civil.isToday, true);
+  assert.equal(civil.manpower, 30);
 });

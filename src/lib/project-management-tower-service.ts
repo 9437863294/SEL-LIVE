@@ -47,6 +47,7 @@ import {
   TOWER_SETTINGS_DOC_ID,
   TOWER_UPDATE_COLLECTION,
   applyTowerActivityConfig,
+  compareTowers,
   computeTowerProgressPct,
   emptyTowerActivities,
   isTowerActivity,
@@ -277,6 +278,30 @@ export async function loadTowerProgressWorkspace(
       .map((updateDoc) => readTowerProgressUpdate(updateDoc.id, updateDoc.data())),
     settings,
   };
+}
+
+/**
+ * The tower line alone — towers and settings, without the update register — for figures shown
+ * outside the module (the Erection hub's tile and tower-line card). Same reading rules as the
+ * workspace load: the project's activity list is applied before a tower is read, and each tower's
+ * percentage is recomputed. Towers come back in line order (Location No first).
+ */
+export async function loadTowerLine(
+  globalProjectId: string,
+): Promise<{ towers: ProjectTower[]; settings: TowerProgressSettings }> {
+  const [towerSnapshot, settingsSnapshot] = await Promise.all([
+    getDocs(towersRef(globalProjectId)),
+    getDoc(settingsRef(globalProjectId)),
+  ]);
+  const settings = resolveTowerProgressSettings(
+    settingsSnapshot.exists() ? settingsSnapshot.data() : undefined,
+  );
+  applyTowerActivityConfig(settings.activities);
+  const towers = towerSnapshot.docs.map((towerDoc) => {
+    const tower = readTower(towerDoc.id, towerDoc.data());
+    return { ...tower, overallProgressPct: computeTowerProgressPct(tower) };
+  });
+  return { towers: towers.sort(compareTowers), settings };
 }
 
 /* ── Settings ───────────────────────────────────────────────────────────────────────────────── */

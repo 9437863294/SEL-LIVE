@@ -1,10 +1,16 @@
 /**
- * Civil progress — planned against actual against certified, for the Civil hub.
+ * Execution progress — planned against actual against certified, for the Civil and Erection hubs.
+ *
+ * Both hubs run on these builders; the scope (`ExecutionHubScope`) picks the BOQ lines (`Scope 2`),
+ * the Daily Progress entries and projections, and the JMC items each reads. Every builder defaults
+ * to Civil, which is what it read before the Erection hub existed, so a call without a scope keeps
+ * its old figures. The names keep their Civil prefix for the same reason.
  *
  * One rule runs through all of it: **value is the only common denominator.** A civil BOQ mixes
- * Cum, Sqm, Rmt, MT and lump sums, so summing quantities across lines is meaningless. Every
- * headline figure here is therefore Σ quantity × the BOQ line's own rate, and a percentage is
- * always a share of the civil BOQ's value. Quantities stay per line, where they mean something.
+ * Cum, Sqm, Rmt, MT and lump sums (an erection BOQ MT, Nos and Km), so summing quantities across
+ * lines is meaningless. Every headline figure here is therefore Σ quantity × the BOQ line's own
+ * rate, and a percentage is always a share of the scope's BOQ value. Quantities stay per line,
+ * where they mean something.
  *
  * Three series, from three different registers, answering three different questions:
  *   - **planned**   — DPR projections: what was undertaken.
@@ -40,6 +46,13 @@ import {
   type SubcontractorBillLike,
   type WorkOrderLike,
 } from "./civil-execution.ts";
+
+/**
+ * The execution scopes that run a hub on these figures — Civil and Erection. Each reads its own BOQ
+ * lines (`Scope 2`), its own Daily Progress entries and projections, and its own JMC items; the
+ * builders default to Civil so existing callers keep their figures.
+ */
+export type ExecutionHubScope = "Civil" | "Erection";
 
 /**
  * Civil quantity planned per BOQ item over a range. With the DPR planning engine (working calendar,
@@ -83,10 +96,11 @@ const civilPlanned = (
   range: DprDateRange,
   plan: DprPlanReader | undefined,
   links?: CivilSubItemLinks,
+  scope: ExecutionHubScope = "Civil",
 ): Map<string, number> => {
   const planned = plan
-    ? plan.byItemInRange(range, { scope: "Civil" })
-    : plannedQtyByBoqItem(targets, range, { scope: "Civil" });
+    ? plan.byItemInRange(range, { scope })
+    : plannedQtyByBoqItem(targets, range, { scope });
   if (!links || links.size === 0) return planned;
   const onLines = new Map<string, number>();
   for (const [id, qty] of planned) {
@@ -124,11 +138,18 @@ const readText = (item: UnknownRecord, keys: string[]): string => {
 const readRate = (item: UnknownRecord): number =>
   dprNumber(item["Budget Price"] ?? item["Unit Rate"] ?? item.Rate ?? item.rate);
 
-/** The project's civil BOQ lines, priced. Section headers (no unit, no quantity) are left out. */
-export function buildCivilBoqLines(boqItems: readonly UnknownRecord[]): CivilBoqLine[] {
+/**
+ * The project's BOQ lines for a scope (`Scope 2`, Civil unless given), priced. Section headers (no
+ * unit, no quantity) are left out.
+ */
+export function buildCivilBoqLines(
+  boqItems: readonly UnknownRecord[],
+  scope: ExecutionHubScope = "Civil",
+): CivilBoqLine[] {
+  const wanted = scope.toLowerCase();
   const lines: CivilBoqLine[] = [];
   for (const item of boqItems) {
-    if (String(item["Scope 2"] ?? "").trim().toLowerCase() !== "civil") continue;
+    if (String(item["Scope 2"] ?? "").trim().toLowerCase() !== wanted) continue;
     const boqQty = dprNumber(item.QTY ?? item.Quantity ?? item.quantity);
     const unit = readText(item, ["Unit", "UNIT", "Units"]);
     // A caption row carries neither a unit nor a quantity; it is not work.
@@ -182,18 +203,50 @@ const measurementDate = (entry: MeasurementEntryLike): string => {
   return raw.trim().match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? "";
 };
 
-/** Certified value per JMC entry, with its date — the raw material for the certified curve. */
+const measurementItems = (entry: MeasurementEntryLike): UnknownRecord[] =>
+  Array.isArray(entry.items) ? (entry.items as UnknownRecord[]) : [];
+
+/**
+ * Whether a JMC item belongs to a scope's hub. An item carries the Scope 2 of the BOQ line it
+ * measures, and then it belongs to that scope alone. An item saved without one predates the
+ * Erection hub, when the register was the civil lane's, so it stays with Civil.
+ */
+export function measurementItemInScope(
+  item: UnknownRecord | null | undefined,
+  scope: ExecutionHubScope,
+): boolean {
+  const scope2 = readLooseScope(item, 2).toLowerCase();
+  return scope2 ? scope2 === scope.toLowerCase() : scope === "Civil";
+}
+
+/**
+ * Whether a JMC entry belongs to a scope's hub: any of its items does. An entry with no items has
+ * no scope of its own, so — like a scope-less item — it stays with Civil.
+ */
+const measurementEntryInScope = (entry: MeasurementEntryLike, scope: ExecutionHubScope): boolean => {
+  const items = measurementItems(entry);
+  return items.length === 0
+    ? scope === "Civil"
+    : items.some((item) => measurementItemInScope(item, scope));
+};
+
+/**
+ * Certified value per JMC entry, with its date — the raw material for the certified curve. With a
+ * scope, only that scope's items are priced (`measurementItemInScope`); without one, every item is,
+ * as before the Erection hub.
+ */
 export function buildCivilCertifiedEvents(
   jmcEntries: readonly MeasurementEntryLike[],
+  scope?: ExecutionHubScope,
 ): CivilCertifiedEvent[] {
   const events: CivilCertifiedEvent[] = [];
   for (const entry of jmcEntries) {
     if (VOID_MEASUREMENT_STATUSES.has(String(entry.status ?? ""))) continue;
     const date = measurementDate(entry);
     if (!date) continue;
-    const items = Array.isArray(entry.items) ? (entry.items as UnknownRecord[]) : [];
     let value = 0;
-    for (const item of items) {
+    for (const item of measurementItems(entry)) {
+      if (scope && !measurementItemInScope(item, scope)) continue;
       value += dprNumber(item.rate) * dprNumber(item.certifiedQty);
     }
     if (value !== 0) events.push({ date, value });
@@ -252,13 +305,16 @@ export function buildCivilProgressCurve(input: {
   plan?: DprPlanReader;
   /** Work-breakdown sub-items, so their progress counts on their BOQ lines. */
   subItemLinks?: CivilSubItemLinks;
+  /** Whose Daily Progress entries and projections to read; Civil when not given. */
+  scope?: ExecutionHubScope;
 }): CivilProgressPoint[] {
   const { lines, entries, targets, certifiedEvents, periodType, range, includeDrafts, plan, subItemLinks } =
     input;
+  const scope = input.scope ?? "Civil";
   const total = civilBoqValue(lines);
   const rates = rateByBoqItemId(lines);
   const buckets = bucketsInRange(periodType, range.startDate, range.endDate);
-  const civilEntries = filterDprEntries(entries, { scope: "Civil", includeDrafts });
+  const civilEntries = filterDprEntries(entries, { scope, includeDrafts });
 
   return buckets.map((bucketStart) => {
     const bucket = periodRangeFor(periodType, bucketStart);
@@ -274,7 +330,7 @@ export function buildCivilProgressCurve(input: {
 
     // Projections are pro-rated by day, so a month's plan contributes only its elapsed share.
     let plannedValue = 0;
-    const plannedQty = civilPlanned(targets, { startDate: "", endDate: upTo }, plan, subItemLinks);
+    const plannedQty = civilPlanned(targets, { startDate: "", endDate: upTo }, plan, subItemLinks, scope);
     for (const [boqItemId, qty] of plannedQty) {
       plannedValue += qty * (rates.get(boqItemId) ?? 0);
     }
@@ -329,27 +385,37 @@ export function buildCivilHeadline(input: {
   includeDrafts?: boolean;
   plan?: DprPlanReader;
   subItemLinks?: CivilSubItemLinks;
+  /**
+   * Whose figures these are. Given, the Daily Progress entries and projections are that scope's and
+   * the JMC figures count only its items and entries (`measurementItemInScope`). Not given, Civil's
+   * DPR is read and every JMC counts — the figures from before the Erection hub.
+   */
+  scope?: ExecutionHubScope;
 }): CivilHeadline {
   const { lines, entries, targets, jmcEntries, today, includeDrafts, plan, subItemLinks } = input;
+  const scope = input.scope ?? "Civil";
   const boqValue = civilBoqValue(lines);
   const rates = rateByBoqItemId(lines);
   const toToday: DprDateRange = { startDate: "", endDate: today };
 
   let actualValue = 0;
-  for (const entry of filterDprEntries(entries, { scope: "Civil", includeDrafts })) {
+  for (const entry of filterDprEntries(entries, { scope, includeDrafts })) {
     if (!isDateInRange(entry.date, toToday)) continue;
     actualValue += entryValue(entry, rates, (line) => dprNumber(line.actualQty), subItemLinks);
   }
 
   let plannedToDateValue = 0;
-  for (const [boqItemId, qty] of civilPlanned(targets, toToday, plan, subItemLinks)) {
+  for (const [boqItemId, qty] of civilPlanned(targets, toToday, plan, subItemLinks, scope)) {
     plannedToDateValue += qty * (rates.get(boqItemId) ?? 0);
   }
 
+  const jmcScope = input.scope;
   const live = jmcEntries.filter(
-    (entry) => !VOID_MEASUREMENT_STATUSES.has(String(entry.status ?? "")),
+    (entry) =>
+      !VOID_MEASUREMENT_STATUSES.has(String(entry.status ?? "")) &&
+      (!jmcScope || measurementEntryInScope(entry, jmcScope)),
   );
-  const certifiedEvents = buildCivilCertifiedEvents(live);
+  const certifiedEvents = buildCivilCertifiedEvents(live, jmcScope);
   const certifiedValue = certifiedEvents.reduce((sum, event) => sum + event.value, 0);
 
   const actualPct = share(actualValue, boqValue);
@@ -392,6 +458,10 @@ export interface CivilWorkItem {
   description: string;
   unit: string;
   boqQty: number;
+  /** The BOQ line's rate per unit. */
+  rate: number;
+  /** The BOQ line's value — what finishing it is worth. */
+  value: number;
   /** Quantity booked through the DPR. */
   doneQty: number;
   /** doneQty ÷ boqQty, as a percentage. null when the line carries no quantity. */
@@ -431,7 +501,8 @@ export function subcontractorByBoqItem(
  * Per-line progress against the plan.
  *
  * Only lines that are planned, worked, or certified are returned — a civil BOQ of hundreds of
- * lines would otherwise bury the dozen the project is actually on.
+ * lines would otherwise bury the dozen the project is actually on. `includeIdle` returns the rest
+ * too, as "Not planned", for a view of the whole BOQ.
  */
 export function buildCivilWorkItems(input: {
   lines: readonly CivilBoqLine[];
@@ -443,13 +514,18 @@ export function buildCivilWorkItems(input: {
   includeDrafts?: boolean;
   plan?: DprPlanReader;
   subItemLinks?: CivilSubItemLinks;
+  /** Whose Daily Progress entries and projections to read; Civil when not given. */
+  scope?: ExecutionHubScope;
+  /** Also return the lines with nothing planned, done or certified, as "Not planned". */
+  includeIdle?: boolean;
 }): CivilWorkItem[] {
   const { lines, entries, targets, jmcEntries, workOrders, today, includeDrafts, plan, subItemLinks } =
     input;
+  const scope = input.scope ?? "Civil";
   const toToday: DprDateRange = { startDate: "", endDate: today };
 
   const doneByItem = new Map<string, number>();
-  for (const entry of filterDprEntries(entries, { scope: "Civil", includeDrafts })) {
+  for (const entry of filterDprEntries(entries, { scope, includeDrafts })) {
     if (!isDateInRange(entry.date, toToday)) continue;
     for (const line of entry.lines ?? []) {
       // A sub-item's quantity lands on its BOQ line, in the line's unit.
@@ -458,14 +534,13 @@ export function buildCivilWorkItems(input: {
     }
   }
 
-  const plannedByItem = civilPlanned(targets, toToday, plan, subItemLinks);
+  const plannedByItem = civilPlanned(targets, toToday, plan, subItemLinks, scope);
 
   // JMC items join on the composite key, not on a boqItemId.
   const certifiedByKey = new Map<string, number>();
   for (const entry of jmcEntries) {
     if (VOID_MEASUREMENT_STATUSES.has(String(entry.status ?? ""))) continue;
-    const items = Array.isArray(entry.items) ? (entry.items as UnknownRecord[]) : [];
-    for (const item of items) {
+    for (const item of measurementItems(entry)) {
       const key = civilBoqKey(readLooseScope(item, 1), readLooseScope(item, 2), readBoqSlNo(item));
       certifiedByKey.set(key, (certifiedByKey.get(key) ?? 0) + dprNumber(item.certifiedQty));
     }
@@ -478,7 +553,28 @@ export function buildCivilWorkItems(input: {
     const doneQty = doneByItem.get(line.id) ?? 0;
     const plannedQty = plannedByItem.get(line.id) ?? 0;
     const certifiedQty = certifiedByKey.get(line.civilKey) ?? 0;
-    if (doneQty === 0 && plannedQty === 0 && certifiedQty === 0) continue;
+    if (doneQty === 0 && plannedQty === 0 && certifiedQty === 0) {
+      if (!input.includeIdle) continue;
+      // Nothing planned, done or certified: on the BOQ, not yet on the programme.
+      items.push({
+        id: line.id,
+        boqSlNo: line.boqSlNo,
+        description: line.description,
+        unit: line.unit,
+        boqQty: line.boqQty,
+        rate: line.rate,
+        value: line.value,
+        doneQty: 0,
+        progressPct: line.boqQty > 0 ? 0 : null,
+        planPct: null,
+        gapPoints: null,
+        subcontractorName: holders.get(line.id) ?? "",
+        certifiedQty: 0,
+        tone: "idle",
+        statusLabel: "Not planned",
+      });
+      continue;
+    }
 
     const progressPct = line.boqQty > 0 ? Math.round((doneQty / line.boqQty) * 1000) / 10 : null;
     const planPct = line.boqQty > 0 ? Math.round((plannedQty / line.boqQty) * 1000) / 10 : null;
@@ -509,6 +605,8 @@ export function buildCivilWorkItems(input: {
       description: line.description,
       unit: line.unit,
       boqQty: line.boqQty,
+      rate: line.rate,
+      value: line.value,
       doneQty,
       progressPct,
       planPct,
@@ -545,14 +643,18 @@ export interface CivilTodaySnapshot {
   headlineDescription: string;
 }
 
-/** The most recent civil DPR at or before `today`, summarised. null when nothing has been filed. */
+/**
+ * The scope's most recent DPR (Civil unless given) at or before `today`, summarised. null when
+ * nothing has been filed.
+ */
 export function buildCivilToday(
   entries: readonly DprEntry[],
   today: string,
   includeDrafts = true,
+  scope: ExecutionHubScope = "Civil",
 ): CivilTodaySnapshot | null {
   const candidates = filterDprEntries(entries, {
-    scope: "Civil",
+    scope,
     range: { startDate: "", endDate: today },
     includeDrafts,
   }).sort((a, b) => b.date.localeCompare(a.date));
