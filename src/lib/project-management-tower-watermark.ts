@@ -27,6 +27,8 @@ import {
 export interface WatermarkContext {
   organisation: string;
   projectName: string;
+  /** The tower’s Location No, when it has one — what the site calls the tower. */
+  locationNo?: string;
   towerNo: string;
   activity: TowerActivity;
   progressDate: string;
@@ -44,6 +46,7 @@ export function watermarkLines(context: WatermarkContext): string[] {
   const lines = [
     context.organisation.toUpperCase(),
     context.projectName ? `Project: ${context.projectName}` : "",
+    context.locationNo ? `Location No: ${context.locationNo}` : "",
     `Tower: ${context.towerNo}`,
     `Activity: ${activityDefinition(context.activity).label}`,
     `Date: ${formatWatermarkDate(context.progressDate, context.gps?.capturedAt)}`,
@@ -71,7 +74,7 @@ function formatWatermarkDate(progressDate: string, capturedAt?: string): string 
 
 /** Filename for a downloaded watermarked copy, safe on every filesystem. */
 export function watermarkFileName(context: WatermarkContext): string {
-  return `${context.towerNo}-${context.activity}-${context.progressDate}`
+  return `${context.locationNo ? `loc-${context.locationNo}-` : ""}${context.towerNo}-${context.activity}-${context.progressDate}`
     .replace(/[^A-Za-z0-9._-]+/g, "-")
     .toLowerCase()
     .concat(".jpg");

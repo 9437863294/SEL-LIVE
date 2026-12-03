@@ -254,6 +254,7 @@ export function GeneralSettings({
               {draft.watermarkOrganisation.toUpperCase() || "ORGANISATION"}
             </span>
             <span className="block truncate">Project: {projectName ?? "—"}</span>
+            <span className="block">Location No: 37</span>
             <span className="block">Tower: T-037</span>
             <span className="block">Activity: Erection</span>
             <span className="block">Date: 24-Aug-2026 11:32</span>

@@ -13,12 +13,15 @@
 
 import {
   TOWER_ACTIVITIES,
+  compareTowers,
   computeTowerProgressPct,
   daysInCurrentStatus,
   isActivityComplete,
   toDateKey,
   startOfDay,
+  towerLabel,
   type ProjectTower,
+  type TowerActivityStatus,
   type TowerProgressSettings,
 } from "./project-management-tower-progress.ts";
 
@@ -42,9 +45,23 @@ export const ROUTE_STATUS_COLORS: Record<RouteStatus, string> = {
   "not-started": "#94a3b8",
 };
 
+/** The stages the map draws on each tower — the Pictorial tab's parts (absent when not tracked). */
+export interface RouteStages {
+  foundation?: TowerActivityStatus;
+  erection?: TowerActivityStatus;
+  /** The span from this tower to the next one in line. */
+  stringing?: TowerActivityStatus;
+  opgw?: TowerActivityStatus;
+}
+
 export interface RoutePoint {
   towerId: string;
   towerNo: string;
+  /** The site's Location No, which the map labels towers by when there is one. */
+  locationNo?: string;
+  /** Position in line order (Location No first) — what joins neighbouring towers into spans. */
+  lineIndex: number;
+  stages: RouteStages;
   latitude: number;
   longitude: number;
   /** SVG coordinates inside the returned viewBox. */
@@ -60,8 +77,13 @@ export interface TowerRouteMap {
   /** viewBox dimensions. Callers render at whatever CSS size they like. */
   width: number;
   height: number;
-  /** `M x y L x y …` for the route line through the plotted towers, in tower order. */
+  /** `M x y L x y …` for the route line through the plotted towers, in line order. */
   path: string;
+  /**
+   * The route between each two plotted towers, with the stringing of that span when the two are
+   * neighbours on the line (a tower between them without coordinates leaves the segment unknown).
+   */
+  segments: Array<{ from: RoutePoint; to: RoutePoint; stringing?: TowerActivityStatus; opgw?: TowerActivityStatus }>;
   bounds: { minLat: number; maxLat: number; minLon: number; maxLon: number };
   /** Straight-line length of the plotted route, in kilometres. */
   routeKm: number;
@@ -145,10 +167,13 @@ export function buildTowerRouteMap(
   const padding = options.padding ?? 40;
   const today = options.today ?? new Date();
 
-  const plottable = towers.filter(hasCoordinates);
-  const towersWithoutCoordinates = towers
-    .filter((tower) => !hasCoordinates(tower))
-    .map((tower) => tower.towerNo);
+  // The line runs in Location No order (compareTowers), so the route and its spans follow it.
+  const line = [...towers].sort(compareTowers);
+  const lineIndex = new Map(line.map((tower, index) => [tower.id, index]));
+  const plottable = line.filter(hasCoordinates);
+  const towersWithoutCoordinates = line.filter((tower) => !hasCoordinates(tower)).map((tower) => towerLabel(tower));
+  const statusOf = (tower: ProjectTower, key: string) =>
+    TOWER_ACTIVITIES.includes(key) ? tower.activities[key]?.status ?? "Not Started" : undefined;
 
   const counts = ROUTE_STATUSES.reduce(
     (map, status) => {
@@ -167,6 +192,7 @@ export function buildTowerRouteMap(
       width,
       height,
       path: "",
+      segments: [],
       bounds: { minLat: 0, maxLat: 0, minLon: 0, maxLon: 0 },
       routeKm: 0,
       counts,
@@ -208,6 +234,14 @@ export function buildTowerRouteMap(
     .map((tower) => ({
       towerId: tower.id,
       towerNo: tower.towerNo,
+      locationNo: tower.locationNo,
+      lineIndex: lineIndex.get(tower.id) ?? 0,
+      stages: {
+        foundation: statusOf(tower, "foundation"),
+        erection: statusOf(tower, "erection"),
+        stringing: statusOf(tower, "stringing"),
+        opgw: statusOf(tower, "opgw"),
+      },
       latitude: tower.latitude,
       longitude: tower.longitude,
       // Latitude increases northward, SVG y increases downward, so the y axis is inverted.
@@ -216,17 +250,27 @@ export function buildTowerRouteMap(
       progressPct: computeTowerProgressPct(tower),
       status: routeStatusOf(tower, settings, today),
       location: tower.location ?? "",
-    }))
-    .sort((a, b) => a.towerNo.localeCompare(b.towerNo, undefined, { numeric: true }));
+    }));
 
   const path = points
     .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
     .join(" ");
+
+  const segments = points.slice(1).map((to, index) => {
+    const from = points[index];
+    const neighbours = to.lineIndex === from.lineIndex + 1;
+    return {
+      from,
+      to,
+      stringing: neighbours ? from.stages.stringing : undefined,
+      opgw: neighbours ? from.stages.opgw : undefined,
+    };
+  });
 
   const routeKm = points.reduce(
     (sum, point, index) => (index === 0 ? 0 : sum + haversineKm(points[index - 1], point)),
     0,
   );
 
-  return { points, width, height, path, bounds, routeKm, counts, towersWithoutCoordinates };
+  return { points, width, height, path, segments, bounds, routeKm, counts, towersWithoutCoordinates };
 }

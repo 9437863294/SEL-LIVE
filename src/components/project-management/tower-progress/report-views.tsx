@@ -75,9 +75,9 @@ import {
 import {
   ROUTE_STATUS_COLORS,
   ROUTE_STATUS_LABELS,
-  ROUTE_STATUSES,
   buildTowerRouteMap,
 } from "@/lib/project-management-tower-map";
+import { RouteMapLegend, TowerRouteMapSvg } from "./route-map-svg";
 import { ALL_SECTIONS_INCLUDED, type ReportInclude } from "./report-filter-bar";
 import { ACTIVITY_STATUS_TONE, MissingPhotoPlate, TowerReportPhoto } from "./tower-progress-ui";
 
@@ -1714,68 +1714,13 @@ function MapReport({ ctx }: { ctx: ReportContext }) {
   const map = buildTowerRouteMap(ctx.towers, ctx.settings);
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-3">
-        {ROUTE_STATUSES.map((status) => (
-          <span key={status} className="inline-flex items-center gap-1.5 text-sm">
-            <span
-              className="inline-block h-3 w-3 rounded-full"
-              style={{ backgroundColor: ROUTE_STATUS_COLORS[status] }}
-            />
-            {ROUTE_STATUS_LABELS[status]} — {map.counts[status]}
-          </span>
-        ))}
-      </div>
+      <RouteMapLegend map={map} />
 
       {map.points.length ? (
         <>
+          {/* The Pictorial tab's drawing: masts by stage, spans by stringing, labelled by Location No. */}
           <div className="overflow-hidden rounded-lg border bg-white">
-            <svg
-              viewBox={`0 0 ${map.width} ${map.height}`}
-              className="h-auto w-full"
-              role="img"
-              aria-label="Tower route progress map"
-            >
-              <path
-                d={map.path}
-                fill="none"
-                stroke="#cbd5e1"
-                strokeWidth={2}
-                strokeDasharray="6 4"
-              />
-              {map.points.map((point) => (
-                <g key={point.towerId}>
-                  <circle
-                    cx={point.x}
-                    cy={point.y}
-                    r={6}
-                    fill={ROUTE_STATUS_COLORS[point.status]}
-                    // Surface and ink are tokens: the frame's `bg-white` goes dark in dark mode, and an
-                    // SVG attribute is out of the dark-compat stylesheet's reach.
-                    stroke="hsl(var(--card))"
-                    strokeWidth={1.5}
-                  />
-                  <title>
-                    {towerName(ctx, point.towerId, point.towerNo)} — {ROUTE_STATUS_LABELS[point.status]} · {point.progressPct}%
-                    {point.location ? ` · ${point.location}` : ""}
-                  </title>
-                </g>
-              ))}
-              {/* Labels only when the line is short enough for them to be legible. */}
-              {map.points.length <= 60
-                ? map.points.map((point) => (
-                    <text
-                      key={`${point.towerId}-label`}
-                      x={point.x}
-                      y={point.y - 10}
-                      textAnchor="middle"
-                      fontSize={9}
-                      fill="hsl(var(--foreground) / 0.8)"
-                    >
-                      {point.towerNo}
-                    </text>
-                  ))
-                : null}
-            </svg>
+            <TowerRouteMapSvg map={map} />
           </div>
           <p className="text-xs text-muted-foreground">
             {map.points.length} towers plotted from recorded coordinates · straight-line route length{" "}

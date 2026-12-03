@@ -6,7 +6,9 @@
  * 2026-12-02: "suggest pictorial view based on status … all the towers in a single page").
  *
  * Top to bottom, as the mock-up has it: a card per activity (and one for the whole line), the view
- * switcher (1 Line schematic · 2 Bird's-eye matrix · 3 Corridor strip) with the stage filters and
+ * switcher (1 Line schematic · 2 Bird's-eye matrix · 3 Corridor strip, and 4 Route map — the towers
+ * on their coordinates, drawn the same way; the user: "show location no on map … with pictorial
+ * view") with the stage filters and
  * search, the anatomy key, then the view. A tower or span opens the side drawer: the tower and its
  * span drawn large, each activity with buttons for the steps its recording style allows, and
  * previous / next along the line.
@@ -22,7 +24,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Columns3, LayoutGrid, Loader2, Rows3, Search, UtilityPole } from "lucide-react";
+import { Columns3, LayoutGrid, Loader2, MapPin, Rows3, Search, UtilityPole } from "lucide-react";
 import {
   TOWER_ACTIVITIES,
   TOWER_ACTIVITY_LIST,
@@ -39,6 +41,7 @@ import {
   type TowerActivityStatus,
 } from "@/lib/project-management-tower-progress";
 import { lineTowers } from "@/lib/project-management-tower-stretches";
+import { buildTowerRouteMap } from "@/lib/project-management-tower-map";
 import { recordTowerProgressUpdate, todayKey } from "@/lib/project-management-tower-service";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +50,7 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { useTowerProgress } from "./tower-progress-provider";
 import { ProgressUpdateDialog } from "./progress-update-dialog";
+import { RouteMapLegend, TowerRouteMapSvg } from "./route-map-svg";
 
 /* ── Looks ──────────────────────────────────────────────────────────────────────────────────── */
 
@@ -345,11 +349,12 @@ function SpanConnector({
 
 /* ── The view ───────────────────────────────────────────────────────────────────────────────── */
 
-type ViewKey = "schematic" | "matrix" | "corridor";
+type ViewKey = "schematic" | "matrix" | "corridor" | "map";
 const VIEWS: Array<{ key: ViewKey; label: string; icon: typeof LayoutGrid }> = [
   { key: "schematic", label: "1. Line pictorial schematic", icon: UtilityPole },
   { key: "matrix", label: "2. Bird's-eye sequence matrix", icon: LayoutGrid },
   { key: "corridor", label: "3. Linear corridor strip", icon: Rows3 },
+  { key: "map", label: "4. Route map", icon: MapPin },
 ];
 
 export function TowerPictorialView() {
@@ -477,6 +482,8 @@ export function TowerPictorialView() {
           />
         ) : view === "matrix" ? (
           <Matrix items={shown} activities={activities} onOpen={setOpenId} />
+        ) : view === "map" ? (
+          <RouteMapView items={items} lit={new Set(shown.map((item) => item.tower.id))} selectedId={openId} onOpen={setOpenId} />
         ) : (
           <Corridor items={shown} activities={activities} numberOf={numberOf} onOpen={setOpenId} />
         )}
@@ -821,6 +828,63 @@ function Matrix({
           );
         })}
       </ol>
+    </>
+  );
+}
+
+/* ── 4 · Route map ──────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * The towers on their recorded coordinates, drawn as masts by stage and joined by the conductor in
+ * Location No order (route-map-svg.tsx, shared with the Map report). The whole line is always drawn
+ * so the route stays whole; the stage filter and search dim the towers they leave out.
+ */
+function RouteMapView({
+  items,
+  lit,
+  selectedId,
+  onOpen,
+}: {
+  items: LineItem[];
+  lit: ReadonlySet<string>;
+  selectedId: string | null;
+  onOpen: (towerId: string) => void;
+}) {
+  const { settings } = useTowerProgress();
+  const map = useMemo(() => buildTowerRouteMap(items.map((item) => item.tower), settings), [items, settings]);
+  const filtered = lit.size < items.length;
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
+        <span>
+          <strong className="text-foreground">Route map</strong> — {map.points.length} of {items.length} towers have coordinates
+          {map.routeKm ? ` · ${map.routeKm.toFixed(2)} km straight-line` : ""}
+        </span>
+        <span>Click a tower to open it</span>
+      </div>
+      {map.points.length ? (
+        <div className="space-y-3 p-4 sm:p-5">
+          <RouteMapLegend map={map} />
+          <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
+            <TowerRouteMapSvg
+              map={map}
+              selectedId={selectedId}
+              onSelect={onOpen}
+              isLit={filtered ? (point) => lit.has(point.towerId) : undefined}
+            />
+          </div>
+          {map.towersWithoutCoordinates.length ? (
+            <p className="text-xs text-amber-700">
+              Not on the map — no coordinates recorded: {map.towersWithoutCoordinates.slice(0, 30).join(", ")}
+              {map.towersWithoutCoordinates.length > 30 ? "…" : ""}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="px-4 py-16 text-center text-sm text-muted-foreground">
+          No tower has coordinates yet. Add latitude and longitude on Edit tower or in the tower schedule import, and the line is drawn here.
+        </p>
+      )}
     </>
   );
 }

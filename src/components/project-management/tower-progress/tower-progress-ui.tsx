@@ -12,7 +12,7 @@
  * yet", which is how people conclude a register has been wiped.
  */
 
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -258,6 +258,8 @@ export function EmptyState({
 export interface TowerReportPhotoProps {
   url: string;
   towerNo: string;
+  /** The tower's Location No; looked up from the register by tower number when not given. */
+  locationNo?: string;
   activity: TowerActivity;
   progressDate: string;
   gps?: TowerGpsFix | null;
@@ -283,6 +285,7 @@ export interface TowerReportPhotoProps {
 export function TowerReportPhoto({
   url,
   towerNo,
+  locationNo,
   activity,
   progressDate,
   gps,
@@ -291,14 +294,21 @@ export function TowerReportPhoto({
   compact,
   className,
 }: TowerReportPhotoProps) {
-  const { project, settings } = useTowerProgress();
+  const { project, settings, towers } = useTowerProgress();
   const { toast } = useToast();
   const [isDownloading, setIsDownloading] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Tower numbers are unique in a project, so every caller's photograph gets the tower's current
+  // Location No without passing it — the caption always matches the register.
+  const resolvedLocationNo = useMemo(
+    () => locationNo ?? towers.find((tower) => tower.towerNo === towerNo)?.locationNo,
+    [locationNo, towers, towerNo],
+  );
 
   const context: WatermarkContext = {
     organisation: settings.watermarkOrganisation,
     projectName: project?.projectName ?? "",
+    locationNo: resolvedLocationNo,
     towerNo,
     activity,
     progressDate,
@@ -359,7 +369,7 @@ export function TowerReportPhoto({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={url}
-          alt={`${towerNo} — ${activity}`}
+          alt={`${resolvedLocationNo ? `Loc ${resolvedLocationNo} · ` : ""}${towerNo} — ${activity}`}
           loading="lazy"
           onError={() => setFailed(true)}
           className="block w-full object-cover"
