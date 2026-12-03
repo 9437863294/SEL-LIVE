@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const {
+  analyseJmcRegister,
   formatJmcAmount,
   jmcApprovedSteps,
   jmcDate,
@@ -275,4 +276,258 @@ test('an empty register reads as empty, not as an error', () => {
     reading.stages.map((stage) => stage.waiting),
     [0, 0, 0],
   );
+});
+
+/* ── Analytics ──────────────────────────────────────────────────────────────────────────────── */
+
+const day = (iso) => `${iso}T00:00:00.000Z`;
+
+test('rejected certificates leave every figure but their own count and value', () => {
+  const analytics = analyseJmcRegister({
+    entries: [
+      entry('a'),
+      entry('r', { status: 'Rejected', items: [{ rate: 100, executedQty: 5 }] }),
+      entry('r2', { status: ' rejected ', items: [{ rate: 10, executedQty: 1 }] }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.equal(analytics.liveCount, 1);
+  assert.equal(analytics.rejectedCount, 2);
+  assert.equal(analytics.rejectedValue, 510);
+  assert.equal(analytics.measuredValue, 200);
+  assert.equal(analytics.openCount, 1);
+  assert.equal(
+    analytics.pipeline.reduce((sum, bar) => sum + bar.count, 0),
+    1,
+    'a rejected certificate is not waiting anywhere',
+  );
+});
+
+test('the pipeline puts each live certificate at its step or through every stage, with its value', () => {
+  const analytics = analyseJmcRegister({
+    entries: [
+      entry('a', { items: [{ rate: 100, executedQty: 1 }] }),
+      entry('b', { items: [{ rate: 100, executedQty: 2 }] }),
+      entry('c', {
+        items: [{ rate: 100, executedQty: 3 }],
+        history: [approve('Verification of JMC', day('2026-11-11'))],
+      }),
+      entry('d', {
+        items: [{ rate: 100, executedQty: 4, certifiedQty: 4 }],
+        history: steps.map((step) => approve(step.name, day('2026-11-12'))),
+      }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.deepEqual(
+    analytics.pipeline.map((bar) => [bar.key, bar.kind, bar.count, bar.value]),
+    [
+      ['1', 'waiting', 2, 300],
+      ['2', 'waiting', 1, 300],
+      ['3', 'waiting', 0, 0],
+      ['done', 'done', 1, 400],
+    ],
+  );
+  assert.equal(analytics.pipeline[3].label, 'Through every stage');
+  assert.equal(analytics.openCount, 3);
+  assert.equal(analytics.openValue, 600);
+  assert.equal(analytics.measuredValue, 1000);
+  assert.equal(analytics.certifiedValue, 400);
+  assert.equal(analytics.certifiedPct, 40);
+});
+
+test('scopes group by Scope 1 when every line carries the same Scope 2', () => {
+  const analytics = analyseJmcRegister({
+    entries: [
+      entry('a', {
+        items: [
+          { scope1: 'Switchyard', scope2: 'Civil', rate: 100, executedQty: 5 },
+          { 'Scope 1': 'Control room', 'Scope 2': 'civil', rate: 100, executedQty: 2 },
+        ],
+      }),
+      entry('b', {
+        items: [{ scope1: 'switchyard', 'Scope.2': 'CIVIL', rate: 100, executedQty: 1, certifiedQty: 1 }],
+      }),
+      entry('c', { items: [{ rate: 100, executedQty: 1 }, null] }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.equal(analytics.scopeField, 'Scope 1', '"Civil" in three spellings is still one Scope 2');
+  assert.deepEqual(
+    analytics.byScope.map((bar) => [bar.label, bar.measured, bar.certified, bar.count]),
+    [
+      ['Switchyard', 600, 100, 2],
+      ['Control room', 200, 0, 1],
+      ['No scope', 100, 0, 1],
+    ],
+  );
+});
+
+test('scopes group by Scope 2 once the register spans two, and the smallest fold into Other', () => {
+  const names = ['Civil', 'Erection', 'Supply', 'Testing', 'Design', 'Survey', 'ROW', 'Stringing', 'OPGW', 'Misc'];
+  const entries = names.map((name, index) =>
+    entry(`e${index}`, { items: [{ scope2: name, rate: 1, executedQty: 1000 - index * 100 }] }),
+  );
+  entries.push(
+    entry('both', {
+      items: [
+        { scope2: 'OPGW', rate: 1, executedQty: 1 },
+        { scope2: 'Misc', rate: 1, executedQty: 1 },
+      ],
+    }),
+  );
+  const analytics = analyseJmcRegister({ entries, steps, now: NOW });
+  assert.equal(analytics.scopeField, 'Scope 2');
+  assert.equal(analytics.byScope.length, 9, 'eight scopes and Other');
+  assert.deepEqual(
+    analytics.byScope.slice(0, 3).map((bar) => bar.label),
+    ['Civil', 'Erection', 'Supply'],
+  );
+  const other = analytics.byScope[8];
+  assert.equal(other.key, 'other');
+  assert.equal(other.label, 'Other');
+  assert.equal(other.measured, 201 + 101);
+  assert.equal(other.count, 3, 'a certificate touching two folded scopes counts once');
+});
+
+test('open certificates age into buckets, and a passed deadline counts as overdue', () => {
+  const open = (id, jmcDate, deadline) => entry(id, { jmcDate, ...(deadline === undefined ? {} : { deadline }) });
+  const analytics = analyseJmcRegister({
+    entries: [
+      open('a', day('2026-11-18'), day('2026-11-18')),
+      open('b', day('2026-11-04'), day('2026-11-25')),
+      open('c', day('2026-10-20'), { seconds: Date.parse(day('2026-11-01')) / 1000 }),
+      open('d', day('2026-09-20')),
+      open('e', day('2026-08-21')),
+      open('f', day('2026-01-01')),
+      open('g', day('2026-12-01')),
+      open('h', undefined),
+      entry('done', {
+        jmcDate: day('2025-01-01'),
+        deadline: day('2025-02-01'),
+        history: steps.map((step) => approve(step.name, day('2025-03-01'))),
+      }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.deepEqual(
+    analytics.ageing.map((bucket) => [bucket.key, bucket.count]),
+    [
+      ['0-7', 2],
+      ['8-15', 1],
+      ['16-30', 1],
+      ['31-60', 1],
+      ['61-90', 1],
+      ['90+', 1],
+    ],
+    'a future JMC date counts as raised today; an undated certificate is left out',
+  );
+  assert.equal(analytics.ageing[0].value, 400);
+  assert.equal(analytics.ageing[5].label, 'Over 90 days');
+  assert.equal(analytics.openCount, 8);
+  assert.equal(analytics.overdueCount, 2, 'the finished certificate\'s old deadline does not count');
+  assert.equal(analytics.oldestOpenDays, 322);
+});
+
+test('stage times average the days from reaching a step to clearing it', () => {
+  const created = (iso) => ({ seconds: Date.parse(day(iso)) / 1000 });
+  const analytics = analyseJmcRegister({
+    entries: [
+      entry('a', {
+        createdAt: created('2026-11-01'),
+        history: [
+          { stepName: 'Creation', action: 'Created', timestamp: day('2026-11-01') },
+          approve('Verification of JMC', day('2026-11-03')),
+          approve('Submission of JMC', day('2026-11-07')),
+          approve('Certified JMC', day('2026-11-08')),
+        ],
+      }),
+      entry('b', {
+        createdAt: created('2026-11-02'),
+        history: [approve('Verification of JMC', day('2026-11-06'))],
+      }),
+      entry('c', {
+        createdAt: created('2026-11-05'),
+        history: [
+          approve('Verification of JMC', day('2026-11-09')),
+          // Approved before the step it follows — a reordered workflow; no sample, not a negative one.
+          approve('Submission of JMC', day('2026-11-08')),
+        ],
+      }),
+      entry('d', { createdAt: created('2026-11-10') }),
+      entry('r', {
+        status: 'Rejected',
+        createdAt: created('2026-11-01'),
+        history: [approve('Verification of JMC', day('2026-11-30'))],
+      }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.deepEqual(
+    analytics.stageTimes.map((stage) => [stage.name, stage.averageDays, stage.cleared, stage.waiting]),
+    [
+      ['Verification of JMC', 3.3, 3, 1],
+      ['Submission of JMC', 4, 1, 1],
+      ['Certified JMC', 1, 1, 1],
+    ],
+  );
+});
+
+test('a step approved twice was cleared the second time', () => {
+  const analytics = analyseJmcRegister({
+    entries: [
+      entry('a', {
+        createdAt: day('2026-11-01'),
+        history: [
+          approve('Verification of JMC', day('2026-11-02')),
+          { stepName: 'Submission of JMC', action: 'Reject', timestamp: day('2026-11-03') },
+          approve('Verification of JMC', day('2026-11-06')),
+        ],
+      }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.equal(analytics.stageTimes[0].averageDays, 5);
+});
+
+test('with no workflow every live certificate is open and there is no pipeline', () => {
+  const analytics = analyseJmcRegister({
+    entries: [entry('a'), entry('b', { status: 'Rejected' })],
+    steps: [],
+    now: NOW,
+  });
+  assert.deepEqual(analytics.pipeline, []);
+  assert.deepEqual(analytics.stageTimes, []);
+  assert.equal(analytics.liveCount, 1);
+  assert.equal(analytics.openCount, 1);
+  assert.equal(
+    analytics.ageing.reduce((sum, bucket) => sum + bucket.count, 0),
+    1,
+  );
+});
+
+test('an empty register analyses as empty, not as an error', () => {
+  const analytics = analyseJmcRegister({ entries: [], steps, now: NOW });
+  assert.equal(analytics.liveCount, 0);
+  assert.equal(analytics.certifiedPct, null);
+  assert.equal(analytics.oldestOpenDays, null);
+  assert.equal(analytics.overdueCount, 0);
+  assert.equal(analytics.ageing.length, 6);
+  assert.ok(analytics.ageing.every((bucket) => bucket.count === 0 && bucket.value === 0));
+  assert.deepEqual(
+    analytics.pipeline.map((bar) => bar.count),
+    [0, 0, 0, 0],
+  );
+  assert.deepEqual(
+    analytics.stageTimes.map((stage) => stage.averageDays),
+    [null, null, null],
+  );
+  assert.deepEqual(analytics.byScope, []);
+  assert.equal(analytics.scopeField, 'Scope 1');
 });

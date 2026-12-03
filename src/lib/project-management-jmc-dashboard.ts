@@ -313,3 +313,395 @@ export function summariseJmcRegister({
     oldestWaitingDays,
   };
 }
+
+/* ── Analytics — what the dashboard's charts read ───────────────────────────────────────────── */
+
+/*
+ * The dashboard is figures and charts, not a run of stage cards and a list of certificates (the
+ * user, 2026-12-03: "jmc dashboard should show dashboard not just links and cards"). These readings
+ * feed its charts. They follow the register's own arithmetic (jmcTotals, jmcStageIndex) so a figure
+ * here never disagrees with the JMC log, with one addition the stage cards never made: a rejected
+ * certificate (status "Rejected") is out of the pipeline, counted on its own.
+ */
+
+/** A certificate as the analytics read it — the register entry plus the fields its screens write. */
+export interface JmcAnalyticsEntry extends JmcRegisterEntry {
+  /** "Pending", "Approved", "Rejected", … as the stage screen sets it. */
+  status?: unknown;
+  /** When the current step is due (Timestamp-like, ISO string or Date). */
+  deadline?: unknown;
+}
+
+/** One bar of the certification pipeline. */
+export interface JmcPipelineBar {
+  /** The workflow step's id, or "done" for the certificates through every step. */
+  key: string;
+  /** The step's name, or "Through every stage". */
+  label: string;
+  kind: "waiting" | "done";
+  count: number;
+  /** Σ value of those certificates (jmcTotals().total). */
+  value: number;
+}
+
+/** Measured and certified value for one scope. */
+export interface JmcScopeBar {
+  key: string;
+  /** The scope as written on the lines ("Civil", "Switchyard"), "No scope", or "Other". */
+  label: string;
+  /** Σ line value (jmcTotals per line) over live certificates. */
+  measured: number;
+  /** Σ certified value (certified quantity × rate). */
+  certified: number;
+  /** Live certificates with at least one line in this scope. */
+  count: number;
+}
+
+/** Open certificates by how long ago they were raised. */
+export interface JmcAgeingBucket {
+  key: string;
+  /** "0–7 days", "8–15 days", … "Over 90 days". */
+  label: string;
+  count: number;
+  value: number;
+}
+
+/** How long certificates take at one workflow step. */
+export interface JmcStageTime {
+  id: string;
+  name: string;
+  /** Mean days from reaching this step to clearing it, over those that cleared it; null when none. */
+  averageDays: number | null;
+  /** How many certificates the mean is taken over. */
+  cleared: number;
+  /** Live certificates waiting at this step now. */
+  waiting: number;
+}
+
+export interface JmcAnalytics {
+  /** Every certificate raised except the rejected. */
+  liveCount: number;
+  /** Σ value of live certificates. */
+  measuredValue: number;
+  /** Σ certified value of live certificates. */
+  certifiedValue: number;
+  /** certified ÷ measured as a percentage, one decimal; null when nothing is measured. */
+  certifiedPct: number | null;
+  /** Live certificates not yet through every step. */
+  openCount: number;
+  openValue: number;
+  /** Open certificates whose current step's deadline has passed. */
+  overdueCount: number;
+  /** Days the oldest open certificate has been waiting since it was raised; null when none. */
+  oldestOpenDays: number | null;
+  rejectedCount: number;
+  rejectedValue: number;
+  /** One bar per configured step (waiting there), then the "done" bar. Empty with no workflow. */
+  pipeline: JmcPipelineBar[];
+  /** What the scope bars group by: Scope 2 when live lines carry two or more, else Scope 1. */
+  scopeField: "Scope 2" | "Scope 1";
+  /** Largest measured first; at most eight, the rest folded into "Other". */
+  byScope: JmcScopeBar[];
+  /** Always all six buckets, in age order, zeros included. */
+  ageing: JmcAgeingBucket[];
+  /** One per configured step, in workflow order. */
+  stageTimes: JmcStageTime[];
+}
+
+/** The ageing buckets, youngest first; a certificate goes in the first whose `maxDays` it is within. */
+const AGEING_BUCKETS: ReadonlyArray<{ key: string; label: string; maxDays: number }> = [
+  { key: "0-7", label: "0–7 days", maxDays: 7 },
+  { key: "8-15", label: "8–15 days", maxDays: 15 },
+  { key: "16-30", label: "16–30 days", maxDays: 30 },
+  { key: "31-60", label: "31–60 days", maxDays: 60 },
+  { key: "61-90", label: "61–90 days", maxDays: 90 },
+  { key: "90+", label: "Over 90 days", maxDays: Number.POSITIVE_INFINITY },
+];
+
+/** How many scopes keep a bar of their own; the rest share one "Other" bar. */
+const SCOPE_BAR_LIMIT = 8;
+
+const isRejected = (entry: JmcAnalyticsEntry): boolean =>
+  String(entry.status ?? "").trim().toLowerCase() === "rejected";
+
+/**
+ * A line's scope, read tolerantly. The entry screen writes `scope1`/`scope2`, older lines carry the
+ * spreadsheet's "Scope 1"/"Scope 2", and some imports wrote "Scope.2" — any key whose lowercase
+ * form, with spaces and dots removed, is `scope1`/`scope2` counts. The same rule as
+ * `readLooseScope` in civil-execution.ts, written out so this module stays self-contained.
+ */
+const lineScope = (item: Record<string, unknown>, which: 1 | 2): string => {
+  const needle = `scope${which}`;
+  const key = Object.keys(item).find(
+    (candidate) => candidate.toLowerCase().replace(/\s+|\./g, "") === needle,
+  );
+  const value = key ? item[key] : undefined;
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+};
+
+/** A certificate's lines that are objects at all — a hand-edited document can hold nulls. */
+const lineItems = (entry: JmcAnalyticsEntry): Array<JmcValueItem & Record<string, unknown>> => {
+  const items: readonly unknown[] = Array.isArray(entry.items) ? entry.items : [];
+  return items.filter(
+    (item): item is JmcValueItem & Record<string, unknown> => Boolean(item) && typeof item === "object",
+  );
+};
+
+/**
+ * When each step was last approved, by step name (trimmed), from a certificate's history. The same
+ * actions and the same name matching as `jmcApprovedSteps`; the latest approval wins, because a step
+ * that was sent back and approved again was cleared the second time.
+ */
+const approvalTimes = (history: readonly JmcHistoryAction[] = []): Map<string, Date> => {
+  const times = new Map<string, Date>();
+  for (const action of history) {
+    if (!JMC_APPROVE_ACTIONS.includes(String(action?.action ?? ""))) continue;
+    const step = String(action?.stepName ?? "").trim();
+    const at = jmcDate(action?.timestamp);
+    if (!step || !at) continue;
+    const previous = times.get(step);
+    if (!previous || at.getTime() > previous.getTime()) times.set(step, at);
+  }
+  return times;
+};
+
+/** The earliest moment a certificate's history records anything. */
+const earliestHistoryTime = (history: readonly JmcHistoryAction[] = []): Date | null => {
+  let earliest: Date | null = null;
+  for (const action of history) {
+    const at = jmcDate(action?.timestamp);
+    if (at && (!earliest || at.getTime() < earliest.getTime())) earliest = at;
+  }
+  return earliest;
+};
+
+/**
+ * Everything the dashboard's charts read, in one pass over the register.
+ *
+ * - **Rejected** certificates are out of every figure but their own count and value.
+ * - **Pipeline** — where the live ones sit: waiting at each step, or through every step.
+ * - **By scope** — measured and certified value per scope, grouped by Scope 2 when the register
+ *   spans more than one, otherwise by Scope 1 (a register that is all "Civil" says nothing by
+ *   Scope 2).
+ * - **Ageing** — open certificates by days since they were raised. A JMC date in the future (a
+ *   typing slip) counts as raised today rather than vanishing from the chart.
+ * - **Stage times** — for each step, the mean days from reaching it to clearing it. A step is
+ *   reached when the one before it was last approved (the first step: when the certificate was
+ *   created); a step approved before it was reached — possible after the workflow was reordered —
+ *   gives no sample rather than a negative one.
+ *
+ * `now` is a parameter so ages, overdue counts and buckets are reproducible in a test.
+ */
+export function analyseJmcRegister({
+  entries,
+  steps,
+  now,
+}: {
+  entries: readonly JmcAnalyticsEntry[];
+  steps: readonly JmcWorkflowStepLike[];
+  now: Date;
+}): JmcAnalytics {
+  const nowMs = now.getTime();
+  const stepNames = steps.map((step) => String(step.name ?? "").trim());
+
+  let liveCount = 0;
+  let measuredValue = 0;
+  let certifiedValue = 0;
+  let openCount = 0;
+  let openValue = 0;
+  let overdueCount = 0;
+  let oldestOpenDays: number | null = null;
+  let rejectedCount = 0;
+  let rejectedValue = 0;
+
+  const pipeline: JmcPipelineBar[] =
+    steps.length === 0
+      ? []
+      : [
+          ...steps.map(
+            (step): JmcPipelineBar => ({
+              key: String(step.id),
+              label: step.name,
+              kind: "waiting",
+              count: 0,
+              value: 0,
+            }),
+          ),
+          { key: "done", label: "Through every stage", kind: "done", count: 0, value: 0 },
+        ];
+
+  const ageing: JmcAgeingBucket[] = AGEING_BUCKETS.map((bucket) => ({
+    key: bucket.key,
+    label: bucket.label,
+    count: 0,
+    value: 0,
+  }));
+
+  const stageSamples = steps.map(() => [] as number[]);
+  const stageWaiting = steps.map(() => 0);
+
+  const live: JmcAnalyticsEntry[] = [];
+
+  for (const entry of entries) {
+    const { total, certified } = jmcTotals(lineItems(entry));
+
+    if (isRejected(entry)) {
+      rejectedCount += 1;
+      rejectedValue += total;
+      continue;
+    }
+
+    live.push(entry);
+    liveCount += 1;
+    measuredValue += total;
+    certifiedValue += certified;
+
+    const index = jmcStageIndex(entry, steps);
+    const isComplete = steps.length > 0 && index >= steps.length;
+
+    if (isComplete) {
+      const done = pipeline[steps.length]!;
+      done.count += 1;
+      done.value += total;
+    } else {
+      openCount += 1;
+      openValue += total;
+
+      if (index < steps.length) {
+        const waiting = pipeline[index]!;
+        waiting.count += 1;
+        waiting.value += total;
+        stageWaiting[index] = (stageWaiting[index] ?? 0) + 1;
+      }
+
+      const due = jmcDate(entry.deadline);
+      if (due && due.getTime() < nowMs) overdueCount += 1;
+
+      const raised = jmcRaisedOn(entry);
+      if (raised) {
+        const age = Math.floor((nowMs - raised.getTime()) / DAY_MS);
+        if (age >= 0 && (oldestOpenDays === null || age > oldestOpenDays)) oldestOpenDays = age;
+        const days = Math.max(0, age);
+        const bucketIndex = AGEING_BUCKETS.findIndex((bucket) => days <= bucket.maxDays);
+        const bucket = ageing[bucketIndex === -1 ? ageing.length - 1 : bucketIndex]!;
+        bucket.count += 1;
+        bucket.value += total;
+      }
+    }
+
+    // Stage times: every live certificate that cleared a step contributes, finished or not.
+    if (steps.length > 0) {
+      const approvals = approvalTimes(entry.history ?? []);
+      let entered: Date | null =
+        jmcDate(entry.createdAt) ?? earliestHistoryTime(entry.history ?? []) ?? jmcRaisedOn(entry);
+      for (let step = 0; step < steps.length; step += 1) {
+        const cleared = approvals.get(stepNames[step]!) ?? null;
+        if (entered && cleared) {
+          const days = (cleared.getTime() - entered.getTime()) / DAY_MS;
+          if (days >= 0) stageSamples[step]!.push(days);
+        }
+        entered = cleared;
+      }
+    }
+  }
+
+  /* ── By scope ── */
+
+  // Scope 2 only separates something when the live lines carry at least two of its values.
+  const scope2Values = new Set<string>();
+  for (const entry of live) {
+    for (const item of lineItems(entry)) {
+      const value = lineScope(item, 2).toLowerCase();
+      if (value) scope2Values.add(value);
+    }
+  }
+  const scopeField: JmcAnalytics["scopeField"] = scope2Values.size >= 2 ? "Scope 2" : "Scope 1";
+  const which = scopeField === "Scope 2" ? 2 : 1;
+
+  const groups = new Map<string, JmcScopeBar & { entryIds: Set<string> }>();
+  live.forEach((entry, position) => {
+    // An id is what makes "distinct certificates" countable; a document always has one, but a
+    // fabricated entry might not, so its position stands in.
+    const entryId = entry.id || `#${position}`;
+    for (const item of lineItems(entry)) {
+      const scope = lineScope(item, which);
+      const key = scope ? `scope:${scope.toLowerCase()}` : "none";
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          key,
+          label: scope || "No scope",
+          measured: 0,
+          certified: 0,
+          count: 0,
+          entryIds: new Set<string>(),
+        };
+        groups.set(key, group);
+      }
+      const { total, certified } = jmcTotals([item]);
+      group.measured += total;
+      group.certified += certified;
+      group.entryIds.add(entryId);
+    }
+  });
+
+  const sorted = [...groups.values()].sort(
+    (a, b) => b.measured - a.measured || a.label.localeCompare(b.label),
+  );
+  const kept = sorted.slice(0, SCOPE_BAR_LIMIT);
+  const folded = sorted.slice(SCOPE_BAR_LIMIT);
+  const byScope: JmcScopeBar[] = kept.map((group) => ({
+    key: group.key,
+    label: group.label,
+    measured: group.measured,
+    certified: group.certified,
+    count: group.entryIds.size,
+  }));
+  if (folded.length > 0) {
+    const otherIds = new Set<string>();
+    let measured = 0;
+    let certified = 0;
+    for (const group of folded) {
+      measured += group.measured;
+      certified += group.certified;
+      group.entryIds.forEach((id) => otherIds.add(id));
+    }
+    byScope.push({ key: "other", label: "Other", measured, certified, count: otherIds.size });
+  }
+
+  /* ── Stage times ── */
+
+  const stageTimes: JmcStageTime[] = steps.map((step, index) => {
+    const samples = stageSamples[index]!;
+    const mean = samples.length
+      ? samples.reduce((sum, days) => sum + days, 0) / samples.length
+      : null;
+    return {
+      id: String(step.id),
+      name: step.name,
+      averageDays: mean === null ? null : Math.round(mean * 10) / 10,
+      cleared: samples.length,
+      waiting: stageWaiting[index]!,
+    };
+  });
+
+  return {
+    liveCount,
+    measuredValue,
+    certifiedValue,
+    certifiedPct: measuredValue > 0 ? Math.round((certifiedValue / measuredValue) * 1000) / 10 : null,
+    openCount,
+    openValue,
+    overdueCount,
+    oldestOpenDays,
+    rejectedCount,
+    rejectedValue,
+    pipeline,
+    scopeField,
+    byScope,
+    ageing,
+    stageTimes,
+  };
+}
