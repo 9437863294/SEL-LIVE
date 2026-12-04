@@ -766,15 +766,20 @@ test('the no-evidence report separates missing photographs from unverified ones'
       },
     }),
   ];
+  // Verification was dropped (2026-12-04): a full evidence set still marked Pending is no gap.
   const rows = buildMissingEvidenceReport(towers, SETTINGS);
-  assert.equal(rows.length, 2, 'T-40 is fully evidenced and verified');
+  assert.deepEqual(rows.map((row) => row.towerNo), ['T-22'], 'only the missing photographs are a gap');
   const missing = rows.find((row) => row.towerNo === 'T-22');
   assert.equal(missing.missingCount, 3);
   assert.match(missing.missing, /Reinforcement/);
-  const unverified = rows.find((row) => row.towerNo === 'T-38');
+
+  // The report still reads the old rule when it is handed one.
+  const strict = buildMissingEvidenceReport(towers, { ...SETTINGS, clientReportsRequireApprovedPhotos: true });
+  assert.equal(strict.length, 2, 'T-40 is fully evidenced and verified');
+  const unverified = strict.find((row) => row.towerNo === 'T-38');
   assert.equal(unverified.awaitingVerification, true);
   assert.equal(unverified.missing, 'Awaiting verification');
-  assert.equal(rows[0].towerNo, 'T-22', 'the worst gap sorts first');
+  assert.equal(strict[0].towerNo, 'T-22', 'the worst gap sorts first');
 });
 
 test('completed towers require all six activities and report construction time', () => {
@@ -1071,7 +1076,16 @@ test('stored settings are read tolerantly and fall back to defaults', () => {
   assert.equal(resolved.delayThresholdDays, 10);
   assert.equal('activityWeights' in resolved, false, 'a stored weights map is no longer read');
   assert.equal(resolved.watermarkOrganisation, DEFAULT_TOWER_PROGRESS_SETTINGS.watermarkOrganisation);
-  assert.equal(resolved.requireVerification, true);
+  assert.equal(resolved.requireVerification, false, 'verification was dropped (2026-12-04)');
+});
+
+test('a project that once switched verification on is not held to it any more', () => {
+  const resolved = resolveTowerProgressSettings({
+    requireVerification: true,
+    clientReportsRequireApprovedPhotos: true,
+  });
+  assert.equal(resolved.requireVerification, false);
+  assert.equal(resolved.clientReportsRequireApprovedPhotos, false);
 });
 
 test('stored structure state is ignored when a tower is read', () => {

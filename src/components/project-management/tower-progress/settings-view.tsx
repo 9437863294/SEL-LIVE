@@ -55,7 +55,6 @@ function areaSummary(area: TowerSettingsArea, settings: TowerProgressSettings): 
     return [
       settings.evidenceEnforcement === "block" ? "Photos block completion" : "Photos flagged, not required",
       `GPS ${settings.requireGps ? "required" : "optional"}`,
-      `Verification ${settings.requireVerification ? "on" : "off"}`,
       `Delayed after ${plural(settings.delayThresholdDays, "day")}`,
     ];
   }

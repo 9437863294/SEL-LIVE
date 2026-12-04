@@ -488,7 +488,8 @@ export function PictorialInspector({
       <div
         className={cn(
           "flex items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-4 py-3",
-          inDialog && "pr-12",
+          // Clear of the dialog's minimise / maximise / ✕ (about 90px in from sm up, the ✕ alone below).
+          inDialog && "pr-12 sm:pr-28",
         )}
       >
         <div className="flex min-w-0 items-center gap-2.5">
@@ -741,7 +742,8 @@ export function PictorialBulkPanel({
       <div
         className={cn(
           "flex items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-3",
-          inDialog && "pr-12",
+          // Clear of the dialog's minimise / maximise / ✕ (about 90px in from sm up, the ✕ alone below).
+          inDialog && "pr-12 sm:pr-28",
         )}
       >
         <div className="flex min-w-0 items-center gap-2.5">

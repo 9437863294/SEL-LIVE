@@ -1060,9 +1060,13 @@ export interface TowerProgressSettings {
   evidenceEnforcement: EvidenceEnforcementMode;
   /** Require a GPS fix alongside the photographs. */
   requireGps: boolean;
-  /** Route completions through the verification queue before they count as Approved. */
+  /**
+   * Route completions through the verification queue before they count as Approved. Always false
+   * since verification was dropped (the user, 2026-12-04: the Verify page "is not required") —
+   * every update is recorded as approved. Kept so stored documents and callers still read.
+   */
   requireVerification: boolean;
-  /** Only verified photographs may appear in client-facing reports. */
+  /** Only verified photographs may appear in client-facing reports. Always false, as above. */
   clientReportsRequireApprovedPhotos: boolean;
   /** Days an activity may sit in a non-complete status before the Delayed report picks it up. */
   delayThresholdDays: number;
@@ -1082,8 +1086,8 @@ export interface TowerProgressSettings {
 export const DEFAULT_TOWER_PROGRESS_SETTINGS: TowerProgressSettings = {
   evidenceEnforcement: "block",
   requireGps: false,
-  requireVerification: true,
-  clientReportsRequireApprovedPhotos: true,
+  requireVerification: false,
+  clientReportsRequireApprovedPhotos: false,
   delayThresholdDays: 7,
   watermarkOrganisation: "SIDHARTHA ENGINEERING LIMITED",
   activities: defaultTowerActivityConfig(),
@@ -1258,14 +1262,9 @@ export function resolveTowerProgressSettings(raw: unknown): TowerProgressSetting
       typeof stored.requireGps === "boolean"
         ? stored.requireGps
         : DEFAULT_TOWER_PROGRESS_SETTINGS.requireGps,
-    requireVerification:
-      typeof stored.requireVerification === "boolean"
-        ? stored.requireVerification
-        : DEFAULT_TOWER_PROGRESS_SETTINGS.requireVerification,
-    clientReportsRequireApprovedPhotos:
-      typeof stored.clientReportsRequireApprovedPhotos === "boolean"
-        ? stored.clientReportsRequireApprovedPhotos
-        : DEFAULT_TOWER_PROGRESS_SETTINGS.clientReportsRequireApprovedPhotos,
+    // Verification was dropped (2026-12-04): whatever a project once stored, nothing waits for it.
+    requireVerification: false,
+    clientReportsRequireApprovedPhotos: false,
     delayThresholdDays:
       delay !== undefined && delay > 0
         ? Math.round(delay)

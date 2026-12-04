@@ -420,7 +420,12 @@ export function TowerPictorialView() {
       {/* A tower opens in a dialog over the line, not in a panel beside it (the user, 2026-12-04). */}
       {/* Wide rather than tall (the user, 2026-12-04): the inspector lays its activities two across. */}
       <Dialog open={inspectorOpen && Boolean(selected) && !bulkMode} onOpenChange={setInspectorOpen}>
-        <DialogContent size="xl" windowControls={false} className="gap-0 p-0">
+        <DialogContent
+          size="xl"
+          windowControls
+          windowTitle={selected ? towerLabel(selected.tower) : "Tower"}
+          className="gap-0 p-0"
+        >
           <DialogHeader className="sr-only">
             <DialogTitle>{selected ? towerLabel(selected.tower) : "Tower"}</DialogTitle>
             <DialogDescription>The tower&apos;s activities, its span and its last update.</DialogDescription>
@@ -430,7 +435,7 @@ export function TowerPictorialView() {
       </Dialog>
 
       <Dialog open={bulkMode && bulkDialogOpen} onOpenChange={setBulkDialogOpen}>
-        <DialogContent size="md" windowControls={false} className="gap-0 p-0">
+        <DialogContent size="md" windowControls windowTitle="Mark done" className="gap-0 p-0">
           <DialogHeader className="sr-only">
             <DialogTitle>Mark done across the ticked towers</DialogTitle>
             <DialogDescription>Records an activity as completed on every ticked tower that needs nothing more.</DialogDescription>

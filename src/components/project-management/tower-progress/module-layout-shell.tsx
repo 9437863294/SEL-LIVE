@@ -22,7 +22,6 @@ import {
   MapPin,
   RadioTower,
   Settings as SettingsIcon,
-  ShieldCheck,
 } from "lucide-react";
 import {
   TOWER_ACTIVITY_LIST,
@@ -42,12 +41,7 @@ const under = (pathname: string, sub: string) => {
 };
 
 export function TowerProgressModuleShell({ children }: { children: ReactNode }) {
-  const { mappingId, project, permissions, updates, settings, isAuthLoading } = useTowerProgress();
-
-  const pendingVerifications = useMemo(
-    () => updates.filter((update) => update.verificationState === "Pending").length,
-    [updates],
-  );
+  const { mappingId, project, permissions, settings, isAuthLoading } = useTowerProgress();
 
   // The activity list is the project's own (refilled when its settings load) and decides whether
   // Stringing shows, so the settings are a dependency.
@@ -88,16 +82,8 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
       {
         id: "review",
         label: "Review",
+        // "Verify" is gone: verification was dropped (the user, 2026-12-04).
         items: [
-          {
-            id: "verify",
-            label: "Verify",
-            href: href("verify"),
-            icon: ShieldCheck,
-            tone: "teal",
-            badge: pendingVerifications || null,
-            visible: permissions.verifyProgress,
-          },
           {
             id: "map",
             label: "Map",
@@ -132,28 +118,20 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
         ],
       },
     ];
-    // `settings` is listed because the activity entries follow it.
+    // `settings` is listed because Stringing follows the activity list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mappingId, permissions, pendingVerifications, settings]);
+  }, [mappingId, permissions, settings]);
 
   const mobileTabs = useMemo<ModuleNavTab[]>(() => {
     const tabs: ModuleNavTab[] = [
       { href: towerProgressHref(mappingId), label: "Home", icon: LayoutDashboard, exact: true },
       { href: towerProgressHref(mappingId, "towers"), label: "Towers", icon: ListTree },
     ];
-    if (permissions.verifyProgress) {
-      tabs.push({
-        href: towerProgressHref(mappingId, "verify"),
-        label: "Verify",
-        icon: ShieldCheck,
-        badge: pendingVerifications || undefined,
-      });
-    }
     if (permissions.viewReports) {
       tabs.push({ href: towerProgressHref(mappingId, "reports"), label: "Reports", icon: BarChart3 });
     }
     return tabs;
-  }, [mappingId, permissions.verifyProgress, permissions.viewReports, pendingVerifications]);
+  }, [mappingId, permissions.viewReports]);
 
   return (
     <ModuleShell

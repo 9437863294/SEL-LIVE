@@ -969,6 +969,51 @@ export async function decideTowerProgressUpdate(
   });
 }
 
+/**
+ * Verification was dropped (the user, 2026-12-04: the Verify page "is not required"): this approves,
+ * in one go, the progress updates that were still waiting for it, then recomputes each tower they
+ * touch so its evidence counters and client-ready state catch up. Returns how many it approved.
+ */
+export async function approveWaitingTowerUpdates(
+  context: TowerProjectContext,
+  updates: readonly TowerProgressUpdate[],
+  actor: TowerActor,
+): Promise<number> {
+  const waiting = updates.filter((update) => update.verificationState === "Pending");
+  if (!waiting.length) return 0;
+  const verifiedAt = new Date().toISOString();
+  for (let start = 0; start < waiting.length; start += 400) {
+    const batch = writeBatch(db);
+    waiting.slice(start, start + 400).forEach((update) => {
+      batch.set(
+        updateRef(context.globalProjectId, update.id),
+        {
+          verificationState: "Approved",
+          verifiedById: actor.id,
+          verifiedByName: actor.name,
+          verifiedAt,
+          verificationRemarks: "Approved when verification was dropped from Tower Progress.",
+        },
+        { merge: true },
+      );
+    });
+    await batch.commit();
+  }
+  const towerIds = Array.from(new Set(waiting.map((update) => update.towerId)));
+  await runLimited(towerIds, 4, (towerId) => recomputeTower(context.globalProjectId, towerId, actor));
+
+  void logUserActivity({
+    userId: actor.id,
+    userName: actor.name,
+    userEmail: actor.email,
+    module: "Project Management",
+    action: "Approve Waiting Tower Progress",
+    details: { project: context.projectName, approved: waiting.length, towers: towerIds.length },
+    recordRef: `${waiting.length} waiting update${waiting.length === 1 ? "" : "s"}`,
+  });
+  return waiting.length;
+}
+
 /** Marks which photograph on an update represents it in official reports (§18). */
 export async function setReportPhoto(
   context: TowerProjectContext,

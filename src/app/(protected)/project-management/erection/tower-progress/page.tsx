@@ -12,6 +12,7 @@
  * here follows its list rather than a fixed six.
  */
 
+import { useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -21,15 +22,17 @@ import {
   Gauge,
   Layers,
   ListTree,
+  Loader2,
   RadioTower,
   RefreshCw,
-  ShieldCheck,
   Upload,
   UtilityPole,
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
+import { approveWaitingTowerUpdates } from "@/lib/project-management-tower-service";
 import {
   Table,
   TableBody,
@@ -104,7 +107,10 @@ const DASHBOARD_VIEWS = [
 type DashboardView = (typeof DASHBOARD_VIEWS)[number]["key"];
 
 function Dashboard() {
-  const { mappingId, towers, updates, summary, permissions, reload, error, towerById } = useTowerProgress();
+  const { mappingId, project, actor, towers, updates, summary, permissions, reload, error, towerById } =
+    useTowerProgress();
+  const { toast } = useToast();
+  const [isApproving, setIsApproving] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
   const view: DashboardView = searchParams?.get("view") === "pictorial" ? "pictorial" : "overview";
@@ -115,6 +121,25 @@ function Dashboard() {
     );
 
   const pendingVerification = updates.filter((update) => update.verificationState === "Pending");
+  const canApproveWaiting = permissions.verifyProgress && Boolean(project && actor);
+  const approveWaiting = async () => {
+    if (!project || !actor) return;
+    setIsApproving(true);
+    try {
+      const approved = await approveWaitingTowerUpdates(project, updates, actor);
+      toast({ title: `${approved} update${approved === 1 ? "" : "s"} approved` });
+      await reload();
+    } catch (approveError) {
+      console.error("Failed to approve the waiting updates:", approveError);
+      toast({
+        title: "Not approved",
+        description: "The waiting updates could not be approved. Try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsApproving(false);
+    }
+  };
   const latestPhotos = buildLatestPhotoRows(towers, updates)
     .filter((row) => row.photo)
     .slice(0, 8);
@@ -188,6 +213,27 @@ function Dashboard() {
         </Alert>
       ) : null}
 
+      {/* Verification was dropped (the user, 2026-12-04): what was still waiting is approved in one
+          go, and this notice goes once nothing waits. */}
+      {pendingVerification.length ? (
+        <TpCallout
+          tone="warning"
+          title={`${pendingVerification.length} update${pendingVerification.length === 1 ? " is" : "s are"} still waiting for verification`}
+          action={
+            canApproveWaiting ? (
+              <Button size="sm" onClick={() => void approveWaiting()} disabled={isApproving}>
+                {isApproving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+                Approve them all
+              </Button>
+            ) : undefined
+          }
+        >
+          Tower Progress no longer uses verification — new progress counts as approved the moment it is
+          recorded. Approve these so they count the same way.
+          {canApproveWaiting ? "" : " Someone with the Verify progress permission can approve them here."}
+        </TpCallout>
+      ) : null}
+
       {!towers.length ? (
         <TpCard icon={ListTree} title="No towers yet">
           <EmptyState
@@ -211,7 +257,7 @@ function Dashboard() {
         <TowerPictorialView />
       ) : (
         <>
-          <TpFigureRow count={6}>
+          <TpFigureRow count={5}>
             <TpFigureTile
               icon={RadioTower}
               colours={TP_COLOURS.ember}
@@ -249,29 +295,7 @@ function Dashboard() {
               detail="Completions without proof"
               alert={summary.towersWithoutEvidence > 0 ? "warning" : undefined}
             />
-            <TpFigureTile
-              icon={ShieldCheck}
-              colours={TP_COLOURS.teal}
-              label="Awaiting verification"
-              value={pendingVerification.length}
-              detail="Updates in the queue"
-              alert={pendingVerification.length > 0 ? "warning" : undefined}
-            />
           </TpFigureRow>
-
-          {pendingVerification.length && permissions.verifyProgress ? (
-            <TpCallout
-              tone="warning"
-              title={`${pendingVerification.length} update${pendingVerification.length === 1 ? "" : "s"} awaiting verification`}
-              action={
-                <Button size="sm" variant="outline" asChild>
-                  <Link href={towerProgressHref(mappingId, "verify")}>Open the queue</Link>
-                </Button>
-              }
-            >
-              Until they are verified their photographs stay out of client-facing reports.
-            </TpCallout>
-          ) : null}
 
           {/* ── Activity completion: one tile per activity, each opening that trade's screen ── */}
           <TpCard

@@ -25,19 +25,12 @@ import {
 } from "./settings-editor";
 import { ConfigCard, ConfigRow, ConfigTable, Segmented } from "./settings-compact";
 
-export type GeneralKey =
-  | "evidenceEnforcement"
-  | "requireGps"
-  | "requireVerification"
-  | "clientReportsRequireApprovedPhotos"
-  | "delayThresholdDays"
-  | "watermarkOrganisation";
+/** The page's settings. Verification's two are no longer here: it was dropped (2026-12-04). */
+export type GeneralKey = "evidenceEnforcement" | "requireGps" | "delayThresholdDays" | "watermarkOrganisation";
 
 export const GENERAL_SETTINGS_KEYS: readonly GeneralKey[] = [
   "evidenceEnforcement",
   "requireGps",
-  "requireVerification",
-  "clientReportsRequireApprovedPhotos",
   "delayThresholdDays",
   "watermarkOrganisation",
 ];
@@ -180,43 +173,8 @@ export function GeneralSettings({
               />
             </ConfigRow>
 
-            <ConfigRow
-              label="Require verification"
-              invalid={errorFields.has("requireVerification")}
-              tip={
-                <InfoTip label="About requiring verification">
-                  Updates wait in the Verify queue and count as approved only once someone with Verify
-                  Progress approves them. Off: every update is approved as it is saved.
-                </InfoTip>
-              }
-            >
-              <OnOffSwitch
-                id="tp-require-verification"
-                label="Require verification"
-                checked={draft.requireVerification}
-                onChange={(value) => set("requireVerification", value)}
-                disabled={disabled}
-              />
-            </ConfigRow>
-
-            <ConfigRow
-              label="Client reports: verified only"
-              invalid={errorFields.has("clientReportsRequireApprovedPhotos")}
-              tip={
-                <InfoTip label="About client reports using verified photographs only">
-                  Photographs not yet verified are held back from client-facing reports.
-                </InfoTip>
-              }
-            >
-              <OnOffSwitch
-                id="tp-client-approved"
-                label="Client reports use verified photographs only"
-                checked={draft.clientReportsRequireApprovedPhotos}
-                onChange={(value) => set("clientReportsRequireApprovedPhotos", value)}
-                disabled={disabled}
-              />
-            </ConfigRow>
-
+            {/* "Require verification" and "Client reports: verified only" are gone: verification was
+                dropped (the user, 2026-12-04) — every update is approved as it is saved. */}
             <ConfigRow
               label="Delay threshold"
               invalid={errorFields.has("delayThresholdDays")}
@@ -248,14 +206,6 @@ export function GeneralSettings({
               </div>
             </ConfigRow>
           </ConfigTable>
-
-          {draft.clientReportsRequireApprovedPhotos && !draft.requireVerification ? (
-            <p className="border-t border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900">
-              <strong>These two settings work together</strong> — with verification switched off,
-              updates are approved as they are saved, so requiring verified photographs in client
-              reports changes nothing.
-            </p>
-          ) : null}
         </ConfigCard>
 
         {/* ── Report watermark ── */}

@@ -79,7 +79,7 @@ export const TOWER_SETTINGS_AREAS: readonly TowerSettingsAreaDef[] = [
     id: "general",
     segment: "general",
     title: "General",
-    description: "Photographic evidence, GPS, verification, the delay threshold and the report watermark.",
+    description: "Photographic evidence, GPS, the delay threshold and the report watermark.",
     icon: Settings2,
     colours: ["#94a3b8", "#334155"],
     band: "slate",
