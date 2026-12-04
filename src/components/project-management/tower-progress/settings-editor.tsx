@@ -13,7 +13,9 @@
  */
 
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import Link from "next/link";
 import {
+  ArrowLeft,
   Info,
   Layers,
   ListPlus,
@@ -35,15 +37,23 @@ import {
 import { saveTowerProgressSettings, type TowerSettingsKey } from "@/lib/project-management-tower-service";
 import type { HeroBandColour, HeroCrumb } from "@/components/project-management/hero-band";
 import { DprMessages } from "@/components/project-management/dpr/dpr-shell";
-import { Button } from "@/components/ui/button";
-import { useToast } from "@/hooks/use-toast";
-import { useTowerProgress } from "./tower-progress-provider";
+import { usePathname, useRouter } from "next/navigation";
 import {
-  HERO_PRIMARY_BUTTON,
-  HERO_SECONDARY_BUTTON,
-  TowerProgressHero,
-  TowerProgressShell,
-} from "./tower-progress-ui";
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
+import { useTowerProgress } from "./tower-progress-provider";
+import { TowerProgressShell } from "./tower-progress-ui";
 
 /* ── Areas ──────────────────────────────────────────────────────────────────────────────────── */
 
@@ -294,17 +304,18 @@ export function SettingsUnsavedProjectNote() {
 export function SettingsPageFrame<T>({
   title,
   icon,
-  band,
   crumbs,
   backTo,
   editor,
   actions,
   onSave,
+  compact,
   children,
 }: {
   title: string;
   icon: LucideIcon;
-  band: HeroBandColour;
+  /** Kept for the callers that still pass it; the slim bar has one warm colour for every page. */
+  band?: HeroBandColour;
   /** Crumbs after "Settings". */
   crumbs?: HeroCrumb[];
   /** Where the back arrow leads without history; defaults to the settings hub. */
@@ -314,6 +325,12 @@ export function SettingsPageFrame<T>({
   actions?: ReactNode;
   /** Replaces the plain save (the activity page goes on to its new address). */
   onSave?: () => void;
+  /**
+   * Every settings page has the slim bar of the user's tabular mock-up (2026-12-04: "make the
+   * complete setting page like same design"); a page may put its own switcher in it (the activity
+   * pills) in place of the settings pages' one.
+   */
+  compact?: { switcher?: ReactNode };
   children: ReactNode;
 }) {
   const { mappingId } = useTowerProgress();
@@ -324,30 +341,19 @@ export function SettingsPageFrame<T>({
 
   return (
     <TowerProgressShell>
-      <TowerProgressHero
+      <SettingsCompactBar
         title={title}
         icon={icon}
-        band={band}
         backTo={backTo ?? hub}
         crumbs={[{ label: "Settings", href: hub }, ...(crumbs ?? [])]}
-        actions={
-          actions || canEdit ? (
-            <>
-              {actions}
-              {canEdit ? (
-                <>
-                  <Button className={HERO_SECONDARY_BUTTON} disabled={!canSave} onClick={editor.reset}>
-                    <RotateCcw className="mr-2 h-4 w-4" /> Reset
-                  </Button>
-                  <Button className={HERO_PRIMARY_BUTTON} disabled={!canSave} onClick={save}>
-                    {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-                    Save
-                  </Button>
-                </>
-              ) : null}
-            </>
-          ) : undefined
-        }
+        switcher={compact?.switcher}
+        actions={actions}
+        isDirty={canEdit && isDirty}
+        canEdit={canEdit}
+        canSave={canSave}
+        isSaving={isSaving}
+        onReset={editor.reset}
+        onSave={save}
       />
 
       {!canEdit ? <SettingsReadOnlyNote /> : null}
@@ -372,6 +378,155 @@ export function SettingsPageFrame<T>({
         </div>
       ) : null}
     </TowerProgressShell>
+  );
+}
+
+/**
+ * The settings pages as pills — General · Activities · Tower fields · Field control — for the slim
+ * bar, the open one highlighted; leaving a page with unsaved changes asks first.
+ */
+function SettingsAreaSwitcher({ isDirty }: { isDirty: boolean }) {
+  const { mappingId } = useTowerProgress();
+  const router = useRouter();
+  const pathname = usePathname() ?? "";
+  const [leavingTo, setLeavingTo] = useState<string | null>(null);
+  return (
+    <>
+      {TOWER_SETTINGS_AREAS.map((area) => {
+        const href = towerSettingsHref(mappingId, area.segment);
+        const active = pathname.includes(`/settings/${area.segment}`);
+        const Icon = area.icon;
+        return (
+          <Link
+            key={area.id}
+            href={href}
+            onClick={guardLeave(isDirty, href, setLeavingTo)}
+            aria-current={active ? "page" : undefined}
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-semibold transition",
+              active ? "bg-white text-slate-900 shadow-sm" : "bg-white/10 text-white/85 hover:bg-white/20",
+            )}
+          >
+            <Icon className="h-3 w-3" aria-hidden="true" />
+            {area.title}
+          </Link>
+        );
+      })}
+      <AlertDialog open={Boolean(leavingTo)} onOpenChange={(open) => !open && setLeavingTo(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
+            <AlertDialogDescription>Your changes on this page are not saved yet.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Stay</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const target = leavingTo;
+                setLeavingTo(null);
+                if (target) router.push(target);
+              }}
+            >
+              Leave
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+/**
+ * The slim warm bar: back and the title only (the user, 2026-12-04: "keep it minimum design, just
+ * keep title and back"), the settings pages as pills, and — for a page that edits — Unsaved / Reset /
+ * Save. Every settings page has it; the hub too. Same colour as every Tower Progress page's bar.
+ */
+export function SettingsCompactBar({
+  title,
+  backTo,
+  switcher,
+  actions,
+  isDirty = false,
+  canEdit = false,
+  canSave = false,
+  isSaving = false,
+  onReset,
+  onSave,
+}: {
+  title: string;
+  /** Accepted and not shown: the bar is back and title only (the user, 2026-12-04). */
+  icon?: LucideIcon;
+  backTo: string;
+  /** Accepted and not shown, as `icon`. */
+  crumbs?: HeroCrumb[];
+  /** Beside the title; the settings pages' switcher when left out. */
+  switcher?: ReactNode;
+  actions?: ReactNode;
+  isDirty?: boolean;
+  canEdit?: boolean;
+  canSave?: boolean;
+  isSaving?: boolean;
+  onReset?: () => void;
+  onSave?: () => void;
+}) {
+  const back = useBackNavigation(backTo);
+  return (
+    <header
+      className="keep-light flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-white shadow-sm"
+      style={{ backgroundImage: "linear-gradient(95deg, #3b1c14 0%, #783219 35%, #c2491d 72%, #9a241b 100%)" }}
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <Link
+          href={back.href}
+          onClick={back.onClick}
+          aria-label={back.label}
+          title={back.label}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/20 bg-white/15 transition hover:bg-white/25"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
+        <h1 className="min-w-0 truncate text-[14px] font-bold tracking-tight text-white">{title}</h1>
+        <span className="hidden text-white/25 md:inline" aria-hidden="true">
+          |
+        </span>
+        <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto">
+          {switcher ?? <SettingsAreaSwitcher isDirty={isDirty} />}
+        </div>
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {isDirty ? (
+          <span className="rounded border border-amber-300/30 bg-amber-400/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+            Unsaved
+          </span>
+        ) : null}
+        {actions}
+        {canEdit ? (
+          <>
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={onReset}
+              className="flex h-7 items-center gap-1 rounded-md border border-white/20 bg-white/15 px-2.5 text-[11px] font-semibold transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" /> Reset
+            </button>
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={onSave}
+              className="flex h-7 items-center gap-1 rounded-md bg-white px-3 text-[11px] font-bold text-slate-900 shadow-sm transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSaving ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Save className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              )}
+              Save
+            </button>
+          </>
+        ) : null}
+      </div>
+    </header>
   );
 }
 

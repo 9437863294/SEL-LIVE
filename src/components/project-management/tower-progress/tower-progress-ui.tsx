@@ -15,6 +15,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
+  ArrowLeft,
   CheckCircle2,
   Download,
   ImageOff,
@@ -45,7 +46,6 @@ import {
   HERO_PRIMARY_BUTTON,
   HERO_SECONDARY_BUTTON,
   HERO_SEARCH_INPUT,
-  HeroBand,
   type HeroBandColour,
   type HeroCrumb,
 } from "@/components/project-management/hero-band";
@@ -64,49 +64,64 @@ export function TowerProgressShell({ children }: { children: ReactNode }) {
   return <div className="min-w-0 space-y-4 max-sm:[--card-pad:1rem] sm:space-y-5">{children}</div>;
 }
 
+/** The slim bar's warm colour — the settings pages use the same (settings-editor.tsx). */
+export const TOWER_BAR_GRADIENT = "linear-gradient(95deg, #3b1c14 0%, #783219 35%, #c2491d 72%, #9a241b 100%)";
+
+/** Page buttons in the slim bar, whatever classes they came with: small, so the bar stays one line. */
+const BAR_ACTIONS =
+  "[&_a]:h-7 [&_button]:h-7 [&_a]:rounded-md [&_button]:rounded-md [&_a]:px-2.5 [&_button]:px-2.5 [&_a]:text-[11px] [&_button]:text-[11px] [&_svg]:h-3.5 [&_svg]:w-3.5";
+
 /**
- * The headline band every Tower Progress screen opens with: back arrow (following history), icon,
- * "Tower Progress / {project}" and the page title, the page's actions, and an optional row beneath
- * (tabs, a search). No description line — the app-wide rule since 2026-11-27.
+ * The header every Tower Progress screen opens with: back (following history) and the page title,
+ * the page's buttons small on the right, and — only where a page has one — a compact row of controls
+ * beneath it (an activity switcher, a search). Nothing else: no icon, no path, no figures (the user,
+ * 2026-12-04: "all the pages are so big titles — keep it minimum design, just keep title and back").
+ * `icon`, `band`, `crumbs` and `inlineActions` are still accepted, and ignored, so no page had to
+ * change to get the slim bar.
  */
 export function TowerProgressHero({
   title,
-  icon,
-  band = "ember",
   backTo,
-  crumbs,
   actions,
-  inlineActions,
   children,
 }: {
   title: string;
-  icon: LucideIcon;
+  icon?: LucideIcon;
   band?: HeroBandColour;
   /** Where the arrow leads when there is no history to follow; defaults to the dashboard. */
   backTo?: string;
-  /** Crumbs after "Tower Progress"; the project name is added before the title by default. */
   crumbs?: HeroCrumb[];
   actions?: ReactNode;
   inlineActions?: boolean;
+  /** Controls only — tabs, a search. Figures and chips do not go in the bar. */
   children?: ReactNode;
 }) {
-  const { mappingId, project } = useTowerProgress();
+  const { mappingId } = useTowerProgress();
   const back = useBackNavigation(backTo ?? towerProgressHref(mappingId));
   return (
-    <HeroBand
-      back={back}
-      icon={icon}
-      band={band}
-      title={title}
-      crumbs={[
-        { label: "Tower Progress", href: towerProgressHref(mappingId) },
-        ...(crumbs ?? (project ? [{ label: project.projectName }] : [])),
-      ]}
-      actions={actions}
-      inlineActions={inlineActions}
+    <header
+      className="keep-light space-y-1.5 rounded-xl px-3 py-1.5 text-white shadow-sm"
+      style={{ backgroundImage: TOWER_BAR_GRADIENT }}
     >
-      {children}
-    </HeroBand>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Link
+            href={back.href}
+            onClick={back.onClick}
+            aria-label={back.label}
+            title={back.label}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/20 bg-white/15 transition hover:bg-white/25"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+          <h1 className="truncate text-[14px] font-bold tracking-tight">{title}</h1>
+        </div>
+        {actions ? (
+          <div className={cn("ml-auto flex shrink-0 flex-wrap items-center gap-1.5", BAR_ACTIONS)}>{actions}</div>
+        ) : null}
+      </div>
+      {children ? <div className="min-w-0 pb-0.5">{children}</div> : null}
+    </header>
   );
 }
 

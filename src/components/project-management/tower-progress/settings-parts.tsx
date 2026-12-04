@@ -11,7 +11,7 @@
  */
 
 import { useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
   makeTowerConfigKey,
   TOWER_CUSTOM_FIELD_TYPE_LABELS,
@@ -190,6 +190,31 @@ export function ConfirmRemoveDialog({
   );
 }
 
+/* ── Compact tables ─────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * The dense configuration tables of the activity page (the user's mock-up
+ * `activity_settings_tabular_layout.html`, 2026-12-04: tables C1 photographs and C2 extra fields side
+ * by side): small uppercase headings, 34px rows, and an inline add row as the table's footer. Shared
+ * so the photographs table and the extra-fields table read as one design.
+ */
+export const COMPACT_TABLE = {
+  /** The bordered box around the table and its add row. */
+  frame: "min-w-0 overflow-hidden rounded-lg border border-border/60 bg-card",
+  table: "w-full table-fixed border-collapse text-[12.5px]",
+  headRow: "border-b border-border/60 bg-muted/50",
+  head: "px-2.5 py-1.5 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground",
+  row: "border-b border-border/60 last:border-0 transition-colors hover:bg-muted/30",
+  cell: "h-[34px] px-2.5 py-1 align-middle",
+  /** An inline input that reads as text until it is hovered or focused. */
+  inlineInput:
+    "h-7 min-w-0 truncate border-transparent bg-transparent px-1.5 text-[12.5px] font-medium shadow-none hover:border-border/60 focus-visible:border-input focus-visible:bg-background focus-visible:ring-1 focus-visible:ring-offset-0",
+  /** The add row under the table. */
+  footer: "flex min-w-0 items-center gap-1.5 border-t border-border/60 bg-muted/40 p-2",
+  footerInput: "h-7 min-w-0 flex-1 px-2.5 text-[12px] focus-visible:ring-1 focus-visible:ring-offset-0",
+  empty: "py-3 text-center text-[11px] italic text-muted-foreground",
+} as const;
+
 /* ── Custom field editor ────────────────────────────────────────────────────────────────────── */
 
 /** The options of a drop-down field as tags, with an input that adds one (Enter adds). */
@@ -298,10 +323,11 @@ export function CustomFieldListEditor({
   activityChoices?: ReadonlyArray<{ key: string; label: string; off?: boolean }>;
   /**
    * "table": one row per field, its settings in columns (Settings › Tower fields — the user,
-   * 2026-12-04: "keep this in a single row tabular format"). "cards" (default): a card per field,
-   * for the narrow column beside an activity's form preview.
+   * 2026-12-04: "keep this in a single row tabular format"). "compact": the activity page's half-width
+   * table C2 — label, type, required, a "more" pop-over for the rest, delete, and an inline add row
+   * (the user's mock-up `activity_settings_tabular_layout.html`). "cards" (default): a card per field.
    */
-  layout?: "cards" | "table";
+  layout?: "cards" | "table" | "compact";
 }) {
   const [newLabel, setNewLabel] = useState("");
   const [newType, setNewType] = useState<TowerCustomFieldType>("text");
@@ -609,11 +635,269 @@ export function CustomFieldListEditor({
     );
   };
 
+  /** The type picker every layout's add row uses: its value and how it is written. */
+  const typeItems = TOWER_CUSTOM_FIELD_TYPES.map((type) => (
+    <SelectItem key={type} value={type}>
+      {TOWER_CUSTOM_FIELD_TYPE_LABELS[type]}
+    </SelectItem>
+  ));
+
+  /**
+   * Half-width table C2: label, type and required in the row; choices, unit, On, the register
+   * switch and the order in a "more" pop-over; delete after a confirm; an inline add row beneath.
+   */
+  const renderCompact = () => {
+    const anySaved = fields.some((field) => savedIds.has(field.id));
+    const t = COMPACT_TABLE;
+    return (
+      <div className={t.frame}>
+        <table className={t.table}>
+          <thead>
+            <tr className={t.headRow}>
+              <th scope="col" className={t.head}>
+                Field label
+              </th>
+              <th scope="col" className={cn(t.head, "w-[6.5rem]")}>
+                <span className="inline-flex items-center gap-1">
+                  Type
+                  {anySaved ? (
+                    <InfoTip label="About changing a field's type">
+                      Values already recorded keep what was typed. A value that cannot be read as the
+                      new type still shows, and is flagged the next time that record is edited.
+                    </InfoTip>
+                  ) : null}
+                </span>
+              </th>
+              <th scope="col" className={cn(t.head, "w-12 px-1 text-center")}>
+                Req
+              </th>
+              <th scope="col" className={cn(t.head, "w-9 px-1 text-center")}>
+                <span className="sr-only">More settings</span>
+              </th>
+              <th scope="col" className={cn(t.head, "w-9 px-1 text-center")}>
+                <span className="sr-only">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {fields.length === 0 ? (
+              <tr>
+                <td colSpan={5} className={t.empty}>
+                  {emptyText}
+                </td>
+              </tr>
+            ) : (
+              fields.map((field, index) => {
+                const base = `${idPrefix}-${field.id}`;
+                const name = field.label || "Field";
+                const hasError = errorIds?.has(field.id) ?? false;
+                const missingChoices = field.type === "select" && field.options.length === 0;
+                const yesNo = field.type === "checkbox";
+                const required = field.required && !yesNo;
+                return (
+                  <tr
+                    key={field.id}
+                    className={cn(t.row, !field.enabled && "bg-muted/30", hasError && "bg-destructive/5")}
+                  >
+                    <td className={t.cell}>
+                      <div className="flex min-w-0 items-center gap-1">
+                        <Input
+                          id={`${base}-label`}
+                          value={field.label}
+                          disabled={disabled}
+                          maxLength={120}
+                          aria-label="Field label"
+                          onChange={(event) => patch(field.id, { label: event.target.value })}
+                          className={cn(
+                            t.inlineInput,
+                            "flex-1",
+                            !field.enabled && "text-muted-foreground",
+                            hasError && "border-destructive",
+                          )}
+                        />
+                        {!field.enabled ? (
+                          <span className="shrink-0 text-[10px] font-semibold text-muted-foreground">off</span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td className={t.cell}>
+                      <Select
+                        value={field.type}
+                        disabled={disabled}
+                        onValueChange={(value) => patch(field.id, { type: value as TowerCustomFieldType })}
+                      >
+                        <SelectTrigger
+                          id={`${base}-type`}
+                          className="h-7 px-2 text-left text-[11.5px]"
+                          aria-label={`${name} type`}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>{typeItems}</SelectContent>
+                      </Select>
+                    </td>
+                    <td className={cn(t.cell, "px-1 text-center")}>
+                      <button
+                        type="button"
+                        aria-pressed={required}
+                        aria-label={`${name} required`}
+                        title={yesNo ? "A Yes / No field is never required" : required ? "Required" : "Optional"}
+                        disabled={disabled || yesNo}
+                        onClick={() => patch(field.id, { required: !field.required })}
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 text-[10px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                          required
+                            ? "border-rose-200 bg-rose-50 text-rose-700"
+                            : "border-border bg-muted/50 text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {required ? "Req" : "Opt"}
+                      </button>
+                    </td>
+                    <td className={cn(t.cell, "px-1 text-center")}>
+                      <Popover>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="relative h-7 w-7"
+                            aria-label={`More settings for ${name}${missingChoices ? " — add its choices" : ""}`}
+                            title="More settings"
+                          >
+                            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            {missingChoices ? (
+                              <span
+                                className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-destructive"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] space-y-3">
+                          <p className="truncate text-sm font-bold">{name}</p>
+                          {field.type === "select" ? (
+                            <OptionsEditor
+                              id={`${base}-options`}
+                              options={field.options}
+                              disabled={disabled}
+                              onChange={(options) => patch(field.id, { options })}
+                            />
+                          ) : null}
+                          {field.type === "number" ? (
+                            <div className="min-w-0 space-y-1.5">
+                              <Label htmlFor={`${base}-unit`} className="text-xs font-semibold">
+                                Unit
+                              </Label>
+                              <Input
+                                id={`${base}-unit`}
+                                value={field.unit ?? ""}
+                                disabled={disabled}
+                                maxLength={16}
+                                placeholder="m, cum, kg…"
+                                onChange={(event) => setUnit(field, event.target.value)}
+                                className="h-9"
+                              />
+                            </div>
+                          ) : null}
+                          <div className="space-y-2.5">
+                            <label className="flex items-center justify-between gap-3 text-xs font-semibold">
+                              On
+                              <Switch
+                                checked={field.enabled}
+                                disabled={disabled}
+                                onCheckedChange={(value) => patch(field.id, { enabled: value })}
+                                aria-label={`${name} on`}
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-3 text-xs font-semibold">
+                              <span className="inline-flex items-center gap-1">
+                                {registerLabel}
+                                {registerTip ? (
+                                  <InfoTip label={`About “${registerLabel}”`}>{registerTip}</InfoTip>
+                                ) : null}
+                              </span>
+                              <Switch
+                                checked={field.showInRegister}
+                                disabled={disabled}
+                                onCheckedChange={(value) => patch(field.id, { showInRegister: value })}
+                                aria-label={`${name} ${registerLabel.toLowerCase()}`}
+                              />
+                            </label>
+                          </div>
+                          <div className="flex items-center justify-between gap-3 border-t pt-2.5 text-xs font-semibold">
+                            Order
+                            <MoveButtons
+                              label={name}
+                              index={index}
+                              count={fields.length}
+                              disabled={disabled}
+                              onMove={(from, to) => onChange(moveItem(fields, from, to))}
+                            />
+                          </div>
+                        </PopoverContent>
+                      </Popover>
+                    </td>
+                    <td className={cn(t.cell, "px-1 text-center")}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                        disabled={disabled}
+                        onClick={() => setRemoving(field)}
+                        aria-label={`Remove ${name}`}
+                        title="Remove"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+
+        {!disabled ? (
+          <div className={t.footer}>
+            <Input
+              value={newLabel}
+              placeholder="Extra field name…"
+              maxLength={120}
+              aria-label="New field name"
+              onChange={(event) => setNewLabel(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  add();
+                }
+              }}
+              className={t.footerInput}
+            />
+            <Select value={newType} onValueChange={(value) => setNewType(value as TowerCustomFieldType)}>
+              <SelectTrigger className="h-7 w-[6.5rem] shrink-0 px-2 text-left text-[11.5px]" aria-label="New field type">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>{typeItems}</SelectContent>
+            </Select>
+            <Button type="button" size="sm" className="h-7 shrink-0 px-2.5 text-[11px]" disabled={!newLabel.trim()} onClick={add}>
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              Add
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-3">
-      {fields.length === 0 ? <p className="text-sm italic text-muted-foreground">{emptyText}</p> : null}
+      {fields.length === 0 && layout !== "compact" ? (
+        <p className="text-sm italic text-muted-foreground">{emptyText}</p>
+      ) : null}
 
-      {layout === "table" ? renderTable() : fields.map((field, index) => {
+      {layout === "compact" ? renderCompact() : layout === "table" ? renderTable() : fields.map((field, index) => {
         const base = `${idPrefix}-${field.id}`;
         const saved = savedIds.has(field.id);
         return (
@@ -800,7 +1084,7 @@ export function CustomFieldListEditor({
         );
       })}
 
-      {!disabled ? (
+      {!disabled && layout !== "compact" ? (
         <div className="grid min-w-0 grid-cols-1 gap-2 rounded-xl border border-dashed border-border p-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto]">
           <Input
             value={newLabel}
@@ -820,13 +1104,7 @@ export function CustomFieldListEditor({
             <SelectTrigger className="h-9 text-left" aria-label="New field type">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
-              {TOWER_CUSTOM_FIELD_TYPES.map((type) => (
-                <SelectItem key={type} value={type}>
-                  {TOWER_CUSTOM_FIELD_TYPE_LABELS[type]}
-                </SelectItem>
-              ))}
-            </SelectContent>
+            <SelectContent>{typeItems}</SelectContent>
           </Select>
           <Button type="button" variant="outline" className="h-9" disabled={!newLabel.trim()} onClick={add}>
             <Plus className="mr-1.5 h-4 w-4" />

@@ -90,7 +90,6 @@ import {
   TowerReportPhoto,
 } from "./tower-progress-ui";
 import {
-  HeroChip,
   ProgressFieldChips,
   TP_COLOURS,
   TpCallout,
@@ -447,20 +446,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
             ) : null}
           </>
         }
-      >
-        {/* The tower's headline details on the band, as the project names them. */}
-        <div className="flex flex-wrap gap-1.5">
-          <HeroChip active>{tower.overallProgressPct}% complete</HeroChip>
-          {details
-            .filter((entry) => entry.value)
-            .map((entry) => (
-              <HeroChip key={entry.key}>
-                <span className="font-semibold text-orange-100">{entry.setting.label}:</span>
-                <span className="truncate">{entry.value}</span>
-              </HeroChip>
-            ))}
-        </div>
-      </TowerProgressHero>
+      />
 
       <TpFigureRow count={4}>
         <TpFigureTile

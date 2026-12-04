@@ -14,7 +14,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ListChecks, Pencil, Plus } from "lucide-react";
+import { Pencil, Plus } from "lucide-react";
 import {
   makeTowerConfigKey,
   projectFormUse,
@@ -33,7 +33,6 @@ import {
   type TowerRecordingMode,
   type TowerUpdateFormPart,
 } from "@/lib/project-management-tower-progress";
-import { DprReportCard } from "@/components/project-management/dpr/reports-parts";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,7 +47,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { useTowerProgress } from "./tower-progress-provider";
-import { HERO_SECONDARY_BUTTON } from "./tower-progress-ui";
 import {
   cloneSettingsValue,
   guardLeave,
@@ -59,6 +57,16 @@ import {
   type TowerSettingsPart,
 } from "./settings-editor";
 import { ConfirmRemoveDialog, MoveButtons, moveItem, RemoveButton, SettingsPill } from "./settings-parts";
+import {
+  COMPACT_CELL,
+  COMPACT_HEAD_CELL,
+  COMPACT_HEAD_ROW,
+  ConfigCard,
+  ConfigRow,
+  ConfigTable,
+  Segmented,
+} from "./settings-compact";
+import { ACCENT_HEX } from "./pictorial-shared";
 
 /* ── Shared pieces of an activity's settings ────────────────────────────────────────────────── */
 
@@ -222,50 +230,58 @@ export function PhotoSlotsEditor({
     onChange([...slots, { kind: makeTowerConfigKey("p", label, takenKinds), label, required: false }]);
     setNewLabel("");
   };
+  // One row per photograph, the add box as the table's last row (the user's tabular mock-up,
+  // 2026-12-04). It sits inside its card on the activity page, so it brings no frame of its own.
   return (
-    <div className="space-y-2">
-      {slots.length === 0 ? (
-        <p className="text-sm italic text-muted-foreground">No photographs asked for.</p>
-      ) : (
-        // One row per photograph, as the field tables beside it (the user, 2026-12-04: single-row
-        // tabular format); a native scroll box keeps the row whole on a narrow screen.
-        <div className="min-w-0 overflow-x-auto rounded-xl border border-border/60">
-          <table className="w-full min-w-[360px] text-sm">
-            <thead className="bg-muted/50">
-              <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-                <th scope="col" className="px-2.5 py-2">
-                  Photograph
-                </th>
-                <th scope="col" className="w-24 px-2.5 py-2 text-center">
-                  Required
-                </th>
-                <th scope="col" className="w-14 px-2.5 py-2">
-                  <span className="sr-only">Remove</span>
-                </th>
+    <div className="min-w-0">
+      <div className="min-w-0 overflow-x-auto">
+        <table className="w-full text-[12.5px]">
+          <thead className="bg-muted/50">
+            <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+              <th scope="col" className="px-2.5 py-1.5">
+                Photograph slot
+              </th>
+              <th scope="col" className="w-20 px-2.5 py-1.5 text-center">
+                Required
+              </th>
+              <th scope="col" className="w-10 px-2.5 py-1.5 text-center">
+                <span className="sr-only">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {slots.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="px-2.5 py-3 text-center text-[11px] italic text-muted-foreground">
+                  No photographs asked for.
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {slots.map((slot) => (
-                <tr key={slot.kind} className="border-b border-border/60 last:border-0">
-                  <td className="px-2.5 py-2">
+            ) : (
+              slots.map((slot) => (
+                <tr key={slot.kind} className="border-b border-border/60 last:border-0 hover:bg-muted/30">
+                  <td className="px-2.5 py-1">
                     <Input
                       value={slot.label}
                       disabled={disabled}
                       maxLength={120}
                       aria-label="Photograph name"
                       onChange={(event) => patch(slot.kind, { label: event.target.value })}
-                      className={cn("h-9 min-w-0", !slot.label.trim() && "border-destructive")}
+                      className={cn(
+                        "h-7 min-w-0 border-transparent bg-transparent px-1.5 text-[12.5px] font-medium shadow-none focus-visible:border-input focus-visible:bg-background",
+                        !slot.label.trim() && "border-destructive",
+                      )}
                     />
                   </td>
-                  <td className="px-2.5 py-2 text-center">
+                  <td className="px-2.5 py-1 text-center">
                     <Switch
                       checked={slot.required}
                       disabled={disabled}
                       onCheckedChange={(value) => patch(slot.kind, { required: value })}
                       aria-label={`${slot.label || "Photograph"} required`}
+                      className="scale-90"
                     />
                   </td>
-                  <td className="px-2.5 py-2 text-right">
+                  <td className="px-1.5 py-1 text-center">
                     <RemoveButton
                       label={`Remove ${slot.label || "photograph"}`}
                       disabled={disabled}
@@ -273,17 +289,17 @@ export function PhotoSlotsEditor({
                     />
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
       {!disabled ? (
-        <div className="flex min-w-0 gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 border-t border-border/60 bg-muted/40 p-2">
           <Input
             id={`${idPrefix}-new-photo`}
             value={newLabel}
-            placeholder="Add a photograph (e.g. Stub alignment)"
+            placeholder="Add a photo slot (e.g. Stub alignment)"
             maxLength={120}
             aria-label="New photograph name"
             onChange={(event) => setNewLabel(event.target.value)}
@@ -293,11 +309,11 @@ export function PhotoSlotsEditor({
                 add();
               }
             }}
-            className="h-9 min-w-0 flex-1"
+            className="h-7 min-w-0 flex-1 text-[12px]"
           />
-          <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!newLabel.trim()} onClick={add}>
-            <Plus className="h-4 w-4 sm:mr-1.5" />
-            <span className="hidden sm:inline">Add</span>
+          <Button type="button" size="sm" className="h-7 shrink-0 px-2.5 text-[11px]" disabled={!newLabel.trim()} onClick={add}>
+            <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            Add
           </Button>
         </div>
       ) : null}
@@ -306,6 +322,67 @@ export function PhotoSlotsEditor({
 }
 
 /* ── The list page ──────────────────────────────────────────────────────────────────────────── */
+
+/** One letter per form part, for the table's tiny chips. */
+const FORM_PART_LETTER: Record<TowerUpdateFormPart, string> = { gps: "L", photos: "P", remarks: "R" };
+const USE_LETTER: Record<TowerFieldUse, string> = { hidden: "H", optional: "O", required: "R" };
+const USE_CHIP: Record<TowerFieldUse, string> = {
+  hidden: "border-border/60 bg-muted text-muted-foreground",
+  optional: "border-violet-200 bg-violet-50 text-violet-700",
+  required: "border-rose-200 bg-rose-50 text-rose-700",
+};
+
+/** The three standard form parts, one tiny chip each: "L·R", or the project's own choice, dashed. */
+function FormPartChips({ activity, formDefaults }: { activity: TowerActivityConfig; formDefaults: TowerFormDefaults }) {
+  return (
+    <span className="flex flex-wrap gap-1">
+      {TOWER_UPDATE_FORM_PARTS.map((part) => {
+        const own = activity.form[part.key];
+        const use = own ?? projectFormUse(part.key, formDefaults);
+        return (
+          <span
+            key={part.key}
+            title={`${part.label}: ${own ? TOWER_FIELD_USE_LABELS[own] : `As project (${TOWER_FIELD_USE_LABELS[use].toLowerCase()})`}`}
+            className={cn(
+              "inline-flex items-center rounded border px-1.5 py-px text-[10px] font-bold tabular-nums",
+              USE_CHIP[use],
+              !own && "border-dashed font-semibold opacity-80",
+            )}
+          >
+            {FORM_PART_LETTER[part.key]}·{USE_LETTER[use]}
+            {!own ? <span className="ml-0.5 font-normal">proj</span> : null}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/** Photograph slots and how many of them a completion needs. */
+function PhotoSummary({ activity, formDefaults }: { activity: TowerActivityConfig; formDefaults: TowerFormDefaults }) {
+  const use = activity.form.photos ?? projectFormUse("photos", formDefaults);
+  if (use === "hidden") return <span className="text-muted-foreground">Hidden</span>;
+  const slots = activity.photoSlots.length;
+  const required = use === "optional" ? 0 : activity.photoSlots.filter((slot) => slot.required).length;
+  return (
+    <span>
+      {slots} slot{slots === 1 ? "" : "s"}
+      {required ? <span className="text-rose-700"> · {required} req</span> : null}
+    </span>
+  );
+}
+
+/** Its own progress fields: switched on, and all of them when some are off. */
+function FieldCount({ activity }: { activity: TowerActivityConfig }) {
+  const on = activity.fields.filter((field) => field.enabled).length;
+  if (!activity.fields.length) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span title={on === activity.fields.length ? undefined : `${on} on, ${activity.fields.length - on} off`}>
+      {on}
+      {on === activity.fields.length ? null : <span className="text-muted-foreground">/{activity.fields.length}</span>}
+    </span>
+  );
+}
 
 const ACTIVITIES_PART: TowerSettingsPart<TowerActivityConfig[]> = {
   read: (settings) => cloneSettingsValue(settings.activities),
@@ -349,157 +426,239 @@ export function ActivitiesSettingsPage() {
       editor={editor}
       actions={
         canEdit ? (
-          <Button asChild className={HERO_SECONDARY_BUTTON}>
-            <Link href={newHref} onClick={onLeave(newHref)}>
-              <Plus className="mr-2 h-4 w-4" /> Add activity
-            </Link>
-          </Button>
+          // Sized for the slim settings bar, as its Reset and Save.
+          <Link
+            href={newHref}
+            onClick={onLeave(newHref)}
+            className="flex h-7 items-center gap-1 rounded-md border border-white/20 bg-white/15 px-2.5 text-[11px] font-semibold text-white no-underline transition hover:bg-white/25"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" /> Add activity
+          </Link>
         ) : undefined
       }
     >
-      <DprReportCard
-        icon={ListChecks}
-        colours={area.colours}
-        title="Recording style"
-        subtitle="Set every activity at once, or each one in its row"
-        aside={
-          <InfoTip label="About recording styles">
-            Completed only: {STYLE_STEPS.completeOnly}. Start and complete: {STYLE_STEPS.startComplete}.
-            Full status: {STYLE_STEPS.full}. Every activity that is switched on counts the same towards
-            a tower&apos;s progress — a completed one its full share, one in progress half. A mistaken
-            step can be taken back from the progress form.
-          </InfoTip>
-        }
-      >
-        <div className="flex flex-wrap gap-2 px-4 py-3 sm:px-5" role="group" aria-label="Set every activity to">
-          {TOWER_RECORDING_MODES.map((mode) => (
-            <Button
-              key={mode}
-              type="button"
-              size="sm"
-              variant={sharedStyle === mode ? "default" : "outline"}
-              disabled={disabled || !activities.length}
-              onClick={() => update(activities.map((activity) => ({ ...activity, recording: mode })))}
-            >
-              {sharedStyle === mode ? "All: " : "Set all to "}
-              {TOWER_RECORDING_MODE_LABELS[mode].label}
-            </Button>
-          ))}
-        </div>
-      </DprReportCard>
-
-      <DprReportCard
-        icon={area.icon}
-        colours={area.colours}
-        title="Activities, in execution order"
-        subtitle={`${on} of ${activities.length} switched on`}
-        aside={
-          <InfoTip label="About the activity order">
-            The order is the order work is done in: it is the register&apos;s column order, and each
-            activity follows the one switched on before it. Switching one off hides it everywhere and
-            leaves it out of progress; what was recorded for it is kept. Open an activity to change its
-            name, how it is counted, its progress form, photographs and fields.
-          </InfoTip>
-        }
-      >
-        <ol className="divide-y divide-border/60" aria-label="Activities, in execution order">
-          {activities.map((activity, index) => {
-            const href = hrefOf(activity.key);
-            const hasError =
-              editor.errorKeys.has(activity.key) ||
-              activity.fields.some((field) => editor.errorKeys.has(field.id));
-            return (
-              <li
-                key={activity.key}
-                className={cn(
-                  "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 sm:px-5",
-                  !activity.enabled && "bg-muted/30",
-                  hasError && "bg-destructive/5",
-                )}
-              >
-                <ActivityNumberChip activity={activity} number={index + 1} />
-                <div className="min-w-0 flex-1 basis-[12rem]">
-                  <Link
-                    href={href}
-                    onClick={onLeave(href)}
-                    className={cn(
-                      "block truncate text-sm font-bold no-underline hover:underline",
-                      !activity.enabled && "text-muted-foreground",
-                      hasError && "text-destructive",
-                    )}
-                  >
-                    {activity.label.trim() || "Untitled activity"}
-                  </Link>
-                  <span className="mt-1 block">
-                    <ActivityPills activity={activity} formDefaults={settings} />
-                  </span>
-                </div>
-
-                <div className="flex w-full flex-wrap items-center justify-end gap-x-3 gap-y-2 sm:w-auto">
-                  <Label htmlFor={`activity-${activity.key}-recording`} className="sr-only">
-                    {activity.label} recording style
-                  </Label>
-                  <Select
-                    value={activity.recording}
-                    disabled={disabled}
-                    onValueChange={(value) => patch(activity.key, { recording: value as TowerRecordingMode })}
-                  >
-                    <SelectTrigger
-                      id={`activity-${activity.key}-recording`}
-                      className="h-9 w-44 text-left"
-                      title={TOWER_RECORDING_MODE_LABELS[activity.recording].hint}
-                    >
-                      <span className="truncate">
-                        <SelectValue />
-                      </span>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {TOWER_RECORDING_MODES.map((mode) => (
-                        <SelectItem key={mode} value={mode}>
-                          {TOWER_RECORDING_MODE_LABELS[mode].label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <label className="flex items-center gap-2 text-xs font-semibold">
-                    <Switch
-                      checked={activity.enabled}
-                      disabled={disabled}
-                      onCheckedChange={(value) => patch(activity.key, { enabled: value })}
-                      aria-label={`${activity.label} switched on`}
-                    />
-                    <span className="hidden sm:inline">On</span>
-                  </label>
-                  <MoveButtons
-                    label={activity.label || "activity"}
-                    index={index}
-                    count={activities.length}
-                    disabled={disabled}
-                    onMove={(from, to) => update(moveItem(activities, from, to))}
-                  />
-                  <Button asChild variant="outline" size="sm" className="h-9">
-                    <Link href={href} onClick={onLeave(href)} aria-label={`Open ${activity.label}`}>
-                      <Pencil className="h-4 w-4 sm:mr-1.5" />
-                      <span className="hidden sm:inline">{canEdit ? "Edit" : "Open"}</span>
-                    </Link>
-                  </Button>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      </DprReportCard>
-
-      {canEdit ? (
-        <Link
-          href={newHref}
-          onClick={onLeave(newHref)}
-          className="flex min-w-0 items-center justify-center gap-2 rounded-2xl border border-dashed border-border p-4 text-sm font-bold text-muted-foreground no-underline transition-colors hover:border-primary hover:text-foreground"
+      <div className="space-y-2.5">
+        {/* ── The recording style, for every activity at once ── */}
+        <ConfigCard
+          title="Recording style"
+          note="Set every activity at once, or each one in its row"
+          tip={
+            <InfoTip label="About recording styles">
+              Completed only: {STYLE_STEPS.completeOnly}. Start and complete: {STYLE_STEPS.startComplete}.
+              Full status: {STYLE_STEPS.full}. Every activity that is switched on counts the same towards
+              a tower&apos;s progress — a completed one its full share, one in progress half. A mistaken
+              step can be taken back from the progress form.
+            </InfoTip>
+          }
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Add an activity
-        </Link>
-      ) : null}
+          <ConfigTable minWidth="min-w-[480px]">
+            <ConfigRow label="Every activity">
+              <div className="flex flex-wrap items-center gap-2">
+                <Segmented<TowerRecordingMode | "mixed">
+                  label="Set every activity to"
+                  value={sharedStyle ?? "mixed"}
+                  disabled={disabled || !activities.length}
+                  onChange={(mode) => {
+                    if (mode === "mixed") return;
+                    update(activities.map((activity) => ({ ...activity, recording: mode })));
+                  }}
+                  options={TOWER_RECORDING_MODES.map((mode) => ({
+                    value: mode,
+                    label: TOWER_RECORDING_MODE_LABELS[mode].label,
+                  }))}
+                />
+                <span className="text-[11px] text-muted-foreground">
+                  {sharedStyle ? `All ${TOWER_RECORDING_MODE_LABELS[sharedStyle].label.toLowerCase()}` : "Mixed — set per row below"}
+                </span>
+              </div>
+            </ConfigRow>
+          </ConfigTable>
+        </ConfigCard>
+
+        {/* ── The activities, one row each ── */}
+        <ConfigCard
+          title="Activities, in execution order"
+          note={`${on} of ${activities.length} switched on`}
+          tip={
+            <InfoTip label="About the activity order">
+              The order is the order work is done in: it is the register&apos;s column order, and each
+              activity follows the one switched on before it. Switching one off hides it everywhere and
+              leaves it out of progress; what was recorded for it is kept. Open an activity to change its
+              name, how it is counted, its progress form, photographs and fields. In the Progress form
+              column, L is the location fix, P the photographs and R the remarks: Hidden, Optional or
+              Required, or the project&apos;s own setting when the activity has none.
+            </InfoTip>
+          }
+        >
+          {/* A native scroll box: on a phone the table scrolls inside it, the page does not. */}
+          <div className="min-w-0 overflow-x-auto">
+            <table className="w-full min-w-[1020px] text-[12.5px]">
+              <thead className="bg-muted/50">
+                <tr className={COMPACT_HEAD_ROW}>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-10 text-center")}>
+                    #
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "min-w-44")}>
+                    Activity
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-24")}>
+                    Counted
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-44")}>
+                    Recording style
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-40")}>
+                    Progress form
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-28")}>
+                    Photos
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-16 text-center")}>
+                    Fields
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-14 text-center")}>
+                    On
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-20 text-center")}>
+                    Order
+                  </th>
+                  <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-20 text-right")}>
+                    <span className="sr-only">Open</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {activities.map((activity, index) => {
+                  const href = hrefOf(activity.key);
+                  const name = activity.label.trim() || "Untitled activity";
+                  const hasError =
+                    editor.errorKeys.has(activity.key) ||
+                    activity.fields.some((field) => editor.errorKeys.has(field.id));
+                  const heading = activity.shortLabel.trim();
+                  return (
+                    <tr
+                      key={activity.key}
+                      className={cn(
+                        "border-b border-border/60 last:border-0 hover:bg-muted/30",
+                        !activity.enabled && "bg-muted/30",
+                        hasError && "bg-destructive/5",
+                      )}
+                    >
+                      <td className={cn(COMPACT_CELL, "text-center")}>
+                        <span
+                          className={cn(
+                            "keep-light inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white",
+                            !activity.enabled && "opacity-50",
+                          )}
+                          style={{ backgroundColor: ACCENT_HEX[activity.accent] ?? "#475569" }}
+                          aria-hidden="true"
+                        >
+                          {index + 1}
+                        </span>
+                      </td>
+                      <td className={COMPACT_CELL}>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Link
+                            href={href}
+                            onClick={onLeave(href)}
+                            className={cn(
+                              "truncate font-semibold no-underline hover:underline",
+                              !activity.enabled && "text-muted-foreground",
+                              hasError && "text-destructive",
+                            )}
+                          >
+                            {name}
+                          </Link>
+                          {activity.key.startsWith("c-") ? <SettingsPill tone="success">Added</SettingsPill> : null}
+                        </div>
+                        {heading && heading !== activity.label.trim() ? (
+                          <div className="truncate text-[11px] text-muted-foreground">Heading: {heading}</div>
+                        ) : null}
+                      </td>
+                      <td className={cn(COMPACT_CELL, "whitespace-nowrap text-[11.5px] text-muted-foreground")}>
+                        {activity.measure === "span" ? "Per span" : "Per tower"}
+                      </td>
+                      <td className={COMPACT_CELL}>
+                        <Label htmlFor={`activity-${activity.key}-recording`} className="sr-only">
+                          {activity.label} recording style
+                        </Label>
+                        <Select
+                          value={activity.recording}
+                          disabled={disabled}
+                          onValueChange={(value) => patch(activity.key, { recording: value as TowerRecordingMode })}
+                        >
+                          <SelectTrigger
+                            id={`activity-${activity.key}-recording`}
+                            className="h-7 w-full text-left text-[12px]"
+                            title={TOWER_RECORDING_MODE_LABELS[activity.recording].hint}
+                          >
+                            <span className="truncate">
+                              <SelectValue />
+                            </span>
+                          </SelectTrigger>
+                          <SelectContent>
+                            {TOWER_RECORDING_MODES.map((mode) => (
+                              <SelectItem key={mode} value={mode}>
+                                {TOWER_RECORDING_MODE_LABELS[mode].label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </td>
+                      <td className={COMPACT_CELL}>
+                        <FormPartChips activity={activity} formDefaults={settings} />
+                      </td>
+                      <td className={cn(COMPACT_CELL, "whitespace-nowrap text-[11.5px]")}>
+                        <PhotoSummary activity={activity} formDefaults={settings} />
+                      </td>
+                      <td className={cn(COMPACT_CELL, "text-center text-[11.5px] tabular-nums")}>
+                        <FieldCount activity={activity} />
+                      </td>
+                      <td className={cn(COMPACT_CELL, "text-center")}>
+                        <Switch
+                          checked={activity.enabled}
+                          disabled={disabled}
+                          onCheckedChange={(value) => patch(activity.key, { enabled: value })}
+                          aria-label={`${activity.label} switched on`}
+                        />
+                      </td>
+                      <td className={cn(COMPACT_CELL, "text-center")}>
+                        <div className="flex justify-center">
+                          <MoveButtons
+                            label={activity.label || "activity"}
+                            index={index}
+                            count={activities.length}
+                            disabled={disabled}
+                            onMove={(from, to) => update(moveItem(activities, from, to))}
+                          />
+                        </div>
+                      </td>
+                      <td className={cn(COMPACT_CELL, "text-right")}>
+                        <Button asChild variant="outline" size="sm" className="h-7 px-2 text-[11px]">
+                          <Link href={href} onClick={onLeave(href)} aria-label={`Open ${activity.label}`}>
+                            <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            {canEdit ? "Edit" : "Open"}
+                          </Link>
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {canEdit ? (
+            <div className="flex items-center justify-end border-t border-border/60 bg-muted/40 p-2">
+              <Button asChild size="sm" className="h-7 px-2.5 text-[11px]">
+                <Link href={newHref} onClick={onLeave(newHref)}>
+                  <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Add an activity
+                </Link>
+              </Button>
+            </div>
+          ) : null}
+        </ConfigCard>
+      </div>
 
       <ConfirmRemoveDialog
         open={Boolean(leavingTo)}

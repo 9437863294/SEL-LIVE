@@ -46,7 +46,6 @@ import {
   defaultTowerActivity,
   formatCustomFieldValue,
   formatTowerDate,
-  activityFormUse,
   hasCompleteEvidence,
   statusesInUse,
   isActivityComplete,
@@ -55,7 +54,6 @@ import {
   type ProjectTower,
   type TowerActivity,
   type TowerActivityStatus,
-  type TowerProgressSettings,
 } from "@/lib/project-management-tower-progress";
 import { distinctValues, filterTowers } from "@/lib/project-management-tower-reports";
 import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
@@ -74,24 +72,11 @@ import {
   TowerProgressShell,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
 import {
-  HeroChip,
   TP_COLOURS,
   TpPill,
   TpSectionHeading,
 } from "@/components/project-management/tower-progress/pages-parts";
 import { FilterBar } from "@/components/shared/filter-bar";
-
-/** The hero chip on photographs: the project rule, as each activity’s progress form applies it. */
-function photoRuleChip(settings: TowerProgressSettings): string {
-  const total = TOWER_ACTIVITY_LIST.length;
-  const required = TOWER_ACTIVITY_LIST.filter(
-    (definition) =>
-      definition.requiredPhotoKinds.length > 0 && activityFormUse(definition, "photos", settings) === "required",
-  ).length;
-  if (total && required === total) return "Photos required to complete";
-  if (required) return `Photos required on ${required} of ${total} activities`;
-  return settings.evidenceEnforcement === "warn" ? "Photos flagged, not required" : "Photos optional";
-}
 
 export default function TowerRegisterPage() {
   return (
@@ -471,15 +456,7 @@ function TowerRegister() {
             ) : null}
           </>
         }
-      >
-        <div className="flex flex-wrap gap-1.5">
-          <HeroChip>{towers.length} towers</HeroChip>
-          <HeroChip>{TOWER_ACTIVITY_LIST.length} activities</HeroChip>
-          <HeroChip>
-            {photoRuleChip(settings)}
-          </HeroChip>
-        </div>
-      </TowerProgressHero>
+      />
 
       {error ? (
         <Alert variant="destructive">

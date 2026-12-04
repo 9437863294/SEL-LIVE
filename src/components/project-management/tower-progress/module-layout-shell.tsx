@@ -17,11 +17,9 @@ import {
   ArrowLeft,
   BarChart3,
   Cable,
-  Layers,
   LayoutDashboard,
   ListTree,
   MapPin,
-  Plus,
   RadioTower,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -51,15 +49,10 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
     [updates],
   );
 
-  // The activity list is the project's own (refilled when its settings load), so it is read per
-  // render with the settings as the dependency that changes when it does.
+  // The activity list is the project's own (refilled when its settings load) and decides whether
+  // Stringing shows, so the settings are a dependency.
   const groups = useMemo<ModuleNavGroup[]>(() => {
     const href = (sub = "") => towerProgressHref(mappingId, sub);
-    const activities = TOWER_ACTIVITY_LIST.map((definition) => ({
-      id: `activity-${definition.key}`,
-      label: definition.label,
-      href: href(`activity/${definition.key}`),
-    }));
     return [
       {
         id: "home",
@@ -75,26 +68,10 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
             href: href("towers"),
             icon: ListTree,
             tone: "amber",
-            // A tower's own pages sit under /towers too; Add towers has its own entry.
-            match: (pathname) => under(pathname, "towers") && !under(pathname, "towers/new"),
-          },
-          {
-            id: "add",
-            label: "Add towers",
-            href: href("towers/new"),
-            icon: Plus,
-            tone: "emerald",
-            visible: permissions.addTower,
-          },
-          {
-            id: "activities",
-            label: "Activities",
-            href: activities[0]?.href ?? href("towers"),
-            icon: Layers,
-            tone: "violet",
-            match: (pathname) => under(pathname, "activity"),
-            children: activities,
-            visible: activities.length > 0,
+            // A tower's own pages, Add towers and the activity pages sit under it: "Add towers" and
+            // "Activities" are no longer sidebar entries (the user, 2026-12-04) — the register's Add
+            // towers button and the dashboard's activity cards open them.
+            match: (pathname) => under(pathname, "towers") || under(pathname, "activity"),
           },
           {
             // Stretches "Loc 1 → Loc 12" for the activities counted per span (the user, 2026-12-02).

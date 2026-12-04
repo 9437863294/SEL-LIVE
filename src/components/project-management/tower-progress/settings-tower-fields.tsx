@@ -12,7 +12,7 @@
 
 import { useMemo } from "react";
 import type { TowerCustomFieldDef } from "@/lib/project-management-tower-progress";
-import { DprReportCard } from "@/components/project-management/dpr/reports-parts";
+import { ConfigCard } from "./settings-compact";
 import { InfoTip } from "@/components/shared/info-tip";
 import { useTowerProgress } from "./tower-progress-provider";
 import {
@@ -66,16 +66,17 @@ export function TowerFieldsSettingsPage() {
 
   return (
     <SettingsPageFrame title={area.title} icon={area.icon} band={area.band} editor={editor}>
-      <DprReportCard
-        icon={area.icon}
-        colours={area.colours}
+      <ConfigCard
         title="Fields on every tower"
-        subtitle="Add towers · Edit tower · the tower's page · export and import · progress updates you pick"
-        aside={
-          <>
+        note={
+          <span className="flex flex-wrap items-center gap-1.5">
             <SettingsPill tone="success">{enabled} on</SettingsPill>
             {inRegister ? <SettingsPill>{inRegister} in register</SettingsPill> : null}
             {onUpdates ? <SettingsPill>{onUpdates} on progress updates</SettingsPill> : null}
+          </span>
+        }
+        tip={
+          <>
             <InfoTip label="About tower fields">
               Extra details recorded on each tower. They appear on Add towers, Edit tower, the
               tower&apos;s page, the register export and the import. A field with activities picked
@@ -88,7 +89,7 @@ export function TowerFieldsSettingsPage() {
           </>
         }
       >
-        <div className="px-4 py-4 sm:px-5">
+        <div className="p-2.5">
           <CustomFieldListEditor
             idPrefix="tower-field"
             fields={fields}
@@ -104,7 +105,7 @@ export function TowerFieldsSettingsPage() {
             onChange={(next) => editor.setDraft(() => next)}
           />
         </div>
-      </DprReportCard>
+      </ConfigCard>
     </SettingsPageFrame>
   );
 }

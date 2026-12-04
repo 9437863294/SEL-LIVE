@@ -1,0 +1,619 @@
+"use client";
+
+/**
+ * The dashboard's Pictorial tab — every tower on one page, in line order, drawn as what stands on the
+ * ground. Rebuilt from the user's revised mock-up (`transmission_line_tower_progress_pictorial_dashboard
+ * (1).html`, 2026-12-04) on top of the first one (2026-12-02):
+ *
+ *   - a warm control strip (controls only — no facts chips): a timeline replay (the line as it stood at the end of
+ *     any past week, from the update register), bulk select, and an Excel export of the snapshot;
+ *   - a KPI card per activity in its own colour, and a holds card;
+ *   - stage filters for the work fronts (ready for erection, ready for stringing, on hold), a
+ *     suspension / tension type filter, search, and the colour legend;
+ *   - the line, full width, grouped into stringing sections from tension tower to tension tower; a
+ *     tower opens its inspector in a dialog (the user, 2026-12-04: not beside the line), and bulk
+ *     mode's "Mark done…" opens the bulk panel in a dialog too.
+ *
+ * The corridor table and the route map, asked for before (2026-12-02), stay as views 3 and 4.
+ * Pieces: pictorial-controls / -kpis / -stage / -drawings / -inspector, the shared vocabulary in
+ * pictorial-shared.ts, and the line model in project-management-tower-pictorial.ts.
+ */
+
+import { useMemo, useState } from "react";
+import { CheckCheck, LayoutGrid, MapPin, Rows3, Search, UtilityPole } from "lucide-react";
+import {
+  TOWER_ACTIVITY_LIST,
+  isActivityComplete,
+  towerLabel,
+  type TowerActivityDefinition,
+} from "@/lib/project-management-tower-progress";
+import {
+  buildPictorialLine,
+  pictorialSnapshotRows,
+  replayStatuses,
+  replayWeeks,
+  type PictorialTower,
+} from "@/lib/project-management-tower-pictorial";
+import { buildTowerRouteMap } from "@/lib/project-management-tower-map";
+import { exportRowsToExcel } from "@/lib/report-excel";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
+import { useTowerProgress } from "./tower-progress-provider";
+import {
+  activityColours,
+  lookOf,
+  type Look,
+  type PictorialViewKey,
+  type StageFilterKey,
+  type TypeFilterKey,
+} from "./pictorial-shared";
+import { PictorialControls, ReplayNotice } from "./pictorial-controls";
+import { PictorialKpis } from "./pictorial-kpis";
+import { PictorialMatrix, PictorialSchematic } from "./pictorial-stage";
+import { PictorialBulkPanel, PictorialInspector } from "./pictorial-inspector";
+import { RouteMapLegend, TowerRouteMapSvg } from "./route-map-svg";
+
+const VIEWS: Array<{ key: PictorialViewKey; label: string; icon: typeof LayoutGrid }> = [
+  { key: "schematic", label: "Line schematic", icon: UtilityPole },
+  { key: "matrix", label: "Compact matrix", icon: LayoutGrid },
+  { key: "corridor", label: "Corridor table", icon: Rows3 },
+  { key: "map", label: "Route map", icon: MapPin },
+];
+
+const STAGE_FILTERS: Array<{ key: StageFilterKey; label: string }> = [
+  { key: "all", label: "All towers" },
+  { key: "readyErection", label: "Ready for erection" },
+  { key: "readyStringing", label: "Ready for stringing" },
+  { key: "hold", label: "On hold / blocked" },
+];
+
+const TYPE_FILTERS: Array<{ key: TypeFilterKey; label: string }> = [
+  { key: "all", label: "All types" },
+  { key: "suspension", label: "Suspension (A/B)" },
+  { key: "tension", label: "Tension (C/D)" },
+];
+
+const matchesStage = (item: PictorialTower, filter: StageFilterKey) =>
+  filter === "all" ||
+  (filter === "readyErection" && item.readyForErection) ||
+  (filter === "readyStringing" && item.readyForStringing) ||
+  (filter === "hold" && item.holds.length > 0);
+
+const matchesType = (item: PictorialTower, filter: TypeFilterKey) =>
+  filter === "all" || (item.category ?? item.drawAs) === filter;
+
+/* ── The tab ────────────────────────────────────────────────────────────────────────────────── */
+
+export function TowerPictorialView() {
+  const { towers, updates, settings, project, permissions } = useTowerProgress();
+  const { toast } = useToast();
+
+  const [view, setView] = useState<PictorialViewKey>("schematic");
+  const [stageFilter, setStageFilter] = useState<StageFilterKey>("all");
+  const [typeFilter, setTypeFilter] = useState<TypeFilterKey>("all");
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** The inspector opens in a dialog, not beside the line (the user, 2026-12-04). */
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  /** Bulk mode's "Mark done" panel, in a dialog too. */
+  const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
+  const [bulkMode, setBulkMode] = useState(false);
+  const [bulkIds, setBulkIds] = useState<ReadonlySet<string>>(() => new Set());
+  /** null follows the live week, whatever the week list grows to. */
+  const [weekIndex, setWeekIndex] = useState<number | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+
+  // The project's own activities, refilled in place when its settings load.
+  const activities = useMemo<TowerActivityDefinition[]>(() => [...TOWER_ACTIVITY_LIST], [settings]); // eslint-disable-line react-hooks/exhaustive-deps
+  const colours = useMemo(() => activityColours(settings), [settings]);
+  const numberOf = (key: string) => settings.activities.findIndex((entry) => entry.key === key) + 1;
+
+  const weeks = useMemo(() => replayWeeks(updates, new Date()), [updates]);
+  const currentIndex = Math.min(Math.max(weekIndex ?? weeks.length - 1, 0), Math.max(weeks.length - 1, 0));
+  const week = weeks[currentIndex];
+  const isLive = !week || week.live;
+
+  const statusesOf = useMemo(
+    () => (isLive || !week ? undefined : replayStatuses(updates, activities, week.end)),
+    [isLive, week, updates, activities],
+  );
+  const line = useMemo(
+    () => buildPictorialLine(towers, { activities, statusesOf }),
+    [towers, activities, statusesOf],
+  );
+  const items = line.items;
+
+  const term = search.trim().toLowerCase();
+  const matchesSearch = (item: PictorialTower) =>
+    !term ||
+    [item.tower.locationNo, item.tower.towerNo, item.tower.towerType, item.tower.section, item.tower.contractor]
+      .filter(Boolean)
+      .some((text) => String(text).toLowerCase().includes(term));
+  const typed = items.filter((item) => matchesType(item, typeFilter) && matchesSearch(item));
+  const shown = typed.filter((item) => matchesStage(item, stageFilter));
+  const stageCount = (key: StageFilterKey) => typed.filter((item) => matchesStage(item, key)).length;
+
+  const selected = selectedId ? items.find((item) => item.tower.id === selectedId) ?? null : null;
+  const canBulk = permissions.updateProgress;
+
+  const onTowerClick = (towerId: string) => {
+    if (bulkMode) {
+      setBulkIds((current) => {
+        const next = new Set(current);
+        if (next.has(towerId)) next.delete(towerId);
+        else next.add(towerId);
+        return next;
+      });
+      return;
+    }
+    setSelectedId(towerId);
+    setInspectorOpen(true);
+  };
+  const tick = (towerIds: string[]) =>
+    setBulkIds((current) => new Set([...current, ...towerIds]));
+  const toggleBulk = () => {
+    setBulkMode((current) => !current);
+    setBulkIds(new Set());
+    setBulkDialogOpen(false);
+  };
+
+  const clearFilters = () => {
+    setStageFilter("all");
+    setTypeFilter("all");
+    setSearch("");
+  };
+
+  const exportSnapshot = async () => {
+    setIsExporting(true);
+    try {
+      const today = new Date();
+      const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+      const asOf = isLive || !week ? todayKey : week.end;
+      const name = (project?.projectName || "line").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-|-$/g, "");
+      await exportRowsToExcel(`Tower pictorial ${asOf}`, pictorialSnapshotRows(items, activities), {
+        filename: `tower-pictorial-${name}-${asOf}.xlsx`,
+        sheetName: "Pictorial",
+      });
+    } catch (error) {
+      console.error("Failed to export the pictorial snapshot:", error);
+      toast({ title: "Export failed", description: "The snapshot could not be downloaded. Try again.", variant: "destructive" });
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const inspector = (
+    <PictorialInspector
+      item={selected}
+      allItems={items}
+      activities={activities}
+      colours={colours}
+      readOnly={!isLive}
+      replayLabel={week?.label}
+      onSelect={setSelectedId}
+      inDialog
+    />
+  );
+  const bulkPanel = (
+    <PictorialBulkPanel
+      allItems={items}
+      activities={activities}
+      colours={colours}
+      bulkIds={bulkIds}
+      readOnly={!isLive}
+      replayLabel={week?.label}
+      onRemove={(towerId) =>
+        setBulkIds((current) => {
+          const next = new Set(current);
+          next.delete(towerId);
+          return next;
+        })
+      }
+      onClear={() => setBulkIds(new Set())}
+      onExit={toggleBulk}
+      inDialog
+    />
+  );
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <PictorialControls
+        weeks={weeks}
+        weekIndex={currentIndex}
+        onWeekChange={(index) => setWeekIndex(index >= weeks.length - 1 ? null : index)}
+        bulkMode={bulkMode}
+        canBulk={canBulk}
+        onToggleBulk={toggleBulk}
+        onExport={() => void exportSnapshot()}
+        isExporting={isExporting}
+      />
+
+      {!isLive && week ? <ReplayNotice week={week} onLive={() => setWeekIndex(null)} /> : null}
+
+      <PictorialKpis
+        items={items}
+        activities={activities}
+        colours={colours}
+        numberOf={numberOf}
+        onShowHolds={() => setStageFilter("hold")}
+      />
+
+      {/* Filters, search and the colour legend */}
+      <section className="min-w-0 space-y-3 rounded-2xl border border-border/60 bg-card p-3.5 shadow-sm sm:p-4">
+        <div className="flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by work front">
+            {STAGE_FILTERS.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={stageFilter === key}
+                onClick={() => setStageFilter(key)}
+                className={cn(
+                  "rounded-lg px-2.5 py-1.5 text-xs font-semibold transition",
+                  key === "hold"
+                    ? stageFilter === key
+                      ? "bg-red-600 text-white"
+                      : "border border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                    : stageFilter === key
+                      ? "bg-violet-600 text-white"
+                      : "bg-muted text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {label} ({stageCount(key)})
+              </button>
+            ))}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="inline-flex max-w-full overflow-x-auto rounded-lg border border-border/60 bg-muted p-0.5" role="group" aria-label="Filter by tower type">
+              {TYPE_FILTERS.map(({ key, label }) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={typeFilter === key}
+                  onClick={() => setTypeFilter(key)}
+                  className={cn(
+                    "shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold transition",
+                    typeFilter === key ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="relative block min-w-0 flex-1 sm:w-52 sm:flex-none">
+              <span className="sr-only">Find a tower</span>
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Loc, tower no, type or contractor"
+                className="h-8 pl-8 text-xs"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border/60 pt-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
+            <span className="font-semibold text-muted-foreground">Activity colours:</span>
+            {activities.map((definition) => (
+              <span key={definition.key} className="inline-flex items-center gap-1.5 font-medium">
+                <span
+                  className={cn("inline-block", definition.measure === "span" ? "h-1 w-4 rounded" : "h-3 w-3 rounded-sm")}
+                  style={{ backgroundColor: colours[definition.key] }}
+                  aria-hidden="true"
+                />
+                {numberOf(definition.key)}. {definition.label}
+              </span>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+            <span>Slim = suspension (A/B) · Wide = tension (C/D) and the line&apos;s ends</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" aria-hidden="true" /> Started
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-600" aria-hidden="true" /> On hold
+            </span>
+          </div>
+        </div>
+      </section>
+
+        <section className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-muted/40 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="keep-light flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-100 text-orange-700" aria-hidden="true">
+                <UtilityPole className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold">The line, tower by tower</h2>
+                <p className="text-[11px] text-muted-foreground">
+                  {view === "schematic"
+                    ? "Grouped by stringing section, tension tower to tension tower · click a tower or span"
+                    : "Click a tower to inspect it"}
+                </p>
+              </div>
+            </div>
+            <div className="inline-flex max-w-full overflow-x-auto rounded-xl border border-border/60 bg-muted p-1" role="tablist" aria-label="Pictorial view">
+              {VIEWS.map(({ key, label, icon: Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === key}
+                  onClick={() => setView(key)}
+                  className={cn(
+                    "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition",
+                    view === key ? "bg-card text-violet-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {bulkMode ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2.5 text-xs text-violet-900">
+              <span className="flex items-center gap-2">
+                <span className="keep-light rounded bg-violet-700 px-2 py-0.5 text-[10px] font-bold text-white">BULK</span>
+                Tap towers to tick them, or tick a whole section. {bulkIds.size} ticked.
+              </span>
+              <span className="flex flex-wrap items-center gap-3">
+                <button type="button" className="font-semibold text-violet-700 hover:underline" onClick={() => tick(shown.map((item) => item.tower.id))}>
+                  Tick all shown
+                </button>
+                <button type="button" className="font-semibold text-muted-foreground hover:underline" onClick={() => setBulkIds(new Set())}>
+                  Clear
+                </button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 bg-violet-700 px-2.5 text-[11px] text-white hover:bg-violet-800"
+                  disabled={bulkIds.size === 0}
+                  onClick={() => setBulkDialogOpen(true)}
+                >
+                  <CheckCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Mark done…
+                </Button>
+              </span>
+            </div>
+          ) : null}
+
+          {shown.length === 0 ? (
+            <div className="px-4 py-16 text-center">
+              <p className="text-sm font-semibold">No tower matches the filters.</p>
+              <p className="mt-1 text-xs text-muted-foreground">Reset the work front, the tower type or the search.</p>
+              <Button className="mt-3" size="sm" onClick={clearFilters}>
+                Reset filters
+              </Button>
+            </div>
+          ) : view === "schematic" || view === "matrix" ? (
+            <div className="p-3 sm:p-4">
+              {(() => {
+                const stageProps = {
+                  items: shown,
+                  allItems: items,
+                  sections: line.sections,
+                  activities,
+                  colours,
+                  selectedId: bulkMode ? null : selectedId,
+                  bulkMode,
+                  bulkIds,
+                  onTowerClick,
+                  onSelectSection: tick,
+                };
+                return view === "schematic" ? <PictorialSchematic {...stageProps} /> : <PictorialMatrix {...stageProps} />;
+              })()}
+            </div>
+          ) : view === "map" ? (
+            <RouteMapView items={items} lit={new Set(shown.map((item) => item.tower.id))} selectedId={selectedId} onOpen={onTowerClick} />
+          ) : (
+            <Corridor items={shown} activities={activities} numberOf={numberOf} onOpen={onTowerClick} />
+          )}
+        </section>
+
+      {/* A tower opens in a dialog over the line, not in a panel beside it (the user, 2026-12-04). */}
+      {/* Wide rather than tall (the user, 2026-12-04): the inspector lays its activities two across. */}
+      <Dialog open={inspectorOpen && Boolean(selected) && !bulkMode} onOpenChange={setInspectorOpen}>
+        <DialogContent size="xl" windowControls={false} className="gap-0 p-0">
+          <DialogHeader className="sr-only">
+            <DialogTitle>{selected ? towerLabel(selected.tower) : "Tower"}</DialogTitle>
+            <DialogDescription>The tower&apos;s activities, its span and its last update.</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto">{inspector}</div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkMode && bulkDialogOpen} onOpenChange={setBulkDialogOpen}>
+        <DialogContent size="md" windowControls={false} className="gap-0 p-0">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Mark done across the ticked towers</DialogTitle>
+            <DialogDescription>Records an activity as completed on every ticked tower that needs nothing more.</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto">{bulkPanel}</div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+/* ── 3 · Corridor table ─────────────────────────────────────────────────────────────────────── */
+
+const PILL_STYLE: Record<Look, string> = {
+  done: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  active: "border-amber-200 bg-amber-50 text-amber-700",
+  hold: "border-rose-200 bg-rose-50 text-rose-700",
+  todo: "border-transparent bg-muted text-muted-foreground",
+};
+
+const DONE_WORD: Record<string, string> = { survey: "Surveyed", row: "Cleared", foundation: "Cast", erection: "Erected" };
+
+function CorridorPill({ look, doneText }: { look: Look; doneText: string }) {
+  const text = look === "done" ? `✓ ${doneText}` : look === "active" ? "● Started" : look === "hold" ? "! On hold" : "Pending";
+  return (
+    <span className={cn("inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold", PILL_STYLE[look])}>
+      {text}
+    </span>
+  );
+}
+
+/** Where a tower stands, in a few words: a hold first, else the furthest activity done. */
+function stageWord(item: PictorialTower, activities: TowerActivityDefinition[]): string {
+  if (item.holds.length) return "On hold";
+  const own = activities.filter((definition) => definition.measure === "tower" || !item.last);
+  if (own.length && own.every((definition) => isActivityComplete(item.statuses[definition.key]))) return "Complete";
+  const done = [...own].reverse().find((definition) => isActivityComplete(item.statuses[definition.key]));
+  if (done) return `${done.label} done`;
+  return own.some((definition) => lookOf(item.statuses[definition.key]) === "active") ? "Started" : "Pending";
+}
+
+function Corridor({
+  items,
+  activities,
+  numberOf,
+  onOpen,
+}: {
+  items: PictorialTower[];
+  activities: TowerActivityDefinition[];
+  numberOf: (key: string) => number;
+  onOpen: (towerId: string) => void;
+}) {
+  return (
+    // A native scroller: the table is wider than a phone, and the page itself must not scroll sideways.
+    <div className="min-w-0 overflow-x-auto">
+      <table className="w-full min-w-[760px] border-collapse text-left">
+        <thead>
+          <tr className="border-b border-border/60 bg-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <th className="px-4 py-3">Tower sequence</th>
+            {activities.map((definition) => (
+              <th key={definition.key} className="px-3 py-3 text-center">
+                {numberOf(definition.key)}. {definition.shortLabel}
+                {definition.measure === "span" ? " (span)" : ""}
+              </th>
+            ))}
+            <th className="px-4 py-3 text-right">Current stage</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => (
+            <tr
+              key={item.tower.id}
+              onClick={() => onOpen(item.tower.id)}
+              className="cursor-pointer border-b border-border/60 transition last:border-none hover:bg-violet-50/40"
+            >
+              <td className="px-4 py-3">
+                <button type="button" className="flex items-center gap-2.5 text-left" onClick={() => onOpen(item.tower.id)}>
+                  <span className="keep-light flex h-8 min-w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 px-1.5 text-xs font-bold text-white">
+                    {item.tower.locationNo ?? item.tower.towerNo}
+                  </span>
+                  <span>
+                    <span className="block text-xs font-bold">{item.tower.towerNo}</span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      {[item.tower.towerType, item.tower.section].filter(Boolean).join(" · ") || "—"}
+                    </span>
+                  </span>
+                </button>
+              </td>
+              {activities.map((definition) => (
+                <td key={definition.key} className="px-3 py-3 text-center">
+                  {definition.measure === "span" && item.last ? (
+                    <span className="text-xs text-muted-foreground">—</span>
+                  ) : (
+                    <CorridorPill
+                      look={lookOf(item.statuses[definition.key])}
+                      doneText={
+                        definition.measure === "span"
+                          ? item.tower.spanToNextM
+                            ? `${item.tower.spanToNextM} m`
+                            : "Strung"
+                          : DONE_WORD[definition.key] ?? "Done"
+                      }
+                    />
+                  )}
+                </td>
+              ))}
+              <td className="px-4 py-3 text-right text-xs font-semibold">{stageWord(item, activities)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ── 4 · Route map ──────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * The towers on their recorded coordinates (route-map-svg.tsx, shared with the Map report), at the
+ * snapshot: a replayed week redraws the masts and wires as they stood then. The whole line is always
+ * drawn; the filters and search dim the towers they leave out.
+ */
+function RouteMapView({
+  items,
+  lit,
+  selectedId,
+  onOpen,
+}: {
+  items: PictorialTower[];
+  lit: ReadonlySet<string>;
+  selectedId: string | null;
+  onOpen: (towerId: string) => void;
+}) {
+  const { settings } = useTowerProgress();
+  const map = useMemo(
+    () =>
+      buildTowerRouteMap(
+        items.map((item) => ({
+          ...item.tower,
+          activities: Object.fromEntries(
+            Object.entries(item.tower.activities).map(([key, state]) => [
+              key,
+              { ...state, status: item.statuses[key as keyof typeof item.statuses] ?? state.status },
+            ]),
+          ) as typeof item.tower.activities,
+        })),
+        settings,
+      ),
+    [items, settings],
+  );
+  const filtered = lit.size < items.length;
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
+        <span>
+          <strong className="text-foreground">Route map</strong> — {map.points.length} of {items.length} towers have coordinates
+          {map.routeKm ? ` · ${map.routeKm.toFixed(2)} km straight-line` : ""}
+        </span>
+        <span>Click a tower to open it</span>
+      </div>
+      {map.points.length ? (
+        <div className="space-y-3 p-4 sm:p-5">
+          <RouteMapLegend map={map} />
+          <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
+            <TowerRouteMapSvg
+              map={map}
+              selectedId={selectedId}
+              onSelect={onOpen}
+              isLit={filtered ? (point) => lit.has(point.towerId) : undefined}
+            />
+          </div>
+          {map.towersWithoutCoordinates.length ? (
+            <p className="text-xs text-amber-700">
+              Not on the map — no coordinates recorded: {map.towersWithoutCoordinates.slice(0, 30).join(", ")}
+              {map.towersWithoutCoordinates.length > 30 ? "…" : ""}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="px-4 py-16 text-center text-sm text-muted-foreground">
+          No tower has coordinates yet. Add latitude and longitude on Edit tower or in the tower schedule import, and the line is drawn here.
+        </p>
+      )}
+    </>
+  );
+}

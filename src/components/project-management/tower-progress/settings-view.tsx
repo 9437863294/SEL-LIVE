@@ -1,44 +1,44 @@
 "use client";
 
 /**
- * Tower Progress Settings hub (`/settings`), after the Project Management settings hub the user drew
- * (`sel-pm-projects-settings`, settings-hub-view.tsx): the rose band with a quick-link chip per area,
- * then one tile per area — a gradient band with its number, the area's icon overlapping it, what it
- * holds, how it is set now, and "Open →" — and the project's activities, each a link to its own page.
+ * Tower Progress Settings hub (`/settings`), in the compact tabular design the user asked for on
+ * every settings page (2026-12-04: "make the complete setting page like same design", after the
+ * activity page's mock-up): the slim warm bar with the settings pages as pills, then two tables —
+ * the settings pages, with what each holds and how it is set now, and the project's activities,
+ * each a link to its own page.
  *
- * Replaced the single page of tabs (the user, 2026-12-02: "the complete setting page and the tabs and
- * sub pages layout are not good"). Each area is its own page with its own Save (settings-editor.tsx);
- * the old `?tab=` links are sent on to them by the page.
- *
- * Everything is one document, `projects/{globalProjectId}/towerProgressSettings/config`, read
- * through `resolveTowerProgressSettings` and written by `saveTowerProgressSettings`.
+ * Each area is its own page with its own Save (settings-editor.tsx); the old `?tab=` links are sent on
+ * to them by the page. Everything is one document,
+ * `projects/{globalProjectId}/towerProgressSettings/config`, read through
+ * `resolveTowerProgressSettings` and written by `saveTowerProgressSettings`.
  */
 
 import { useMemo } from "react";
 import Link from "next/link";
-import { ArrowRight, Layers, Settings as SettingsIcon } from "lucide-react";
+import { ArrowRight, Settings as SettingsIcon } from "lucide-react";
 import {
   TOWER_FORM_FIELDS,
   TOWER_RECORDING_MODE_LABELS,
   TOWER_RECORDING_MODES,
   towerFieldSetting,
+  towerProgressHref,
   type TowerFormKey,
   type TowerProgressSettings,
 } from "@/lib/project-management-tower-progress";
-import { HeroChips } from "@/components/project-management/hero-band";
-import { DprReportCard } from "@/components/project-management/dpr/reports-parts";
 import { cn } from "@/lib/utils";
 import { useTowerProgress } from "./tower-progress-provider";
-import { TowerProgressHero, TowerProgressShell } from "./tower-progress-ui";
+import { TowerProgressShell } from "./tower-progress-ui";
 import {
+  SettingsCompactBar,
   SettingsReadOnlyNote,
   SettingsUnsavedProjectNote,
   TOWER_SETTINGS_AREAS,
   towerSettingsHref,
   type TowerSettingsArea,
 } from "./settings-editor";
-import { ActivityNumberChip } from "./settings-activities";
 import { SettingsPill } from "./settings-parts";
+import { COMPACT_CELL, COMPACT_HEAD_CELL, COMPACT_HEAD_ROW, COMPACT_ROW, ConfigCard } from "./settings-compact";
+import { ACCENT_HEX } from "./pictorial-shared";
 
 export {
   TOWER_SETTINGS_AREAS,
@@ -47,22 +47,9 @@ export {
   type TowerSettingsArea,
 } from "./settings-editor";
 
-/** "#7c3aed" → "124, 58, 237". */
-const rgbOf = (hex: string): string => {
-  const n = Number.parseInt(hex.replace("#", ""), 16);
-  return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
-};
-
-const TILE_BAND_DOTS = {
-  backgroundImage: "radial-gradient(rgba(255, 255, 255, 0.15) 1.2px, transparent 1.2px)",
-  backgroundSize: "16px 16px",
-  WebkitMaskImage: "linear-gradient(120deg, transparent 30%, #000)",
-  maskImage: "linear-gradient(120deg, transparent 30%, #000)",
-} as const;
-
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-/** How an area is set now, in a few words, for its tile. */
+/** How an area is set now, in a few words, for its row. */
 function areaSummary(area: TowerSettingsArea, settings: TowerProgressSettings): string[] {
   if (area === "general") {
     return [
@@ -89,7 +76,12 @@ function areaSummary(area: TowerSettingsArea, settings: TowerProgressSettings): 
     if (!settings.towerFields.length) return ["No tower fields yet"];
     const on = settings.towerFields.filter((field) => field.enabled);
     const inRegister = on.filter((field) => field.showInRegister).length;
-    return [`${plural(on.length, "field")} on`, ...(inRegister ? [`${inRegister} in register`] : [])];
+    const onUpdates = on.filter((field) => (field.activities ?? []).length).length;
+    return [
+      `${plural(on.length, "field")} on`,
+      ...(inRegister ? [`${inRegister} in register`] : []),
+      ...(onUpdates ? [`${onUpdates} on progress updates`] : []),
+    ];
   }
   let total = 0;
   let required = 0;
@@ -127,114 +119,161 @@ export function TowerSettingsHubView() {
 
   return (
     <TowerProgressShell>
-      <TowerProgressHero title="Settings" icon={SettingsIcon} band="rose">
-        <HeroChips
-          items={areas.map(({ area, href }) => ({
-            key: area.id,
-            label: area.title,
-            icon: area.icon,
-            colours: area.colours,
-            href,
-          }))}
-        />
-      </TowerProgressHero>
+      <SettingsCompactBar title="Settings" icon={SettingsIcon} backTo={towerProgressHref(mappingId)} crumbs={[]} />
 
       {!permissions.editSettings ? <SettingsReadOnlyNote /> : null}
       <SettingsUnsavedProjectNote />
 
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Settings">
-        {areas.map(({ area, number, href, summary }) => {
-          const [from, to] = area.colours;
-          const rgb = rgbOf(to);
-          const Icon = area.icon;
-          return (
-            <Link
-              key={area.id}
-              href={href}
-              className="group relative flex min-w-0 flex-col overflow-hidden rounded-[22px] border border-border/60 bg-card text-left no-underline shadow-sm transition-[transform,box-shadow] duration-200 hover:-translate-y-[3px] hover:shadow-lg focus-visible:-translate-y-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <div
-                className="keep-light relative h-[84px] shrink-0"
-                style={{
-                  backgroundImage: `radial-gradient(220px 120px at 100% 0%, rgba(255, 255, 255, 0.33), transparent 70%), linear-gradient(135deg, ${from}, ${to})`,
-                }}
-              >
-                <span className="pointer-events-none absolute inset-0" style={TILE_BAND_DOTS} aria-hidden="true" />
-                <span className="absolute right-[18px] top-3.5 z-[1] rounded-full border border-white/35 bg-white/20 px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-white">
-                  {String(number).padStart(2, "0")}
-                </span>
-                <span
-                  className="absolute -bottom-[26px] left-5 z-[1] flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border bg-card shadow-lg"
-                  style={{ color: to, borderColor: `rgba(${rgb}, 0.18)` }}
-                  aria-hidden="true"
-                >
-                  <Icon className="h-[26px] w-[26px]" />
-                </span>
-              </div>
-              <div className="flex flex-1 flex-col gap-1.5 px-5 pb-[18px] pt-[38px]">
-                <b className="text-[16.5px] font-extrabold tracking-tight text-foreground">{area.title}</b>
-                <span className="text-[13px] leading-relaxed text-muted-foreground">{area.description}</span>
-                <span className="mt-1 flex flex-wrap gap-1.5">
-                  {summary.map((line) => (
-                    <SettingsPill key={line}>{line}</SettingsPill>
-                  ))}
-                </span>
-                <span className="mt-auto flex items-center gap-2 pt-3 text-[12.5px] font-extrabold" style={{ color: to }}>
-                  Open
-                  <span
-                    className="flex h-[30px] w-[30px] items-center justify-center rounded-[10px] transition-transform duration-200 group-hover:translate-x-[3px]"
-                    style={{ backgroundColor: `rgba(${rgb}, 0.1)` }}
-                    aria-hidden="true"
-                  >
-                    <ArrowRight className="h-[15px] w-[15px]" />
-                  </span>
-                </span>
-              </div>
-            </Link>
-          );
-        })}
-      </section>
+      <ConfigCard title="Settings pages" note="Each page has its own Save">
+        <div className="min-w-0 overflow-x-auto">
+          <table className="w-full min-w-[760px] text-[12.5px]">
+            <thead className="bg-muted/50">
+              <tr className={COMPACT_HEAD_ROW}>
+                <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-10 text-center")}>
+                  #
+                </th>
+                <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-44")}>
+                  Page
+                </th>
+                <th scope="col" className={COMPACT_HEAD_CELL}>
+                  What it sets
+                </th>
+                <th scope="col" className={COMPACT_HEAD_CELL}>
+                  Set now
+                </th>
+                <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-20 text-right")}>
+                  <span className="sr-only">Open</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {areas.map(({ area, number, href, summary }) => {
+                const Icon = area.icon;
+                return (
+                  <tr key={area.id} className={COMPACT_ROW}>
+                    <td className={cn(COMPACT_CELL, "text-center text-[11px] font-bold text-muted-foreground")}>{number}</td>
+                    <td className={COMPACT_CELL}>
+                      <Link href={href} className="flex items-center gap-2 font-semibold no-underline hover:underline">
+                        <span
+                          className="keep-light flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white"
+                          style={{ backgroundImage: `linear-gradient(135deg, ${area.colours[0]}, ${area.colours[1]})` }}
+                          aria-hidden="true"
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                        </span>
+                        {area.title}
+                      </Link>
+                    </td>
+                    <td className={cn(COMPACT_CELL, "text-[11.5px] text-muted-foreground")}>{area.description}</td>
+                    <td className={COMPACT_CELL}>
+                      <span className="flex flex-wrap gap-1">
+                        {summary.map((line) => (
+                          <SettingsPill key={line}>{line}</SettingsPill>
+                        ))}
+                      </span>
+                    </td>
+                    <td className={cn(COMPACT_CELL, "text-right")}>
+                      <Link
+                        href={href}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-primary no-underline hover:underline"
+                        aria-label={`Open ${area.title}`}
+                      >
+                        Open <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </ConfigCard>
 
-      <DprReportCard
-        icon={Layers}
-        colours={["#fdba74", "#ea580c"]}
+      <ConfigCard
         title="Activities"
-        subtitle="Open one to change its recording style, progress form, photographs and fields"
-        aside={
+        note={`${settings.activities.filter((activity) => activity.enabled).length} of ${settings.activities.length} on`}
+        actions={
           <Link
             href={towerSettingsHref(mappingId, "activities")}
-            className="flex items-center gap-1 text-xs font-bold text-primary no-underline hover:underline"
+            className="inline-flex items-center gap-1 font-bold text-primary no-underline hover:underline"
           >
-            All activities <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            All activities <ArrowRight className="h-3 w-3" aria-hidden="true" />
           </Link>
         }
       >
-        <ul className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2 sm:p-4 xl:grid-cols-3">
-          {settings.activities.map((activity, index) => (
-            <li key={activity.key} className="min-w-0">
-              <Link
-                href={towerSettingsHref(mappingId, `activities/${activity.key}`)}
-                className={cn(
-                  "flex min-w-0 items-center gap-3 rounded-xl border border-border/60 px-3 py-2.5 no-underline transition-colors hover:border-primary/40 hover:bg-muted/40",
-                  !activity.enabled && "bg-muted/30",
-                )}
-              >
-                <ActivityNumberChip activity={activity} number={index + 1} className="h-8 w-8 rounded-lg text-xs" />
-                <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate text-sm font-bold text-foreground", !activity.enabled && "text-muted-foreground")}>
-                    {activity.label}
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {TOWER_RECORDING_MODE_LABELS[activity.recording].label}
-                    {activity.measure === "span" ? " · per span" : ""}
-                  </span>
-                </span>
-                {!activity.enabled ? <SettingsPill tone="warning">Off</SettingsPill> : null}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </DprReportCard>
+        <div className="min-w-0 overflow-x-auto">
+          <table className="w-full min-w-[560px] text-[12.5px]">
+            <thead className="bg-muted/50">
+              <tr className={COMPACT_HEAD_ROW}>
+                <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-10 text-center")}>
+                  #
+                </th>
+                <th scope="col" className={COMPACT_HEAD_CELL}>
+                  Activity
+                </th>
+                <th scope="col" className={COMPACT_HEAD_CELL}>
+                  Counted
+                </th>
+                <th scope="col" className={COMPACT_HEAD_CELL}>
+                  Recording style
+                </th>
+                <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-16 text-center")}>
+                  On
+                </th>
+                <th scope="col" className={cn(COMPACT_HEAD_CELL, "w-20 text-right")}>
+                  <span className="sr-only">Open</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {settings.activities.map((activity, index) => {
+                const href = towerSettingsHref(mappingId, `activities/${activity.key}`);
+                return (
+                  <tr key={activity.key} className={cn(COMPACT_ROW, !activity.enabled && "bg-muted/30")}>
+                    <td className={cn(COMPACT_CELL, "text-center")}>
+                      <span
+                        className="keep-light mx-auto flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                        style={{ backgroundColor: ACCENT_HEX[activity.accent] ?? "#475569" }}
+                        aria-hidden="true"
+                      >
+                        {index + 1}
+                      </span>
+                    </td>
+                    <td className={COMPACT_CELL}>
+                      <Link
+                        href={href}
+                        className={cn("font-semibold no-underline hover:underline", !activity.enabled && "text-muted-foreground")}
+                      >
+                        {activity.label}
+                      </Link>
+                    </td>
+                    <td className={cn(COMPACT_CELL, "text-muted-foreground")}>
+                      {activity.measure === "span" ? "Per span" : "Per tower"}
+                    </td>
+                    <td className={COMPACT_CELL}>{TOWER_RECORDING_MODE_LABELS[activity.recording].label}</td>
+                    <td className={cn(COMPACT_CELL, "text-center")}>
+                      {activity.enabled ? (
+                        <span className="text-[11px] font-bold text-emerald-700">On</span>
+                      ) : (
+                        <SettingsPill tone="warning">Off</SettingsPill>
+                      )}
+                    </td>
+                    <td className={cn(COMPACT_CELL, "text-right")}>
+                      <Link
+                        href={href}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-primary no-underline hover:underline"
+                        aria-label={`Open ${activity.label}`}
+                      >
+                        Open <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </ConfigCard>
     </TowerProgressShell>
   );
 }

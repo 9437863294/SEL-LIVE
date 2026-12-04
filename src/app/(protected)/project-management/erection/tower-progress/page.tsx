@@ -154,38 +154,7 @@ function Dashboard() {
             </Button>
           </>
         }
-      >
-        {towers.length ? (
-          // The line's headline position on the band itself: one bar, and the scope beside it.
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-            <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-extrabold tabular-nums leading-none sm:text-4xl">
-                {summary.overallProgressPct}%
-              </span>
-              <span className="text-xs font-bold text-orange-100">overall</span>
-            </div>
-            <div className="min-w-0 flex-1">
-              <div
-                className="h-2.5 overflow-hidden rounded-full bg-white/20"
-                role="progressbar"
-                aria-valuenow={summary.overallProgressPct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label="Overall progress"
-              >
-                <div
-                  className="h-full rounded-full bg-white"
-                  style={{ width: `${summary.overallProgressPct}%` }}
-                />
-              </div>
-              <p className="mt-1.5 text-[11.5px] font-bold text-orange-100">
-                {summary.totalTowers} towers · {summary.totalSpans} spans ·{" "}
-                {TOWER_ACTIVITY_LIST.length} activities
-              </p>
-            </div>
-          </div>
-        ) : null}
-      </TowerProgressHero>
+      />
 
       {towers.length ? (
         <div

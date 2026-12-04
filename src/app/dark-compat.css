@@ -1298,7 +1298,6 @@
   .dark :where(.bg-violet-100:not(.keep-light, .keep-light *)) {
     background-color: rgb(139 92 246 / 0.180);
   }
-  .dark :where(.bg-violet-50\/20:not(.keep-light, .keep-light *)),
   .dark :where(.bg-violet-50\/40:not(.keep-light, .keep-light *)),
   .dark :where(.bg-violet-50\/50:not(.keep-light, .keep-light *)),
   .dark :where(.bg-violet-50\/60:not(.keep-light, .keep-light *)) {
@@ -1328,6 +1327,9 @@
   }
   .dark :where(.bg-violet-200:not(.keep-light, .keep-light *)) {
     background-color: rgb(139 92 246 / 0.260);
+  }
+  .dark :where(.hover\:bg-violet-200:not(.keep-light, .keep-light *)):hover {
+    background-color: rgb(139 92 246 / 0.320);
   }
   .dark :where(.bg-violet-200\/50:not(.keep-light, .keep-light *)) {
     background-color: rgb(139 92 246 / 0.156);

@@ -17,7 +17,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Camera, FileSpreadsheet, ListTree, Loader2, Printer, SearchX } from "lucide-react";
+import { FileSpreadsheet, Loader2, Printer, SearchX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { exportWorkbook } from "@/lib/report-excel";
@@ -40,11 +40,7 @@ import {
   TowerProgressHero,
   TowerProgressShell,
 } from "@/components/project-management/tower-progress/tower-progress-ui";
-import {
-  BandChip,
-  REPORT_GROUP_META,
-  reportIcon,
-} from "@/components/project-management/tower-progress/reports-parts";
+import { reportIcon } from "@/components/project-management/tower-progress/reports-parts";
 import { DprReportZero } from "@/components/project-management/dpr/reports-parts";
 import { InfoTip } from "@/components/shared/info-tip";
 import { TableCard } from "@/components/shared/table-card";
@@ -182,6 +178,19 @@ function ReportScreen() {
         inlineActions
         actions={
           <>
+            <InfoTip
+              label={`About “${definition.title}”`}
+              className="h-7 w-7 rounded-full border border-white/25 bg-white/10 text-white hover:bg-white/20 hover:text-white focus-visible:ring-white"
+            >
+              <p>{definition.description}</p>
+              {definition.clientFacing && settings.clientReportsRequireApprovedPhotos ? (
+                <p className="mt-2">
+                  This project holds unverified photographs back from client-facing reports, so a tower
+                  whose evidence is still in the verification queue shows no photograph here. Print or
+                  export reproduces exactly what is on screen.
+                </p>
+              ) : null}
+            </InfoTip>
             <Button variant="outline" className={HERO_SECONDARY_BUTTON} asChild>
               <Link href={printHref} target="_blank" aria-label="Print or save as PDF">
                 <Printer className="h-4 w-4 sm:mr-2" />
@@ -205,28 +214,7 @@ function ReportScreen() {
             ) : null}
           </>
         }
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <BandChip icon={ListTree}>
-            {filtered.length} of {towers.length} towers
-          </BandChip>
-          <BandChip icon={REPORT_GROUP_META[definition.group].icon}>{definition.group} report</BandChip>
-          {definition.clientFacing ? <BandChip icon={Camera}>Client-facing</BandChip> : null}
-          <InfoTip
-            label={`About “${definition.title}”`}
-            className="h-7 w-7 rounded-full border border-white/25 bg-white/10 text-white hover:bg-white/20 hover:text-white focus-visible:ring-white"
-          >
-            <p>{definition.description}</p>
-            {definition.clientFacing && settings.clientReportsRequireApprovedPhotos ? (
-              <p className="mt-2">
-                This project holds unverified photographs back from client-facing reports, so a tower
-                whose evidence is still in the verification queue shows no photograph here. Print or
-                export reproduces exactly what is on screen.
-              </p>
-            ) : null}
-          </InfoTip>
-        </div>
-      </TowerProgressHero>
+      />
 
       <TableCard
         toolbar={<ReportFilterBar definition={definition} towers={towers} state={filterState} />}

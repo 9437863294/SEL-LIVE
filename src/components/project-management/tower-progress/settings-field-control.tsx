@@ -20,7 +20,7 @@ import {
   type TowerFormFieldDef,
   type TowerFormKey,
 } from "@/lib/project-management-tower-progress";
-import { DprReportCard } from "@/components/project-management/dpr/reports-parts";
+import { ConfigCard } from "./settings-compact";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -105,8 +105,8 @@ export function FieldControlSettings({
   };
 
   return (
-    <div className="min-w-0 space-y-4">
-      {FORMS.map(({ form, icon, colours, subtitle }) => {
+    <div className="min-w-0 space-y-2.5">
+      {FORMS.map(({ form, icon: Icon, colours, subtitle }) => {
         const definition = TOWER_FORM_FIELDS[form];
         const settings = definition.fields.map((field) => ({
           field,
@@ -117,23 +117,30 @@ export function FieldControlSettings({
         const required = settings.filter(({ setting }) => setting.visible && setting.required).length;
         const hidden = settings.filter(({ setting }) => !setting.visible).length;
         return (
-          <DprReportCard
+          <ConfigCard
             key={form}
-            icon={icon}
-            colours={colours}
             title={`${definition.title} form`}
-            subtitle={subtitle}
-            aside={
-              <>
+            badge={
+              <span
+                className="keep-light flex h-5 w-5 shrink-0 items-center justify-center rounded text-white"
+                style={{ backgroundImage: `linear-gradient(135deg, ${colours[0]}, ${colours[1]})` }}
+                aria-hidden="true"
+              >
+                <Icon className="h-3 w-3" />
+              </span>
+            }
+            note={
+              <span className="flex flex-wrap items-center gap-1.5">
+                {subtitle}
                 <SettingsPill tone="danger">{required} required</SettingsPill>
                 {hidden ? <SettingsPill tone="warning">{hidden} hidden</SettingsPill> : null}
-              </>
+              </span>
             }
           >
             {/* One row per field, as Tower fields and the activity pages (the user, 2026-12-04:
                 single-row tabular format); a native scroll box keeps each row whole on a phone. */}
             <div className="min-w-0 overflow-x-auto">
-              <table className="w-full min-w-[600px] text-sm">
+              <table className="w-full min-w-[600px] text-[12.5px]">
                 <thead className="bg-muted/50">
                   <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
                     <th scope="col" className="w-52 py-2 pl-4 pr-2.5 sm:pl-5">
@@ -218,7 +225,7 @@ export function FieldControlSettings({
                 </tbody>
               </table>
             </div>
-          </DprReportCard>
+          </ConfigCard>
         );
       })}
 
