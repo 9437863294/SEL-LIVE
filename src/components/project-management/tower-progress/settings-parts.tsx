@@ -11,7 +11,7 @@
  */
 
 import { useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Plus, Trash2, X } from "lucide-react";
 import {
   makeTowerConfigKey,
   TOWER_CUSTOM_FIELD_TYPE_LABELS,
@@ -32,8 +32,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -273,6 +275,8 @@ export function CustomFieldListEditor({
   registerTip,
   emptyText,
   errorIds,
+  activityChoices,
+  layout = "cards",
 }: {
   idPrefix: string;
   fields: TowerCustomFieldDef[];
@@ -287,6 +291,17 @@ export function CustomFieldListEditor({
   emptyText: string;
   /** Fields a refused save names, outlined in red. */
   errorIds?: ReadonlySet<string>;
+  /**
+   * Tower fields only: the project's activities, so each field can name the progress updates that
+   * also ask for it (`activities`). Left out for an activity's own fields.
+   */
+  activityChoices?: ReadonlyArray<{ key: string; label: string; off?: boolean }>;
+  /**
+   * "table": one row per field, its settings in columns (Settings › Tower fields — the user,
+   * 2026-12-04: "keep this in a single row tabular format"). "cards" (default): a card per field,
+   * for the narrow column beside an activity's form preview.
+   */
+  layout?: "cards" | "table";
 }) {
   const [newLabel, setNewLabel] = useState("");
   const [newType, setNewType] = useState<TowerCustomFieldType>("text");
@@ -294,6 +309,18 @@ export function CustomFieldListEditor({
 
   const patch = (id: string, next: Partial<TowerCustomFieldDef>) =>
     onChange(fields.map((field) => (field.id === id ? { ...field, ...next } : field)));
+
+  /** Adds or drops one activity, keeping the activities' own order; none left drops the key. */
+  const toggleActivity = (field: TowerCustomFieldDef, key: string) => {
+    const chosen = new Set(field.activities ?? []);
+    if (chosen.has(key)) chosen.delete(key);
+    else chosen.add(key);
+    const ordered = (activityChoices ?? []).map((choice) => choice.key).filter((entry) => chosen.has(entry));
+    const next: TowerCustomFieldDef = { ...field };
+    if (ordered.length) next.activities = ordered;
+    else delete next.activities;
+    onChange(fields.map((entry) => (entry.id === field.id ? next : entry)));
+  };
 
   const add = () => {
     const label = newLabel.trim().slice(0, 120);
@@ -312,11 +339,281 @@ export function CustomFieldListEditor({
     setNewType("text");
   };
 
+  /** `unit` is optional: an empty one is left out rather than stored blank. */
+  const setUnit = (field: TowerCustomFieldDef, value: string) => {
+    const unit = value.slice(0, 16);
+    const next: TowerCustomFieldDef = { ...field };
+    if (unit) next.unit = unit;
+    else delete next.unit;
+    onChange(fields.map((entry) => (entry.id === field.id ? next : entry)));
+  };
+
+  const activityLabel = (key: string) => activityChoices?.find((choice) => choice.key === key)?.label ?? key;
+
+  /** One row per field, its settings in columns; choices and activities open in a pop-over. */
+  const renderTable = () => {
+    if (!fields.length) return null;
+    const anySaved = fields.some((field) => savedIds.has(field.id));
+    const head = "px-2.5 py-2 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground";
+    const cell = "px-2.5 py-2 align-middle";
+    return (
+      // A native scroll box: on a narrow screen the row scrolls sideways rather than wrapping.
+      <div className="min-w-0 overflow-x-auto rounded-xl border border-border/60">
+        <table className={cn("w-full text-sm", activityChoices?.length ? "min-w-[1040px]" : "min-w-[780px]")}>
+          <thead className="bg-muted/50">
+            <tr className="border-b border-border/60">
+              <th scope="col" className={cn(head, "min-w-44")}>
+                Field name
+              </th>
+              <th scope="col" className={cn(head, "w-36")}>
+                <span className="inline-flex items-center gap-1">
+                  Type
+                  {anySaved ? (
+                    <InfoTip label="About changing a field's type">
+                      Values already recorded keep what was typed. A value that cannot be read as the
+                      new type still shows, and is flagged the next time that record is edited.
+                    </InfoTip>
+                  ) : null}
+                </span>
+              </th>
+              <th scope="col" className={cn(head, "w-36")}>
+                Choices / unit
+              </th>
+              <th scope="col" className={cn(head, "w-20 text-center")}>
+                Required
+              </th>
+              <th scope="col" className={cn(head, "w-16 text-center")}>
+                On
+              </th>
+              <th scope="col" className={cn(head, "w-24 text-center")}>
+                <span className="inline-flex items-center gap-1">
+                  {registerLabel === "Show in register" ? "In register" : registerLabel}
+                  {registerTip ? <InfoTip label={`About “${registerLabel}”`}>{registerTip}</InfoTip> : null}
+                </span>
+              </th>
+              {activityChoices?.length ? (
+                <th scope="col" className={cn(head, "w-52")}>
+                  <span className="inline-flex items-center gap-1">
+                    Filled in on update of
+                    <InfoTip label="About filling a field in on progress updates">
+                      Pick an activity and the field is filled in on that activity&apos;s progress
+                      update — a foundation type when Foundation is recorded — instead of when the
+                      tower is added: Add towers, paste and the import template leave it out. What is
+                      entered on the update is saved to the tower and kept with the update. Required
+                      then means required on that update. With no activity picked, the field is
+                      asked when the tower is added.
+                    </InfoTip>
+                  </span>
+                </th>
+              ) : null}
+              <th scope="col" className={cn(head, "w-28 text-right")}>
+                <span className="sr-only">Order and remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {fields.map((field, index) => {
+              const base = `${idPrefix}-${field.id}`;
+              const name = field.label || "Field";
+              const picked = (field.activities ?? []).filter((key) =>
+                activityChoices?.some((choice) => choice.key === key),
+              );
+              return (
+                <tr
+                  key={field.id}
+                  className={cn(
+                    "border-b border-border/60 last:border-0",
+                    !field.enabled && "bg-muted/30",
+                    errorIds?.has(field.id) && "bg-destructive/5",
+                  )}
+                >
+                  <td className={cell}>
+                    <Input
+                      id={`${base}-label`}
+                      value={field.label}
+                      disabled={disabled}
+                      maxLength={120}
+                      aria-label="Field name"
+                      onChange={(event) => patch(field.id, { label: event.target.value })}
+                      className={cn("h-9", errorIds?.has(field.id) && "border-destructive")}
+                    />
+                  </td>
+                  <td className={cell}>
+                    <Select
+                      value={field.type}
+                      disabled={disabled}
+                      onValueChange={(value) => patch(field.id, { type: value as TowerCustomFieldType })}
+                    >
+                      <SelectTrigger id={`${base}-type`} className="h-9 text-left" aria-label={`${name} type`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {TOWER_CUSTOM_FIELD_TYPES.map((type) => (
+                          <SelectItem key={type} value={type}>
+                            {TOWER_CUSTOM_FIELD_TYPE_LABELS[type]}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </td>
+                  <td className={cell}>
+                    {field.type === "select" ? (
+                      <Popover>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className={cn(
+                              "h-9 w-full justify-between px-3 text-xs font-semibold",
+                              !field.options.length && "border-destructive text-destructive",
+                            )}
+                            aria-label={`${name} choices`}
+                          >
+                            <span className="truncate">
+                              {field.options.length
+                                ? `${field.options.length} choice${field.options.length === 1 ? "" : "s"}`
+                                : "Add choices"}
+                            </span>
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)]">
+                          <OptionsEditor
+                            id={`${base}-options`}
+                            options={field.options}
+                            disabled={disabled}
+                            onChange={(options) => patch(field.id, { options })}
+                          />
+                        </PopoverContent>
+                      </Popover>
+                    ) : field.type === "number" ? (
+                      <Input
+                        id={`${base}-unit`}
+                        value={field.unit ?? ""}
+                        disabled={disabled}
+                        maxLength={16}
+                        placeholder="Unit: m, kg…"
+                        aria-label={`${name} unit`}
+                        onChange={(event) => setUnit(field, event.target.value)}
+                        className="h-9"
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className={cn(cell, "text-center")}>
+                    <Switch
+                      checked={field.required && field.type !== "checkbox"}
+                      disabled={disabled || field.type === "checkbox"}
+                      onCheckedChange={(value) => patch(field.id, { required: value })}
+                      aria-label={`${name} required`}
+                    />
+                  </td>
+                  <td className={cn(cell, "text-center")}>
+                    <Switch
+                      checked={field.enabled}
+                      disabled={disabled}
+                      onCheckedChange={(value) => patch(field.id, { enabled: value })}
+                      aria-label={`${name} on`}
+                    />
+                  </td>
+                  <td className={cn(cell, "text-center")}>
+                    <Switch
+                      checked={field.showInRegister}
+                      disabled={disabled}
+                      onCheckedChange={(value) => patch(field.id, { showInRegister: value })}
+                      aria-label={`${name} ${registerLabel.toLowerCase()}`}
+                    />
+                  </td>
+                  {activityChoices?.length ? (
+                    <td className={cell}>
+                      <Popover>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={disabled}
+                            className={cn(
+                              "h-9 w-full justify-between px-3 text-xs font-semibold",
+                              picked.length && "border-primary/50 text-primary",
+                            )}
+                            aria-label={`Progress updates that fill in ${name}`}
+                          >
+                            <span className="truncate">
+                              {picked.length ? picked.map(activityLabel).join(", ") : "When the tower is added"}
+                            </span>
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start" className="w-64 p-2">
+                          <p className="px-2 pb-1.5 pt-1 text-xs font-semibold text-muted-foreground">
+                            Filled in on the progress update of
+                          </p>
+                          {activityChoices.map((choice) => {
+                            const id = `${base}-activity-${choice.key}`;
+                            return (
+                              <label
+                                key={choice.key}
+                                htmlFor={id}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm hover:bg-muted"
+                              >
+                                <Checkbox
+                                  id={id}
+                                  checked={(field.activities ?? []).includes(choice.key)}
+                                  disabled={disabled}
+                                  onCheckedChange={() => toggleActivity(field, choice.key)}
+                                />
+                                <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+                                {choice.off ? <span className="text-xs text-muted-foreground">off</span> : null}
+                              </label>
+                            );
+                          })}
+                          <p className="border-t px-2 pb-1 pt-2 text-xs text-muted-foreground">
+                            {picked.length
+                              ? "Not asked when a tower is added."
+                              : "None picked: asked when a tower is added."}
+                          </p>
+                        </PopoverContent>
+                      </Popover>
+                    </td>
+                  ) : null}
+                  <td className={cn(cell, "text-right")}>
+                    <div className="flex items-center justify-end gap-1">
+                      <MoveButtons
+                        label={field.label || "field"}
+                        index={index}
+                        count={fields.length}
+                        disabled={disabled}
+                        onMove={(from, to) => onChange(moveItem(fields, from, to))}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-destructive"
+                        disabled={disabled}
+                        onClick={() => setRemoving(field)}
+                        aria-label={`Remove ${field.label || "field"}`}
+                        title="Remove"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-3">
       {fields.length === 0 ? <p className="text-sm italic text-muted-foreground">{emptyText}</p> : null}
 
-      {fields.map((field, index) => {
+      {layout === "table" ? renderTable() : fields.map((field, index) => {
         const base = `${idPrefix}-${field.id}`;
         const saved = savedIds.has(field.id);
         return (
@@ -391,14 +688,7 @@ export function CustomFieldListEditor({
                     disabled={disabled}
                     maxLength={16}
                     placeholder="m, cum, kg…"
-                    onChange={(event) => {
-                      const unit = event.target.value.slice(0, 16);
-                      // `unit` is optional: an empty one is left out rather than stored blank.
-                      const next: TowerCustomFieldDef = { ...field };
-                      if (unit) next.unit = unit;
-                      else delete next.unit;
-                      onChange(fields.map((entry) => (entry.id === field.id ? next : entry)));
-                    }}
+                    onChange={(event) => setUnit(field, event.target.value)}
                     className="h-9 sm:max-w-40"
                   />
                 </div>
@@ -456,6 +746,56 @@ export function CustomFieldListEditor({
                 </Button>
               </div>
             </div>
+
+            {activityChoices?.length ? (
+              <div className="mt-3 border-t border-dashed border-border pt-3">
+                <div className="mb-2 flex items-center gap-1.5">
+                  <p className="text-xs font-semibold">Filled in on progress update of</p>
+                  <InfoTip label={`About filling “${field.label || "this field"}” in on progress updates`}>
+                    Pick an activity and the field is filled in on that activity&apos;s progress
+                    update — a foundation type when Foundation is recorded — instead of when the
+                    tower is added: Add towers, paste and the import template leave it out. What is
+                    entered on the update is saved to the tower and kept with the update. Required
+                    then means required on that update. With no activity picked, the field is asked
+                    when the tower is added, as before.
+                  </InfoTip>
+                </div>
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label={`Progress updates that ask for ${field.label || "this field"}`}
+                >
+                  {activityChoices.map((choice) => {
+                    const on = (field.activities ?? []).includes(choice.key);
+                    return (
+                      <button
+                        key={choice.key}
+                        type="button"
+                        aria-pressed={on}
+                        disabled={disabled}
+                        onClick={() => toggleActivity(field, choice.key)}
+                        className={cn(
+                          "inline-flex h-9 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors sm:h-8",
+                          on
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground",
+                          disabled && "cursor-not-allowed opacity-60",
+                        )}
+                      >
+                        {on ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                        {choice.label}
+                        {choice.off ? <span className="font-normal opacity-75">(off)</span> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  {(field.activities ?? []).length
+                    ? "Not asked when a tower is added — filled in on these updates."
+                    : "Asked when a tower is added."}
+                </p>
+              </div>
+            ) : null}
           </div>
         );
       })}

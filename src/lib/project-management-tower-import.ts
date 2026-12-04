@@ -28,6 +28,7 @@ import {
   compareTowers,
   parseCustomFieldInput,
   parseTowerSequence,
+  towerFieldsAtEntry,
   towerFieldSetting,
   validateTowerDraft,
   type ProjectTowerDraft,
@@ -143,7 +144,9 @@ export function towerImportTemplate(config?: TowerImportConfig): { headers: stri
     headers.push(config?.fieldControl?.tower?.[column.key]?.label ? setting.label : column.label);
     sample.push(TOWER_IMPORT_TEMPLATE_SAMPLE[index] ?? "");
   });
-  enabledTowerFields(config).forEach((field) => {
+  // A field filled in during an activity's update (a foundation type) is not asked for up front; a
+  // sheet that carries its column anyway is still read.
+  towerFieldsAtEntry(config?.towerFields ?? []).forEach((field) => {
     headers.push(field.label);
     sample.push(field.type === "select" ? field.options[0] ?? "" : "");
   });

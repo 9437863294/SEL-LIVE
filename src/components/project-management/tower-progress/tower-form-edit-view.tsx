@@ -15,7 +15,12 @@ import { Label } from "@/components/ui/label";
 import { InfoTip } from "@/components/shared/info-tip";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
-import { towerLabel, towerProgressHref } from "@/lib/project-management-tower-progress";
+import {
+  isActivityTowerField,
+  towerFieldsForRecord,
+  towerLabel,
+  towerProgressHref,
+} from "@/lib/project-management-tower-progress";
 import { TOWER_CONCURRENT_UPDATE, saveTower } from "@/lib/project-management-tower-service";
 import { CustomFieldsSection } from "./tower-custom-fields";
 import {
@@ -101,7 +106,12 @@ export function TowerEditView() {
   const builtInColumns = columns.filter(
     (column): column is TowerFormColumn & { builtIn: TowerBuiltInKey } => Boolean(column.builtIn),
   );
-  const ownFields = settings.towerFields.filter((field) => field.enabled);
+  // Required is dropped from the fields filled in during an activity's update: their update asks.
+  const ownFields = towerFieldsForRecord(settings.towerFields).filter((field) => field.enabled);
+  const entryFields = ownFields.filter((field) => !isActivityTowerField(field));
+  const updateFields = ownFields.filter(isActivityTowerField);
+  const activityName = (key: string) =>
+    settings.activities.find((activity) => activity.key === key)?.label.trim() || key;
   /** Problems with something typed show at once; a required blank once a save has been tried. */
   const errorFor = (key: string, typed: boolean) => (attempted || typed ? result.errors[key] : undefined);
   const customErrors = Object.fromEntries(
@@ -210,14 +220,14 @@ export function TowerEditView() {
         </div>
       </section>
 
-      {ownFields.length ? (
+      {entryFields.length ? (
         <section className="rounded-2xl border bg-card">
           <div className="border-b px-4 py-3 sm:px-5">
             <h2 className="text-sm font-bold">Project fields</h2>
           </div>
           <CustomFieldsSection
             className="p-4 sm:p-5 lg:grid-cols-3"
-            fields={ownFields}
+            fields={entryFields}
             values={values.customFields}
             onChange={(customFields) =>
               setValues((current) => (current ? { ...current, customFields } : current))
@@ -225,6 +235,33 @@ export function TowerEditView() {
             errors={customErrors}
             disabled={isSaving}
             idPrefix="edit-tower-custom"
+          />
+        </section>
+      ) : null}
+
+      {/* Filled in on an activity's progress update (Settings › Tower fields); here only to correct. */}
+      {updateFields.length ? (
+        <section className="rounded-2xl border bg-card">
+          <div className="flex items-center gap-1.5 border-b px-4 py-3 sm:px-5">
+            <h2 className="text-sm font-bold">Filled in on progress updates</h2>
+            <InfoTip label="About fields filled in on progress updates">
+              These are asked on an activity&apos;s progress update rather than when the tower is
+              added: {updateFields
+                .map((field) => `${field.label} on ${(field.activities ?? []).map(activityName).join(", ")}`)
+                .join("; ")}
+              . Change one here only to correct it.
+            </InfoTip>
+          </div>
+          <CustomFieldsSection
+            className="p-4 sm:p-5 lg:grid-cols-3"
+            fields={updateFields}
+            values={values.customFields}
+            onChange={(customFields) =>
+              setValues((current) => (current ? { ...current, customFields } : current))
+            }
+            errors={customErrors}
+            disabled={isSaving}
+            idPrefix="edit-tower-update-field"
           />
         </section>
       ) : null}

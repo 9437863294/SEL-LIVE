@@ -58,6 +58,7 @@ import {
   photoKindLabel,
   photoKindsForActivity,
   towerFieldSetting,
+  towerFieldsForActivity,
   towerLabel,
   validateCustomFieldValues,
   validateTowerProgressUpdate,
@@ -79,6 +80,7 @@ import { useTowerProgress } from "./tower-progress-provider";
 import { ACTIVITY_STATUS_TONE } from "./tower-progress-ui";
 import { CustomFieldsSection } from "./tower-custom-fields";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { InfoTip } from "@/components/shared/info-tip";
 
 /** The activity to open on: the one asked for if the project runs it, else the project's default. */
 const runnableActivity = (activity: TowerActivity): TowerActivity =>
@@ -135,6 +137,8 @@ export function ProgressUpdateDialog({
   const [isSaving, setIsSaving] = useState(false);
   /** The activity's own progress fields (Settings › Activities), as typed. */
   const [customValues, setCustomValues] = useState<TowerCustomFieldValues>({});
+  /** The tower fields this activity's update asks for (Settings › Tower fields), as typed. */
+  const [towerValues, setTowerValues] = useState<TowerCustomFieldValues>({});
 
   const state = tower?.activities[selectedActivity];
   const fromStatus = state?.status ?? "Not Started";
@@ -198,8 +202,18 @@ export function ProgressUpdateDialog({
   const [seededKey, setSeededKey] = useState("");
   if (seedKey !== seededKey) {
     setSeededKey(seedKey);
-    if (seedKey) setCustomValues({ ...(tower?.activities[selectedActivity]?.customFields ?? {}) });
+    if (seedKey) {
+      setCustomValues({ ...(tower?.activities[selectedActivity]?.customFields ?? {}) });
+      // Tower fields start from what the tower holds now.
+      setTowerValues({ ...(tower?.customFields ?? {}) });
+    }
   }
+
+  /** The tower fields Settings › Tower fields asks for on this activity's update. */
+  const towerFieldDefs = useMemo(
+    () => towerFieldsForActivity(settings.towerFields, selectedActivity),
+    [settings.towerFields, selectedActivity],
+  );
 
   /** Problems with the activity's own fields, shown beside each field rather than in the summary. */
   const fieldIssues = useMemo(
@@ -209,6 +223,15 @@ export function ProgressUpdateDialog({
   const fieldErrors = useMemo(
     () => Object.fromEntries(fieldIssues.map((issue) => [issue.fieldId, issue.message])),
     [fieldIssues],
+  );
+  /** The same for the tower fields. */
+  const towerFieldIssues = useMemo(
+    () => validateCustomFieldValues(towerFieldDefs, towerValues),
+    [towerFieldDefs, towerValues],
+  );
+  const towerFieldErrors = useMemo(
+    () => Object.fromEntries(towerFieldIssues.map((issue) => [issue.fieldId, issue.message])),
+    [towerFieldIssues],
   );
 
   // An activity that requires GPS gets the fix requested as the dialog opens, so the engineer is not
@@ -244,6 +267,7 @@ export function ProgressUpdateDialog({
         gps,
         photoKinds: stagedKinds,
         customFields: customValues,
+        towerFields: towerValues,
       },
       { tower, settings },
     );
@@ -259,14 +283,15 @@ export function ProgressUpdateDialog({
     gps,
     stagedKinds,
     customValues,
+    towerValues,
     settings,
   ]);
 
   /** The summary leaves out the field problems already shown under their fields. */
   const summaryErrors = useMemo(() => {
-    const inline = new Set(fieldIssues.map((issue) => issue.message));
+    const inline = new Set([...fieldIssues, ...towerFieldIssues].map((issue) => issue.message));
     return validation.errors.filter((message) => !inline.has(message));
-  }, [validation.errors, fieldIssues]);
+  }, [validation.errors, fieldIssues, towerFieldIssues]);
 
   /** Evidence checklist: which required photographs the activity holds, will hold, or still lacks. */
   const evidence = useMemo(() => {
@@ -371,7 +396,7 @@ export function ProgressUpdateDialog({
         gps,
         isReportPhoto: photo.isReportPhoto,
       }));
-      const { verificationState } = await recordTowerProgressUpdate(
+      const { verificationState, towerFieldsSaved } = await recordTowerProgressUpdate(
         project,
         {
           tower,
@@ -390,6 +415,12 @@ export function ProgressUpdateDialog({
             customValues,
             state?.customFields ?? {},
           ),
+          towerFields: towerFieldDefs.length
+            ? {
+                ids: towerFieldDefs.map((field) => field.id),
+                values: cleanCustomFieldValues(towerFieldDefs, towerValues),
+              }
+            : undefined,
         },
         settings,
         actor,
@@ -403,6 +434,14 @@ export function ProgressUpdateDialog({
               ? "Recorded, but flagged in the No Evidence report until the photographs arrive."
               : "Recorded.",
       });
+      if (!towerFieldsSaved) {
+        toast({
+          title: "Tower details not saved",
+          description:
+            "The progress was recorded, but the tower details could not be saved to the tower. Enter them on Edit tower.",
+          variant: "destructive",
+        });
+      }
       clearPhotos();
       onOpenChange(false);
       await reload();
@@ -575,6 +614,29 @@ export function ProgressUpdateDialog({
               </div>
             ) : null}
           </div>
+
+          {/* Tower fields this activity's update asks for (Settings › Tower fields), prefilled from
+              the tower and saved back to it. */}
+          {towerFieldDefs.length ? (
+            <div className="space-y-3 rounded-lg border p-3">
+              <div className="flex items-center gap-1.5">
+                <p className="text-sm font-semibold">Tower details</p>
+                <InfoTip label="About tower details">
+                  These are the tower&apos;s own fields, asked here because Settings › Tower fields
+                  lists {definition.label} for them. What you enter is saved to the tower, and kept
+                  with this update.
+                </InfoTip>
+              </div>
+              <CustomFieldsSection
+                fields={towerFieldDefs}
+                values={towerValues}
+                onChange={setTowerValues}
+                errors={towerFieldErrors}
+                disabled={isSaving}
+                idPrefix={`progress-tower-${selectedActivity}`}
+              />
+            </div>
+          ) : null}
 
           {/* The activity's own fields (Settings › Activities), prefilled from its last update. */}
           {definition.fields.length ? (

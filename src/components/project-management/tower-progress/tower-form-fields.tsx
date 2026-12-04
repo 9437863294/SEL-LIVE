@@ -17,6 +17,7 @@ import {
   TOWER_FORM_FIELDS,
   cleanCustomFieldValues,
   parseCustomFieldInput,
+  towerFieldsAtEntry,
   towerFieldSetting,
   validateTowerDraft,
   type ProjectTower,
@@ -132,8 +133,8 @@ export function towerFormColumns(
       },
     ];
   });
-  const own: TowerFormColumn[] = settings.towerFields
-    .filter((field) => field.enabled)
+  // Fields filled in during an activity's update (a foundation type) are not asked when adding.
+  const own: TowerFormColumn[] = towerFieldsAtEntry(settings.towerFields)
     .map((field) => ({
       key: field.id,
       label: field.label,

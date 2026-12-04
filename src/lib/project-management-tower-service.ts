@@ -24,6 +24,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   FieldPath,
   getDoc,
@@ -32,6 +33,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from "firebase/firestore";
@@ -758,6 +760,43 @@ export interface RecordProgressInput {
   evidenceShortfall: boolean;
   /** The activity’s progress-field values, already parsed (cleanCustomFieldValues). */
   customFields?: TowerCustomFieldValues;
+  /**
+   * The tower fields this activity's update asked for (towerFieldsForActivity): `ids` are the
+   * fields shown, `values` their parsed values (cleanCustomFieldValues). A shown field left blank
+   * clears it on the tower. Kept on the update too, as what was entered with it.
+   */
+  towerFields?: { ids: string[]; values: TowerCustomFieldValues };
+}
+
+/** The tower's own fields, as entered with a progress update: only those that changed are written. */
+async function saveTowerFieldsFromUpdate(
+  globalProjectId: string,
+  tower: ProjectTower,
+  towerFields: NonNullable<RecordProgressInput["towerFields"]>,
+  actor: TowerActor,
+): Promise<void> {
+  const stored = tower.customFields ?? {};
+  const changes: Array<[FieldPath, unknown]> = [];
+  for (const id of towerFields.ids) {
+    const next = towerFields.values[id];
+    if (next === stored[id]) continue;
+    if (next === undefined && stored[id] === undefined) continue;
+    changes.push([new FieldPath("customFields", id), next === undefined ? deleteField() : next]);
+  }
+  if (!changes.length) return;
+  const [[firstPath, firstValue], ...rest] = changes;
+  await updateDoc(
+    towerRef(globalProjectId, tower.id),
+    firstPath,
+    firstValue,
+    ...rest.flat(),
+    "updatedAt",
+    serverTimestamp(),
+    "updatedBy",
+    actor.id,
+    "updatedByName",
+    actor.name,
+  );
 }
 
 /**
@@ -773,7 +812,12 @@ export async function recordTowerProgressUpdate(
   input: RecordProgressInput,
   settings: TowerProgressSettings,
   actor: TowerActor,
-): Promise<{ updateId: string; verificationState: TowerVerificationState }> {
+): Promise<{
+  updateId: string;
+  verificationState: TowerVerificationState;
+  /** False when the update was recorded but its tower fields could not be saved to the tower. */
+  towerFieldsSaved: boolean;
+}> {
   const photos = input.photos.length
     ? await uploadPhotos(context.globalProjectId, input.tower.id, input.activity, input.photos)
     : [];
@@ -811,6 +855,9 @@ export async function recordTowerProgressUpdate(
   }
   const customFields = readCustomFieldValues(input.customFields ?? {});
   if (Object.keys(customFields).length) payload.customFields = customFields;
+  // The tower fields entered with this update, as a record of what the site set at the time.
+  const towerFieldValues = readCustomFieldValues(input.towerFields?.values ?? {});
+  if (Object.keys(towerFieldValues).length) payload.towerFields = towerFieldValues;
   if (verificationState === "Approved") {
     payload.verifiedById = actor.id;
     payload.verifiedByName = actor.name;
@@ -829,6 +876,17 @@ export async function recordTowerProgressUpdate(
   }
 
   await recomputeTower(context.globalProjectId, input.tower.id, actor);
+
+  // After the update and the tower's state are safe: a refused write here loses nothing recorded.
+  let towerFieldsSaved = true;
+  if (input.towerFields?.ids.length) {
+    try {
+      await saveTowerFieldsFromUpdate(context.globalProjectId, input.tower, input.towerFields, actor);
+    } catch (error) {
+      console.error("Progress recorded, but the tower fields could not be saved:", error);
+      towerFieldsSaved = false;
+    }
+  }
 
   void logUserActivity({
     userId: actor.id,
@@ -851,7 +909,7 @@ export async function recordTowerProgressUpdate(
     recordRef: `${input.tower.towerNo} · ${input.activity}`,
   });
 
-  return { updateId: reference.id, verificationState };
+  return { updateId: reference.id, verificationState, towerFieldsSaved };
 }
 
 /**

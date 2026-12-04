@@ -227,34 +227,56 @@ export function PhotoSlotsEditor({
       {slots.length === 0 ? (
         <p className="text-sm italic text-muted-foreground">No photographs asked for.</p>
       ) : (
-        <ul className="divide-y divide-border/60 rounded-xl border border-border/60">
-          {slots.map((slot) => (
-            <li key={slot.kind} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
-              <Input
-                value={slot.label}
-                disabled={disabled}
-                maxLength={120}
-                aria-label="Photograph name"
-                onChange={(event) => patch(slot.kind, { label: event.target.value })}
-                className={cn("h-9 min-w-0 flex-1 basis-[12rem]", !slot.label.trim() && "border-destructive")}
-              />
-              <label className="flex items-center gap-2 text-xs font-semibold">
-                <Switch
-                  checked={slot.required}
-                  disabled={disabled}
-                  onCheckedChange={(value) => patch(slot.kind, { required: value })}
-                  aria-label={`${slot.label || "Photograph"} required`}
-                />
-                Required
-              </label>
-              <RemoveButton
-                label={`Remove ${slot.label || "photograph"}`}
-                disabled={disabled}
-                onClick={() => onChange(slots.filter((entry) => entry.kind !== slot.kind))}
-              />
-            </li>
-          ))}
-        </ul>
+        // One row per photograph, as the field tables beside it (the user, 2026-12-04: single-row
+        // tabular format); a native scroll box keeps the row whole on a narrow screen.
+        <div className="min-w-0 overflow-x-auto rounded-xl border border-border/60">
+          <table className="w-full min-w-[360px] text-sm">
+            <thead className="bg-muted/50">
+              <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                <th scope="col" className="px-2.5 py-2">
+                  Photograph
+                </th>
+                <th scope="col" className="w-24 px-2.5 py-2 text-center">
+                  Required
+                </th>
+                <th scope="col" className="w-14 px-2.5 py-2">
+                  <span className="sr-only">Remove</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {slots.map((slot) => (
+                <tr key={slot.kind} className="border-b border-border/60 last:border-0">
+                  <td className="px-2.5 py-2">
+                    <Input
+                      value={slot.label}
+                      disabled={disabled}
+                      maxLength={120}
+                      aria-label="Photograph name"
+                      onChange={(event) => patch(slot.kind, { label: event.target.value })}
+                      className={cn("h-9 min-w-0", !slot.label.trim() && "border-destructive")}
+                    />
+                  </td>
+                  <td className="px-2.5 py-2 text-center">
+                    <Switch
+                      checked={slot.required}
+                      disabled={disabled}
+                      onCheckedChange={(value) => patch(slot.kind, { required: value })}
+                      aria-label={`${slot.label || "Photograph"} required`}
+                    />
+                  </td>
+                  <td className="px-2.5 py-2 text-right">
+                    <RemoveButton
+                      label={`Remove ${slot.label || "photograph"}`}
+                      disabled={disabled}
+                      onClick={() => onChange(slots.filter((entry) => entry.kind !== slot.kind))}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {!disabled ? (
         <div className="flex min-w-0 gap-2">

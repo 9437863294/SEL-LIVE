@@ -4,6 +4,10 @@
  * Settings › Tower fields (`/settings/tower-fields`): the project's own fields on every tower — a
  * village, a chainage, a foundation type. They appear on Add towers, Edit tower, the tower's page,
  * the register export and the import; switching one off hides it and keeps what was recorded.
+ *
+ * Each field can also name the activities whose progress update asks for it (the user,
+ * 2026-12-04: "configured for which field and for which activities") — a foundation type filled in
+ * when Foundation is recorded, say. The update form prefills it from the tower and saves it back.
  */
 
 import { useMemo } from "react";
@@ -48,9 +52,17 @@ export function TowerFieldsSettingsPage() {
     [settings, fields],
   );
 
+  // Every activity the project has, in its order; switched-off ones stay pickable, marked "off".
+  const activityChoices = settings.activities.map((activity) => ({
+    key: activity.key,
+    label: activity.label.trim() || activity.key,
+    off: !activity.enabled,
+  }));
+
   if (!fields) return null;
   const enabled = fields.filter((field) => field.enabled).length;
   const inRegister = fields.filter((field) => field.enabled && field.showInRegister).length;
+  const onUpdates = fields.filter((field) => field.enabled && (field.activities ?? []).length).length;
 
   return (
     <SettingsPageFrame title={area.title} icon={area.icon} band={area.band} editor={editor}>
@@ -58,17 +70,20 @@ export function TowerFieldsSettingsPage() {
         icon={area.icon}
         colours={area.colours}
         title="Fields on every tower"
-        subtitle="Add towers · Edit tower · the tower's page · export and import"
+        subtitle="Add towers · Edit tower · the tower's page · export and import · progress updates you pick"
         aside={
           <>
             <SettingsPill tone="success">{enabled} on</SettingsPill>
             {inRegister ? <SettingsPill>{inRegister} in register</SettingsPill> : null}
+            {onUpdates ? <SettingsPill>{onUpdates} on progress updates</SettingsPill> : null}
             <InfoTip label="About tower fields">
               Extra details recorded on each tower. They appear on Add towers, Edit tower, the
-              tower&apos;s page, the register export and the import. Switching one off hides it and
-              keeps what was recorded; removing one hides what was recorded in it. The standard
-              fields — Location No, Tower No, type, section and the rest — are renamed, hidden or
-              required in Field control.
+              tower&apos;s page, the register export and the import. A field with activities picked
+              under &ldquo;Filled in on progress update of&rdquo; is filled in on those updates
+              instead, and left out of Add towers. Switching one off hides it and keeps what was
+              recorded; removing one hides what was recorded in it. The standard fields — Location
+              No, Tower No, type, section and the rest — are renamed, hidden or required in Field
+              control.
             </InfoTip>
           </>
         }
@@ -84,6 +99,8 @@ export function TowerFieldsSettingsPage() {
             registerLabel="Show in register"
             registerTip="Adds the field as a column on the tower register."
             emptyText="No tower fields yet — towers carry the standard details only."
+            activityChoices={activityChoices}
+            layout="table"
             onChange={(next) => editor.setDraft(() => next)}
           />
         </div>

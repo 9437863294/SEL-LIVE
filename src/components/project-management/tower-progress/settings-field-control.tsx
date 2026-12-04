@@ -130,78 +130,94 @@ export function FieldControlSettings({
               </>
             }
           >
-            <div className="hidden grid-cols-[minmax(0,1fr)_6rem_6rem] gap-3 border-b border-border/60 bg-muted/30 px-4 py-2 text-xs font-bold text-muted-foreground sm:grid sm:px-5">
-              <span>Label</span>
-              <span className="text-center">Shown</span>
-              <span className="text-center">Required</span>
-            </div>
-            <ul className="divide-y divide-border/60">
-              {settings.map(({ field, setting, rawLabel }) => {
-                const locked = Boolean(field.locked);
-                const renamed = setting.label !== field.defaultLabel;
-                const id = `field-control-${form}-${field.key}`;
-                return (
-                  <li
-                    key={field.key}
-                    className={cn(
-                      "grid grid-cols-1 items-center gap-2 px-4 py-2.5 sm:grid-cols-[minmax(0,1fr)_6rem_6rem] sm:gap-3 sm:px-5",
-                      locked && "bg-muted/30",
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Input
-                        id={id}
-                        aria-label={`Label for ${field.defaultLabel}`}
-                        value={rawLabel ?? field.defaultLabel}
-                        placeholder={field.defaultLabel}
-                        title={renamed ? `Renamed from “${field.defaultLabel}”` : undefined}
-                        disabled={disabled}
-                        maxLength={120}
-                        onChange={(event) => update(form, field, { label: event.target.value })}
-                        className={cn("h-9 min-w-0", renamed && "border-amber-200 bg-amber-50")}
-                      />
-                      {locked ? (
-                        <span
-                          className="flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold text-muted-foreground"
-                          title="Locked by the form's own rules: only the label can change"
-                        >
-                          <Lock className="h-3 w-3" aria-hidden="true" />
-                          <span className="hidden sm:inline">Locked</span>
-                          <span className="sr-only sm:hidden">Locked</span>
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center gap-4 sm:contents">
-                      <label className="flex items-center gap-2 text-xs font-semibold sm:justify-center">
-                        <Switch
-                          checked={setting.visible}
-                          disabled={disabled || locked}
-                          className={SWITCH_VISIBLE}
-                          aria-label={`${setting.label} shown`}
-                          onCheckedChange={(value) =>
-                            update(form, field, value ? { visible: true } : { visible: false, required: false })
-                          }
-                        />
-                        <span className="sm:sr-only">Shown</span>
-                      </label>
-                      <label
-                        className="flex items-center gap-2 text-xs font-semibold sm:justify-center"
-                        title={!setting.visible ? "A hidden field cannot be required" : undefined}
+            {/* One row per field, as Tower fields and the activity pages (the user, 2026-12-04:
+                single-row tabular format); a native scroll box keeps each row whole on a phone. */}
+            <div className="min-w-0 overflow-x-auto">
+              <table className="w-full min-w-[600px] text-sm">
+                <thead className="bg-muted/50">
+                  <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                    <th scope="col" className="w-52 py-2 pl-4 pr-2.5 sm:pl-5">
+                      Field
+                    </th>
+                    <th scope="col" className="px-2.5 py-2">
+                      Label on the form
+                    </th>
+                    <th scope="col" className="w-24 px-2.5 py-2 text-center">
+                      Shown
+                    </th>
+                    <th scope="col" className="w-24 py-2 pl-2.5 pr-4 text-center sm:pr-5">
+                      Required
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {settings.map(({ field, setting, rawLabel }) => {
+                    const locked = Boolean(field.locked);
+                    const renamed = setting.label !== field.defaultLabel;
+                    const id = `field-control-${form}-${field.key}`;
+                    return (
+                      <tr
+                        key={field.key}
+                        className={cn("border-b border-border/60 last:border-0", locked && "bg-muted/30")}
                       >
-                        <Switch
-                          checked={setting.visible && setting.required}
-                          disabled={disabled || locked || !setting.visible}
-                          className={SWITCH_REQUIRED}
-                          aria-label={`${setting.label} required`}
-                          onCheckedChange={(value) => update(form, field, { required: value })}
-                        />
-                        <span className="sm:sr-only">Required</span>
-                      </label>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                        <td className="py-2 pl-4 pr-2.5 align-middle sm:pl-5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-medium" title={field.defaultLabel}>
+                              {field.defaultLabel}
+                            </span>
+                            {locked ? (
+                              <span
+                                className="flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold text-muted-foreground"
+                                title="Locked by the form's own rules: only the label can change"
+                              >
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                Locked
+                              </span>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-2 align-middle">
+                          <Input
+                            id={id}
+                            aria-label={`Label for ${field.defaultLabel}`}
+                            value={rawLabel ?? field.defaultLabel}
+                            placeholder={field.defaultLabel}
+                            title={renamed ? `Renamed from “${field.defaultLabel}”` : undefined}
+                            disabled={disabled}
+                            maxLength={120}
+                            onChange={(event) => update(form, field, { label: event.target.value })}
+                            className={cn("h-9 min-w-0", renamed && "border-amber-200 bg-amber-50")}
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 text-center align-middle">
+                          <Switch
+                            checked={setting.visible}
+                            disabled={disabled || locked}
+                            className={SWITCH_VISIBLE}
+                            aria-label={`${setting.label} shown`}
+                            onCheckedChange={(value) =>
+                              update(form, field, value ? { visible: true } : { visible: false, required: false })
+                            }
+                          />
+                        </td>
+                        <td
+                          className="py-2 pl-2.5 pr-4 text-center align-middle sm:pr-5"
+                          title={!setting.visible ? "A hidden field cannot be required" : undefined}
+                        >
+                          <Switch
+                            checked={setting.visible && setting.required}
+                            disabled={disabled || locked || !setting.visible}
+                            className={SWITCH_REQUIRED}
+                            aria-label={`${setting.label} required`}
+                            onCheckedChange={(value) => update(form, field, { required: value })}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </DprReportCard>
         );
       })}

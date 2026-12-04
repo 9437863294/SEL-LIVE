@@ -37,6 +37,7 @@ import {
   validateTowerProgressSettings,
   TOWER_ACTIVITY_ACCENTS,
   TOWER_CUSTOM_FIELD_TYPE_LABELS,
+  towerFieldsForActivity,
   TOWER_FIELD_USE_LABELS,
   TOWER_FIELD_USES,
   TOWER_RECORDING_MODE_LABELS,
@@ -537,6 +538,7 @@ export function ActivityEditorView({ activityKey }: { activityKey: string }) {
                 registerLabel="Show in activity report"
                 registerTip="Adds the field as a column on this activity's report."
                 emptyText="No extra fields — the form asks for the status, date, remarks and photographs."
+                layout="table"
                 onChange={(fields) => patch({ fields })}
               />
             </div>
@@ -639,6 +641,17 @@ function previewRows(activity: TowerActivityConfig, settings: TowerProgressSetti
     detail: "Free text",
     use: partUse("remarks"),
     fromProject: !activity.form.remarks,
+  });
+  // Tower fields this update also asks for (Settings › Tower fields), shown before its own fields.
+  towerFieldsForActivity(settings.towerFields, activity.key).forEach((field) => {
+    rows.push({
+      key: `tower-field-${field.id}`,
+      icon: ListPlus,
+      label: field.label.trim() || "Untitled field",
+      detail: `Tower field · ${TOWER_CUSTOM_FIELD_TYPE_LABELS[field.type]}${field.unit ? ` · ${field.unit}` : ""}`,
+      use: field.required && field.type !== "checkbox" ? "required" : "optional",
+      fromProject: true,
+    });
   });
   activity.fields
     .filter((field) => field.enabled)

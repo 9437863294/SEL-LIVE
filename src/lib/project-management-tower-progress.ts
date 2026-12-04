@@ -184,6 +184,12 @@ export interface TowerCustomFieldDef {
   enabled: boolean;
   /** Also shown as a column on the register (tower fields) or the activity's report (activity fields). */
   showInRegister: boolean;
+  /**
+   * Tower fields only: the activities (keys) whose progress update also asks for this field —
+   * prefilled from the tower, and what is entered there saved back to the tower (the user,
+   * 2026-12-04: "configured for which field and for which activities"). Left out when none.
+   */
+  activities?: string[];
 }
 
 /* ── Activity configuration ─────────────────────────────────────────────────────────────────── */
@@ -1112,6 +1118,11 @@ export function readCustomFieldDefs(raw: unknown): TowerCustomFieldDef[] {
       ? Array.from(new Set(stored.options.map((option) => plainText(option, 80)).filter(Boolean)))
       : [];
     const unit = plainText(stored.unit, 16);
+    const activities = Array.isArray(stored.activities)
+      ? Array.from(
+          new Set(stored.activities.map((key) => plainText(key, 64)).filter((key) => CONFIG_KEY_PATTERN.test(key))),
+        )
+      : [];
     result.push({
       id,
       label: plainText(stored.label) || "Untitled field",
@@ -1121,9 +1132,43 @@ export function readCustomFieldDefs(raw: unknown): TowerCustomFieldDef[] {
       required: stored.required === true,
       enabled: stored.enabled !== false,
       showInRegister: stored.showInRegister === true,
+      ...(activities.length ? { activities } : {}),
     });
   }
   return result;
+}
+
+/**
+ * The tower fields an activity's progress update asks for (Settings › Tower fields › "Ask on
+ * progress update of"): switched on and naming the activity, in the settings' order.
+ */
+export function towerFieldsForActivity(
+  fields: readonly TowerCustomFieldDef[],
+  activity: string,
+): TowerCustomFieldDef[] {
+  return fields.filter((field) => field.enabled && (field.activities ?? []).includes(activity));
+}
+
+/**
+ * A tower field filled in during an activity's progress update rather than when the tower is added
+ * — a foundation type is known once the foundation is cast, not when the tower schedule is entered
+ * (the user, 2026-12-04). Add towers, paste and the import template leave it out, and it is
+ * required only on those updates.
+ */
+export const isActivityTowerField = (field: Pick<TowerCustomFieldDef, "activities">): boolean =>
+  (field.activities ?? []).length > 0;
+
+/** The switched-on tower fields asked when a tower is added (Add towers, paste, import template). */
+export function towerFieldsAtEntry(fields: readonly TowerCustomFieldDef[]): TowerCustomFieldDef[] {
+  return fields.filter((field) => field.enabled && !isActivityTowerField(field));
+}
+
+/**
+ * The tower fields a tower record (added, edited or imported) is checked against: all of them for
+ * what is typed, but an activity's field is never required there — its update requires it.
+ */
+export function towerFieldsForRecord(fields: readonly TowerCustomFieldDef[]): TowerCustomFieldDef[] {
+  return fields.map((field) => (isActivityTowerField(field) && field.required ? { ...field, required: false } : field));
 }
 
 /** Tolerant read of a project's stored activity list. Missing or empty → the standard six. */
@@ -1680,6 +1725,11 @@ export interface TowerProgressUpdateInput {
   photoKinds: TowerPhotoKind[];
   /** Values of the activity’s own progress fields. */
   customFields?: TowerCustomFieldValues;
+  /**
+   * Values of the tower fields this activity's update asks for (towerFieldsForActivity), as typed.
+   * Left out, the tower's stored values are checked — what a one-click record would leave them at.
+   */
+  towerFields?: TowerCustomFieldValues;
 }
 
 export interface TowerProgressValidation {
@@ -1722,9 +1772,9 @@ export function toDateKey(value: Date): string {
 export function validateTowerProgressUpdate(
   input: TowerProgressUpdateInput,
   options: {
-    tower: Pick<ProjectTower, "activities" | "towerNo">;
+    tower: Pick<ProjectTower, "activities" | "towerNo"> & Partial<Pick<ProjectTower, "customFields">>;
     settings: Pick<TowerProgressSettings, "evidenceEnforcement" | "requireGps"> &
-      Partial<Pick<TowerProgressSettings, "fieldControl">>;
+      Partial<Pick<TowerProgressSettings, "fieldControl" | "towerFields">>;
     today?: Date;
   },
   /** `anyTransition`: a stretch entry (Stringing), whose planner has already decided which spans
@@ -1776,6 +1826,15 @@ export function validateTowerProgressUpdate(
   // The activity’s own fields (Settings › Activities).
   for (const issue of validateCustomFieldValues(definition.fields, input.customFields)) {
     errors.push(issue.message);
+  }
+
+  // The tower fields this activity's update asks for (Settings › Tower fields). A stretch entry
+  // (Stringing) covers many towers at once and does not ask them, so it is not held to them.
+  if (!rules.anyTransition) {
+    const towerFields = towerFieldsForActivity(settings.towerFields ?? [], input.activity);
+    for (const issue of validateCustomFieldValues(towerFields, input.towerFields ?? tower.customFields)) {
+      errors.push(issue.message);
+    }
   }
 
   // Evidence is only checked at the point a completion is claimed; nobody should need four
@@ -1889,7 +1948,8 @@ export function validateTowerDraft(
         errors.push({ field: field.key, message: `${setting.label} is required.` });
       }
     }
-    for (const issue of validateCustomFieldValues(config.towerFields ?? [], draft.customFields)) {
+    // An activity's tower field is checked for what is typed, but required only on its update.
+    for (const issue of validateCustomFieldValues(towerFieldsForRecord(config.towerFields ?? []), draft.customFields)) {
       errors.push({ field: issue.fieldId, message: issue.message });
     }
   }
