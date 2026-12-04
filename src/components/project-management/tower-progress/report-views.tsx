@@ -66,6 +66,7 @@ import {
   buildTowerPhotoPages,
   buildTowerStatusRows,
   buildTowerTimeline,
+  activityReportTowerFieldDefs,
   monthRange,
   registerFieldDefs,
   weekRange,
@@ -381,8 +382,9 @@ function statusCell(status: TowerActivityStatus): ReactNode {
 function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): GenericTable {
   const definition = activityDefinition(activity);
   const rows = buildActivityRegisterRows(ctx.towers, ctx.updates, activity, ctx.settings);
-  // The project's own fields marked "Show in register": the tower's, then this activity's.
-  const towerFields = registerFieldDefs(ctx.settings.towerFields);
+  // The project's own fields: the tower's marked "Show in register" or put on this activity's page
+  // ("Column on page of"), then this activity's marked "Show in register".
+  const towerFields = activityReportTowerFieldDefs(ctx.settings.towerFields, activity);
   const activityFields = registerFieldDefs(definition.fields);
   const completed = rows.filter((row) => row.completedDate).length;
   return {

@@ -8,6 +8,9 @@
  * Each field can also name the activities whose progress update asks for it (the user,
  * 2026-12-04: "configured for which field and for which activities") — a foundation type filled in
  * when Foundation is recorded, say. The update form prefills it from the tower and saves it back.
+ * And each field names the activity pages that show it as a column ("Column on page of" — the user,
+ * 2026-12-04: Type of Foundation on the Foundation page, "keep all of it customizable"); left
+ * untouched, those are the activities that fill it in.
  */
 
 import { useMemo } from "react";
@@ -63,6 +66,7 @@ export function TowerFieldsSettingsPage() {
   const enabled = fields.filter((field) => field.enabled).length;
   const inRegister = fields.filter((field) => field.enabled && field.showInRegister).length;
   const onUpdates = fields.filter((field) => field.enabled && (field.activities ?? []).length).length;
+  const onPages = fields.filter((field) => field.enabled && (field.activityColumns ?? []).length).length;
 
   return (
     <SettingsPageFrame title={area.title} icon={area.icon} band={area.band} editor={editor}>
@@ -73,6 +77,7 @@ export function TowerFieldsSettingsPage() {
             <SettingsPill tone="success">{enabled} on</SettingsPill>
             {inRegister ? <SettingsPill>{inRegister} in register</SettingsPill> : null}
             {onUpdates ? <SettingsPill>{onUpdates} on progress updates</SettingsPill> : null}
+            {onPages ? <SettingsPill>{onPages} on activity pages</SettingsPill> : null}
           </span>
         }
         tip={
@@ -81,7 +86,8 @@ export function TowerFieldsSettingsPage() {
               Extra details recorded on each tower. They appear on Add towers, Edit tower, the
               tower&apos;s page, the register export and the import. A field with activities picked
               under &ldquo;Filled in on progress update of&rdquo; is filled in on those updates
-              instead, and left out of Add towers. Switching one off hides it and keeps what was
+              instead, and left out of Add towers; &ldquo;Column on page of&rdquo; puts it on those
+              activities&apos; pages and reports as a column. Switching one off hides it and keeps what was
               recorded; removing one hides what was recorded in it. The standard fields — Location
               No, Tower No, type, section and the rest — are renamed, hidden or required in Field
               control.

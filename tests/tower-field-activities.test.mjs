@@ -6,10 +6,12 @@ import {
   readCustomFieldDefs,
   towerFieldsAtEntry,
   towerFieldsForActivity,
+  towerFieldsOnActivityPage,
   validateTowerDraft,
   validateTowerProgressUpdate,
 } from '../src/lib/project-management-tower-progress.ts';
 import { towerImportTemplate } from '../src/lib/project-management-tower-import.ts';
+import { activityReportTowerFieldDefs } from '../src/lib/project-management-tower-reports.ts';
 
 const foundationType = {
   id: 'f-foundation-type',
@@ -103,4 +105,37 @@ test('a value typed for it on a tower record is still checked', () => {
   const pileDepth = { ...foundationType, id: 'f-depth', label: 'Pile depth', type: 'number', options: [] };
   const errors = validateTowerDraft({ towerNo: 'T-9', customFields: { 'f-depth': 'deep' } }, [], { towerFields: [pileDepth] });
   assert.ok(Object.keys(errors).length > 0, 'a number field still refuses text');
+});
+
+test('a field never given activity pages shows on the pages of the updates that fill it in', () => {
+  const [foundation, plain] = readCustomFieldDefs([foundationType, village]);
+  assert.deepEqual(foundation.activityColumns, ['foundation'], 'defaults to its activities');
+  assert.equal('activityColumns' in plain, false, 'a field filled in when the tower is added has none');
+});
+
+test('activity pages once picked are kept as picked — cleaned, and even when none', () => {
+  const [picked, none] = readCustomFieldDefs([
+    { ...foundationType, activityColumns: ['erection', 'erection', 'Bad Key', 'foundation'] },
+    { ...foundationType, id: 'f-none', label: 'None', activityColumns: [] },
+  ]);
+  assert.deepEqual(picked.activityColumns, ['erection', 'foundation']);
+  assert.deepEqual(none.activityColumns, [], 'an empty list is not replaced by the default');
+});
+
+test('an activity page shows the switched-on tower fields that name it, in settings order', () => {
+  const onErection = { ...village, id: 'f-soil', label: 'Soil', activityColumns: ['erection', 'foundation'] };
+  const off = { ...foundationType, id: 'f-off', label: 'Off field', enabled: false, activityColumns: ['foundation'] };
+  const fields = [onErection, { ...foundationType, activityColumns: ['foundation'] }, off];
+  assert.deepEqual(towerFieldsOnActivityPage(fields, 'foundation').map((field) => field.id), ['f-soil', 'f-foundation-type']);
+  assert.deepEqual(towerFieldsOnActivityPage(fields, 'erection').map((field) => field.id), ['f-soil']);
+  assert.deepEqual(towerFieldsOnActivityPage(fields, 'stringing'), []);
+});
+
+test('an activity report shows the register fields and those on its page, each once', () => {
+  const register = { ...village, showInRegister: true };
+  const both = { ...foundationType, showInRegister: true, activityColumns: ['foundation'] };
+  const pageOnly = { ...foundationType, id: 'f-depth', label: 'Depth', activityColumns: ['foundation'] };
+  const fields = [register, both, pageOnly];
+  assert.deepEqual(activityReportTowerFieldDefs(fields, 'foundation').map((field) => field.id), ['f-village', 'f-foundation-type', 'f-depth']);
+  assert.deepEqual(activityReportTowerFieldDefs(fields, 'erection').map((field) => field.id), ['f-village', 'f-foundation-type']);
 });

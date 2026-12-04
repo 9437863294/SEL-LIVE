@@ -263,6 +263,20 @@ export function registerFieldDefs(
 }
 
 /**
+ * The tower fields an activity's report shows: those "Show in register" puts on every report, and
+ * those Settings › Tower fields › "Column on page of" puts on this activity's page — the report
+ * mirrors the page. Settings order, each once.
+ */
+export function activityReportTowerFieldDefs(
+  fields: readonly TowerCustomFieldDef[] | undefined,
+  activity: string,
+): TowerCustomFieldDef[] {
+  return (fields ?? []).filter(
+    (field) => field.enabled && (field.showInRegister || (field.activityColumns ?? []).includes(activity)),
+  );
+}
+
+/**
  * The live figure a report’s card on the hub carries, for the reports whose answer is a count —
  * every exception report, whatever activities the project runs. Undefined for the others.
  */

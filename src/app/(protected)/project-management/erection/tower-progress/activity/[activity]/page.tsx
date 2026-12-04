@@ -9,7 +9,9 @@
  * filtered, printable, exportable, read-only. This is where the crew running one trade works — every
  * row has an update button, the evidence gap is called out per tower, and the summary at the top is
  * that trade's own position rather than the project's. The activity's own progress fields marked
- * "show in register" get a column each, holding their latest recorded value.
+ * "show in register" get a column each, holding their latest recorded value; so do the tower fields
+ * Settings › Tower fields › "Column on page of" puts on this page (Type of Foundation on Foundation —
+ * the user, 2026-12-04), holding what the tower carries now.
  */
 
 import { useMemo, useState } from "react";
@@ -50,6 +52,7 @@ import {
   statusesInUse,
   photoKindLabel,
   towerFieldSetting,
+  towerFieldsOnActivityPage,
   towerProgressHref,
   type ProjectTower,
   type TowerActivityState,
@@ -172,6 +175,8 @@ function ActivityWorkspace() {
   const sectionField = field("section");
   // The activity's own progress fields chosen to show here (Settings › Activities).
   const progressFields = definition.fields.filter((entry) => entry.showInRegister);
+  // The tower's own fields put on this page (Settings › Tower fields › "Column on page of").
+  const towerColumnFields = towerFieldsOnActivityPage(settings.towerFields, activity);
 
   // This activity's state per tower, worked out once rather than in every cell.
   const rows: ActivityRow[] = filtered
@@ -287,6 +292,19 @@ function ActivityWorkspace() {
           },
         ]
       : []),
+    ...towerColumnFields.map((entry) => ({
+      header: entry.label,
+      mobile: "detail" as const,
+      className: "max-w-40",
+      cell: ({ tower }: ActivityRow) => {
+        const text = formatCustomFieldValue(entry, tower.customFields?.[entry.id]);
+        return (
+          <span className="block truncate text-xs" title={text}>
+            {text || "—"}
+          </span>
+        );
+      },
+    })),
     ...progressFields.map((entry) => ({
       header: entry.label,
       mobile: "detail" as const,

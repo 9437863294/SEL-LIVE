@@ -190,6 +190,13 @@ export interface TowerCustomFieldDef {
    * 2026-12-04: "configured for which field and for which activities"). Left out when none.
    */
   activities?: string[];
+  /**
+   * Tower fields only: the activities whose page (and activity report) shows this field as a column
+   * — Type of Foundation on the Foundation page (the user, 2026-12-04, "keep all of it customizable").
+   * Never set, it reads as `activities`, so a field shows on the pages of the updates that fill it in
+   * until the project picks otherwise; a list once set — even an empty one — is kept as set.
+   */
+  activityColumns?: string[];
 }
 
 /* ── Activity configuration ─────────────────────────────────────────────────────────────────── */
@@ -1122,11 +1129,15 @@ export function readCustomFieldDefs(raw: unknown): TowerCustomFieldDef[] {
       ? Array.from(new Set(stored.options.map((option) => plainText(option, 80)).filter(Boolean)))
       : [];
     const unit = plainText(stored.unit, 16);
-    const activities = Array.isArray(stored.activities)
-      ? Array.from(
-          new Set(stored.activities.map((key) => plainText(key, 64)).filter((key) => CONFIG_KEY_PATTERN.test(key))),
-        )
-      : [];
+    const activityKeys = (list: unknown[]) =>
+      Array.from(new Set(list.map((key) => plainText(key, 64)).filter((key) => CONFIG_KEY_PATTERN.test(key))));
+    const activities = Array.isArray(stored.activities) ? activityKeys(stored.activities) : [];
+    // Never set: the pages of the updates that fill the field in. Set: as set, even when empty.
+    const activityColumns = Array.isArray(stored.activityColumns)
+      ? activityKeys(stored.activityColumns)
+      : activities.length
+        ? [...activities]
+        : undefined;
     result.push({
       id,
       label: plainText(stored.label) || "Untitled field",
@@ -1137,6 +1148,7 @@ export function readCustomFieldDefs(raw: unknown): TowerCustomFieldDef[] {
       enabled: stored.enabled !== false,
       showInRegister: stored.showInRegister === true,
       ...(activities.length ? { activities } : {}),
+      ...(activityColumns ? { activityColumns } : {}),
     });
   }
   return result;
@@ -1151,6 +1163,17 @@ export function towerFieldsForActivity(
   activity: string,
 ): TowerCustomFieldDef[] {
   return fields.filter((field) => field.enabled && (field.activities ?? []).includes(activity));
+}
+
+/**
+ * The tower fields an activity's page and its activity report show as columns (Settings › Tower
+ * fields › "Column on page of"): switched on and naming the activity, in the settings' order.
+ */
+export function towerFieldsOnActivityPage(
+  fields: readonly TowerCustomFieldDef[],
+  activity: string,
+): TowerCustomFieldDef[] {
+  return fields.filter((field) => field.enabled && (field.activityColumns ?? []).includes(activity));
 }
 
 /**

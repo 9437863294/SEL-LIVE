@@ -336,15 +336,34 @@ export function CustomFieldListEditor({
   const patch = (id: string, next: Partial<TowerCustomFieldDef>) =>
     onChange(fields.map((field) => (field.id === id ? { ...field, ...next } : field)));
 
-  /** Adds or drops one activity, keeping the activities' own order; none left drops the key. */
+  /** `keys` in the activities' own order. */
+  const inActivityOrder = (keys: ReadonlySet<string>) =>
+    (activityChoices ?? []).map((choice) => choice.key).filter((entry) => keys.has(entry));
+
+  /**
+   * Adds or drops one activity, keeping the activities' own order; none left drops the key. A newly
+   * picked activity also puts the field on that activity's page ("Column on page of") — untick it
+   * there to keep it off.
+   */
   const toggleActivity = (field: TowerCustomFieldDef, key: string) => {
     const chosen = new Set(field.activities ?? []);
-    if (chosen.has(key)) chosen.delete(key);
-    else chosen.add(key);
-    const ordered = (activityChoices ?? []).map((choice) => choice.key).filter((entry) => chosen.has(entry));
+    const adding = !chosen.has(key);
+    if (adding) chosen.add(key);
+    else chosen.delete(key);
+    const ordered = inActivityOrder(chosen);
     const next: TowerCustomFieldDef = { ...field };
     if (ordered.length) next.activities = ordered;
     else delete next.activities;
+    if (adding) next.activityColumns = inActivityOrder(new Set([...(field.activityColumns ?? []), key]));
+    onChange(fields.map((entry) => (entry.id === field.id ? next : entry)));
+  };
+
+  /** Puts the field on, or takes it off, one activity's page; the list is kept even when empty. */
+  const toggleColumn = (field: TowerCustomFieldDef, key: string) => {
+    const shown = new Set(field.activityColumns ?? []);
+    if (shown.has(key)) shown.delete(key);
+    else shown.add(key);
+    const next: TowerCustomFieldDef = { ...field, activityColumns: inActivityOrder(shown) };
     onChange(fields.map((entry) => (entry.id === field.id ? next : entry)));
   };
 
@@ -385,7 +404,7 @@ export function CustomFieldListEditor({
     return (
       // A native scroll box: on a narrow screen the row scrolls sideways rather than wrapping.
       <div className="min-w-0 overflow-x-auto rounded-xl border border-border/60">
-        <table className={cn("w-full text-sm", activityChoices?.length ? "min-w-[1040px]" : "min-w-[780px]")}>
+        <table className={cn("w-full text-sm", activityChoices?.length ? "min-w-[1250px]" : "min-w-[780px]")}>
           <thead className="bg-muted/50">
             <tr className="border-b border-border/60">
               <th scope="col" className={cn(head, "min-w-44")}>
@@ -432,6 +451,19 @@ export function CustomFieldListEditor({
                   </span>
                 </th>
               ) : null}
+              {activityChoices?.length ? (
+                <th scope="col" className={cn(head, "w-52")}>
+                  <span className="inline-flex items-center gap-1">
+                    Column on page of
+                    <InfoTip label="About showing a field on activity pages">
+                      Pick the activities whose page shows this field as a column beside each
+                      tower&apos;s status — a foundation type on the Foundation page, say. That
+                      activity&apos;s report shows it too. Picking an activity under &ldquo;Filled in on
+                      update of&rdquo; adds its page here; untick it to keep the field off that page.
+                    </InfoTip>
+                  </span>
+                </th>
+              ) : null}
               <th scope="col" className={cn(head, "w-28 text-right")}>
                 <span className="sr-only">Order and remove</span>
               </th>
@@ -442,6 +474,9 @@ export function CustomFieldListEditor({
               const base = `${idPrefix}-${field.id}`;
               const name = field.label || "Field";
               const picked = (field.activities ?? []).filter((key) =>
+                activityChoices?.some((choice) => choice.key === key),
+              );
+              const columns = (field.activityColumns ?? []).filter((key) =>
                 activityChoices?.some((choice) => choice.key === key),
               );
               return (
@@ -599,6 +634,53 @@ export function CustomFieldListEditor({
                               ? "Not asked when a tower is added."
                               : "None picked: asked when a tower is added."}
                           </p>
+                        </PopoverContent>
+                      </Popover>
+                    </td>
+                  ) : null}
+                  {activityChoices?.length ? (
+                    <td className={cell}>
+                      <Popover>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={disabled}
+                            className={cn(
+                              "h-9 w-full justify-between px-3 text-xs font-semibold",
+                              columns.length && "border-primary/50 text-primary",
+                            )}
+                            aria-label={`Activity pages that show ${name}`}
+                          >
+                            <span className="truncate">
+                              {columns.length ? columns.map(activityLabel).join(", ") : "None"}
+                            </span>
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start" className="w-64 p-2">
+                          <p className="px-2 pb-1.5 pt-1 text-xs font-semibold text-muted-foreground">
+                            A column on the page of
+                          </p>
+                          {activityChoices.map((choice) => {
+                            const id = `${base}-column-${choice.key}`;
+                            return (
+                              <label
+                                key={choice.key}
+                                htmlFor={id}
+                                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm hover:bg-muted"
+                              >
+                                <Checkbox
+                                  id={id}
+                                  checked={(field.activityColumns ?? []).includes(choice.key)}
+                                  disabled={disabled}
+                                  onCheckedChange={() => toggleColumn(field, choice.key)}
+                                />
+                                <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+                                {choice.off ? <span className="text-xs text-muted-foreground">off</span> : null}
+                              </label>
+                            );
+                          })}
                         </PopoverContent>
                       </Popover>
                     </td>
