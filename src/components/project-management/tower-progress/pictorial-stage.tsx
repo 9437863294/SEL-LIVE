@@ -4,22 +4,20 @@
  * The Pictorial tab's two drawn views, from the user's revised mock-up
  * (`transmission_line_tower_progress_pictorial_dashboard (1).html`, 2026-12-04):
  *
- *   - **Line pictorial schematic** — the line in stringing sections, one tension tower to the next
- *     (the boundary tower closes one section and opens the next, as the mock-up draws it), every
- *     tower drawn as it stands and every span as it is strung.
+ *   - **Line pictorial schematic** — the whole line as one run, in line order (not split into
+ *     stringing sections — the user, 2026-12-04), every tower drawn as it stands and every span as it
+ *     is strung.
  *   - **Compact matrix grid** — the bird's-eye overview: a small card per tower with an activity
  *     strip, for scanning a long line at once.
  *
- * Both only draw: the caller filters, selects, ticks in bulk mode and shows the empty state.
+ * Both only draw: the caller filters, selects, ticks in bulk mode and shows the empty state, and puts
+ * them in the tab's screen-high frame, which they scroll up and down inside.
  */
 
+import { useEffect, useRef } from "react";
 import { Check } from "lucide-react";
 import { towerLabel, type ProjectTower, type TowerActivityDefinition } from "@/lib/project-management-tower-progress";
-import {
-  formatChainage,
-  type PictorialSection,
-  type PictorialTower,
-} from "@/lib/project-management-tower-pictorial";
+import { formatChainage, type PictorialTower } from "@/lib/project-management-tower-pictorial";
 import { cn } from "@/lib/utils";
 import { ActivitySwatches, PictorialSpan, PictorialTowerSvg, lookChipStyle } from "./pictorial-drawings";
 import {
@@ -36,11 +34,6 @@ import {
 /** "Loc 12", or the tower number when the tower has no Location No. */
 const shortName = (tower: Pick<ProjectTower, "locationNo" | "towerNo">) =>
   tower.locationNo ? `Loc ${tower.locationNo}` : tower.towerNo;
-
-const metres = (value: number) =>
-  value >= 1000 ? `${(value / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} km` : `${value} m`;
-
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** The reasons a tower is held, for a title and a screen reader. */
 const holdText = (item: PictorialTower, activities: readonly TowerActivityDefinition[]) =>
@@ -94,163 +87,68 @@ function TickBox({ ticked }: { ticked: boolean }) {
 
 /* ── Line pictorial schematic ───────────────────────────────────────────────────────────────── */
 
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * The whole line as one run, in line order — not split into stringing sections (the user,
+ * 2026-12-04: "this should not split in to sections"). The towers keep their size and wrap into rows,
+ * never a sideways strip ("this should not scroll"); the rows scroll up and down inside the tab's
+ * screen-high frame ("make a full page frame for it" — and, shown them shrunk to fit it: "dont make
+ * it fit … this towers can be scrollable inside of that frame"). A span is drawn after a tower
+ * whenever the next tower on the line is shown too; the filters can leave gaps, and a gap carries no
+ * span.
+ */
 export function PictorialSchematic({
   items,
   allItems,
-  sections,
   activities,
   colours,
   selectedId,
   bulkMode,
   bulkIds,
   onTowerClick,
-  onSelectSection,
 }: PictorialStageProps) {
   const shownIds = new Set(items.map((item) => item.tower.id));
-  const spanActivities = activities.filter((definition) => definition.measure === "span");
-  const strungHex =
-    colours.stringing ?? (spanActivities[0] ? colours[spanActivities[0].key] : undefined) ?? "#7c3aed";
+  const rowsRef = useRef<HTMLDivElement>(null);
 
-  const visible = sections
-    .map((section) => ({
-      section,
-      shown: items.filter((item) => item.index >= section.fromIndex && item.index <= section.toIndex),
-    }))
-    .filter(({ shown }) => shown.length > 0);
-
-  return (
-    <div className="space-y-5">
-      {visible.map(({ section, shown }) => (
-        <SectionCard
-          key={section.index}
-          section={section}
-          shown={shown}
-          allItems={allItems}
-          shownIds={shownIds}
-          activities={activities}
-          colours={colours}
-          strungHex={strungHex}
-          selectedId={selectedId}
-          bulkMode={bulkMode}
-          bulkIds={bulkIds}
-          onTowerClick={onTowerClick}
-          onSelectSection={onSelectSection}
-        />
-      ))}
-    </div>
-  );
-}
-
-function SectionCard({
-  section,
-  shown,
-  allItems,
-  shownIds,
-  activities,
-  colours,
-  strungHex,
-  selectedId,
-  bulkMode,
-  bulkIds,
-  onTowerClick,
-  onSelectSection,
-}: Omit<PictorialStageProps, "items" | "sections"> & {
-  section: PictorialSection;
-  shown: PictorialTower[];
-  shownIds: ReadonlySet<string>;
-  strungHex: string;
-}) {
-  const from = allItems[section.fromIndex]?.tower;
-  const to = allItems[section.toIndex]?.tower;
-  const title = `Stringing section ${section.index}${from && to ? ` · ${shortName(from)} to ${shortName(to)}` : ""}`;
-  const length = section.knownLengthM > 0 ? metres(section.knownLengthM) : "";
-  const subtitle = [
-    length
-      ? `${length}${section.unknownSpans ? ` + ${plural(section.unknownSpans, "span")} unmeasured` : ""}`
-      : section.spans
-        ? "No span lengths recorded"
-        : "",
-    plural(section.spans, "span"),
-    plural(section.towerIds.length, "tower"),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  // The tower open in the inspector stays in view (inside the frame) as the inspector steps along.
+  useEffect(() => {
+    const rows = rowsRef.current;
+    if (!rows || !selectedId) return;
+    rows
+      .querySelector<HTMLElement>(`[data-tower-id="${CSS.escape(selectedId)}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  }, [selectedId]);
 
   return (
-    <section
-      aria-label={title}
-      className="rounded-xl border border-border/60 bg-muted/30 p-3 sm:p-4"
-    >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="keep-light shrink-0 rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-white">
-            SEC {section.index}
-          </span>
-          <div className="min-w-0">
-            <h3 className="truncate text-xs font-bold sm:text-sm">{title}</h3>
-            <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2.5">
-          {bulkMode ? (
-            <button
-              type="button"
-              onClick={() => onSelectSection(section.towerIds)}
-              className="rounded-lg bg-violet-100 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition hover:bg-violet-200"
-            >
-              + Select section
-            </button>
-          ) : null}
-          {section.strungPct !== null ? (
-            <div className="text-right">
-              <span className="text-xs font-bold tabular-nums">{section.strungPct}% strung</span>
-              <div
-                className="mt-0.5 h-1.5 w-24 overflow-hidden rounded-full bg-muted"
-                role="progressbar"
-                aria-valuenow={section.strungPct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label={`Section ${section.index} strung`}
-              >
-                <div
-                  className="h-full rounded-full"
-                  style={{ width: `${section.strungPct}%`, backgroundColor: strungHex }}
-                />
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-start gap-y-5">
-        {shown.map((item) => {
-          const next = allItems[item.index + 1];
-          const spanFollows =
-            !item.last && item.index < section.toIndex && next !== undefined && shownIds.has(next.tower.id);
-          return (
-            <div key={item.tower.id} className="contents">
-              <TowerCard
+    <div ref={rowsRef} className="flex min-w-0 flex-wrap items-start gap-y-5">
+      {items.map((item) => {
+        const next = allItems[item.index + 1];
+        const spanFollows = !item.last && next !== undefined && shownIds.has(next.tower.id);
+        return (
+          <div key={item.tower.id} className="contents">
+            <TowerCard
+              item={item}
+              activities={activities}
+              colours={colours}
+              selected={!bulkMode && selectedId === item.tower.id}
+              ticked={bulkMode && bulkIds.has(item.tower.id)}
+              bulkMode={bulkMode}
+              onClick={() => onTowerClick(item.tower.id)}
+            />
+            {spanFollows ? (
+              <PictorialSpan
                 item={item}
                 activities={activities}
                 colours={colours}
-                selected={!bulkMode && selectedId === item.tower.id}
-                ticked={bulkMode && bulkIds.has(item.tower.id)}
-                bulkMode={bulkMode}
                 onClick={() => onTowerClick(item.tower.id)}
               />
-              {spanFollows ? (
-                <PictorialSpan
-                  item={item}
-                  activities={activities}
-                  colours={colours}
-                  onClick={() => onTowerClick(item.tower.id)}
-                />
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-    </section>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -278,6 +176,7 @@ function TowerCard({
     <button
       type="button"
       onClick={onClick}
+      data-tower-id={item.tower.id}
       aria-label={towerAria(item, activities)}
       aria-pressed={bulkMode ? ticked : undefined}
       className={cn(
@@ -342,7 +241,9 @@ export function PictorialMatrix({
 }: PictorialStageProps) {
   const runs = (key: string) => activities.some((definition) => definition.key === key);
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+    // As many columns as the frame holds, so a wider frame (full screen) puts more towers on a row
+    // rather than stretching six.
+    <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(9.5rem, 1fr))" }}>
       {items.map((item) => {
         const selected = !bulkMode && selectedId === item.tower.id;
         const ticked = bulkMode && bulkIds.has(item.tower.id);

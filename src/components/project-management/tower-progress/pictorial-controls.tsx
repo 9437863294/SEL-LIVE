@@ -4,8 +4,9 @@
  * The Pictorial tab's control strip — the mock-up's hero controls (`.hero-banner-gradient`, the user's
  * revised `transmission_line_tower_progress_pictorial_dashboard (1).html`, 2026-12-04), set at the
  * top of the tab because the page above already carries its own header: the timeline replay (the
- * line as it stood at the end of any past week), bulk select and Export DPR. The mock-up's facts
- * chips (towers, route km, sections, contractors) are left off (the user, 2026-12-04).
+ * line as it stood at the end of any past week) on the left — where the mock-up had its title (the
+ * user, 2026-12-04: "bring this into left side") — and bulk select and Export DPR on the right. The
+ * mock-up's facts chips (towers, route km, sections, contractors) are left off (the user, 2026-12-04).
  *
  * `ReplayNotice` is the mock-up's amber "historical snapshot" bar, shown while a past week is replayed.
  *
@@ -33,6 +34,7 @@ const SLIDER_CSS = `
 .${SLIDER_CLASS}::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #ffffff; border: 3px solid #6d28d9; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
 .${SLIDER_CLASS}::-moz-range-track { height: 6px; border-radius: 9999px; background: rgba(255, 255, 255, 0.25); }
 .${SLIDER_CLASS}:focus-visible { box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.55); }
+.${SLIDER_CLASS}:disabled { cursor: default; opacity: 0.45; }
 @media (prefers-reduced-motion: no-preference) { .${SLIDER_CLASS}::-webkit-slider-thumb:hover { transform: scale(1.15); } }
 `;
 
@@ -63,6 +65,7 @@ export function PictorialControls({
   const last = weeks.length - 1;
   const index = Math.min(Math.max(weekIndex, 0), Math.max(last, 0));
   const current = weeks[index];
+  const isLive = !current || current.live;
   const canReplay = weeks.length > 1;
   const middle = Math.floor(last / 2);
   // First, middle and Live — the middle only when it falls clear of both ends.
@@ -81,89 +84,101 @@ export function PictorialControls({
       aria-label="Pictorial controls"
     >
       <style>{SLIDER_CSS}</style>
-      {/* Controls only — no facts or counts on the strip (the user, 2026-12-04: "dont show this"). */}
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-end">
-        <div className="flex w-full flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center xl:w-auto xl:flex-nowrap">
-          {/* Timeline replay */}
-          <div className="flex min-w-0 items-center gap-3 rounded-xl border border-white/15 bg-black/25 px-3.5 py-2 sm:min-w-[300px] sm:flex-1 xl:flex-none">
-            <div className="shrink-0">
-              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-amber-200/80">
-                <Clock className="h-3 w-3" aria-hidden="true" />
-                Timeline replay
-              </div>
-              <div className="whitespace-nowrap text-xs font-bold text-white">
-                {canReplay ? weekWords(current) : "Live"}
-              </div>
+      {/* Controls only — no facts or counts on the strip (the user, 2026-12-04: "dont show this"). The
+          replay leads on the left, the actions sit on the right (the user, 2026-12-04). */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {/* Timeline replay — the same shape with or without history: with none yet, the slider rests
+            greyed at Live and says so beneath, rather than a note floating beside the label. A lighter
+            panel than the mock-up's, which sat on the band's orange end; this end is dark brown. */}
+        <div className="flex min-w-0 items-center gap-4 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 sm:flex-1 lg:max-w-xl">
+          <div className="shrink-0">
+            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-amber-100/90">
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              Timeline replay
             </div>
-            {canReplay ? (
-              <div className="flex min-w-0 flex-1 flex-col">
-                <input
-                  type="range"
-                  min={0}
-                  max={last}
-                  step={1}
-                  value={index}
-                  onChange={(event) => onWeekChange(Number(event.target.value))}
-                  className={cn(SLIDER_CLASS, "w-full")}
-                  aria-label="Replay the line at the end of a past week"
-                  aria-valuetext={weekWords(current)}
-                />
-                <div className="relative mt-1 h-3 text-[9px] font-medium text-amber-100/75" aria-hidden="true">
-                  {ticks.map((tick) => (
-                    <span
-                      key={`${tick.at}-${tick.text}`}
-                      className={cn(
-                        "absolute top-0 whitespace-nowrap",
-                        tick.at === 0 ? "left-0" : tick.at === last ? "right-0" : "-translate-x-1/2",
-                      )}
-                      style={tick.at !== 0 && tick.at !== last ? { left: `${(tick.at / last) * 100}%` } : undefined}
-                    >
-                      {tick.text}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <span className="text-[11px] font-medium text-amber-100/80">No progress recorded yet</span>
-            )}
-          </div>
-
-          {/* Bulk select and Export DPR */}
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-            {canBulk ? (
-              <button
-                type="button"
-                onClick={onToggleBulk}
-                aria-pressed={bulkMode}
+            <div className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-xs font-bold text-white">
+              <span
                 className={cn(
-                  "inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 sm:flex-none",
-                  bulkMode
-                    ? "border-violet-300 bg-violet-600 shadow-sm hover:bg-violet-700"
-                    : "border-white/25 bg-white/15 hover:bg-white/25",
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  isLive ? "bg-emerald-400 motion-safe:animate-pulse" : "bg-amber-300",
                 )}
-              >
-                {bulkMode ? (
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {bulkMode ? "Exit bulk" : "Bulk select"}
-              </button>
-            ) : null}
+                aria-hidden="true"
+              />
+              {weekWords(current)}
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col">
+            <input
+              type="range"
+              min={0}
+              max={canReplay ? last : 1}
+              step={1}
+              value={canReplay ? index : 1}
+              disabled={!canReplay}
+              onChange={(event) => onWeekChange(Number(event.target.value))}
+              className={cn(SLIDER_CLASS, "w-full")}
+              aria-label="Replay the line at the end of a past week"
+              aria-valuetext={canReplay ? weekWords(current) : "Live · no progress recorded yet"}
+            />
+            <div className="relative mt-1.5 h-3.5 text-[10px] font-medium text-amber-100/80" aria-hidden="true">
+              {canReplay ? (
+                ticks.map((tick) => (
+                  <span
+                    key={`${tick.at}-${tick.text}`}
+                    className={cn(
+                      "absolute top-0 whitespace-nowrap",
+                      tick.at === 0 ? "left-0" : tick.at === last ? "right-0" : "-translate-x-1/2",
+                    )}
+                    style={tick.at !== 0 && tick.at !== last ? { left: `${(tick.at / last) * 100}%` } : undefined}
+                  >
+                    {tick.text}
+                  </span>
+                ))
+              ) : (
+                <>
+                  <span className="absolute left-0 top-0 whitespace-nowrap">No progress recorded yet</span>
+                  <span className="absolute right-0 top-0 whitespace-nowrap">Live</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Bulk select and Export DPR */}
+        <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
+          {canBulk ? (
             <button
               type="button"
-              onClick={onExport}
-              disabled={isExporting}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 shadow-sm transition hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-wait disabled:opacity-80 sm:flex-none"
-            >
-              {isExporting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-700" aria-hidden="true" />
-              ) : (
-                <Download className="h-3.5 w-3.5 text-violet-700" aria-hidden="true" />
+              onClick={onToggleBulk}
+              aria-pressed={bulkMode}
+              className={cn(
+                "inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 sm:flex-none",
+                bulkMode
+                  ? "border-violet-300 bg-violet-600 shadow-sm hover:bg-violet-700"
+                  : "border-white/25 bg-white/15 hover:bg-white/25",
               )}
-              {isExporting ? "Exporting…" : "Export DPR"}
+            >
+              {bulkMode ? (
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {bulkMode ? "Exit bulk" : "Bulk select"}
             </button>
-          </div>
+          ) : null}
+          <button
+            type="button"
+            onClick={onExport}
+            disabled={isExporting}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 shadow-sm transition hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-wait disabled:opacity-80 sm:flex-none"
+          >
+            {isExporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-700" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5 text-violet-700" aria-hidden="true" />
+            )}
+            {isExporting ? "Exporting…" : "Export DPR"}
+          </button>
         </div>
       </div>
     </section>

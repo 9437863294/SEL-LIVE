@@ -270,7 +270,7 @@ function Dashboard() {
               colours={TP_COLOURS.violet}
               label="Overall progress"
               value={`${summary.overallProgressPct}%`}
-              detail={`Averaged across ${TOWER_ACTIVITY_LIST.length} activities`}
+              detail={`Across ${TOWER_ACTIVITY_LIST.length} activities`}
             />
             <TpFigureTile
               icon={CheckCircle2}
@@ -292,7 +292,7 @@ function Dashboard() {
               colours={TP_COLOURS.amber}
               label="No photo evidence"
               value={summary.towersWithoutEvidence}
-              detail="Completions without proof"
+              detail="Done without photos"
               alert={summary.towersWithoutEvidence > 0 ? "warning" : undefined}
             />
           </TpFigureRow>
@@ -309,7 +309,11 @@ function Dashboard() {
                 : undefined
             }
           >
-            <div className="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2 sm:p-4 lg:grid-cols-3">
+            {/* Cells, not cards inside the card: one row of every activity on a wide screen, split by
+                hairlines (the card's border colour showing through a 1px gap). Each cell grows to fill
+                its row, so a row is never left with a hole — five on a laptop wrap 3 + 2, not 3 + an
+                empty slot (the user, 2026-12-04: "this part not looks good"). */}
+            <div className="flex flex-wrap gap-px bg-border/60">
               {summary.activities.map((activity) => {
                 const definition = activityDefinition(activity.activity);
                 return (
@@ -319,30 +323,28 @@ function Dashboard() {
                       mappingId,
                       `activity/${ACTIVITY_ROUTE_SEGMENTS[activity.activity] ?? activity.activity}`,
                     )}
-                    className="min-w-0 rounded-xl border border-border/60 p-3 transition-colors hover:border-orange-300 hover:bg-muted/40"
+                    className="flex min-w-0 flex-1 basis-44 flex-col gap-2.5 bg-card px-4 py-3.5 transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <ActivityAccentChip accent={definition.accent} icon={Layers} />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold">{activity.label}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {activity.completed} of {activity.total}
-                          {activity.measure === "span" ? " spans" : " towers"}
-                          {activity.measure === "span" && activity.quantityM > 0
-                            ? ` · ${formatKm(activity.quantityM)}`
-                            : ""}
-                        </p>
-                      </div>
-                      <span className="text-xl font-extrabold tabular-nums">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ActivityAccentChip accent={definition.accent} icon={Layers} className="h-7 w-7 rounded-lg" />
+                      <p className="min-w-0 flex-1 truncate text-sm font-bold">{activity.label}</p>
+                      <span className="shrink-0 text-xl font-extrabold leading-none tabular-nums">
                         {activity.completionPct}%
                       </span>
                     </div>
-                    <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                       <div
                         className={cn("h-full rounded-full bg-gradient-to-r", definition.accent)}
                         style={{ width: `${activity.completionPct}%` }}
                       />
                     </div>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {activity.completed} of {activity.total}
+                      {activity.measure === "span" ? " spans" : " towers"}
+                      {activity.measure === "span" && activity.quantityM > 0
+                        ? ` · ${formatKm(activity.quantityM)}`
+                        : ""}
+                    </p>
                   </Link>
                 );
               })}

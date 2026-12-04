@@ -11,7 +11,7 @@
  * Colours are plain hex — no color-mix(), which Chrome 109 (the Windows 7 PCs) drops silently.
  */
 
-import type { ReactNode } from "react";
+import { Children, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { InfoTip } from "@/components/shared/info-tip";
@@ -45,10 +45,36 @@ export const TP_COLOURS = {
 } as const satisfies Record<string, DprGradient>;
 
 /**
+ * Where each of five tiles sits, so the grid never shows a hole (the dashboard's five figures sat
+ * 3 + 2 beside an empty slot — the user, 2026-12-04: "this part not looks good"): 2 + 2 + 1 with the
+ * last one across on a phone, 3 + 2 with the second row's two wider on a laptop, all five in a row on
+ * a wide screen.
+ */
+const FIVE_TILE_SPANS = [
+  "lg:col-span-2 2xl:col-span-1",
+  "lg:col-span-2 2xl:col-span-1",
+  "lg:col-span-2 2xl:col-span-1",
+  "lg:col-span-3 2xl:col-span-1",
+  "col-span-2 lg:col-span-3 2xl:col-span-1",
+];
+
+/**
  * A row of figure tiles: two to a row on a phone, three on a laptop, all of them in one row on a
- * wide screen when there are six or fewer.
+ * wide screen when there are six or fewer. Five are laid out with FIVE_TILE_SPANS.
  */
 export function TpFigureRow({ children, count }: { children: ReactNode; count: number }) {
+  if (count === 5) {
+    return (
+      <section className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-6 2xl:grid-cols-5">
+        {Children.toArray(children).map((child, index) => (
+          // A one-cell grid, so the tile inside stretches to its row's height.
+          <div key={index} className={cn("grid min-w-0", FIVE_TILE_SPANS[index])}>
+            {child}
+          </div>
+        ))}
+      </section>
+    );
+  }
   return (
     <section
       className={cn(

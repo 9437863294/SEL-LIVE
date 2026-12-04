@@ -19,11 +19,7 @@ import type {
   TowerProgressSettings,
 } from "@/lib/project-management-tower-progress";
 import { isActivityComplete } from "@/lib/project-management-tower-progress";
-import type {
-  PictorialSection,
-  PictorialTower,
-  ReplayWeek,
-} from "@/lib/project-management-tower-pictorial";
+import type { PictorialTower, ReplayWeek } from "@/lib/project-management-tower-pictorial";
 
 /* ── Colours ────────────────────────────────────────────────────────────────────────────────── */
 
@@ -107,9 +103,8 @@ export type TypeFilterKey = "all" | "suspension" | "tension";
 export interface PictorialStageProps {
   /** The towers the filters and search leave, in line order. */
   items: PictorialTower[];
-  /** The whole line — for the sections and for drawing a span to a filtered-out neighbour. */
+  /** The whole line — to know whether the next tower on the line is shown, so its span is drawn. */
   allItems: PictorialTower[];
-  sections: PictorialSection[];
   activities: TowerActivityDefinition[];
   colours: Record<TowerActivity, string>;
   /** The tower open in the inspector (single mode). */
@@ -119,8 +114,6 @@ export interface PictorialStageProps {
   bulkIds: ReadonlySet<string>;
   /** A click on a tower or its span: select it, or tick / untick it in bulk mode. */
   onTowerClick: (towerId: string) => void;
-  /** Bulk mode: tick every tower of a section. */
-  onSelectSection: (towerIds: string[]) => void;
 }
 
 export interface PictorialInspectorProps {

@@ -10,17 +10,20 @@
  *   - a KPI card per activity in its own colour, and a holds card;
  *   - stage filters for the work fronts (ready for erection, ready for stringing, on hold), a
  *     suspension / tension type filter, search, and the colour legend;
- *   - the line, full width, grouped into stringing sections from tension tower to tension tower; a
- *     tower opens its inspector in a dialog (the user, 2026-12-04: not beside the line), and bulk
- *     mode's "Mark done…" opens the bulk panel in a dialog too.
+ *   - the line as one run in line order (not split into stringing sections — the user, 2026-12-04),
+ *     in a screen-high frame with a full-screen button: the towers keep their size, wrap into rows
+ *     and scroll up and down inside the frame, never sideways and never shrunk to fit; a tower
+ *     opens its inspector in a dialog (the user, 2026-12-04: not beside the line), and bulk mode's
+ *     "Mark done…" opens the bulk panel in a dialog too.
  *
  * The corridor table and the route map, asked for before (2026-12-02), stay as views 3 and 4.
  * Pieces: pictorial-controls / -kpis / -stage / -drawings / -inspector, the shared vocabulary in
  * pictorial-shared.ts, and the line model in project-management-tower-pictorial.ts.
  */
 
-import { useMemo, useState } from "react";
-import { CheckCheck, LayoutGrid, MapPin, Rows3, Search, UtilityPole } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { CheckCheck, LayoutGrid, MapPin, Maximize2, Minimize2, Rows3, Search, UtilityPole } from "lucide-react";
 import {
   TOWER_ACTIVITY_LIST,
   isActivityComplete,
@@ -85,6 +88,13 @@ const matchesStage = (item: PictorialTower, filter: StageFilterKey) =>
 const matchesType = (item: PictorialTower, filter: TypeFilterKey) =>
   filter === "all" || (item.category ?? item.drawAs) === filter;
 
+/**
+ * The line's frame: as high as the screen below the app header (the user, 2026-12-04: "make a full
+ * page frame for it"), so the page never grows with the line — the towers scroll inside it instead
+ * ("this towers can be scrollable inside of that frame"; shrinking them to fit was turned down).
+ */
+const FRAME_HEIGHT = "h-[calc(100dvh-7.5rem)] min-h-[24rem] md:h-[calc(100dvh-5rem)]";
+
 /* ── The tab ────────────────────────────────────────────────────────────────────────────────── */
 
 export function TowerPictorialView() {
@@ -105,6 +115,40 @@ export function TowerPictorialView() {
   /** null follows the live week, whatever the week list grows to. */
   const [weekIndex, setWeekIndex] = useState<number | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  /** The line's frame covering the whole screen. */
+  const [fullScreen, setFullScreen] = useState(false);
+  const fullScreenButtonRef = useRef<HTMLButtonElement>(null);
+  /** Set when the frame moves in or out of full screen, so its toggle gets the focus back. */
+  const frameMoved = useRef(false);
+  const toggleFullScreen = () => {
+    frameMoved.current = true;
+    setFullScreen((current) => !current);
+  };
+
+  // The frame re-mounts as it moves in or out of full screen: hand the toggle its focus back.
+  useEffect(() => {
+    if (!frameMoved.current) return;
+    frameMoved.current = false;
+    fullScreenButtonRef.current?.focus();
+  }, [fullScreen]);
+
+  // In full screen the page behind stays put, and Esc leaves — unless a dialog is open (Esc closes it first).
+  useEffect(() => {
+    if (!fullScreen) return;
+    const root = document.documentElement;
+    const overflow = root.style.overflow;
+    root.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || inspectorOpen || bulkDialogOpen) return;
+      frameMoved.current = true;
+      setFullScreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      root.style.overflow = overflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [fullScreen, inspectorOpen, bulkDialogOpen]);
 
   // The project's own activities, refilled in place when its settings load.
   const activities = useMemo<TowerActivityDefinition[]>(() => [...TOWER_ACTIVITY_LIST], [settings]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -218,6 +262,130 @@ export function TowerPictorialView() {
     />
   );
 
+  const stageProps = {
+    items: shown,
+    allItems: items,
+    activities,
+    colours,
+    selectedId: bulkMode ? null : selectedId,
+    bulkMode,
+    bulkIds,
+    onTowerClick,
+  };
+  const countText =
+    shown.length === items.length
+      ? `${items.length} ${items.length === 1 ? "tower" : "towers"} in line order`
+      : `${shown.length} of ${items.length} towers shown`;
+
+  // The line in its frame: a header (views, full screen) and the bulk banner stay put over a body that
+  // scrolls up and down inside the frame — the towers at full size, wrapped, never a sideways strip.
+  const stage = (
+    <section
+      className={cn(
+        "flex min-w-0 flex-col overflow-hidden border-border/60 bg-card shadow-sm",
+        fullScreen ? "fixed inset-0 z-50" : cn(FRAME_HEIGHT, "rounded-2xl border"),
+      )}
+    >
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-muted/40 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="keep-light flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-100 text-orange-700" aria-hidden="true">
+            <UtilityPole className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold">The line, tower by tower</h2>
+            <p className="text-[11px] text-muted-foreground">
+              {countText}
+              {!isLive && week ? ` · as it stood in the week of ${week.label}` : ""}
+              {view === "schematic" ? " · click a tower or span" : " · click a tower"}
+            </p>
+          </div>
+        </div>
+        <div className="flex min-w-0 max-w-full items-center gap-2">
+          <div className="inline-flex min-w-0 max-w-full overflow-x-auto rounded-xl border border-border/60 bg-muted p-1" role="tablist" aria-label="Pictorial view">
+            {VIEWS.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={view === key}
+                onClick={() => setView(key)}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition",
+                  view === key ? "bg-card text-violet-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button
+            ref={fullScreenButtonRef}
+            type="button"
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 shrink-0"
+            onClick={toggleFullScreen}
+            aria-pressed={fullScreen}
+            aria-label={fullScreen ? "Leave full screen" : "Full screen"}
+            title={fullScreen ? "Leave full screen (Esc)" : "Full screen"}
+          >
+            {fullScreen ? <Minimize2 className="h-4 w-4" aria-hidden="true" /> : <Maximize2 className="h-4 w-4" aria-hidden="true" />}
+          </Button>
+        </div>
+      </div>
+
+      {bulkMode ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2.5 text-xs text-violet-900">
+          <span className="flex items-center gap-2">
+            <span className="keep-light rounded bg-violet-700 px-2 py-0.5 text-[10px] font-bold text-white">BULK</span>
+            Tap towers to tick them, or tick all shown. {bulkIds.size} ticked.
+          </span>
+          <span className="flex flex-wrap items-center gap-3">
+            <button type="button" className="font-semibold text-violet-700 hover:underline" onClick={() => tick(shown.map((item) => item.tower.id))}>
+              Tick all shown
+            </button>
+            <button type="button" className="font-semibold text-muted-foreground hover:underline" onClick={() => setBulkIds(new Set())}>
+              Clear
+            </button>
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 bg-violet-700 px-2.5 text-[11px] text-white hover:bg-violet-800"
+              disabled={bulkIds.size === 0}
+              onClick={() => setBulkDialogOpen(true)}
+            >
+              <CheckCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              Mark done…
+            </Button>
+          </span>
+        </div>
+      ) : null}
+
+      {shown.length === 0 ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-10 text-center">
+          <p className="text-sm font-semibold">No tower matches the filters.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Reset the work front, the tower type or the search.</p>
+          <Button className="mt-3" size="sm" onClick={clearFilters}>
+            Reset filters
+          </Button>
+        </div>
+      ) : view === "schematic" || view === "matrix" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4">
+          {view === "schematic" ? <PictorialSchematic {...stageProps} /> : <PictorialMatrix {...stageProps} />}
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto">
+          {view === "map" ? (
+            <RouteMapView items={items} lit={new Set(shown.map((item) => item.tower.id))} selectedId={selectedId} onOpen={onTowerClick} />
+          ) : (
+            <Corridor items={shown} activities={activities} numberOf={numberOf} onOpen={onTowerClick} />
+          )}
+        </div>
+      )}
+    </section>
+  );
+
   return (
     <div className="min-w-0 space-y-4">
       <PictorialControls
@@ -322,100 +490,15 @@ export function TowerPictorialView() {
         </div>
       </section>
 
-        <section className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-muted/40 px-4 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="keep-light flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-100 text-orange-700" aria-hidden="true">
-                <UtilityPole className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold">The line, tower by tower</h2>
-                <p className="text-[11px] text-muted-foreground">
-                  {view === "schematic"
-                    ? "Grouped by stringing section, tension tower to tension tower · click a tower or span"
-                    : "Click a tower to inspect it"}
-                </p>
-              </div>
-            </div>
-            <div className="inline-flex max-w-full overflow-x-auto rounded-xl border border-border/60 bg-muted p-1" role="tablist" aria-label="Pictorial view">
-              {VIEWS.map(({ key, label, icon: Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === key}
-                  onClick={() => setView(key)}
-                  className={cn(
-                    "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition",
-                    view === key ? "bg-card text-violet-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {bulkMode ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2.5 text-xs text-violet-900">
-              <span className="flex items-center gap-2">
-                <span className="keep-light rounded bg-violet-700 px-2 py-0.5 text-[10px] font-bold text-white">BULK</span>
-                Tap towers to tick them, or tick a whole section. {bulkIds.size} ticked.
-              </span>
-              <span className="flex flex-wrap items-center gap-3">
-                <button type="button" className="font-semibold text-violet-700 hover:underline" onClick={() => tick(shown.map((item) => item.tower.id))}>
-                  Tick all shown
-                </button>
-                <button type="button" className="font-semibold text-muted-foreground hover:underline" onClick={() => setBulkIds(new Set())}>
-                  Clear
-                </button>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="h-7 bg-violet-700 px-2.5 text-[11px] text-white hover:bg-violet-800"
-                  disabled={bulkIds.size === 0}
-                  onClick={() => setBulkDialogOpen(true)}
-                >
-                  <CheckCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                  Mark done…
-                </Button>
-              </span>
-            </div>
-          ) : null}
-
-          {shown.length === 0 ? (
-            <div className="px-4 py-16 text-center">
-              <p className="text-sm font-semibold">No tower matches the filters.</p>
-              <p className="mt-1 text-xs text-muted-foreground">Reset the work front, the tower type or the search.</p>
-              <Button className="mt-3" size="sm" onClick={clearFilters}>
-                Reset filters
-              </Button>
-            </div>
-          ) : view === "schematic" || view === "matrix" ? (
-            <div className="p-3 sm:p-4">
-              {(() => {
-                const stageProps = {
-                  items: shown,
-                  allItems: items,
-                  sections: line.sections,
-                  activities,
-                  colours,
-                  selectedId: bulkMode ? null : selectedId,
-                  bulkMode,
-                  bulkIds,
-                  onTowerClick,
-                  onSelectSection: tick,
-                };
-                return view === "schematic" ? <PictorialSchematic {...stageProps} /> : <PictorialMatrix {...stageProps} />;
-              })()}
-            </div>
-          ) : view === "map" ? (
-            <RouteMapView items={items} lit={new Set(shown.map((item) => item.tower.id))} selectedId={selectedId} onOpen={onTowerClick} />
-          ) : (
-            <Corridor items={shown} activities={activities} numberOf={numberOf} onOpen={onTowerClick} />
-          )}
-        </section>
+      {/* In full screen the frame covers the screen, and a placeholder of its size keeps the page's place. */}
+      {fullScreen ? (
+        <>
+          <div className={cn(FRAME_HEIGHT, "rounded-2xl border border-dashed border-border/60")} aria-hidden="true" />
+          {createPortal(stage, document.body)}
+        </>
+      ) : (
+        stage
+      )}
 
       {/* A tower opens in a dialog over the line, not in a panel beside it (the user, 2026-12-04). */}
       {/* Wide rather than tall (the user, 2026-12-04): the inspector lays its activities two across. */}
@@ -489,11 +572,12 @@ function Corridor({
   onOpen: (towerId: string) => void;
 }) {
   return (
-    // A native scroller: the table is wider than a phone, and the page itself must not scroll sideways.
-    <div className="min-w-0 overflow-x-auto">
+    // The frame's body scrolls it — both ways on a phone, which the table is wider than — under a
+    // header row that stays put (opaque, so rows pass beneath it).
+    <div className="min-w-0">
       <table className="w-full min-w-[760px] border-collapse text-left">
-        <thead>
-          <tr className="border-b border-border/60 bg-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <thead className="sticky top-0 z-10">
+          <tr className="border-b border-border/60 bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             <th className="px-4 py-3">Tower sequence</th>
             {activities.map((definition) => (
               <th key={definition.key} className="px-3 py-3 text-center">
