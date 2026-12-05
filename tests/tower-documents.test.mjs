@@ -206,6 +206,14 @@ test('completing needs a file in every required slot — on this update or an ea
     { tower: fresh, settings: SETTINGS, today: TODAY },
   );
   assert.equal(documentError(starting), undefined, 'starting the work needs no documents');
+
+  // Nor does putting it on hold (the user, 2026-12-05: "mandatory when or before completing … not to
+  // start or hold") — only its reason is needed.
+  const holding = validateTowerProgressUpdate(
+    { activity: 'row', fromStatus: 'In Progress', toStatus: 'Hold', progressDate: '2026-12-04', remarks: '', reason: 'Landowner objection', gps: null, photoKinds: [] },
+    { tower: fresh, settings: SETTINGS, today: TODAY },
+  );
+  assert.deepEqual(holding.errors, [], 'a hold with its reason saves without the documents');
 });
 
 test('a stretch entry is not held to the document slots', () => {

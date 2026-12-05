@@ -20,6 +20,7 @@ import { useMemo, useState } from "react";
 import {
   TOWER_CUSTOM_FIELD_TYPE_LABELS,
   TOWER_DOCUMENT_ACCEPT_LABELS,
+  activityAllowsHold,
   activityStatusNeedsReason,
   isActivityComplete,
   nextActivityStatuses,
@@ -40,7 +41,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { CustomFieldInput } from "./tower-custom-fields";
 import { ACCENT_HEX } from "./pictorial-shared";
-import { STYLE_STEPS } from "./settings-activities";
+import { styleSteps } from "./settings-activities";
 
 /* ── The spec rows ──────────────────────────────────────────────────────────────────────────── */
 
@@ -94,8 +95,9 @@ function specRows(activity: TowerActivityConfig, settings: TowerProgressSettings
   const label = (key: string) => towerFieldSetting(settings.fieldControl, "update", key).label;
   const partUse = (part: TowerUpdateFormPart) => activity.form[part] ?? projectFormUse(part, settings);
 
+  const hold = activityAllowsHold(activity);
   const rows: SpecRow[] = [
-    { key: "status", field: label("status"), detail: STYLE_STEPS[activity.recording], rule: "always" },
+    { key: "status", field: label("status"), detail: styleSteps(activity.recording, hold), rule: "always" },
     { key: "date", field: label("progressDate"), detail: "The day the work was done", rule: "always" },
   ];
   if (activity.measure === "span") {
@@ -109,7 +111,14 @@ function specRows(activity: TowerActivityConfig, settings: TowerProgressSettings
     fromProject: !activity.form.gps,
   });
   if (activity.recording === "full") {
-    rows.push({ key: "reason", field: label("reason"), detail: "On hold, blocked or rejected", rule: "when" });
+    rows.push({
+      key: "reason",
+      field: label("reason"),
+      detail: hold ? "On hold, blocked or rejected" : "Blocked or rejected",
+      rule: "when",
+    });
+  } else if (hold) {
+    rows.push({ key: "reason", field: label("reason"), detail: "On hold — the hindrance", rule: "when" });
   }
   rows.push({
     key: "remarks",
@@ -288,11 +297,12 @@ function MiniTest({ activity, settings }: { activity: TowerActivityConfig; setti
   const label = (key: string) => towerFieldSetting(settings.fieldControl, "update", key).label;
   const partUse = (part: TowerUpdateFormPart) => activity.form[part] ?? projectFormUse(part, settings);
 
-  const options: TowerActivityStatus[] = statusesForMode(activity.recording).filter(
+  const hold = activityAllowsHold(activity);
+  const options: TowerActivityStatus[] = statusesForMode(activity.recording, hold).filter(
     (status) => status !== "Not Started",
   );
   const defaultStatus: TowerActivityStatus =
-    nextActivityStatuses("Not Started", activity.recording)[0] ?? options[0] ?? "Completed";
+    nextActivityStatuses("Not Started", activity.recording, hold)[0] ?? options[0] ?? "Completed";
   const [chosen, setChosen] = useState<TowerActivityStatus | null>(null);
   // A status the recording style no longer offers falls back to its first step.
   const status = chosen && options.includes(chosen) ? chosen : defaultStatus;

@@ -26,8 +26,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Camera, Check, Layers, Loader2, MapPin, MessageSquareText, Plus, Trash2, type LucideIcon } from "lucide-react";
 import {
+  activityAllowsHold,
   makeTowerConfigKey,
   projectFormUse,
+  towerFieldSetting,
   validateTowerProgressSettings,
   TOWER_ACTIVITY_ACCENTS,
   TOWER_FIELD_USE_LABELS,
@@ -66,7 +68,7 @@ import {
   DocumentSlotsEditor,
   normaliseActivity,
   PhotoSlotsEditor,
-  STYLE_STEPS,
+  styleSteps,
   withFormPart,
 } from "./settings-activities";
 import { ConfirmRemoveDialog, CustomFieldListEditor, SettingsPill } from "./settings-parts";
@@ -212,6 +214,9 @@ export function ActivityEditorView({ activityKey }: { activityKey: string }) {
   const documentSlots = activity.documentSlots ?? [];
   const requiredDocuments = documentSlots.filter((slot) => slot.required).length;
   const otherDocuments = activity.otherDocuments === true;
+  const holdOn = activityAllowsHold(activity);
+  // The update form's reason box as the project names it (Settings › Field control).
+  const reasonLabel = towerFieldSetting(settings.fieldControl, "update", "reason").label;
   const position = settings.activities.findIndex((entry) => entry.key === activity.key);
   const number = isNew ? settings.activities.length + 1 : position + 1;
   const colour = ACCENT_HEX[activity.accent] ?? "#475569";
@@ -487,11 +492,47 @@ export function ActivityEditorView({ activityKey }: { activityKey: string }) {
                               <span className="block truncate text-[11.5px] font-bold leading-tight">
                                 {TOWER_RECORDING_MODE_LABELS[mode].label}
                               </span>
-                              <span className="block truncate text-[10px] text-muted-foreground">{STYLE_STEPS[mode]}</span>
+                              <span className="block truncate text-[10px] text-muted-foreground">
+                                {styleSteps(mode, activity.allowHold ?? mode === "full")}
+                              </span>
                             </span>
                           </button>
                         );
                       })}
+                    </div>
+                  </ConfigRow>
+
+                  {/* Hold, whatever the recording style (the user, 2026-12-05: "configure … hold in
+                      activities"; asked, "Only a Hold switch"). */}
+                  <ConfigRow
+                    label="Hold"
+                    tip={
+                      <InfoTip label="About Hold">
+                        On: the progress form can put this activity on Hold, and asks for the{" "}
+                        {reasonLabel.toLowerCase()} — the hindrance holding it up. From Hold it goes
+                        back to work{activity.recording === "completeOnly" ? ", or straight to Completed" : ""}.
+                        Full status has Hold unless it is switched off here; the other styles have it
+                        only when it is switched on. A tower already on Hold can always move on. The{" "}
+                        {reasonLabel.toLowerCase()} box is renamed in Field control.
+                      </InfoTip>
+                    }
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11.5px] text-muted-foreground">
+                        {holdOn ? `Offered on the progress form, with the ${reasonLabel.toLowerCase()}` : "Not offered"}
+                        {activity.allowHold === undefined ? " · as the recording style" : ""}
+                      </span>
+                      <span className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                        <Switch
+                          checked={holdOn}
+                          disabled={disabled}
+                          onCheckedChange={(value) => patch({ allowHold: value })}
+                          aria-label="Hold: offered on the progress form"
+                        />
+                        <span className={cn("w-7 font-bold", holdOn ? "text-emerald-700" : "text-muted-foreground")}>
+                          {holdOn ? "On" : "Off"}
+                        </span>
+                      </span>
                     </div>
                   </ConfigRow>
                 </tbody>

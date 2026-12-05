@@ -211,8 +211,8 @@ export function ProgressUpdateDialog({
   // activity in progress is Completed and for a fresh one In Progress — or Completed, for an
   // activity the project records as "Completed only" (its recording style, Settings › Activities).
   const allowedStatuses = useMemo(
-    () => nextActivityStatuses(fromStatus, definition.recording),
-    [fromStatus, definition.recording],
+    () => nextActivityStatuses(fromStatus, definition.recording, definition.allowHold),
+    [fromStatus, definition.recording, definition.allowHold],
   );
   // A status the caller asked for (the pictorial view's buttons) wins when the step is allowed.
   useEffect(() => {
@@ -613,6 +613,8 @@ export function ProgressUpdateDialog({
 
   const showQuantity = definition.measure === "span";
   const needsReason = activityStatusNeedsReason(toStatus);
+  /** The chosen step completes the activity — when required documents are needed. */
+  const completingNow = isActivityComplete(toStatus);
 
   return (
     <Dialog open={open} onOpenChange={(next) => (isSaving ? undefined : onOpenChange(next))}>
@@ -917,8 +919,9 @@ export function ProgressUpdateDialog({
               <div className="flex items-center gap-1.5">
                 <p className="text-sm font-semibold">Documents</p>
                 <InfoTip label="About documents">
-                  Several files can go under each. One marked * needs at least one file before{" "}
-                  {definition.label} can be completed — files attached on earlier updates count.
+                  Several files can go under each. One marked &ldquo;Needed to complete&rdquo; must
+                  have at least one file when {definition.label} is completed — not to start it or
+                  put it on hold. Attach it then or on any update before; files attached earlier count.
                   {otherAllowed ? " Under Other, type the document's name first, then add its files." : ""}
                 </InfoTip>
               </div>
@@ -938,7 +941,9 @@ export function ProgressUpdateDialog({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="min-w-0 text-sm font-medium">
                           {slot.label}
-                          {slot.required ? <span className="text-destructive"> *</span> : null}
+                          {/* Required only to complete (the user, 2026-12-05: "mandatory when or
+                              before completing … not to start or hold"): starred then, not before. */}
+                          {slot.required && completingNow ? <span className="text-destructive"> *</span> : null}
                           <span className="ml-2 text-xs font-normal text-muted-foreground">
                             {TOWER_DOCUMENT_ACCEPT_LABELS[slot.accept]}
                           </span>
@@ -947,7 +952,7 @@ export function ProgressUpdateDialog({
                           {onRecord ? (
                             <StatusBadge tone="success">On record</StatusBadge>
                           ) : slot.required && !staged.length ? (
-                            <StatusBadge tone="danger">Needed to complete</StatusBadge>
+                            <StatusBadge tone={completingNow ? "danger" : "neutral"}>Needed to complete</StatusBadge>
                           ) : null}
                           <Button
                             type="button"

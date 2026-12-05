@@ -339,6 +339,11 @@ export interface TowerActivityConfig {
   enabled: boolean;
   /** How much of the status flow it uses: completed only, start and complete, or the full set. */
   recording: TowerRecordingMode;
+  /**
+   * Whether its progress form offers Hold (with a reason), whatever the recording style. Left out:
+   * as the style — only Full status has Hold (`activityAllowsHold`).
+   */
+  allowHold?: boolean;
   /** Which standard parts its progress form shows or requires (unset = the project's setting). */
   form: TowerActivityFormControl;
   accent: TowerActivityAccent;
@@ -374,6 +379,8 @@ export interface TowerActivityDefinition {
   enabled: boolean;
   /** Which statuses its progress form offers (statusesForMode / nextActivityStatuses). */
   recording: TowerRecordingMode;
+  /** Whether its form offers Hold — its Hold switch, resolved (`activityAllowsHold`). */
+  allowHold: boolean;
   /** Its progress form's own choices — resolve with `activityFormUse`. */
   form: TowerActivityFormControl;
   /** Its progress form's places for files (Settings › Activities › Documents). */
@@ -522,6 +529,7 @@ export function buildActivityDefinitions(
       fields: activity.fields.filter((field) => field.enabled),
       enabled: activity.enabled,
       recording: activity.recording,
+      allowHold: activityAllowsHold(activity),
       form: { ...activity.form },
       documentSlots: (activity.documentSlots ?? []).map((entry) => ({ ...entry })),
       otherDocuments: activity.otherDocuments === true,
@@ -592,6 +600,7 @@ export function activityDefinition(activity: TowerActivity): TowerActivityDefini
       fields: [],
       enabled: false,
       recording: "full",
+      allowHold: true,
       form: {},
       documentSlots: [],
       otherDocuments: false,
@@ -793,9 +802,49 @@ const FALLBACK_TRANSITIONS: Record<TowerRecordingMode, TowerActivityStatus[]> = 
   completeOnly: ["Completed", "Not Started"],
 };
 
-/** The statuses a recording style uses — for its form, filters and legend. */
-export function statusesForMode(mode: TowerRecordingMode): TowerActivityStatus[] {
-  return TOWER_ACTIVITY_STATUSES.filter((status) => status in TRANSITIONS[mode]);
+/**
+ * A simple recording style with Hold added (an activity's Hold switch — the user, 2026-12-05, "hold
+ * in activities", asked: "Only a Hold switch"): Hold from where the work is not finished, and from
+ * Hold back to work — or, for "Completed only", straight to Completed — or back to Not Started.
+ */
+const WITH_HOLD: Record<Exclude<TowerRecordingMode, "full">, Partial<Record<TowerActivityStatus, TowerActivityStatus[]>>> = {
+  startComplete: {
+    "Not Started": ["In Progress", "Hold"],
+    "In Progress": ["Completed", "Hold", "Not Started"],
+    Completed: ["In Progress"],
+    Hold: ["In Progress", "Not Started"],
+  },
+  completeOnly: {
+    "Not Started": ["Completed", "Hold"],
+    Completed: ["Not Started"],
+    Hold: ["Completed", "Not Started"],
+  },
+};
+
+/** Whether an activity offers Hold: its own switch, or else its style — only Full status has Hold. */
+export function activityAllowsHold(activity: { recording: TowerRecordingMode; allowHold?: boolean }): boolean {
+  return activity.allowHold ?? activity.recording === "full";
+}
+
+/** A style's transitions with Hold added or taken out, as the activity's Hold switch says. */
+function transitionsFor(
+  mode: TowerRecordingMode,
+  allowHold: boolean,
+): Partial<Record<TowerActivityStatus, TowerActivityStatus[]>> {
+  if (allowHold) return mode === "full" ? TRANSITIONS.full : WITH_HOLD[mode];
+  if (mode !== "full") return TRANSITIONS[mode];
+  // Full status without Hold: nothing goes to Hold; one already on it can still move on.
+  return Object.fromEntries(
+    Object.entries(TRANSITIONS.full).map(([from, to]) => [from, (to ?? []).filter((status) => status !== "Hold")]),
+  );
+}
+
+/** The statuses a recording style uses — for its form, filters and legend — with Hold as switched. */
+export function statusesForMode(mode: TowerRecordingMode, allowHold: boolean = mode === "full"): TowerActivityStatus[] {
+  const transitions = transitionsFor(mode, allowHold);
+  return TOWER_ACTIVITY_STATUSES.filter(
+    (status) => (status in transitions && (status !== "Hold" || allowHold)),
+  );
 }
 
 /**
@@ -805,11 +854,11 @@ export function statusesForMode(mode: TowerRecordingMode): TowerActivityStatus[]
  */
 export function statusesInUse(
   towers: readonly Pick<ProjectTower, "activities">[] = [],
-  definitions: readonly Pick<TowerActivityDefinition, "key" | "recording">[] = TOWER_ACTIVITY_LIST,
+  definitions: readonly (Pick<TowerActivityDefinition, "key" | "recording"> & { allowHold?: boolean })[] = TOWER_ACTIVITY_LIST,
 ): TowerActivityStatus[] {
   const used = new Set<TowerActivityStatus>();
   definitions.forEach((definition) => {
-    statusesForMode(definition.recording).forEach((status) => used.add(status));
+    statusesForMode(definition.recording, activityAllowsHold(definition)).forEach((status) => used.add(status));
     towers.forEach((tower) => {
       const status = tower.activities[definition.key]?.status;
       if (status) used.add(status);
@@ -821,18 +870,21 @@ export function statusesInUse(
 export function nextActivityStatuses(
   from: TowerActivityStatus,
   mode: TowerRecordingMode = "full",
+  /** The activity's Hold switch (`activityAllowsHold`); left out, as the style. */
+  allowHold: boolean = mode === "full",
 ): TowerActivityStatus[] {
-  const allowed = TRANSITIONS[mode][from] ?? FALLBACK_TRANSITIONS[mode];
-  return allowed.filter((status) => status !== from);
+  const allowed = transitionsFor(mode, allowHold)[from] ?? FALLBACK_TRANSITIONS[mode];
+  return allowed.filter((status) => status !== from && (status !== "Hold" || allowHold));
 }
 
 export function canTransitionActivity(
   from: TowerActivityStatus,
   to: TowerActivityStatus,
   mode: TowerRecordingMode = "full",
+  allowHold: boolean = mode === "full",
 ): boolean {
   if (from === to) return true;
-  return nextActivityStatuses(from, mode).includes(to);
+  return nextActivityStatuses(from, mode, allowHold).includes(to);
 }
 
 export const activityStatusStyles: Record<TowerActivityStatus, string> = {
@@ -1365,6 +1417,7 @@ export function readActivityConfig(raw: unknown): TowerActivityConfig[] {
           : builtIn?.measure ?? "tower",
       enabled: stored.enabled !== false,
       recording: isRecordingMode(stored.recording) ? stored.recording : builtIn?.recording ?? "full",
+      ...(typeof stored.allowHold === "boolean" ? { allowHold: stored.allowHold } : {}),
       form: readActivityFormControl(stored.form),
       accent: isAccent(stored.accent) ? stored.accent : builtIn?.accent ?? "orange",
       photoSlots: slots,
@@ -1971,9 +2024,12 @@ export function validateTowerProgressUpdate(
   const today = options.today ?? new Date();
   const definition = activityDefinition(input.activity);
 
-  if (!rules.anyTransition && !canTransitionActivity(input.fromStatus, input.toStatus, definition.recording)) {
+  if (
+    !rules.anyTransition &&
+    !canTransitionActivity(input.fromStatus, input.toStatus, definition.recording, definition.allowHold)
+  ) {
     errors.push(
-      `${definition.label} cannot move from ${input.fromStatus} to ${input.toStatus}. Allowed: ${nextActivityStatuses(input.fromStatus, definition.recording).join(", ")}.`,
+      `${definition.label} cannot move from ${input.fromStatus} to ${input.toStatus}. Allowed: ${nextActivityStatuses(input.fromStatus, definition.recording, definition.allowHold).join(", ")}.`,
     );
   }
 
@@ -1985,7 +2041,8 @@ export function validateTowerProgressUpdate(
   }
 
   if (activityStatusNeedsReason(input.toStatus) && !input.reason.trim()) {
-    errors.push(`Record why ${definition.label} is ${input.toStatus.toLowerCase()} before saving.`);
+    const state = input.toStatus === "Hold" ? "on hold" : input.toStatus.toLowerCase();
+    errors.push(`Record why ${definition.label} is ${state} before saving.`);
   }
 
   if (input.toStatus === "Rejected" && !input.reason.trim()) {

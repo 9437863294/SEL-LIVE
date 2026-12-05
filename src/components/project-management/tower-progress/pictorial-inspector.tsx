@@ -265,7 +265,7 @@ export function PictorialInspector({
   const activityBlock = (definition: TowerActivityDefinition) => {
     const status = item.statuses[definition.key] ?? "Not Started";
     const look = lookOf(status);
-    const allowed = nextActivityStatuses(status, definition.recording);
+    const allowed = nextActivityStatuses(status, definition.recording, definition.allowHold);
     const busy = busyKey === definition.key;
     const colour = colours[definition.key] ?? "#475569";
     const holds = item.holds.filter((hold) => hold.activity === definition.key);

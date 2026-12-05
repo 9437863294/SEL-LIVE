@@ -15,6 +15,7 @@
 
 import {
   TOWER_ACTIVITY_LIST,
+  activityAllowsHold,
   activityDefinition,
   canTransitionActivity,
   compareTowers,
@@ -61,8 +62,10 @@ export function stretchLabel(ref: Pick<TowerStretchRef, "fromLocationNo" | "toLo
  * Started (taking work back is done span by span, on the tower) and less the verification statuses
  * (those are the verifier's).
  */
-export function stretchTargetStatuses(definition: Pick<TowerActivityDefinition, "recording">): TowerActivityStatus[] {
-  return statusesForMode(definition.recording).filter(
+export function stretchTargetStatuses(
+  definition: Pick<TowerActivityDefinition, "recording"> & { allowHold?: boolean },
+): TowerActivityStatus[] {
+  return statusesForMode(definition.recording, activityAllowsHold(definition)).filter(
     (status) =>
       status !== "Not Started" &&
       status !== "Under Verification" &&
@@ -157,7 +160,10 @@ export function planTowerStretch(input: {
       skip = `Already ${fromStatus}`;
     } else if (isActivityComplete(fromStatus)) {
       skip = `Already ${fromStatus.toLowerCase()}`;
-    } else if (!completing && !canTransitionActivity(fromStatus, input.toStatus, definition.recording)) {
+    } else if (
+      !completing &&
+      !canTransitionActivity(fromStatus, input.toStatus, definition.recording, activityAllowsHold(definition))
+    ) {
       skip = `${fromStatus} cannot move to ${input.toStatus}`;
     }
     spans.push({ tower, nextTower: line[index + 1], fromStatus, spanM, skip });

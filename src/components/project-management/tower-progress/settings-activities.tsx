@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Pencil, Plus } from "lucide-react";
 import {
+  activityAllowsHold,
   makeTowerConfigKey,
   projectFormUse,
   statusesForMode,
@@ -95,6 +96,12 @@ export const STYLE_STEPS: Record<TowerRecordingMode, string> = {
   full: statusesForMode("full").join(", "),
 };
 
+/** The steps of a style with the activity's Hold switch applied: "Not Started → Completed · Hold". */
+export function styleSteps(mode: TowerRecordingMode, allowHold: boolean = mode === "full"): string {
+  if (mode === "full") return statusesForMode("full", allowHold).join(", ");
+  return `${STYLE_STEPS[mode]}${allowHold ? " · Hold" : ""}`;
+}
+
 /** Short names of the form parts, for pills: "Photos: Optional". */
 export const FORM_PART_SHORT: Record<TowerUpdateFormPart, string> = {
   gps: "Location fix",
@@ -169,6 +176,10 @@ export function ActivityPills({
       <SettingsPill tone={activity.measure === "span" ? "violet" : "neutral"}>
         {activity.measure === "span" ? "Per span · metres" : "Per tower"}
       </SettingsPill>
+      {/* Hold only when it differs from what the style gives anyway. */}
+      {activityAllowsHold(activity) !== (activity.recording === "full") ? (
+        <SettingsPill tone="violet">{activityAllowsHold(activity) ? "Hold" : "No hold"}</SettingsPill>
+      ) : null}
       <SettingsPill>
         {photosUse === "hidden"
           ? "No photographs"
@@ -368,7 +379,7 @@ export function DocumentSlotsEditor({
   return (
     <div className="min-w-0">
       <div className="min-w-0 overflow-x-auto">
-        <table className="w-full min-w-[460px] text-[12.5px]">
+        <table className="w-full min-w-[500px] text-[12.5px]">
           <thead className="bg-muted/50">
             <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
               <th scope="col" className="px-2.5 py-1.5">
@@ -377,8 +388,9 @@ export function DocumentSlotsEditor({
               <th scope="col" className="w-36 px-2.5 py-1.5">
                 Files
               </th>
-              <th scope="col" className="w-20 px-2.5 py-1.5 text-center">
-                Required
+              {/* Needed only when the activity is completed — not to start it or put it on hold. */}
+              <th scope="col" className="w-28 px-2.5 py-1.5 text-center" title="Needed only when the activity is completed — not to start it or put it on hold">
+                Required to complete
               </th>
               <th scope="col" className="w-28 px-2.5 py-1.5 text-center">
                 <span className="sr-only">Order and remove</span>
@@ -433,7 +445,7 @@ export function DocumentSlotsEditor({
                         checked={slot.required}
                         disabled={disabled}
                         onCheckedChange={(value) => patch(slot.id, { required: value })}
-                        aria-label={`${name} required`}
+                        aria-label={`${name} required to complete`}
                         className="scale-90"
                       />
                     </td>
