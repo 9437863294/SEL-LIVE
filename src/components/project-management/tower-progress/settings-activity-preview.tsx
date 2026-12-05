@@ -19,6 +19,7 @@
 import { useMemo, useState } from "react";
 import {
   TOWER_CUSTOM_FIELD_TYPE_LABELS,
+  TOWER_DOCUMENT_ACCEPT_LABELS,
   activityStatusNeedsReason,
   isActivityComplete,
   nextActivityStatuses,
@@ -144,6 +145,22 @@ function specRows(activity: TowerActivityConfig, settings: TowerProgressSettings
     rule: photos.rule,
     fromProject: !activity.form.photos,
   });
+  (activity.documentSlots ?? []).forEach((slot) => {
+    rows.push({
+      key: `document-${slot.id}`,
+      field: slot.label.trim() || "Untitled document",
+      detail: `Upload · ${TOWER_DOCUMENT_ACCEPT_LABELS[slot.accept]} · several files${slot.required ? " · needed to complete" : ""}`,
+      rule: slot.required ? "required" : "optional",
+    });
+  });
+  if (activity.otherDocuments) {
+    rows.push({
+      key: "documents-other",
+      field: "Other documents",
+      detail: "Upload · any file · named by the person uploading",
+      rule: "optional",
+    });
+  }
   return rows;
 }
 
@@ -288,7 +305,10 @@ function MiniTest({ activity, settings }: { activity: TowerActivityConfig; setti
   const [towerValues, setTowerValues] = useState<TowerCustomFieldValues>({});
   const [ownValues, setOwnValues] = useState<TowerCustomFieldValues>({});
   const [attached, setAttached] = useState<ReadonlySet<string>>(() => new Set());
+  /** Document slots with a pretend file, by id. */
+  const [attachedDocuments, setAttachedDocuments] = useState<ReadonlySet<string>>(() => new Set());
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const documentSlots = activity.documentSlots ?? [];
 
   const gpsUse = partUse("gps");
   const remarksUse = partUse("remarks");
@@ -317,6 +337,12 @@ function MiniTest({ activity, settings }: { activity: TowerActivityConfig; setti
     validateCustomFieldValues(ownFields, ownValues).forEach((issue) => problems.push(issue.message));
     const missingPhotos = completing ? photos.required.filter((slot) => !attached.has(slot)) : [];
     if (missingPhotos.length && photos.blocks) problems.push(`Needs photographs: ${missingPhotos.join(", ")}.`);
+    const missingDocuments = completing
+      ? documentSlots.filter((slot) => slot.required && !attachedDocuments.has(slot.id))
+      : [];
+    if (missingDocuments.length) {
+      problems.push(`Needs documents: ${missingDocuments.map((slot) => slot.label.trim() || "Untitled").join(", ")}.`);
+    }
 
     if (problems.length) {
       setResult({ ok: false, message: problems[0] });
@@ -520,6 +546,51 @@ function MiniTest({ activity, settings }: { activity: TowerActivityConfig; setti
                 </button>
               );
             })}
+          </div>
+        </div>
+      ) : null}
+
+      {documentSlots.length || activity.otherDocuments ? (
+        <div>
+          <span className={fieldLabel}>Documents ({documentSlots.length + (activity.otherDocuments ? 1 : 0)})</span>
+          <div className="flex flex-wrap gap-1">
+            {documentSlots.map((slot) => {
+              const name = slot.label.trim() || "Untitled";
+              const on = attachedDocuments.has(slot.id);
+              return (
+                <button
+                  key={slot.id}
+                  type="button"
+                  aria-pressed={on}
+                  title={on ? "Attached (pretend) — tap to remove" : "Tap to pretend files are attached"}
+                  onClick={() => {
+                    const next = new Set(attachedDocuments);
+                    if (on) next.delete(slot.id);
+                    else next.add(slot.id);
+                    setAttachedDocuments(next);
+                    setResult(null);
+                  }}
+                  className={cn(
+                    "rounded border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                    on
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                      : "border-dashed border-border bg-card text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {on ? "✓ " : "+ "}
+                  {name}
+                  {slot.required ? " *" : ""}
+                </button>
+              );
+            })}
+            {activity.otherDocuments ? (
+              <span
+                className="rounded border border-dashed border-border bg-card px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                title="On the form, the person uploading types the document's name"
+              >
+                + Other (named when uploaded)
+              </span>
+            ) : null}
           </div>
         </div>
       ) : null}

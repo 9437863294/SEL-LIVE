@@ -20,6 +20,8 @@ import {
   projectFormUse,
   statusesForMode,
   TOWER_ACTIVITY_ACCENTS,
+  TOWER_DOCUMENT_ACCEPT_LABELS,
+  TOWER_DOCUMENT_ACCEPTS,
   TOWER_FIELD_USE_LABELS,
   TOWER_RECORDING_MODE_LABELS,
   TOWER_RECORDING_MODES,
@@ -27,6 +29,8 @@ import {
   type TowerActivityAccent,
   type TowerActivityConfig,
   type TowerActivityFormControl,
+  type TowerDocumentAccept,
+  type TowerDocumentSlot,
   type TowerFieldUse,
   type TowerFormDefaults,
   type TowerPhotoSlot,
@@ -120,6 +124,7 @@ export function normaliseActivity(activity: TowerActivityConfig): TowerActivityC
     label,
     shortLabel: activity.shortLabel.trim() || label,
     photoSlots: activity.photoSlots.map((slot) => ({ ...slot, label: slot.label.trim() })),
+    documentSlots: (activity.documentSlots ?? []).map((slot) => ({ ...slot, label: slot.label.trim() })),
     fields: activity.fields.map((field) => ({ ...field, label: field.label.trim() })),
   };
 }
@@ -138,6 +143,8 @@ export function blankActivity(existing: readonly TowerActivityConfig[]): TowerAc
     form: {},
     accent: ACCENTS.find((accent) => !used.has(accent)) ?? "orange",
     photoSlots: [{ kind: "other", label: "Other", required: false }],
+    documentSlots: [],
+    otherDocuments: false,
     fields: [],
   };
 }
@@ -154,6 +161,7 @@ export function ActivityPills({
   const requiredPhotos =
     photosUse === "required" ? activity.photoSlots.filter((entry) => entry.required).length : 0;
   const enabledFields = activity.fields.filter((field) => field.enabled).length;
+  const documentNames = (activity.documentSlots ?? []).length;
   const ownChoices = TOWER_UPDATE_FORM_PARTS.filter((part) => activity.form[part.key]);
   return (
     <span className="flex flex-wrap gap-1.5">
@@ -174,6 +182,13 @@ export function ActivityPills({
       {enabledFields ? (
         <SettingsPill>
           {enabledFields} field{enabledFields === 1 ? "" : "s"}
+        </SettingsPill>
+      ) : null}
+      {documentNames || activity.otherDocuments ? (
+        <SettingsPill>
+          {documentNames
+            ? `${documentNames} document${documentNames === 1 ? "" : "s"}${activity.otherDocuments ? " + other" : ""}`
+            : "Other documents"}
         </SettingsPill>
       ) : null}
       {activity.key.startsWith("c-") ? <SettingsPill tone="success">Added</SettingsPill> : null}
@@ -302,6 +317,157 @@ export function PhotoSlotsEditor({
             placeholder="Add a photo slot (e.g. Stub alignment)"
             maxLength={120}
             aria-label="New photograph name"
+            onChange={(event) => setNewLabel(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                add();
+              }
+            }}
+            className="h-7 min-w-0 flex-1 text-[12px]"
+          />
+          <Button type="button" size="sm" className="h-7 shrink-0 px-2.5 text-[11px]" disabled={!newLabel.trim()} onClick={add}>
+            <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            Add
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * An activity's documents (the user, 2026-12-05: "upload multiple file against activity …
+ * configured here", then "configure doc name … like payment copy, row certificate, anything"): one
+ * row per document name, the files it takes, whether one is required to complete — in order, with a
+ * row that adds one. Each takes several files with every update. (Stored as `documentSlots`.)
+ */
+export function DocumentSlotsEditor({
+  idPrefix,
+  slots,
+  onChange,
+  disabled,
+  takenIds,
+}: {
+  idPrefix: string;
+  slots: TowerDocumentSlot[];
+  onChange: (slots: TowerDocumentSlot[]) => void;
+  disabled: boolean;
+  /** Document slot ids used anywhere on the project, so a new slot's id cannot collide. */
+  takenIds: readonly string[];
+}) {
+  const [newLabel, setNewLabel] = useState("");
+  const patch = (id: string, next: Partial<TowerDocumentSlot>) =>
+    onChange(slots.map((slot) => (slot.id === id ? { ...slot, ...next } : slot)));
+  const add = () => {
+    const label = newLabel.trim().slice(0, 120);
+    if (!label || disabled) return;
+    onChange([...slots, { id: makeTowerConfigKey("d", label, takenIds), label, accept: "any", required: false }]);
+    setNewLabel("");
+  };
+  return (
+    <div className="min-w-0">
+      <div className="min-w-0 overflow-x-auto">
+        <table className="w-full min-w-[460px] text-[12.5px]">
+          <thead className="bg-muted/50">
+            <tr className="border-b border-border/60 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+              <th scope="col" className="px-2.5 py-1.5">
+                Document name
+              </th>
+              <th scope="col" className="w-36 px-2.5 py-1.5">
+                Files
+              </th>
+              <th scope="col" className="w-20 px-2.5 py-1.5 text-center">
+                Required
+              </th>
+              <th scope="col" className="w-28 px-2.5 py-1.5 text-center">
+                <span className="sr-only">Order and remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {slots.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="px-2.5 py-3 text-center text-[11px] italic text-muted-foreground">
+                  No document names yet — add one below.
+                </td>
+              </tr>
+            ) : (
+              slots.map((slot, index) => {
+                const name = slot.label || "Document";
+                return (
+                  <tr key={slot.id} className="border-b border-border/60 last:border-0 hover:bg-muted/30">
+                    <td className="px-2.5 py-1">
+                      <Input
+                        value={slot.label}
+                        disabled={disabled}
+                        maxLength={120}
+                        aria-label="Document name"
+                        onChange={(event) => patch(slot.id, { label: event.target.value })}
+                        className={cn(
+                          "h-7 min-w-0 border-transparent bg-transparent px-1.5 text-[12.5px] font-medium shadow-none focus-visible:border-input focus-visible:bg-background",
+                          !slot.label.trim() && "border-destructive",
+                        )}
+                      />
+                    </td>
+                    <td className="px-2.5 py-1">
+                      <Select
+                        value={slot.accept}
+                        disabled={disabled}
+                        onValueChange={(value) => patch(slot.id, { accept: value as TowerDocumentAccept })}
+                      >
+                        <SelectTrigger className="h-7 text-left text-[12px]" aria-label={`${name}: files it takes`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {TOWER_DOCUMENT_ACCEPTS.map((accept) => (
+                            <SelectItem key={accept} value={accept}>
+                              {TOWER_DOCUMENT_ACCEPT_LABELS[accept]}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </td>
+                    <td className="px-2.5 py-1 text-center">
+                      <Switch
+                        checked={slot.required}
+                        disabled={disabled}
+                        onCheckedChange={(value) => patch(slot.id, { required: value })}
+                        aria-label={`${name} required`}
+                        className="scale-90"
+                      />
+                    </td>
+                    <td className="px-1.5 py-1">
+                      <div className="flex items-center justify-center">
+                        <MoveButtons
+                          label={name}
+                          index={index}
+                          count={slots.length}
+                          disabled={disabled}
+                          onMove={(from, to) => onChange(moveItem(slots, from, to))}
+                        />
+                        <RemoveButton
+                          label={`Remove ${name}`}
+                          disabled={disabled}
+                          onClick={() => onChange(slots.filter((entry) => entry.id !== slot.id))}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+      {!disabled ? (
+        <div className="flex min-w-0 items-center gap-1.5 border-t border-border/60 bg-muted/40 p-2">
+          <Input
+            id={`${idPrefix}-new-document`}
+            value={newLabel}
+            placeholder="Add a document name (e.g. Payment copy, ROW certificate)"
+            maxLength={120}
+            aria-label="New document name"
             onChange={(event) => setNewLabel(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {

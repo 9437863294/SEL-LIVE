@@ -10,6 +10,9 @@
  *     on, its colour, its recording style;
  *   - Table B, which standard parts its progress form shows and requires;
  *   - Tables C1 and C2 side by side: its photograph slots and its own extra fields;
+ *   - Table D, its documents: names set here (a payment copy, a ROW certificate), each taking several
+ *     files with an update, and a switch for "Other" files the uploader names (the user, 2026-12-05:
+ *     "upload multiple file against activity … configured here", "… anything");
  *   - beside them the form preview — the spec of what its progress form asks, in order, or a mini
  *     working test of it (settings-activity-preview.tsx).
  *
@@ -60,6 +63,7 @@ import {
   ACCENTS,
   AS_PROJECT,
   blankActivity,
+  DocumentSlotsEditor,
   normaliseActivity,
   PhotoSlotsEditor,
   STYLE_STEPS,
@@ -166,6 +170,13 @@ export function ActivityEditorView({ activityKey }: { activityKey: string }) {
     ],
     [settings, activity],
   );
+  const takenDocumentIds = useMemo(
+    () => [
+      ...settings.activities.flatMap((entry) => (entry.documentSlots ?? []).map((slot) => slot.id)),
+      ...(activity?.documentSlots ?? []).map((slot) => slot.id),
+    ],
+    [settings, activity],
+  );
 
   if (!activity) {
     return (
@@ -198,6 +209,9 @@ export function ActivityEditorView({ activityKey }: { activityKey: string }) {
   const nameError = editor.errorKeys.has(activity.key);
   const ownPhotos = activity.form.photos;
   const photosUse = ownPhotos ?? projectFormUse("photos", settings);
+  const documentSlots = activity.documentSlots ?? [];
+  const requiredDocuments = documentSlots.filter((slot) => slot.required).length;
+  const otherDocuments = activity.otherDocuments === true;
   const position = settings.activities.findIndex((entry) => entry.key === activity.key);
   const number = isNew ? settings.activities.length + 1 : position + 1;
   const colour = ACCENT_HEX[activity.accent] ?? "#475569";
@@ -611,6 +625,62 @@ export function ActivityEditorView({ activityKey }: { activityKey: string }) {
               />
             </ConfigCard>
           </div>
+
+          {/* ── Table D · documents: names set here, plus any the uploader names (Other) ── */}
+          <ConfigCard
+            title="Documents"
+            note={
+              [
+                documentSlots.length
+                  ? `${documentSlots.length} name${documentSlots.length === 1 ? "" : "s"} · several files each`
+                  : "",
+                requiredDocuments ? `${requiredDocuments} required` : "",
+                otherDocuments ? "Other on" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || "None"
+            }
+            tip={
+              <InfoTip label="About documents">
+                The papers its progress form asks for — a payment copy, a ROW certificate, anything —
+                each by its own name, taking several files with every update, of the kinds chosen
+                under Files. A required one needs at least one file before the activity can be
+                completed; files attached on earlier updates count. With Other documents on, the form
+                also takes files under a name the person uploading types. The files are listed on the
+                tower&apos;s page and this activity&apos;s page. Removing a name keeps the files
+                already attached.
+              </InfoTip>
+            }
+          >
+            <DocumentSlotsEditor
+              idPrefix="activity"
+              slots={documentSlots}
+              disabled={disabled}
+              takenIds={takenDocumentIds}
+              onChange={(next) => patch({ documentSlots: next })}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-3 py-2 text-[12px]">
+              <span className="flex min-w-0 items-center gap-1.5 font-semibold">
+                Other documents
+                <InfoTip label="About other documents">
+                  The progress form also offers an Other upload, where the person uploading types the
+                  document&apos;s name — for papers not listed above. Never required.
+                </InfoTip>
+              </span>
+              <span className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                Uploader names them
+                <Switch
+                  checked={otherDocuments}
+                  disabled={disabled}
+                  onCheckedChange={(value) => patch({ otherDocuments: value })}
+                  aria-label="Other documents: the person uploading names them"
+                />
+                <span className={cn("w-7 font-bold", otherDocuments ? "text-emerald-700" : "text-muted-foreground")}>
+                  {otherDocuments ? "On" : "Off"}
+                </span>
+              </span>
+            </div>
+          </ConfigCard>
 
           {custom && !isNew && canEdit ? (
             <ConfigCard title="Delete activity">

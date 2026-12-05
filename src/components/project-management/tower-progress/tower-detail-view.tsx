@@ -29,6 +29,7 @@ import {
   History,
   Images,
   MapPin,
+  Paperclip,
   Pencil,
   Printer,
   RadioTower,
@@ -58,6 +59,7 @@ import {
   daysInCurrentStatus,
   defaultTowerActivity,
   formatCustomFieldValue,
+  formatFileSize,
   formatGps,
   formatKm,
   formatTowerDate,
@@ -71,7 +73,12 @@ import {
   type TowerActivity,
   type TowerProgressUpdate,
 } from "@/lib/project-management-tower-progress";
-import { buildTowerTimeline, towerPhotos } from "@/lib/project-management-tower-reports";
+import {
+  buildTowerTimeline,
+  towerDocuments,
+  towerPhotos,
+  type TowerDocumentEntry,
+} from "@/lib/project-management-tower-reports";
 import {
   deleteTowerProgressUpdate,
   saveTowerPlannedDates,
@@ -100,6 +107,7 @@ import {
   TpPill,
   TpSectionHeading,
 } from "./pages-parts";
+import { TowerDocumentLinks, TowerDocumentsCell } from "./tower-documents";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 export type TowerDetailTab = "progress" | "photos" | "timeline";
@@ -137,6 +145,8 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
 
   const timeline = useMemo(() => buildTowerTimeline(updates, towerId), [updates, towerId]);
   const photos = useMemo(() => towerPhotos(updates, towerId), [updates, towerId]);
+  // Files under the activities' document slots (Settings › Activities › Documents).
+  const documents = useMemo(() => towerDocuments(updates, towerId), [updates, towerId]);
   const updatesById = useMemo(() => new Map(updates.map((update) => [update.id, update])), [updates]);
 
   const registerHref = towerProgressHref(mappingId, "towers");
@@ -264,6 +274,11 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
   const showLength = activityRows.some(({ definition }) => definition.measure === "span");
   const showReason = activityRows.some(({ state }) => Boolean(state.reason));
   const showDetails = activityRows.some(hasFieldValues);
+  const showDocuments =
+    documents.length > 0 ||
+    activityRows.some(
+      ({ definition }) => (definition.documentSlots ?? []).length > 0 || definition.otherDocuments === true,
+    );
 
   // One value per column — nothing stacked under the activity, its status or its evidence (the
   // user, 2026-12-05: "keep it complete column format", "overall remove this").
@@ -403,6 +418,19 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       className: "tabular-nums",
       cell: ({ state }) => state.photoCount,
     },
+    ...(showDocuments
+      ? [
+          {
+            header: "Documents",
+            cell: ({ definition }: ActivityTableRow) => (
+              <TowerDocumentsCell
+                entries={documents.filter((entry) => entry.activity === definition.key)}
+                title={`${definition.label} · ${tower.towerNo}`}
+              />
+            ),
+          },
+        ]
+      : []),
     {
       header: "Report photo",
       cell: ({ definition, state }) =>
@@ -433,6 +461,50 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
           },
         ]
       : []),
+  ];
+
+  // The Documents tab: one file per row, one value per column.
+  type DocumentRow = TowerDocumentEntry & { id: string };
+  const documentRows: DocumentRow[] = documents.map((entry) => ({
+    ...entry,
+    id: `${entry.updateId}-${entry.document.id}`,
+  }));
+  const documentColumns: PmListColumn<DocumentRow>[] = [
+    {
+      header: "File",
+      mobile: "title",
+      className: "max-w-72",
+      cell: ({ document }) => (
+        <a
+          href={document.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={document.fileName}
+          className="flex min-w-0 items-center gap-1.5 font-medium hover:underline"
+        >
+          <FileText className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="truncate">{document.fileName}</span>
+        </a>
+      ),
+    },
+    { header: "Document", className: "whitespace-nowrap", cell: ({ document }) => document.slotLabel },
+    {
+      header: "Activity",
+      className: "whitespace-nowrap",
+      cell: ({ activity }) => activityDefinition(activity).label,
+    },
+    {
+      header: "Date",
+      className: "whitespace-nowrap",
+      cell: ({ progressDate }) => formatTowerDate(progressDate),
+    },
+    { header: "Uploaded by", cell: ({ uploadedByName }) => uploadedByName || "—" },
+    {
+      header: "Size",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: ({ document }) => formatFileSize(document.fileSize),
+    },
   ];
 
   return (
@@ -612,6 +684,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
         <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="progress">Progress</TabsTrigger>
           <TabsTrigger value="photos">Photographs ({photos.length})</TabsTrigger>
+          {showDocuments ? <TabsTrigger value="documents">Documents ({documents.length})</TabsTrigger> : null}
           <TabsTrigger value="timeline">Timeline ({timeline.length})</TabsTrigger>
         </TabsList>
 
@@ -724,6 +797,29 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
           </TpCard>
         </TabsContent>
 
+        {/* ── Documents ────────────────────────────────────────────────────────────────────── */}
+        {showDocuments ? (
+          <TabsContent value="documents" className="mt-0 space-y-3">
+            <TpSectionHeading
+              icon={Paperclip}
+              colours={TP_COLOURS.sky}
+              title="Every document on this tower"
+              pill={<TpPill tone="neutral">{documents.length}</TpPill>}
+              tip="Files attached under the activities' document slots, newest first. Each opens in a new tab."
+            />
+            <PmDataList
+              rows={documentRows}
+              columns={documentColumns}
+              empty={
+                <EmptyState
+                  title="No documents yet"
+                  description="Files are attached when progress is recorded against an activity that asks for them (Settings › Activities › Documents)."
+                />
+              }
+            />
+          </TabsContent>
+        ) : null}
+
         {/* ── Timeline ─────────────────────────────────────────────────────────────────────── */}
         <TabsContent value="timeline" className="mt-0">
           <TpCard
@@ -810,6 +906,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
                             ))}
                           </div>
                         ) : null}
+                        <TowerDocumentLinks documents={entry.documents} className="mt-2" />
                         {permissions.updateProgress && update ? (
                           <Button
                             variant="ghost"

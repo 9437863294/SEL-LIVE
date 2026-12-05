@@ -36,6 +36,7 @@ import {
   type TowerActivityStatus,
   type TowerCustomFieldDef,
   type TowerCustomFieldValues,
+  type TowerDocument,
   type TowerPhoto,
   type TowerProgressSettings,
   type TowerProgressUpdate,
@@ -476,6 +477,47 @@ export function towerPhotos(
         progressDate: update.progressDate,
         uploadedByName: update.createdByName,
         verified: update.verificationState === "Approved",
+        updateId: update.id,
+      })),
+    );
+}
+
+/** A file on a tower, with the update it came with. */
+export interface TowerDocumentEntry {
+  towerId: string;
+  activity: TowerActivity;
+  document: TowerDocument;
+  progressDate: string;
+  uploadedByName: string;
+  updateId: string;
+}
+
+/**
+ * Every file attached under an activity's document slots on a tower, newest first — the tower
+ * page's Documents tab and an activity page's Documents column. Files of rejected updates are left
+ * out, as they are of the counts. Give `activity` for one activity's files only.
+ */
+export function towerDocuments(
+  updates: readonly TowerProgressUpdate[],
+  towerId: string,
+  activity?: TowerActivity,
+): TowerDocumentEntry[] {
+  return updates
+    .filter(
+      (update) =>
+        update.towerId === towerId &&
+        (activity === undefined || update.activity === activity) &&
+        update.verificationState !== "Rejected" &&
+        (update.documents ?? []).length > 0,
+    )
+    .sort(updateComparatorDesc)
+    .flatMap((update) =>
+      (update.documents ?? []).map((document) => ({
+        towerId,
+        activity: update.activity,
+        document,
+        progressDate: update.progressDate,
+        uploadedByName: update.createdByName,
         updateId: update.id,
       })),
     );
@@ -1256,6 +1298,7 @@ export interface TimelineEntry {
   remarks: string;
   reason: string;
   photos: TowerPhoto[];
+  documents: TowerDocument[];
   uploadedByName: string;
   verificationState: TowerProgressUpdate["verificationState"];
   verifiedByName: string;
@@ -1282,6 +1325,7 @@ export function buildTowerTimeline(
       remarks: update.remarks ?? "",
       reason: update.reason ?? "",
       photos: update.photos,
+      documents: update.documents ?? [],
       uploadedByName: update.createdByName,
       verificationState: update.verificationState,
       verifiedByName: update.verifiedByName ?? "",
@@ -1339,6 +1383,8 @@ export function recomputeActivityState(
       photoCount: 0,
       approvedPhotoCount: 0,
       presentPhotoKinds: [],
+      documentCount: 0,
+      presentDocumentSlots: [],
       reportPhotoUrl: undefined,
       reportPhotoDate: undefined,
       reportPhotoUpdateId: undefined,
@@ -1355,6 +1401,9 @@ export function recomputeActivityState(
     .filter((update) => update.verificationState === "Approved")
     .flatMap((update) => update.photos);
   const presentPhotoKinds = Array.from(new Set(photos.map((photo) => photo.kind)));
+  // Files under the document slots, counted the same way: a rejected update's files satisfy nothing.
+  const documents = usable.flatMap((update) => update.documents ?? []);
+  const presentDocumentSlots = Array.from(new Set(documents.map((document) => document.slot)));
 
   const firstStart = relevant.find(
     (update) => update.toStatus === "In Progress" || isActivityComplete(update.toStatus),
@@ -1385,6 +1434,8 @@ export function recomputeActivityState(
     photoCount: photos.length,
     approvedPhotoCount: approvedPhotos.length,
     presentPhotoKinds,
+    documentCount: documents.length,
+    presentDocumentSlots,
     reportPhotoUrl: reportPhoto?.photo.url,
     reportPhotoDate: reportPhoto?.progressDate,
     reportPhotoUpdateId: reportPhoto?.updateId,

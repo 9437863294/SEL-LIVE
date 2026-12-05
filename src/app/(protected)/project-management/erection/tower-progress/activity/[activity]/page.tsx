@@ -59,7 +59,13 @@ import {
   type TowerActivityStatus,
   type TowerPhotoKind,
 } from "@/lib/project-management-tower-progress";
-import { distinctValues, filterTowers } from "@/lib/project-management-tower-reports";
+import {
+  distinctValues,
+  filterTowers,
+  towerDocuments,
+  type TowerDocumentEntry,
+} from "@/lib/project-management-tower-reports";
+import { TowerDocumentsCell } from "@/components/project-management/tower-progress/tower-documents";
 import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
 import { useTowerProgress } from "@/components/project-management/tower-progress/tower-progress-provider";
 import { ProgressUpdateDialog } from "@/components/project-management/tower-progress/progress-update-dialog";
@@ -107,7 +113,7 @@ function ActivityWorkspace() {
   const params = useParams();
   const segment = String(params?.activity ?? "");
   const activity = activityFromRouteSegment(segment);
-  const { mappingId, towers, settings, permissions, reload } = useTowerProgress();
+  const { mappingId, towers, updates, settings, permissions, reload } = useTowerProgress();
 
   const [search, setSearch] = useState("");
   const [section, setSection] = useState("All");
@@ -117,6 +123,19 @@ function ActivityWorkspace() {
 
   const sections = useMemo(() => distinctValues(towers, "section"), [towers]);
   const contractors = useMemo(() => distinctValues(towers, "contractor"), [towers]);
+
+  // This activity's files per tower (Settings › Activities › Documents), newest first.
+  const documentsByTower = useMemo(() => {
+    const byTower = new Map<string, TowerDocumentEntry[]>();
+    if (!activity) return byTower;
+    const towerIds = new Set(
+      updates
+        .filter((update) => update.activity === activity && (update.documents ?? []).length > 0)
+        .map((update) => update.towerId),
+    );
+    towerIds.forEach((towerId) => byTower.set(towerId, towerDocuments(updates, towerId, activity)));
+    return byTower;
+  }, [updates, activity]);
 
   const filtered = useMemo(
     () =>
@@ -354,6 +373,21 @@ function ActivityWorkspace() {
           <span className="text-xs text-muted-foreground">—</span>
         ),
     },
+    // Its files (Settings › Activities › Documents): the count, which opens the list.
+    ...((definition.documentSlots ?? []).length || definition.otherDocuments || documentsByTower.size
+      ? [
+          {
+            header: "Documents",
+            className: "text-center",
+            cell: ({ tower }: ActivityRow) => (
+              <TowerDocumentsCell
+                entries={documentsByTower.get(tower.id) ?? []}
+                title={`${definition.label} · ${tower.towerNo}`}
+              />
+            ),
+          },
+        ]
+      : []),
     {
       header: "Reason / remarks",
       mobile: "omit",

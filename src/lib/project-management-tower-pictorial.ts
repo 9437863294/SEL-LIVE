@@ -18,6 +18,7 @@
 import {
   emptyActivityState,
   isActivityComplete,
+  missingRequiredDocumentSlots,
   missingRequiredPhotoKinds,
   photoKindLabel,
   readActivityStatus,
@@ -429,6 +430,15 @@ export function planBulkCompletion(input: {
     }
 
     const state = tower.activities[activity.key];
+    // Files a document slot requires can only be attached on the form.
+    const missingDocuments = missingRequiredDocumentSlots(activity, state?.presentDocumentSlots ?? []);
+    if (missingDocuments.length) {
+      plan.needsForm.push({
+        tower,
+        reason: `Needs documents: ${missingDocuments.map((entry) => entry.label).join(", ")}`,
+      });
+      continue;
+    }
     const check = validateTowerProgressUpdate(
       {
         activity: activity.key,

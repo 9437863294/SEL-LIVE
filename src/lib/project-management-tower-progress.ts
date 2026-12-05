@@ -209,6 +209,69 @@ export interface TowerPhotoSlot {
   required: boolean;
 }
 
+/** Which files a document slot takes: what the picker offers and what the form lets through. */
+export const TOWER_DOCUMENT_ACCEPTS = ["any", "pdf", "images", "office"] as const;
+export type TowerDocumentAccept = (typeof TOWER_DOCUMENT_ACCEPTS)[number];
+
+export const TOWER_DOCUMENT_ACCEPT_LABELS: Record<TowerDocumentAccept, string> = {
+  any: "Any file",
+  pdf: "PDF only",
+  images: "Images only",
+  office: "PDF & Office",
+};
+
+const DOCUMENT_EXTENSIONS: Record<Exclude<TowerDocumentAccept, "any">, readonly string[]> = {
+  pdf: ["pdf"],
+  images: ["jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff"],
+  office: ["pdf", "doc", "docx", "xls", "xlsx", "xlsm", "csv", "ppt", "pptx", "txt", "rtf", "odt", "ods"],
+};
+
+/** The picker's `accept` attribute for a slot; undefined lets every file through. */
+export function documentAcceptAttribute(accept: TowerDocumentAccept): string | undefined {
+  if (accept === "any") return undefined;
+  if (accept === "images") return "image/*";
+  return DOCUMENT_EXTENSIONS[accept].map((extension) => `.${extension}`).join(",");
+}
+
+/** Whether a chosen file suits a slot — by its extension, or its type where a phone gives none. */
+export function acceptsDocument(accept: TowerDocumentAccept, file: { name: string; type?: string }): boolean {
+  if (accept === "any") return true;
+  const type = (file.type ?? "").toLowerCase();
+  if (accept === "images" && type.startsWith("image/")) return true;
+  if (accept !== "images" && type === "application/pdf") return true;
+  const dot = file.name.lastIndexOf(".");
+  const extension = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : "";
+  return Boolean(extension) && DOCUMENT_EXTENSIONS[accept].includes(extension);
+}
+
+/**
+ * One document slot on an activity's progress form (Settings › Activities › Documents): a named
+ * place for files — a ROW permission letter, the compensation receipts — that takes several files
+ * with each update (the user, 2026-12-05: "upload multiple file against activity … configured here").
+ */
+export interface TowerDocumentSlot {
+  /** Permanent, so the slot can be renamed and the files filed under it stay with it. */
+  id: string;
+  label: string;
+  accept: TowerDocumentAccept;
+  /** At least one file — with this update or an earlier one — before the activity can be completed. */
+  required: boolean;
+}
+
+/**
+ * The slot id of a file filed under a name the person uploading typed (an activity's "Other
+ * documents", the user's choice 2026-12-05: "payment copy, row certificate, anything"). The typed
+ * name is kept as the file's `slotLabel`; configured slots never take this id (theirs start "d-").
+ */
+export const OTHER_DOCUMENT_SLOT = "other";
+
+/** "1.2 MB", "840 KB": a file's size for a list. */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
 /** Colour accents an activity can carry; literal class strings so Tailwind generates them. */
 export const TOWER_ACTIVITY_ACCENTS = {
   sky: "from-sky-500 to-cyan-600",
@@ -280,6 +343,10 @@ export interface TowerActivityConfig {
   form: TowerActivityFormControl;
   accent: TowerActivityAccent;
   photoSlots: TowerPhotoSlot[];
+  /** Places for files on its progress form, each taking several (none: the form asks for no files). */
+  documentSlots: TowerDocumentSlot[];
+  /** Its progress form also takes files under a name the person uploading types. Left out: off. */
+  otherDocuments?: boolean;
   /** Extra fields on this activity's progress form. */
   fields: TowerCustomFieldDef[];
 }
@@ -309,6 +376,10 @@ export interface TowerActivityDefinition {
   recording: TowerRecordingMode;
   /** Its progress form's own choices — resolve with `activityFormUse`. */
   form: TowerActivityFormControl;
+  /** Its progress form's places for files (Settings › Activities › Documents). */
+  documentSlots: TowerDocumentSlot[];
+  /** Its progress form also takes files under a name the person uploading types. */
+  otherDocuments: boolean;
 }
 
 const slot = (kind: string, required: boolean): TowerPhotoSlot => ({
@@ -334,6 +405,7 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     form: {},
     accent: "sky",
     photoSlots: [slot("survey-location", true), slot("benchmark", false), slot("other", false)],
+    documentSlots: [],
     fields: [],
   },
   {
@@ -346,6 +418,7 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     form: {},
     accent: "lime",
     photoSlots: [slot("row-cleared", true), slot("row-before", false), slot("other", false)],
+    documentSlots: [],
     fields: [],
   },
   {
@@ -364,6 +437,7 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
       slot("foundation-complete", true),
       slot("other", false),
     ],
+    documentSlots: [],
     fields: [],
   },
   {
@@ -382,6 +456,7 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
       slot("structure-assembled", false),
       slot("other", false),
     ],
+    documentSlots: [],
     fields: [],
   },
   {
@@ -394,6 +469,7 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     form: {},
     accent: "violet",
     photoSlots: [slot("conductor-pulling", true), slot("span-complete", true), slot("other", false)],
+    documentSlots: [],
     fields: [],
   },
   {
@@ -406,6 +482,7 @@ export const DEFAULT_TOWER_ACTIVITY_CONFIG: readonly TowerActivityConfig[] = [
     form: {},
     accent: "fuchsia",
     photoSlots: [slot("opgw-installation", true), slot("opgw-complete", true), slot("other", false)],
+    documentSlots: [],
     fields: [],
   },
 ];
@@ -415,6 +492,7 @@ export function defaultTowerActivityConfig(): TowerActivityConfig[] {
   return DEFAULT_TOWER_ACTIVITY_CONFIG.map((activity) => ({
     ...activity,
     photoSlots: activity.photoSlots.map((entry) => ({ ...entry })),
+    documentSlots: activity.documentSlots.map((entry) => ({ ...entry })),
     fields: activity.fields.map((field) => ({ ...field, options: [...field.options] })),
   }));
 }
@@ -445,6 +523,8 @@ export function buildActivityDefinitions(
       enabled: activity.enabled,
       recording: activity.recording,
       form: { ...activity.form },
+      documentSlots: (activity.documentSlots ?? []).map((entry) => ({ ...entry })),
+      otherDocuments: activity.otherDocuments === true,
     };
     if (activity.enabled) previous = activity.key;
     return definition;
@@ -513,6 +593,8 @@ export function activityDefinition(activity: TowerActivity): TowerActivityDefini
       enabled: false,
       recording: "full",
       form: {},
+      documentSlots: [],
+      otherDocuments: false,
     }
   );
 }
@@ -556,7 +638,7 @@ export function isTowerPhotoKind(value: unknown): value is TowerPhotoKind {
  * a random tail, with a prefix that keeps it clear of every built-in key and report route.
  */
 export function makeTowerConfigKey(
-  prefix: "c" | "f" | "p",
+  prefix: "c" | "f" | "p" | "d",
   label: string,
   existing: Iterable<string> = [],
 ): string {
@@ -812,6 +894,20 @@ export interface TowerPhoto {
   caption?: string;
 }
 
+/** A file attached to a progress update, under one of its activity's document slots. */
+export interface TowerDocument {
+  id: string;
+  /** The document slot's id. */
+  slot: string;
+  /** The slot's name when the file was attached, so the file still says what it is if the slot goes. */
+  slotLabel: string;
+  fileName: string;
+  url: string;
+  storagePath: string;
+  mimeType: string;
+  fileSize: number;
+}
+
 /**
  * The stretch a span update was recorded as part of (Stringing › Record stretch): one entry of
  * "Loc 1 to Loc 12 completed" writes an update on every span in between, each carrying this, so the
@@ -853,6 +949,8 @@ export interface TowerProgressUpdate {
   quantityM?: number;
   gps?: TowerGpsFix | null;
   photos: TowerPhoto[];
+  /** Files attached under the activity's document slots (none on updates made before they existed). */
+  documents: TowerDocument[];
   verificationState: TowerVerificationState;
   verifiedById?: string;
   verifiedByName?: string;
@@ -883,6 +981,10 @@ export interface TowerActivityState {
   /** Which required kinds have at least one photograph. Lets the missing-evidence report name the
    *  actual gap rather than just flagging a count mismatch. */
   presentPhotoKinds: TowerPhotoKind[];
+  /** Files attached under its document slots, on updates that were not rejected. */
+  documentCount?: number;
+  /** Document slots holding at least one of those files — what a required slot is checked against. */
+  presentDocumentSlots?: string[];
   reportPhotoUrl?: string;
   reportPhotoDate?: string;
   reportPhotoUpdateId?: string;
@@ -1198,6 +1300,28 @@ export function towerFieldsForRecord(fields: readonly TowerCustomFieldDef[]): To
   return fields.map((field) => (isActivityTowerField(field) && field.required ? { ...field, required: false } : field));
 }
 
+/** Tolerant read of an activity's stored document slots: malformed entries dropped, ids deduplicated. */
+export function readDocumentSlots(raw: unknown): TowerDocumentSlot[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const slots: TowerDocumentSlot[] = [];
+  for (const entry of raw) {
+    const stored = (entry ?? {}) as Record<string, unknown>;
+    const id = plainText(stored.id, 64);
+    if (!CONFIG_KEY_PATTERN.test(id) || id === OTHER_DOCUMENT_SLOT || seen.has(id)) continue;
+    seen.add(id);
+    slots.push({
+      id,
+      label: plainText(stored.label) || "Documents",
+      accept: TOWER_DOCUMENT_ACCEPTS.includes(stored.accept as TowerDocumentAccept)
+        ? (stored.accept as TowerDocumentAccept)
+        : "any",
+      required: stored.required === true,
+    });
+  }
+  return slots;
+}
+
 /** Tolerant read of a project's stored activity list. Missing or empty → the standard six. */
 export function readActivityConfig(raw: unknown): TowerActivityConfig[] {
   if (!Array.isArray(raw) || raw.length === 0) return defaultTowerActivityConfig();
@@ -1244,6 +1368,8 @@ export function readActivityConfig(raw: unknown): TowerActivityConfig[] {
       form: readActivityFormControl(stored.form),
       accent: isAccent(stored.accent) ? stored.accent : builtIn?.accent ?? "orange",
       photoSlots: slots,
+      documentSlots: readDocumentSlots(stored.documentSlots),
+      ...(stored.otherDocuments === true ? { otherDocuments: true } : {}),
       fields: readCustomFieldDefs(stored.fields),
     });
   }
@@ -1372,6 +1498,18 @@ export function validateTowerProgressSettings(
     labels.add(label.toLowerCase());
     if (activity.photoSlots.some((entry) => !entry.label.trim())) {
       errors.push({ field: activity.key, message: `A photograph slot on ${label} has no name.` });
+    }
+    const documentNames = new Set<string>();
+    for (const entry of activity.documentSlots ?? []) {
+      const name = entry.label.trim();
+      if (!name) {
+        errors.push({ field: activity.key, message: `A document on ${label} has no name.` });
+        continue;
+      }
+      if (documentNames.has(name.toLowerCase())) {
+        errors.push({ field: activity.key, message: `${label} has two documents called “${name}”.` });
+      }
+      documentNames.add(name.toLowerCase());
     }
     validateFieldDefs(activity.fields, label, errors);
   });
@@ -1540,7 +1678,14 @@ export function formatCustomFieldValue(
 /* ── Reading stored towers ──────────────────────────────────────────────────────────────────── */
 
 export function emptyActivityState(): TowerActivityState {
-  return { status: "Not Started", photoCount: 0, approvedPhotoCount: 0, presentPhotoKinds: [] };
+  return {
+    status: "Not Started",
+    photoCount: 0,
+    approvedPhotoCount: 0,
+    presentPhotoKinds: [],
+    documentCount: 0,
+    presentDocumentSlots: [],
+  };
 }
 
 export function emptyTowerActivities(): Record<TowerActivity, TowerActivityState> {
@@ -1578,6 +1723,12 @@ export function readActivityState(raw: unknown): TowerActivityState {
     photoCount: finiteNumber(stored.photoCount) ?? 0,
     approvedPhotoCount: finiteNumber(stored.approvedPhotoCount) ?? 0,
     presentPhotoKinds: presentKinds,
+    documentCount: finiteNumber(stored.documentCount) ?? 0,
+    presentDocumentSlots: Array.isArray(stored.presentDocumentSlots)
+      ? stored.presentDocumentSlots.filter(
+          (entry): entry is string => typeof entry === "string" && CONFIG_KEY_PATTERN.test(entry),
+        )
+      : [],
     reportPhotoUrl: optionalText(stored.reportPhotoUrl),
     reportPhotoDate: optionalText(stored.reportPhotoDate),
     reportPhotoUpdateId: optionalText(stored.reportPhotoUpdateId),
@@ -1707,6 +1858,15 @@ export function missingRequiredPhotoKinds(
   );
 }
 
+/** Required document slots an activity still lacks, given the slots that hold a file. */
+export function missingRequiredDocumentSlots(
+  definition: Pick<TowerActivityDefinition, "documentSlots">,
+  presentSlots: readonly string[],
+): TowerDocumentSlot[] {
+  const present = new Set(presentSlots);
+  return (definition.documentSlots ?? []).filter((entry) => entry.required && !present.has(entry.id));
+}
+
 /** Whether an activity's stored state satisfies its minimum evidence set. */
 export function hasCompleteEvidence(
   activity: TowerActivity,
@@ -1752,6 +1912,8 @@ export interface TowerProgressUpdateInput {
    * Left out, the tower's stored values are checked — what a one-click record would leave them at.
    */
   towerFields?: TowerCustomFieldValues;
+  /** Document slots given a file with this update (Settings › Activities › Documents); left out, none. */
+  documentSlots?: string[];
 }
 
 export interface TowerProgressValidation {
@@ -1856,6 +2018,23 @@ export function validateTowerProgressUpdate(
     const towerFields = towerFieldsForActivity(settings.towerFields ?? [], input.activity);
     for (const issue of validateCustomFieldValues(towerFields, input.towerFields ?? tower.customFields)) {
       errors.push(issue.message);
+    }
+  }
+
+  // Documents a slot requires are needed to complete, whatever the project's photograph rule — files
+  // already attached on earlier updates count. A stretch entry (Stringing) attaches none and is not
+  // held to them, as with the tower fields; the pictorial bulk planner checks them itself.
+  if (!rules.anyTransition && isActivityComplete(input.toStatus)) {
+    const missingDocuments = missingRequiredDocumentSlots(definition, [
+      ...(tower.activities[input.activity]?.presentDocumentSlots ?? []),
+      ...(input.documentSlots ?? []),
+    ]);
+    if (missingDocuments.length) {
+      errors.push(
+        `${definition.label} cannot be completed without its documents. Missing: ${missingDocuments
+          .map((entry) => entry.label)
+          .join(", ")}.`,
+      );
     }
   }
 

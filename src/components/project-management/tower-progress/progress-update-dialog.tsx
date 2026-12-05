@@ -16,8 +16,10 @@ import {
   Camera,
   CheckCircle2,
   Crosshair,
+  FileText,
   Info,
   Loader2,
+  Paperclip,
   X,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -46,12 +48,17 @@ import { cn } from "@/lib/utils";
 import {
   TOWER_ACTIVITIES,
   TOWER_ACTIVITY_LIST,
+  TOWER_DOCUMENT_ACCEPT_LABELS,
+  acceptsDocument,
   activityFormUse,
   activityDefinition,
   activityStatusNeedsReason,
   cleanCustomFieldValues,
   defaultTowerActivity,
+  documentAcceptAttribute,
+  formatFileSize,
   formatGps,
+  OTHER_DOCUMENT_SLOT,
   isActivityComplete,
   missingRequiredPhotoKinds,
   nextActivityStatuses,
@@ -66,6 +73,7 @@ import {
   type TowerActivity,
   type TowerActivityStatus,
   type TowerCustomFieldValues,
+  type TowerDocumentSlot,
   type TowerGpsFix,
   type TowerPhotoKind,
 } from "@/lib/project-management-tower-progress";
@@ -94,6 +102,21 @@ interface StagedPhoto {
   isReportPhoto: boolean;
   previewUrl: string;
 }
+
+/** A file chosen for one of the activity's document slots (Settings › Activities › Documents). */
+interface StagedDocument {
+  id: string;
+  file: File;
+  activity: TowerActivity;
+  slot: string;
+  slotLabel: string;
+}
+
+/** A scanned permission letter or a test report is rarely past 10 MB; 25 MB leaves room for a bundle. */
+const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
+const MAX_DOCUMENTS_PER_UPDATE = 20;
+/** One empty list for an activity without documents, so it is the same list every render. */
+const NO_DOCUMENT_SLOTS: TowerDocumentSlot[] = [];
 
 /**
  * Upload limits. A modern phone produces 4–8 MB per frame and a foundation completion carries four
@@ -124,6 +147,12 @@ export function ProgressUpdateDialog({
   const { project, settings, actor, reload } = useTowerProgress();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const documentInputRef = useRef<HTMLInputElement>(null);
+  /** The document slot the picker is open for. */
+  const pickingSlotRef = useRef<TowerDocumentSlot | null>(null);
+  const [documents, setDocuments] = useState<StagedDocument[]>([]);
+  /** The name typed for an Other document, before its files are picked. */
+  const [otherName, setOtherName] = useState("");
 
   const [selectedActivity, setSelectedActivity] = useState<TowerActivity>(() => runnableActivity(activity));
   const [toStatus, setToStatus] = useState<TowerActivityStatus>("In Progress");
@@ -174,6 +203,8 @@ export function ProgressUpdateDialog({
     setQuantity("");
     setGps(null);
     clearPhotos();
+    setDocuments([]);
+    setOtherName("");
   }, [open, activity, clearPhotos]);
 
   // The default next status is the most likely one: the first allowed transition, which for an
@@ -253,6 +284,21 @@ export function ProgressUpdateDialog({
 
   const stagedKinds = useMemo(() => photos.map((photo) => photo.kind), [photos]);
 
+  // Files chosen for this activity's document slots. Files chosen before the activity was switched
+  // stay out of sight and out of the upload, rather than landing under another activity.
+  const documentSlots = definition.documentSlots ?? NO_DOCUMENT_SLOTS;
+  // Files under a name the uploader types, when the activity allows them (Settings › Documents).
+  const otherAllowed = definition.otherDocuments === true;
+  const activityDocuments = useMemo(() => {
+    const ids = new Set(documentSlots.map((slot) => slot.id));
+    if (otherAllowed) ids.add(OTHER_DOCUMENT_SLOT);
+    return documents.filter((entry) => entry.activity === selectedActivity && ids.has(entry.slot));
+  }, [documents, documentSlots, otherAllowed, selectedActivity]);
+  const stagedDocumentSlots = useMemo(
+    () => Array.from(new Set(activityDocuments.map((entry) => entry.slot))),
+    [activityDocuments],
+  );
+
   const validation = useMemo(() => {
     if (!tower) return { errors: [], warnings: [], evidenceShortfall: false };
     return validateTowerProgressUpdate(
@@ -268,6 +314,7 @@ export function ProgressUpdateDialog({
         photoKinds: stagedKinds,
         customFields: customValues,
         towerFields: towerValues,
+        documentSlots: stagedDocumentSlots,
       },
       { tower, settings },
     );
@@ -284,6 +331,7 @@ export function ProgressUpdateDialog({
     stagedKinds,
     customValues,
     towerValues,
+    stagedDocumentSlots,
     settings,
   ]);
 
@@ -367,6 +415,101 @@ export function ProgressUpdateDialog({
     );
   };
 
+  /** Opens the file picker for one document slot, offering only the files it takes. */
+  const pickDocuments = (slot: TowerDocumentSlot) => {
+    const input = documentInputRef.current;
+    if (!input) return;
+    pickingSlotRef.current = slot;
+    input.accept = documentAcceptAttribute(slot.accept) ?? "";
+    input.click();
+  };
+
+  const handleDocumentFiles = (files: FileList | null) => {
+    const slot = pickingSlotRef.current;
+    if (!files?.length || !slot) return;
+    const accepted: StagedDocument[] = [];
+    const rejected: string[] = [];
+    Array.from(files).forEach((file, index) => {
+      if (activityDocuments.length + accepted.length >= MAX_DOCUMENTS_PER_UPDATE) {
+        rejected.push(`${file.name} (limit is ${MAX_DOCUMENTS_PER_UPDATE} documents per update)`);
+        return;
+      }
+      if (!acceptsDocument(slot.accept, file)) {
+        rejected.push(`${file.name} (${slot.label} takes ${TOWER_DOCUMENT_ACCEPT_LABELS[slot.accept].toLowerCase()})`);
+        return;
+      }
+      if (file.size > MAX_DOCUMENT_BYTES) {
+        rejected.push(`${file.name} (over ${Math.round(MAX_DOCUMENT_BYTES / 1024 / 1024)} MB)`);
+        return;
+      }
+      accepted.push({
+        id: `${Date.now()}-${index}-${file.name}`,
+        file,
+        activity: selectedActivity,
+        slot: slot.id,
+        slotLabel: slot.label,
+      });
+    });
+    if (accepted.length) {
+      setDocuments((current) => [...current, ...accepted]);
+      // The name is used; the box is ready for the next paper.
+      if (slot.id === OTHER_DOCUMENT_SLOT) setOtherName("");
+    }
+    if (rejected.length) {
+      toast({
+        title: `${rejected.length} file${rejected.length === 1 ? "" : "s"} not attached`,
+        description: rejected.join("; "),
+        variant: "destructive",
+      });
+    }
+    if (documentInputRef.current) documentInputRef.current.value = "";
+  };
+
+  /** Files chosen and not yet uploaded, one line each; `named` puts the typed name first (Other). */
+  const stagedDocumentList = (entries: readonly StagedDocument[], named = false) =>
+    entries.length ? (
+      <ul className="space-y-1">
+        {entries.map((entry) => (
+          <li
+            key={entry.id}
+            className="flex min-w-0 items-center gap-2 rounded-md border bg-muted/30 py-1 pl-2 pr-1 text-xs"
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {named ? (
+              <span className="max-w-[45%] shrink-0 truncate font-semibold" title={entry.slotLabel}>
+                {entry.slotLabel}
+              </span>
+            ) : null}
+            <span className="min-w-0 flex-1 truncate" title={entry.file.name}>
+              {entry.file.name}
+            </span>
+            <span className="shrink-0 tabular-nums text-muted-foreground">{formatFileSize(entry.file.size)}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="hr-inline-action h-9 w-9 shrink-0 sm:h-6 sm:w-6"
+              onClick={() => removeDocument(entry.id)}
+              disabled={isSaving}
+              aria-label={`Remove ${entry.file.name}`}
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </li>
+        ))}
+      </ul>
+    ) : null;
+
+  /** Opens the picker for files under the name typed in the Other row. */
+  const pickOtherDocuments = () => {
+    const label = otherName.trim().slice(0, 120);
+    if (!label) return;
+    pickDocuments({ id: OTHER_DOCUMENT_SLOT, label, accept: "any", required: false });
+  };
+
+  const removeDocument = (id: string) =>
+    setDocuments((current) => current.filter((entry) => entry.id !== id));
+
   const handleCaptureGps = async () => {
     setIsCapturingGps(true);
     const fix = await captureGpsFix();
@@ -409,6 +552,11 @@ export function ProgressUpdateDialog({
           quantityM: quantity.trim() ? Number(quantity) : undefined,
           gps,
           photos: uploads,
+          documents: activityDocuments.map((entry) => ({
+            file: entry.file,
+            slot: entry.slot,
+            slotLabel: entry.slotLabel,
+          })),
           evidenceShortfall: validation.evidenceShortfall,
           customFields: cleanCustomFieldValues(
             definition.fields,
@@ -443,6 +591,7 @@ export function ProgressUpdateDialog({
         });
       }
       clearPhotos();
+      setDocuments([]);
       onOpenChange(false);
       await reload();
       onSaved?.();
@@ -450,8 +599,9 @@ export function ProgressUpdateDialog({
       console.error("Failed to record the tower progress update:", error);
       toast({
         title: "Could not save the update",
-        description:
-          "Nothing was recorded — the photographs did not upload. Check your connection and try again.",
+        description: activityDocuments.length
+          ? "Nothing was recorded — the files did not upload. Check your connection and try again."
+          : "Nothing was recorded — the photographs did not upload. Check your connection and try again.",
         variant: "destructive",
       });
     } finally {
@@ -761,6 +911,108 @@ export function ProgressUpdateDialog({
             </div>
           ) : null}
 
+          {/* ── Documents (Settings › Activities › Documents): several files per name ─────── */}
+          {documentSlots.length || otherAllowed ? (
+            <div className="space-y-3 rounded-lg border p-3">
+              <div className="flex items-center gap-1.5">
+                <p className="text-sm font-semibold">Documents</p>
+                <InfoTip label="About documents">
+                  Several files can go under each. One marked * needs at least one file before{" "}
+                  {definition.label} can be completed — files attached on earlier updates count.
+                  {otherAllowed ? " Under Other, type the document's name first, then add its files." : ""}
+                </InfoTip>
+              </div>
+              <input
+                ref={documentInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(event) => handleDocumentFiles(event.target.files)}
+              />
+              <div className="divide-y divide-border/60 rounded-md border">
+                {documentSlots.map((slot) => {
+                  const staged = activityDocuments.filter((entry) => entry.slot === slot.id);
+                  const onRecord = (state?.presentDocumentSlots ?? []).includes(slot.id);
+                  return (
+                    <div key={slot.id} className="space-y-2 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="min-w-0 text-sm font-medium">
+                          {slot.label}
+                          {slot.required ? <span className="text-destructive"> *</span> : null}
+                          <span className="ml-2 text-xs font-normal text-muted-foreground">
+                            {TOWER_DOCUMENT_ACCEPT_LABELS[slot.accept]}
+                          </span>
+                        </p>
+                        <div className="flex w-full items-center gap-2 sm:w-auto">
+                          {onRecord ? (
+                            <StatusBadge tone="success">On record</StatusBadge>
+                          ) : slot.required && !staged.length ? (
+                            <StatusBadge tone="danger">Needed to complete</StatusBadge>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="ml-auto border-dashed max-sm:h-11 max-sm:flex-1 sm:ml-0 sm:border-solid"
+                            onClick={() => pickDocuments(slot)}
+                            disabled={isSaving || activityDocuments.length >= MAX_DOCUMENTS_PER_UPDATE}
+                          >
+                            <Paperclip className="mr-2 h-4 w-4" />
+                            Add files
+                          </Button>
+                        </div>
+                      </div>
+                      {stagedDocumentList(staged)}
+                    </div>
+                  );
+                })}
+                {/* Other: the person uploading names the paper (Settings › Documents › Other documents). */}
+                {otherAllowed ? (
+                  <div className="space-y-2 p-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Label htmlFor="progress-other-document" className="shrink-0 text-sm font-medium">
+                        Other
+                      </Label>
+                      <Input
+                        id="progress-other-document"
+                        value={otherName}
+                        maxLength={120}
+                        placeholder="Document name, e.g. Landowner NOC"
+                        disabled={isSaving}
+                        onChange={(event) => setOtherName(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            pickOtherDocuments();
+                          }
+                        }}
+                        className="h-9 min-w-0 flex-1 basis-48"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="border-dashed max-sm:h-11 max-sm:w-full sm:border-solid"
+                        onClick={pickOtherDocuments}
+                        disabled={
+                          isSaving || !otherName.trim() || activityDocuments.length >= MAX_DOCUMENTS_PER_UPDATE
+                        }
+                        title={otherName.trim() ? undefined : "Type the document's name first"}
+                      >
+                        <Paperclip className="mr-2 h-4 w-4" />
+                        Add files
+                      </Button>
+                    </div>
+                    {stagedDocumentList(
+                      activityDocuments.filter((entry) => entry.slot === OTHER_DOCUMENT_SLOT),
+                      true,
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {summaryErrors.length ? (
             <Alert variant="destructive">
               <AlertTriangle className="h-4 w-4" />
@@ -817,9 +1069,13 @@ export function ProgressUpdateDialog({
             {/* Truncates rather than overflowing the half-width phone footer while uploading. */}
             <span className="truncate">
               {isSaving
-                ? photos.length
-                  ? `Uploading ${photos.length} photograph${photos.length === 1 ? "" : "s"}…`
-                  : "Saving…"
+                ? activityDocuments.length
+                  ? `Uploading ${photos.length + activityDocuments.length} file${
+                      photos.length + activityDocuments.length === 1 ? "" : "s"
+                    }…`
+                  : photos.length
+                    ? `Uploading ${photos.length} photograph${photos.length === 1 ? "" : "s"}…`
+                    : "Saving…"
                 : "Record progress"}
             </span>
           </Button>

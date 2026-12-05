@@ -67,6 +67,7 @@ import {
   type TowerActivityState,
   type TowerActivityStatus,
   type TowerCustomFieldValues,
+  type TowerDocument,
   type TowerGpsFix,
   type TowerPhoto,
   type TowerPhotoKind,
@@ -171,6 +172,28 @@ const readPhotos = (raw: unknown): TowerPhoto[] => {
     .filter((photo): photo is TowerPhoto => Boolean(photo));
 };
 
+/** Tolerant read of an update's attached documents: entries without a file address are dropped. */
+const readDocuments = (raw: unknown): TowerDocument[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry, index): TowerDocument | undefined => {
+      const stored = (entry ?? {}) as Record<string, unknown>;
+      const url = String(stored.url ?? "");
+      if (!url) return undefined;
+      return {
+        id: String(stored.id ?? `document-${index}`),
+        slot: String(stored.slot ?? ""),
+        slotLabel: String(stored.slotLabel ?? "") || "Document",
+        fileName: String(stored.fileName ?? "") || "file",
+        url,
+        storagePath: String(stored.storagePath ?? ""),
+        mimeType: String(stored.mimeType ?? ""),
+        fileSize: Number(stored.fileSize ?? 0) || 0,
+      };
+    })
+    .filter((document): document is TowerDocument => Boolean(document));
+};
+
 /**
  * Whether a stored update belongs to one of the tracked activities. Updates recorded against the
  * retired structure activity stay in the register untouched but are left out of every read — the
@@ -222,6 +245,7 @@ export function readTowerProgressUpdate(id: string, raw: unknown): TowerProgress
     quantityM: Number.isFinite(quantity) && quantity > 0 ? quantity : undefined,
     gps: readGps(stored.gps),
     photos: readPhotos(stored.photos),
+    documents: readDocuments(stored.documents),
     verificationState: (["Pending", "Approved", "Rejected"] as const).includes(
       stored.verificationState as TowerVerificationState,
     )
@@ -637,6 +661,61 @@ async function uploadPhotos(
   }
 }
 
+/** A file chosen on the progress form, with the document slot it goes under. */
+export interface DocumentUploadInput {
+  file: File;
+  slot: string;
+  slotLabel: string;
+}
+
+/** Beside the activity's photographs, in a folder of their own. */
+const documentStoragePath = (
+  globalProjectId: string,
+  towerId: string,
+  activity: TowerActivity,
+  slot: string,
+  fileName: string,
+) =>
+  `project-management/tower-progress/${globalProjectId}/${towerId}/${activity}/documents/${Date.now()}-${slot}-${safeFileName(fileName)}`;
+
+/** Uploads an update's documents, as uploaded (no conversion); a failure removes what went up. */
+async function uploadDocuments(
+  globalProjectId: string,
+  towerId: string,
+  activity: TowerActivity,
+  documents: readonly DocumentUploadInput[],
+): Promise<TowerDocument[]> {
+  const uploaded: TowerDocument[] = [];
+  try {
+    for (const input of documents) {
+      const path = documentStoragePath(globalProjectId, towerId, activity, input.slot, input.file.name);
+      const target = storageRef(storage, path);
+      const mimeType = input.file.type || "application/octet-stream";
+      await uploadBytes(target, input.file, {
+        contentType: mimeType,
+        // Opens or downloads under the name it was uploaded with, not the storage path's.
+        contentDisposition: `inline; filename*=UTF-8''${encodeURIComponent(input.file.name)}`,
+      });
+      uploaded.push({
+        id: path,
+        slot: input.slot,
+        slotLabel: input.slotLabel,
+        fileName: input.file.name,
+        url: await getDownloadURL(target),
+        storagePath: path,
+        mimeType,
+        fileSize: input.file.size,
+      });
+    }
+    return uploaded;
+  } catch (error) {
+    await Promise.all(
+      uploaded.map((document) => deleteObject(storageRef(storage, document.storagePath)).catch(() => undefined)),
+    );
+    throw error;
+  }
+}
+
 /* ── Recompute ──────────────────────────────────────────────────────────────────────────────── */
 
 /** Firestore rejects `undefined`, so optional fields are dropped rather than written as null — a
@@ -648,6 +727,8 @@ function serialiseActivityState(state: TowerActivityState): Record<string, unkno
     photoCount: state.photoCount,
     approvedPhotoCount: state.approvedPhotoCount,
     presentPhotoKinds: state.presentPhotoKinds,
+    documentCount: state.documentCount ?? 0,
+    presentDocumentSlots: state.presentDocumentSlots ?? [],
   };
   const optional: Array<[string, unknown]> = [
     ["plannedStartDate", state.plannedStartDate],
@@ -756,6 +837,8 @@ export interface RecordProgressInput {
   quantityM?: number;
   gps?: TowerGpsFix | null;
   photos: PhotoUploadInput[];
+  /** Files for the activity's document slots (Settings › Activities › Documents). */
+  documents?: DocumentUploadInput[];
   /** True when the update was saved short of its evidence set under `warn` enforcement. */
   evidenceShortfall: boolean;
   /** The activity’s progress-field values, already parsed (cleanCustomFieldValues). */
@@ -821,6 +904,18 @@ export async function recordTowerProgressUpdate(
   const photos = input.photos.length
     ? await uploadPhotos(context.globalProjectId, input.tower.id, input.activity, input.photos)
     : [];
+  let documents: TowerDocument[] = [];
+  if (input.documents?.length) {
+    try {
+      documents = await uploadDocuments(context.globalProjectId, input.tower.id, input.activity, input.documents);
+    } catch (error) {
+      // Nothing is recorded, so the photographs already up would be unreachable: take them down.
+      await Promise.all(
+        photos.map((photo) => deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined)),
+      );
+      throw error;
+    }
+  }
 
   // With verification switched off, an update is born approved — otherwise every tower would sit
   // permanently short of client-ready evidence on a project that deliberately runs without a gate.
@@ -853,6 +948,7 @@ export async function recordTowerProgressUpdate(
   if (input.quantityM !== undefined && Number.isFinite(input.quantityM)) {
     payload.quantityM = input.quantityM;
   }
+  if (documents.length) payload.documents = documents;
   const customFields = readCustomFieldValues(input.customFields ?? {});
   if (Object.keys(customFields).length) payload.customFields = customFields;
   // The tower fields entered with this update, as a record of what the site set at the time.
@@ -868,8 +964,8 @@ export async function recordTowerProgressUpdate(
     await setDoc(reference, payload);
   } catch (error) {
     await Promise.all(
-      photos.map((photo) =>
-        deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined),
+      [...photos, ...documents].map((file) =>
+        deleteObject(storageRef(storage, file.storagePath)).catch(() => undefined),
       ),
     );
     throw error;
@@ -902,6 +998,7 @@ export async function recordTowerProgressUpdate(
       toStatus: input.toStatus,
       progressDate: input.progressDate,
       photoCount: photos.length,
+      documentCount: documents.length,
       evidenceShortfall: input.evidenceShortfall,
       gps: input.gps ? `${input.gps.latitude},${input.gps.longitude}` : null,
     },
@@ -1067,6 +1164,12 @@ export async function deleteTowerProgressUpdate(
         .map((photo) => deleteObject(storageRef(storage, photo.storagePath)).catch(() => undefined)),
     );
   }
+  // Its documents are its own (a stretch attaches none), so they always go with it.
+  await Promise.all(
+    update.documents
+      .filter((document) => document.storagePath)
+      .map((document) => deleteObject(storageRef(storage, document.storagePath)).catch(() => undefined)),
+  );
   await recomputeTower(context.globalProjectId, update.towerId, actor);
   void logUserActivity({
     userId: actor.id,
@@ -1080,6 +1183,7 @@ export async function deleteTowerProgressUpdate(
       activity: update.activity,
       progressDate: update.progressDate,
       photoCount: update.photos.length,
+      documentCount: update.documents.length,
     },
     recordId: update.id,
     recordRef: `${update.towerNo} · ${update.activity}`,
