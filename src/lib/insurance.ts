@@ -60,6 +60,59 @@ function monthsBetween(frequency: PremiumFrequency): number {
 export const PERSONAL_LIFECYCLE = ['Active', 'Paid-Up', 'Surrendered', 'Claimed', 'Closed'] as const;
 export type PersonalLifecycle = (typeof PERSONAL_LIFECYCLE)[number];
 
+/** Renewable cover is never paid-up, surrendered or claimed out — it is renewed or it is closed. */
+export const RENEWABLE_LIFECYCLE = ['Active', 'Closed'] as const satisfies readonly PersonalLifecycle[];
+
+// ─── cover type ───────────────────────────────────────────────────────────────
+
+/**
+ * How a personal policy runs. "maturity" policies (life, endowment, money-back) pay premiums over a
+ * term and end on a maturity date with a payout. "renewal" policies (health, motor, travel) cover
+ * one period at a time, usually a year, and carry on only when the next period is renewed; they
+ * never mature, so asking for a maturity date or a premium-paying term makes no sense for them.
+ */
+export const COVER_TYPES = ['renewal', 'maturity'] as const;
+export type CoverType = (typeof COVER_TYPES)[number];
+
+export const COVER_TYPE_LABEL: Record<CoverType, string> = {
+  renewal: 'Renewable — Health, Motor, Travel',
+  maturity: 'With Maturity — Life, Endowment',
+};
+
+/** Category names that are renewable cover unless the policy says otherwise. */
+const RENEWABLE_CATEGORY = /\b(health|mediclaim|medi-claim|medical|hospital\w*|top[\s-]?up|motor|vehicle|car|bike|two[\s-]?wheeler|travel|accident\w*|fire)\b/i;
+
+/** The cover type a category suggests when a policy is recorded under it. */
+export function coverTypeForCategory(category: string | null | undefined): CoverType {
+  return category && RENEWABLE_CATEGORY.test(category) ? 'renewal' : 'maturity';
+}
+
+/** A policy's cover type: as recorded, else what its category suggests (rows saved before it was captured). */
+export function policyCoverType(policy: { cover_type?: string | null; policy_category?: string | null }): CoverType {
+  if (policy.cover_type === 'renewal' || policy.cover_type === 'maturity') return policy.cover_type;
+  return coverTypeForCategory(policy.policy_category);
+}
+
+/** Longest single period a renewable policy is sold for (health plans run 1, 2 or 3 years). */
+export const MAX_COVER_YEARS = 5;
+
+/** Years in one period of a renewable policy: N for "Every N Years", otherwise one. */
+export function coverPeriodYears(policy: { payment_type?: string | null }): number {
+  return Math.min(intervalYears(policy.payment_type) ?? 1, MAX_COVER_YEARS);
+}
+
+/** The premium frequency stored for a renewable policy with periods of `years` years. */
+export function coverPeriodFrequency(years: number): PremiumFrequency {
+  const y = Math.min(Math.max(1, Math.floor(years || 1)), MAX_COVER_YEARS);
+  return y >= 2 ? multiYearFrequency(y) : 'Yearly';
+}
+
+/** The period that follows cover ending on `until`: from the next day, for `years` years. */
+export function nextCoverPeriod(until: Date, years: number): { from: Date; until: Date } {
+  const from = addDays(startOfDay(until), 1);
+  return { from, until: coverEndDate(from, Math.max(1, years), 0) as Date };
+}
+
 export const PROJECT_LIFECYCLE = ['Active', 'Close', 'Not Required', 'Expired'] as const;
 export type ProjectLifecycle = (typeof PROJECT_LIFECYCLE)[number];
 
@@ -277,6 +330,16 @@ export const PERSONAL_STATE_LABEL: Record<PersonalPolicyState, string> = {
   closed: 'Closed',
 };
 
+/** Renewable cover is "due for renewal" and then "expired" where a premium-paying policy is due and lapsed. */
+const RENEWAL_STATE_LABEL: Partial<Record<PersonalPolicyState, string>> = {
+  'due-soon': 'Renewal Due',
+  lapsed: 'Expired',
+};
+
+export function personalStateLabel(state: PersonalPolicyState, renewable = false): string {
+  return (renewable && RENEWAL_STATE_LABEL[state]) || PERSONAL_STATE_LABEL[state];
+}
+
 /** States that need someone to pay a premium. */
 export const PREMIUM_ACTION_STATES: readonly PersonalPolicyState[] = ['due-soon', 'grace', 'lapsed'];
 
@@ -289,6 +352,11 @@ export interface PersonalPolicyLike {
   date_of_comm?: unknown;
   tenure?: number | null;
   grace_period_days?: number | null;
+  policy_category?: string | null;
+  cover_type?: string | null;
+  /** Renewable cover only: the policy period it is on now. */
+  cover_from?: unknown;
+  cover_until?: unknown;
 }
 
 export function policyFrequency(policy: { payment_type?: string | null }): PremiumFrequency {
@@ -301,11 +369,35 @@ export function isPersonalInForce(policy: { status?: string | null }): boolean {
 }
 
 /**
+ * The date a personal policy next needs money: its unpaid premium, or for renewable cover the day
+ * the current period ends. Renewable rows saved before the cover period was captured carry that
+ * expiry as their "maturity" date, so it stands in when there is nothing better.
+ */
+export function personalNextDue(policy: PersonalPolicyLike): Date | null {
+  const due = toDate(policy.due_date);
+  if (due || policyCoverType(policy) !== 'renewal' || !isPersonalInForce(policy)) return due;
+  return toDate(policy.cover_until) ?? toDate(policy.date_of_maturity);
+}
+
+/**
+ * The period renewable cover is on now. `recorded` is false when it had to be worked back from the
+ * expiry of a row saved before the period was captured — worth confirming on the policy.
+ */
+export function currentCoverPeriod(policy: PersonalPolicyLike): { from: Date | null; until: Date | null; recorded: boolean } {
+  const until = toDate(policy.cover_until);
+  if (until) return { from: toDate(policy.cover_from), until, recorded: true };
+  const expiry = personalNextDue(policy) ?? toDate(policy.date_of_maturity);
+  if (!expiry) return { from: toDate(policy.date_of_comm), until: null, recorded: false };
+  return { from: addMonths(addDays(startOfDay(expiry), 1), -12 * coverPeriodYears(policy)), until: expiry, recorded: false };
+}
+
+/**
  * The standing of a personal policy today.
  *
  * A stored lifecycle other than Active wins — a surrendered policy is surrendered whatever its
  * dates say. Then maturity; then the next unpaid premium against its grace period. A policy in force
- * with no next due date has paid every premium.
+ * with no next due date has paid every premium. Renewable cover never matures: its next due date is
+ * the end of the period, and past it the policy is in its renewal grace and then expired.
  */
 export function personalPolicyState(policy: PersonalPolicyLike, now: Date = new Date()): PersonalPolicyState {
   switch (policy.status) {
@@ -315,9 +407,9 @@ export function personalPolicyState(policy: PersonalPolicyLike, now: Date = new 
     case 'Closed': return 'closed';
     default: break;
   }
-  const maturity = toDate(policy.date_of_maturity);
+  const maturity = policyCoverType(policy) === 'renewal' ? null : toDate(policy.date_of_maturity);
   if (maturity && startOfDay(maturity) <= startOfDay(now)) return 'matured';
-  const due = toDate(policy.due_date);
+  const due = personalNextDue(policy);
   if (!due) return 'active';
   const state = dueState(due, now, graceDays(policyFrequency(policy), policy.grace_period_days));
   return state === 'upcoming' ? 'active' : state;
@@ -503,7 +595,7 @@ export function premiumOutflows(
   for (const p of personal) {
     const state = personalPolicyState(p, now);
     if (!['active', 'due-soon', 'grace', 'lapsed'].includes(state)) continue;
-    const due = toDate(p.due_date);
+    const due = personalNextDue(p);
     if (!due) continue;
     const inputs: ScheduleInputs = {
       commencement: toDate(p.date_of_comm),
@@ -511,6 +603,8 @@ export function premiumOutflows(
       termYears: p.tenure ?? 0,
       maturity: toDate(p.date_of_maturity),
     };
+    // Renewable cover has no schedule or end: each renewal falls when the period after it ends.
+    const renewalYears = policyCoverType(p) === 'renewal' ? coverPeriodYears(p) : 0;
     let cursor: Date | null = due;
     let guard = 0;
     while (cursor && startOfDay(cursor) < end && guard++ < 600) {
@@ -525,7 +619,7 @@ export function premiumOutflows(
         company: p.insurance_company,
         overdue,
       });
-      cursor = nextDueAfterPayment(inputs, cursor);
+      cursor = renewalYears ? nextCoverPeriod(cursor, renewalYears).until : nextDueAfterPayment(inputs, cursor);
     }
   }
 

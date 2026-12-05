@@ -6,6 +6,14 @@ import {
   compactInr,
   premiumByInsurer,
   coverEndDate,
+  coverPeriodFrequency,
+  coverPeriodYears,
+  coverTypeForCategory,
+  currentCoverPeriod,
+  nextCoverPeriod,
+  personalNextDue,
+  personalStateLabel,
+  policyCoverType,
   dayKey,
   dueState,
   firstInstalmentFrom,
@@ -279,4 +287,72 @@ test('premium by insurer counts live cover only and folds the tail into Other', 
   const many = ['A', 'B', 'C', 'D'].map((n, i) => ({ insurance_company: n, premium: 100 - i, status: 'Active', insured_until: at('2027-06-01') }));
   const folded = premiumByInsurer([], many, now, 3);
   assert.deepEqual(folded.map((r) => [r.name, r.total, r.policies]), [['A', 100, 1], ['B', 99, 1], ['Other', 195, 2]]);
+});
+
+test('health and other general cover is renewable; life plans have maturity', () => {
+  for (const c of ['Health Insurance', 'Mediclaim', 'Family Floater (Health)', 'Super Top-up', 'Motor', 'Car Insurance', 'Travel', 'Personal Accident']) {
+    assert.equal(coverTypeForCategory(c), 'renewal', c);
+  }
+  for (const c of ['Life Insurance', 'Endowment', 'Term Insurance', 'ULIP', 'Pension', 'Money Back', '', null]) {
+    assert.equal(coverTypeForCategory(c), 'maturity', String(c));
+  }
+  // What the policy says wins over its category.
+  assert.equal(policyCoverType({ policy_category: 'Health', cover_type: 'maturity' }), 'maturity');
+  assert.equal(policyCoverType({ policy_category: 'Life', cover_type: 'renewal' }), 'renewal');
+  assert.equal(policyCoverType({ policy_category: 'Health' }), 'renewal', 'older rows fall back to the category');
+});
+
+test('renewable periods: length, frequency and the period after', () => {
+  assert.equal(coverPeriodYears({ payment_type: 'Yearly' }), 1);
+  assert.equal(coverPeriodYears({ payment_type: 'Every 3 Years' }), 3);
+  assert.equal(coverPeriodYears({ payment_type: 'Monthly' }), 1, 'older rows saved monthly still renew yearly');
+  assert.equal(coverPeriodFrequency(1), 'Yearly');
+  assert.equal(coverPeriodFrequency(2), 'Every 2 Years');
+  const next = nextCoverPeriod(at('2027-03-31'), 1);
+  assert.deepEqual([dayKey(next.from), dayKey(next.until)], ['2027-04-01', '2028-03-31']);
+  const leap = nextCoverPeriod(at('2027-02-28'), 1);
+  assert.deepEqual([dayKey(leap.from), dayKey(leap.until)], ['2027-03-01', '2028-02-29']);
+  const twoYear = nextCoverPeriod(at('2026-10-31'), 2);
+  assert.deepEqual([dayKey(twoYear.from), dayKey(twoYear.until)], ['2026-11-01', '2028-10-31']);
+});
+
+test('renewable cover never matures: it is due for renewal, then in grace, then expired', () => {
+  const now = at('2026-09-29');
+  const health = { policy_category: 'Health', cover_type: 'renewal', payment_type: 'Yearly', cover_from: at('2025-10-11'), cover_until: at('2026-10-10'), due_date: at('2026-10-10') };
+  assert.equal(personalPolicyState(health, now), 'due-soon');
+  assert.equal(personalStateLabel('due-soon', true), 'Renewal Due');
+  assert.equal(personalStateLabel('lapsed', true), 'Expired');
+  assert.equal(personalStateLabel('lapsed', false), 'Lapsed');
+  // A maturity date left on a health row (the old form asked for one) does not mature it.
+  assert.equal(personalPolicyState({ ...health, date_of_maturity: at('2026-09-01') }, now), 'due-soon');
+  assert.equal(personalPolicyState({ ...health, cover_until: at('2026-09-20'), due_date: at('2026-09-20') }, now), 'grace');
+  assert.equal(personalPolicyState({ ...health, cover_until: at('2026-08-01'), due_date: at('2026-08-01') }, now), 'lapsed');
+  assert.equal(personalPolicyState({ ...health, status: 'Closed', due_date: null }, now), 'closed');
+});
+
+test('older health rows: the renewal falls back to the expiry saved as maturity', () => {
+  const now = at('2026-09-29');
+  const legacy = { policy_category: 'Health Insurance', payment_type: 'Yearly', tenure: 1, date_of_comm: at('2025-10-15'), date_of_maturity: at('2026-10-14'), due_date: null };
+  assert.equal(dayKey(personalNextDue(legacy)), '2026-10-14');
+  assert.equal(personalPolicyState(legacy, now), 'due-soon');
+  const period = currentCoverPeriod(legacy);
+  assert.equal(period.recorded, false);
+  assert.deepEqual([dayKey(period.from), dayKey(period.until)], ['2025-10-15', '2026-10-14']);
+  // A recorded period is taken as it is.
+  const recorded = currentCoverPeriod({ ...legacy, cover_from: at('2025-11-01'), cover_until: at('2026-10-31') });
+  assert.equal(recorded.recorded, true);
+  assert.equal(dayKey(recorded.until), '2026-10-31');
+  // Closed rows have nothing due; life rows never take the fallback.
+  assert.equal(personalNextDue({ ...legacy, status: 'Closed' }), null);
+  assert.equal(personalNextDue({ ...legacy, policy_category: 'Life' }), null);
+});
+
+test('forecast renews renewable cover every period with no end', () => {
+  const now = at('2026-09-29');
+  const health = {
+    id: 'h', policy_no: 'H1', insured_person: 'Asha', insurance_company: 'Star', premium: 20000,
+    policy_category: 'Health', cover_type: 'renewal', payment_type: 'Yearly', due_date: at('2026-10-31'), cover_until: at('2026-10-31'),
+  };
+  const out = premiumOutflows([health], [], now, at('2029-12-31'), now);
+  assert.deepEqual(out.map((o) => dayKey(o.date)), ['2026-10-31', '2027-10-31', '2028-10-31', '2029-10-31']);
 });

@@ -14,18 +14,29 @@ import { actorFromUser, withCreateAudit, withUpdateAudit } from '@/lib/audit-fie
 import type { Attachment, InsuranceCompany, InsurancePolicy, PolicyCategory, PolicyHolder } from '@/lib/types';
 import {
   annualisedPremium,
+  coverEndDate,
+  coverPeriodFrequency,
+  coverPeriodYears,
+  COVER_TYPE_LABEL,
+  COVER_TYPES,
+  coverTypeForCategory,
+  currentCoverPeriod,
   dayKey,
   firstInstalmentFrom,
   formatDay,
   formatInr,
   graceDays,
   intervalYears,
+  MAX_COVER_YEARS,
   MAX_INTERVAL_YEARS,
   multiYearFrequency,
   NOMINEE_RELATIONSHIPS,
   PERSONAL_LIFECYCLE,
+  policyCoverType,
   PREMIUM_FREQUENCIES,
   premiumSchedule,
+  relativeDays,
+  RENEWABLE_LIFECYCLE,
   toDate,
   type PremiumFrequency,
 } from '@/lib/insurance';
@@ -38,6 +49,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { PageHeader } from '@/components/shared/page-header';
+import { InfoTip } from '@/components/shared/info-tip';
 import { AttachmentList, DateField, PendingFiles } from '@/components/insurance/insurance-ui';
 
 const NONE = '__none__';
@@ -51,6 +63,7 @@ const policySchema = z
     policy_no: z.string().trim().min(1, 'Policy number is required'),
     insurance_company: z.string().min(1, 'Select the insurance company'),
     policy_category: z.string().min(1, 'Select a category'),
+    cover_type: z.enum(COVER_TYPES),
     policy_name: z.string().trim().min(1, 'Plan / policy name is required'),
     status: z.enum(PERSONAL_LIFECYCLE),
     premium: z.coerce.number().min(0, 'Premium cannot be negative'),
@@ -62,6 +75,9 @@ const policySchema = z
     date_of_comm: z.date().optional(),
     date_of_maturity: z.date().optional(),
     due_date: z.date().optional().nullable(),
+    cover_from: z.date().optional(),
+    cover_until: z.date().optional(),
+    period_years: z.coerce.number().int().min(1).max(MAX_COVER_YEARS),
     auto_debit: z.boolean(),
     grace_period_days: z.union([z.literal(''), z.coerce.number().int().min(0).max(365)]).optional(),
     nominee_name: z.string().optional(),
@@ -71,6 +87,18 @@ const policySchema = z
     remarks: z.string().optional(),
   })
   .superRefine((v, ctx) => {
+    // Renewable cover is described by its current period; frequency, term and maturity do not apply.
+    if (v.cover_type === 'renewal') {
+      if (!v.cover_from) ctx.addIssue({ code: 'custom', path: ['cover_from'], message: 'Enter when the current policy period started' });
+      if (!v.cover_until) ctx.addIssue({ code: 'custom', path: ['cover_until'], message: 'Enter when the current policy period ends' });
+      if (v.cover_from && v.cover_until && v.cover_until <= v.cover_from) {
+        ctx.addIssue({ code: 'custom', path: ['cover_until'], message: 'The period must end after it starts' });
+      }
+      if (v.date_of_comm && v.cover_from && v.date_of_comm > v.cover_from) {
+        ctx.addIssue({ code: 'custom', path: ['date_of_comm'], message: 'Cannot be after the current period started' });
+      }
+      return;
+    }
     if (v.payment_type === MULTI_YEAR) {
       const n = Number(v.interval_years);
       if (v.interval_years === '' || !Number.isInteger(n) || n < 2 || n > MAX_INTERVAL_YEARS) {
@@ -102,6 +130,7 @@ const EMPTY: FormValues = {
   policy_no: '',
   insurance_company: '',
   policy_category: '',
+  cover_type: 'maturity',
   policy_name: '',
   status: 'Active',
   premium: 0,
@@ -111,6 +140,7 @@ const EMPTY: FormValues = {
   tenure: 0,
   auto_debit: false,
   due_date: null,
+  period_years: 1,
   grace_period_days: '',
   nominee_name: '',
   nominee_relationship: '',
@@ -121,12 +151,19 @@ const EMPTY: FormValues = {
 
 function valuesFrom(policy: InsurancePolicy): FormValues {
   const everyYears = intervalYears(policy.payment_type);
+  const coverType = policyCoverType(policy);
+  // A renewable row saved before its period was captured opens with the period worked back from its expiry.
+  const period = coverType === 'renewal' ? currentCoverPeriod(policy) : { from: toDate(policy.cover_from), until: toDate(policy.cover_until) };
   return {
     ...EMPTY,
     insured_person: policy.insured_person || '',
     policy_no: policy.policy_no || '',
     insurance_company: policy.insurance_company || '',
     policy_category: policy.policy_category || '',
+    cover_type: coverType,
+    cover_from: period.from ?? undefined,
+    cover_until: period.until ?? undefined,
+    period_years: coverPeriodYears(policy),
     policy_name: policy.policy_name || '',
     status: policy.status || 'Active',
     premium: policy.premium || 0,
@@ -213,6 +250,19 @@ export function PersonalPolicyForm({ policy }: Props) {
   const dueDate = form.watch('due_date');
   const premium = Number(form.watch('premium')) || 0;
   const graceOverride = form.watch('grace_period_days');
+  const renewable = form.watch('cover_type') === 'renewal';
+  const periodYears = Number(form.watch('period_years')) || 1;
+  const coverUntil = form.watch('cover_until');
+
+  /** A new start or length re-dates the period's end; typing the end by hand is left alone. */
+  const recomputeCoverUntil = () => {
+    queueMicrotask(() => {
+      const v = form.getValues();
+      if (!v.cover_from) return;
+      const end = coverEndDate(v.cover_from, Number(v.period_years) || 1, 0);
+      if (end) form.setValue('cover_until', end, { shouldValidate: form.formState.isSubmitted });
+    });
+  };
 
   const schedule = useMemo(() => {
     const all = premiumSchedule(commencement ?? null, frequency, tenure);
@@ -253,24 +303,45 @@ export function PersonalPolicyForm({ policy }: Props) {
       const ref = policy ? doc(db, PERSONAL_POLICIES, policy.id) : doc(collection(db, PERSONAL_POLICIES));
       const uploaded = newFiles.length ? await uploadInsuranceFiles(`insurance-policies/${ref.id}`, newFiles) : [];
       const ts = (d: Date | null | undefined) => (d ? Timestamp.fromDate(d) : null);
+      const isRenewal = data.cover_type === 'renewal';
+      const isActive = data.status === 'Active';
+
+      // Renewable cover: no term, maturity or schedule; the renewal falls due when the period ends.
+      const terms = isRenewal
+        ? {
+            payment_type: coverPeriodFrequency(Number(data.period_years) || 1),
+            tenure: 0,
+            date_of_comm: ts(data.date_of_comm ?? data.cover_from),
+            date_of_maturity: null,
+            last_premium_date: null,
+            cover_from: ts(data.cover_from),
+            cover_until: ts(data.cover_until),
+            due_date: isActive ? ts(data.cover_until) : null,
+          }
+        : {
+            payment_type: frequencyOf(data),
+            tenure: data.tenure,
+            date_of_comm: ts(data.date_of_comm),
+            date_of_maturity: ts(data.date_of_maturity),
+            last_premium_date: ts(lastPremium),
+            cover_from: null,
+            cover_until: null,
+            due_date: isActive ? ts(data.due_date) : null,
+          };
 
       const record = {
         insured_person: data.insured_person,
         policy_no: data.policy_no.trim(),
         insurance_company: data.insurance_company,
         policy_category: data.policy_category,
+        cover_type: data.cover_type,
         policy_name: data.policy_name.trim(),
         status: data.status,
         premium: data.premium,
         sum_insured: data.sum_insured,
-        payment_type: frequencyOf(data),
-        tenure: data.tenure,
         auto_debit: data.auto_debit,
         policy_issue_date: ts(data.policy_issue_date),
-        date_of_comm: ts(data.date_of_comm),
-        date_of_maturity: ts(data.date_of_maturity),
-        last_premium_date: ts(lastPremium),
-        due_date: data.status === 'Active' ? ts(data.due_date) : null,
+        ...terms,
         grace_period_days: data.grace_period_days === '' || data.grace_period_days === undefined ? null : Number(data.grace_period_days),
         nominee_name: data.nominee_name?.trim() || '',
         nominee_relationship: data.nominee_relationship || '',
@@ -346,7 +417,14 @@ export function PersonalPolicyForm({ policy }: Props) {
               <FormField control={form.control} name="policy_category" render={({ field }) => (
                 <FormItem>
                   <FormLabel>Category</FormLabel>
-                  <Select onValueChange={field.onChange} value={field.value}>
+                  <Select
+                    onValueChange={(v) => {
+                      field.onChange(v);
+                      // Health and other general cover renews period by period; the type can still be changed below.
+                      form.setValue('cover_type', coverTypeForCategory(v));
+                    }}
+                    value={field.value}
+                  >
                     <FormControl><SelectTrigger><SelectValue placeholder="Life, Health, Term…" /></SelectTrigger></FormControl>
                     <SelectContent>{categoryNames.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}</SelectContent>
                   </Select>
@@ -354,21 +432,44 @@ export function PersonalPolicyForm({ policy }: Props) {
                   <FormMessage />
                 </FormItem>
               )} />
+              <FormField control={form.control} name="cover_type" render={({ field }) => (
+                <FormItem>
+                  <div className="flex items-center gap-1.5">
+                    <FormLabel>Policy Type</FormLabel>
+                    <InfoTip label="About policy type">
+                      Renewable cover (health, motor, travel) runs one policy period at a time and is renewed when it ends — it has no
+                      maturity. A policy with maturity (life, endowment, money-back) pays premiums over a term and pays out on maturity.
+                    </InfoTip>
+                  </div>
+                  <Select onValueChange={field.onChange} value={field.value}>
+                    <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                    <SelectContent>{COVER_TYPES.map((t) => <SelectItem key={t} value={t}>{COVER_TYPE_LABEL[t]}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )} />
               <FormField control={form.control} name="policy_name" render={({ field }) => (
                 <FormItem><FormLabel>Plan / Policy Name</FormLabel><FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>
               )} />
               <FormField control={form.control} name="sum_insured" render={({ field }) => (
-                <FormItem><FormLabel>Sum Assured (₹)</FormLabel><FormControl><Input type="number" inputMode="decimal" min={0} {...field} /></FormControl><FormMessage /></FormItem>
+                <FormItem><FormLabel>{renewable ? 'Sum Insured (₹)' : 'Sum Assured (₹)'}</FormLabel><FormControl><Input type="number" inputMode="decimal" min={0} {...field} /></FormControl><FormMessage /></FormItem>
               )} />
               <FormField control={form.control} name="status" render={({ field }) => (
                 <FormItem>
                   <FormLabel>Policy Status</FormLabel>
                   <Select onValueChange={field.onChange} value={field.value}>
                     <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
-                    <SelectContent>{PERSONAL_LIFECYCLE.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
+                    <SelectContent>
+                      {(renewable
+                        ? withCurrent([...RENEWABLE_LIFECYCLE], field.value) as typeof PERSONAL_LIFECYCLE[number][]
+                        : PERSONAL_LIFECYCLE
+                      ).map((s) => <SelectItem key={s} value={s}>{renewable && s === 'Closed' ? 'Closed — not renewed / ported' : s}</SelectItem>)}
+                    </SelectContent>
                   </Select>
                   <FormDescription>
-                    {status === 'Active' ? 'Premiums are tracked and tasks raised.' : 'No further premiums are tracked for this policy.'}
+                    {status === 'Active'
+                      ? renewable ? 'Renewals are tracked and tasks raised.' : 'Premiums are tracked and tasks raised.'
+                      : renewable ? 'No further renewals are tracked for this policy.' : 'No further premiums are tracked for this policy.'}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
@@ -376,6 +477,99 @@ export function PersonalPolicyForm({ policy }: Props) {
             </CardContent>
           </Card>
 
+          {renewable ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Cover &amp; Renewal</CardTitle>
+              <CardDescription>
+                {coverUntil
+                  ? `Renewal due ${formatDay(coverUntil)} · ${relativeDays(coverUntil)}`
+                  : 'Enter the current policy period as printed on the policy schedule.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+              <FormField control={form.control} name="premium" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Premium for the Period (₹)</FormLabel>
+                  <FormControl><Input type="number" inputMode="decimal" min={0} {...field} /></FormControl>
+                  {premium > 0 && periodYears > 1 && <FormDescription>About {formatInr(premium / periodYears)} a year.</FormDescription>}
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="period_years" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Policy Period</FormLabel>
+                  <Select value={String(field.value)} onValueChange={(v) => { field.onChange(Number(v)); recomputeCoverUntil(); }}>
+                    <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                    <SelectContent>
+                      {Array.from({ length: MAX_COVER_YEARS }, (_, i) => i + 1).map((y) => (
+                        <SelectItem key={y} value={String(y)}>{y === 1 ? '1 Year' : `${y} Years`}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="cover_from" render={({ field }) => (
+                <FormItem className="flex flex-col">
+                  <FormLabel>Current Period From</FormLabel>
+                  <DateField value={field.value} onChange={(d) => { field.onChange(d); recomputeCoverUntil(); }} />
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="cover_until" render={({ field }) => (
+                <FormItem className="flex flex-col">
+                  <div className="flex items-center gap-1.5">
+                    <FormLabel>Current Period Until (Renewal Due)</FormLabel>
+                    <InfoTip label="About the renewal date">
+                      The last day of cover. The renewal premium is due by this date; after it the policy is in its renewal grace period
+                      and then expired. Filled in from the start date and period — change it if the policy schedule says otherwise.
+                    </InfoTip>
+                  </div>
+                  <DateField value={field.value} onChange={field.onChange} />
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="date_of_comm" render={({ field }) => (
+                <FormItem className="flex flex-col">
+                  <div className="flex items-center gap-1.5">
+                    <FormLabel>Covered Since</FormLabel>
+                    <InfoTip label="About covered since">
+                      When this cover first started, before any renewals. Waiting periods and continuity benefits count from this date.
+                      Leave blank if it is the current period&apos;s start.
+                    </InfoTip>
+                  </div>
+                  <DateField value={field.value} onChange={field.onChange} placeholder="Same as current period" />
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="policy_issue_date" render={({ field }) => (
+                <FormItem className="flex flex-col"><FormLabel>Policy Issue Date</FormLabel><DateField value={field.value} onChange={field.onChange} /><FormMessage /></FormItem>
+              )} />
+              <FormField control={form.control} name="grace_period_days" render={({ field }) => (
+                <FormItem>
+                  <div className="flex items-center gap-1.5">
+                    <FormLabel>Renewal Grace (days)</FormLabel>
+                    <InfoTip label="About renewal grace">
+                      Days after expiry in which the insurer still accepts the renewal without breaking continuity. Leave blank for the
+                      standard {graceDays(coverPeriodFrequency(periodYears))} days.
+                    </InfoTip>
+                  </div>
+                  <FormControl>
+                    <Input type="number" inputMode="numeric" min={0} placeholder={`Default ${graceDays(coverPeriodFrequency(periodYears))}`} {...field} value={field.value ?? ''} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="auto_debit" render={({ field }) => (
+                <FormItem className="flex flex-row items-center justify-between gap-3 rounded-lg border p-3 md:mt-7">
+                  <FormLabel>Auto Renewal (Auto Debit)</FormLabel>
+                  <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                </FormItem>
+              )} />
+            </CardContent>
+          </Card>
+          ) : (
           <Card>
             <CardHeader>
               <CardTitle>Premium &amp; Term</CardTitle>
@@ -496,6 +690,7 @@ export function PersonalPolicyForm({ policy }: Props) {
               )} />
             </CardContent>
           </Card>
+          )}
 
           <Card>
             <CardHeader><CardTitle>Nominee &amp; Advisor</CardTitle></CardHeader>

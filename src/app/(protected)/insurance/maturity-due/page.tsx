@@ -9,7 +9,7 @@ import { db } from '@/lib/firebase';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import type { InsurancePolicy } from '@/lib/types';
-import { daysUntil, formatDay, formatInr, MATURITY_SOON_DAYS, relativeDays, toDate } from '@/lib/insurance';
+import { daysUntil, formatDay, formatInr, MATURITY_SOON_DAYS, policyCoverType, relativeDays, toDate } from '@/lib/insurance';
 import { PERSONAL_POLICIES } from '@/lib/insurance-service';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import { Button } from '@/components/ui/button';
@@ -82,11 +82,12 @@ export default function MaturityDuePage() {
   }, [authLoading, canView, fetchPolicies]);
 
   // Surrendered and closed policies will never mature; claimed ones are kept for reference.
+  // Renewable cover (health, motor) never matures — it is renewed — so it has no place here.
   const enriched = useMemo<Row[]>(() => {
     const now = new Date();
     return policies.flatMap((p) => {
       const mat = toDate(p.date_of_maturity);
-      if (!mat || p.status === 'Surrendered' || p.status === 'Closed') return [];
+      if (!mat || p.status === 'Surrendered' || p.status === 'Closed' || policyCoverType(p) === 'renewal') return [];
       return [{ ...p, _mat: mat, _status: maturityStatus(p, mat, now) }];
     });
   }, [policies]);

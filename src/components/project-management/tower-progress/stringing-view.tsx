@@ -32,6 +32,7 @@ import {
   formatKm,
   formatTowerDate,
   isActivityComplete,
+  towerFieldSetting,
   towerProgressHref,
 } from "@/lib/project-management-tower-progress";
 import {
@@ -194,19 +195,26 @@ export function StringingView() {
     }
   };
 
+  // One value per column (the user, 2026-12-05: "keep it complete column format", "overall remove
+  // this"): the stretch by Location No, its tower numbers beside it. A stretch with no Location No
+  // is already named by its tower numbers, so the second column comes only when one has them.
+  const anyLocated = stretches.some((record) => record.ref.fromLocationNo || record.ref.toLocationNo);
   const columns: Array<PmListColumn<TowerStretchRecord>> = [
     {
       header: "Stretch",
       mobile: "title",
-      cell: (record) => (
-        <div className="min-w-0">
-          <b className="block truncate font-bold">{stretchLabel(record.ref)}</b>
-          <span className="block truncate text-xs text-muted-foreground">
-            {record.ref.fromTowerNo} → {record.ref.toTowerNo}
-          </span>
-        </div>
-      ),
+      className: "whitespace-nowrap font-bold",
+      cell: (record) => stretchLabel(record.ref),
     },
+    ...(anyLocated
+      ? [
+          {
+            header: towerFieldSetting(settings.fieldControl, "tower", "towerNo").label,
+            className: "whitespace-nowrap",
+            cell: (record: TowerStretchRecord) => `${record.ref.fromTowerNo} → ${record.ref.toTowerNo}`,
+          },
+        ]
+      : []),
     {
       header: "Status",
       mobile: "aside",

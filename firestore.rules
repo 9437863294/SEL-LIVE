@@ -1758,6 +1758,13 @@ service cloud.firestore {
         || (insHolds('Personal Insurance', ['Renew']) && insChanged().hasOnly([
           'due_date', 'last_renewed_at', 'last_payment_type', 'updatedAt', 'updatedBy', 'updatedByName'
         ]))
+        // Renewing renewable cover (health) starts a new policy period, which can carry a new policy
+        // number, sum insured and premium (CoverRenewalDialog). Only on a policy already saved as renewable.
+        || (insHolds('Personal Insurance', ['Renew']) && resource.data.get('cover_type', '') == 'renewal'
+          && request.resource.data.cover_type == 'renewal' && insChanged().hasOnly([
+          'due_date', 'cover_from', 'cover_until', 'payment_type', 'premium', 'sum_insured', 'policy_no',
+          'last_renewed_at', 'last_payment_type', 'updatedAt', 'updatedBy', 'updatedByName'
+        ]))
         // Renaming a holder renames them on their policies (policy-holders/page.tsx).
         || (insHolds('Settings.Holders', ['Edit']) && insChanged().hasOnly(['insured_person']));
       allow delete: if insHolds('Personal Insurance', ['Delete']);

@@ -30,7 +30,9 @@ import {
   formatDay,
   formatInr,
   MATURITY_SOON_DAYS,
+  personalNextDue,
   personalPolicyState,
+  policyCoverType,
   policyFrequency,
   premiumByInsurer,
   premiumOutflows,
@@ -208,13 +210,17 @@ export function InsuranceDashboard({ scope, personalPolicies: allPersonal, proje
       });
     }
     for (const { p, s } of portfolio.personal) {
-      const due = toDate(p.due_date);
+      const due = personalNextDue(p);
+      const renewable = policyCoverType(p) === 'renewal';
       const base = { kind: 'personal' as const, label: p.insured_person, detail: `${p.policy_no} · ${p.insurance_company}`, href: `/insurance/personal/${p.id}` };
       if (s === 'lapsed' || s === 'grace') {
-        items.overdue.push({ ...base, key: `o-${p.id}`, amount: p.premium, date: due, status: s === 'lapsed' ? 'Lapsed' : 'In Grace', tone: s === 'lapsed' ? 'danger' : 'warning', rank: s === 'lapsed' ? 0 : 1 });
+        const lapsedLabel = renewable ? 'Expired' : 'Lapsed';
+        items.overdue.push({ ...base, key: `o-${p.id}`, amount: p.premium, date: due, status: s === 'lapsed' ? lapsedLabel : 'In Grace', tone: s === 'lapsed' ? 'danger' : 'warning', rank: s === 'lapsed' ? 0 : 1 });
       } else if (s === 'due-soon') {
-        items.upcoming.push({ ...base, key: `u-${p.id}`, amount: p.premium, date: due, status: 'Premium', tone: 'info', rank: 0 });
+        items.upcoming.push({ ...base, key: `u-${p.id}`, amount: p.premium, date: due, status: renewable ? 'Renewal' : 'Premium', tone: 'info', rank: 0 });
       }
+      // Renewable cover never matures.
+      if (renewable) continue;
       const maturity = toDate(p.date_of_maturity);
       const toMaturity = maturity ? daysUntil(maturity, now) : null;
       if (maturity && toMaturity !== null && p.status !== 'Claimed' && p.status !== 'Surrendered' && p.status !== 'Closed'

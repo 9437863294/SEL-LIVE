@@ -27,6 +27,7 @@ import { CheckCheck, LayoutGrid, MapPin, Maximize2, Minimize2, Rows3, Search, Ut
 import {
   TOWER_ACTIVITY_LIST,
   isActivityComplete,
+  towerFieldSetting,
   towerLabel,
   type TowerActivityDefinition,
 } from "@/lib/project-management-tower-progress";
@@ -571,14 +572,27 @@ function Corridor({
   numberOf: (key: string) => number;
   onOpen: (towerId: string) => void;
 }) {
+  // One value per column — Location No, Tower No, type and section side by side, not stacked in one
+  // cell (the user, 2026-12-05: "keep it complete column format", "overall remove this"); each
+  // follows Field control, as on the register.
+  const { settings } = useTowerProgress();
+  const field = (key: string) => towerFieldSetting(settings.fieldControl, "tower", key);
+  const showLocationNo = field("locationNo").visible;
+  const typeField = field("towerType");
+  const sectionField = field("section");
   return (
     // The frame's body scrolls it — both ways on a phone, which the table is wider than — under a
     // header row that stays put (opaque, so rows pass beneath it).
     <div className="min-w-0">
-      <table className="w-full min-w-[760px] border-collapse text-left">
+      <table className="w-full min-w-[900px] border-collapse text-left">
         <thead className="sticky top-0 z-10">
           <tr className="border-b border-border/60 bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            <th className="px-4 py-3">Tower sequence</th>
+            {showLocationNo ? <th className="whitespace-nowrap py-3 pl-4 pr-3">Loc No</th> : null}
+            <th className={cn("whitespace-nowrap py-3 pr-3", showLocationNo ? "pl-3" : "pl-4")}>
+              {field("towerNo").label}
+            </th>
+            {typeField.visible ? <th className="whitespace-nowrap px-3 py-3">{typeField.label}</th> : null}
+            {sectionField.visible ? <th className="whitespace-nowrap px-3 py-3">{sectionField.label}</th> : null}
             {activities.map((definition) => (
               <th key={definition.key} className="px-3 py-3 text-center">
                 {numberOf(definition.key)}. {definition.shortLabel}
@@ -595,19 +609,40 @@ function Corridor({
               onClick={() => onOpen(item.tower.id)}
               className="cursor-pointer border-b border-border/60 transition last:border-none hover:bg-violet-50/40"
             >
-              <td className="px-4 py-3">
-                <button type="button" className="flex items-center gap-2.5 text-left" onClick={() => onOpen(item.tower.id)}>
-                  <span className="keep-light flex h-8 min-w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 px-1.5 text-xs font-bold text-white">
-                    {item.tower.locationNo ?? item.tower.towerNo}
-                  </span>
-                  <span>
-                    <span className="block text-xs font-bold">{item.tower.towerNo}</span>
-                    <span className="block text-[11px] text-muted-foreground">
-                      {[item.tower.towerType, item.tower.section].filter(Boolean).join(" · ") || "—"}
+              {showLocationNo ? (
+                <td className="py-3 pl-4 pr-3">
+                  {item.tower.locationNo ? (
+                    <span className="keep-light inline-flex h-8 min-w-8 items-center justify-center rounded-lg bg-slate-900 px-1.5 text-xs font-bold text-white">
+                      {item.tower.locationNo}
                     </span>
-                  </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">—</span>
+                  )}
+                </td>
+              ) : null}
+              <td className={cn("whitespace-nowrap py-3 pr-3", showLocationNo ? "pl-3" : "pl-4")}>
+                {/* The row opens the tower on a click; the button is the way in from the keyboard. */}
+                <button
+                  type="button"
+                  className="text-left text-xs font-bold hover:underline"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpen(item.tower.id);
+                  }}
+                >
+                  {item.tower.towerNo}
                 </button>
               </td>
+              {typeField.visible ? (
+                <td className="whitespace-nowrap px-3 py-3 text-xs">{item.tower.towerType || "—"}</td>
+              ) : null}
+              {sectionField.visible ? (
+                <td className="px-3 py-3 text-xs">
+                  <span className="block max-w-40 truncate" title={item.tower.section || undefined}>
+                    {item.tower.section || "—"}
+                  </span>
+                </td>
+              ) : null}
               {activities.map((definition) => (
                 <td key={definition.key} className="px-3 py-3 text-center">
                   {definition.measure === "span" && item.last ? (

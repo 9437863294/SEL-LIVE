@@ -20,7 +20,9 @@ import {
   DUE_SOON_DAYS,
   isPersonalInForce,
   normalisePolicyNo,
+  personalNextDue,
   personalPolicyState,
+  policyCoverType,
   projectPolicyState,
   taskCheckId,
   toDate,
@@ -91,13 +93,15 @@ export async function syncInsuranceTasks(): Promise<SyncResult> {
     const p = { id: d.id, ...d.data() } as InsurancePolicy;
     if (!isPersonalInForce(p)) continue;
     const state = personalPolicyState(p, now);
-    const due = toDate(p.due_date);
+    const due = personalNextDue(p);
     if (due && state !== 'matured' && startOfDay(due) <= soonLimit) {
       candidates.push({
         checkId: taskCheckId(p.id, due), policyId: p.id, policyNo: p.policy_no, insuredPerson: p.insured_person,
         dueDate: due, taskType: 'Premium Due', policyKind: 'personal', amount: p.premium || 0, projectId: '',
       });
     }
+    // Renewable cover (health) is renewed, never matured: its renewal premium is the task above.
+    if (policyCoverType(p) === 'renewal') continue;
     const maturity = toDate(p.date_of_maturity);
     if (maturity && Math.abs((startOfDay(maturity).getTime() - startOfDay(now).getTime()) / 86_400_000) <= MATURITY_TASK_WINDOW) {
       candidates.push({

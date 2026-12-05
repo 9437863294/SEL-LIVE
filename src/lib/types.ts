@@ -1383,6 +1383,14 @@ export interface InsurancePolicy {
   last_payment_type?: string;
   /** Premium-paying term in years. */
   tenure: number;
+  /**
+   * "renewal" for cover renewed period by period (health, motor) — no maturity or premium-paying term;
+   * "maturity" for life and savings plans. Absent on older rows: the category decides (policyCoverType).
+   */
+  cover_type?: "renewal" | "maturity";
+  /** Renewable cover: the policy period it is on now. `due_date` is `cover_until` while it is Active. */
+  cover_from?: Timestamp | null;
+  cover_until?: Timestamp | null;
   policy_issue_date?: Timestamp;
   attachments?: Attachment[];
   /** Stored lifecycle (see PERSONAL_LIFECYCLE in @/lib/insurance); absent on older rows = Active. */
@@ -1452,6 +1460,11 @@ export interface PolicyRenewal {
   amount?: number | null;
   /** Transaction / receipt / cheque number. */
   referenceNo?: string | null;
+  /** Renewable cover: the period this renewal bought, and the policy number and sum insured it carried. */
+  periodFrom?: Timestamp | null;
+  periodTo?: Timestamp | null;
+  policyNo?: string | null;
+  sumInsured?: number | null;
 }
 
 /** ---------- Email Auth ---------- **/

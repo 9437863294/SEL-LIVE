@@ -8,7 +8,7 @@ import { format } from 'date-fns';
 import { db } from '@/lib/firebase';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { formatDay, formatInr, toDate } from '@/lib/insurance';
+import { formatDay, formatInr, policyCoverType, toDate } from '@/lib/insurance';
 import { AccessDenied } from '@/components/insurance/insurance-ui';
 import type { InsurancePolicy, PolicyRenewal, User } from '@/lib/types';
 import { Button } from '@/components/ui/button';
@@ -21,7 +21,7 @@ import { SearchInput } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { cn } from '@/lib/utils';
 
-type EventType = 'Policy Created' | 'Premium Paid' | 'Claimed' | 'Closure Requested' | 'Settlement Received';
+type EventType = 'Policy Created' | 'Premium Paid' | 'Renewed' | 'Claimed' | 'Closure Requested' | 'Settlement Received';
 
 type HistoryEvent = {
   id: string;
@@ -64,7 +64,7 @@ export default function PersonalInsuranceHistoryPage() {
             policyHolder: policy.insured_person,
             eventType: 'Policy Created',
             user: policy.createdByName || (policy.createdBy ? usersMap.get(policy.createdBy) : undefined) || 'System',
-            details: `${policy.insurance_company} · Sum assured ${formatInr(policy.sum_insured)}`,
+            details: `${policy.insurance_company} · Sum ${policyCoverType(policy) === 'renewal' ? 'insured' : 'assured'} ${formatInr(policy.sum_insured)}`,
           });
         }
         const closedOn = toDate(policy.closed_on);
@@ -109,17 +109,21 @@ export default function PersonalInsuranceHistoryPage() {
         renewalSnaps[i].forEach((rd) => {
           const r = rd.data() as PolicyRenewal;
           const due = toDate(r.instalmentDueDate);
+          const periodFrom = toDate(r.periodFrom);
+          const periodTo = toDate(r.periodTo);
+          // A renewal of renewable cover bought a policy period; any other payment settled an instalment.
+          const renewed = !!(periodFrom && periodTo);
           all.push({
             id: `renew-${rd.id}`,
             date: toDate(r.renewalDate) ?? toDate(r.paymentDate) ?? new Date(0),
-            policyNo: policy.policy_no,
+            policyNo: r.policyNo || policy.policy_no,
             policyHolder: policy.insured_person,
-            eventType: 'Premium Paid',
+            eventType: renewed ? 'Renewed' : 'Premium Paid',
             user: r.renewedByName || usersMap.get(r.renewedBy) || 'Unknown',
             details: [
               r.amount ? formatInr(r.amount) : null,
               `via ${r.paymentType}`,
-              due ? `for instalment ${formatDay(due)}` : null,
+              renewed ? `for ${formatDay(periodFrom)} – ${formatDay(periodTo)}` : due ? `for instalment ${formatDay(due)}` : null,
               r.referenceNo ? `ref ${r.referenceNo}` : null,
             ].filter(Boolean).join(' · '),
           });
@@ -151,7 +155,7 @@ export default function PersonalInsuranceHistoryPage() {
   const stats = useMemo(() => ({
     total: events.length,
     created: events.filter((e) => e.eventType === 'Policy Created').length,
-    paid: events.filter((e) => e.eventType === 'Premium Paid').length,
+    paid: events.filter((e) => e.eventType === 'Premium Paid' || e.eventType === 'Renewed').length,
   }), [events]);
 
   if (!authLoading && !canView) return <AccessDenied what="view personal insurance history" />;

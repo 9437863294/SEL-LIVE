@@ -57,6 +57,7 @@ import {
   activityDefinition,
   daysInCurrentStatus,
   defaultTowerActivity,
+  formatCustomFieldValue,
   formatGps,
   formatKm,
   formatTowerDate,
@@ -253,46 +254,56 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
   );
   const planDirty = Object.keys(planned).length > 0;
 
-  const activityColumns: PmListColumn<(typeof activityRows)[number]>[] = [
+  type ActivityTableRow = (typeof activityRows)[number];
+  // The activity's own progress fields with a value, as of their latest recorded values.
+  const hasFieldValues = ({ definition, state }: ActivityTableRow) =>
+    definition.fields.some(
+      (entry) => entry.enabled && formatCustomFieldValue(entry, state.customFields?.[entry.id]),
+    );
+  // Columns only some activities fill are shown when one does, so the table carries no column of dashes.
+  const showLength = activityRows.some(({ definition }) => definition.measure === "span");
+  const showReason = activityRows.some(({ state }) => Boolean(state.reason));
+  const showDetails = activityRows.some(hasFieldValues);
+
+  // One value per column — nothing stacked under the activity, its status or its evidence (the
+  // user, 2026-12-05: "keep it complete column format", "overall remove this").
+  const activityColumns: PmListColumn<ActivityTableRow>[] = [
     {
       header: "Activity",
       mobile: "title",
-      cell: ({ definition, state }) => (
-        // The phone card's headline is already bold; the desktop cell carries its own weight.
-        <div className="min-w-0 sm:font-medium">
-          {definition.label}
-          {definition.measure === "span" && state.quantityM ? (
-            <p className="text-xs text-muted-foreground">{formatKm(state.quantityM)}</p>
-          ) : null}
-          {/* The activity's own progress fields, as of their latest recorded values. */}
-          <ProgressFieldChips
-            fields={definition.fields}
-            values={state.customFields}
-            className="mt-1 font-normal sm:max-w-64"
-          />
-        </div>
-      ),
+      className: "whitespace-nowrap font-medium",
+      cell: ({ definition }) => definition.label,
     },
     {
       header: "Status",
-      mobile: "title",
+      mobile: "aside",
+      cell: ({ state }) => <StatusBadge status={state.status} tone={ACTIVITY_STATUS_TONE[state.status]} />,
+    },
+    {
+      header: "Days in status",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
       cell: ({ state }) => {
         const days = daysInCurrentStatus(state);
-        return (
-          <>
-            <StatusBadge status={state.status} tone={ACTIVITY_STATUS_TONE[state.status]} />
-            {state.reason ? (
-              <p className="mt-1 text-[11px] text-red-700 sm:max-w-48">{state.reason}</p>
-            ) : null}
-            {!isActivityComplete(state.status) && days !== undefined ? (
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                {days} day{days === 1 ? "" : "s"} in status
-              </p>
-            ) : null}
-          </>
-        );
+        return !isActivityComplete(state.status) && days !== undefined ? days : "—";
       },
     },
+    ...(showReason
+      ? [
+          {
+            header: "Reason",
+            className: "max-w-56",
+            cell: ({ state }: ActivityTableRow) =>
+              state.reason ? (
+                <span className="block truncate font-medium text-red-700" title={state.reason}>
+                  {state.reason}
+                </span>
+              ) : (
+                "—"
+              ),
+          },
+        ]
+      : []),
     {
       header: "Started",
       className: "whitespace-nowrap",
@@ -303,6 +314,34 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       className: "whitespace-nowrap",
       cell: ({ state }) => formatTowerDate(state.completedDate),
     },
+    ...(showLength
+      ? [
+          {
+            header: "Length",
+            align: "right" as const,
+            className: "whitespace-nowrap tabular-nums",
+            cell: ({ definition, state }: ActivityTableRow) =>
+              definition.measure === "span" && state.quantityM ? formatKm(state.quantityM) : "—",
+          },
+        ]
+      : []),
+    ...(showDetails
+      ? [
+          {
+            header: "Details",
+            cell: (row: ActivityTableRow) =>
+              hasFieldValues(row) ? (
+                <ProgressFieldChips
+                  fields={row.definition.fields}
+                  values={row.state.customFields}
+                  className="sm:max-w-64"
+                />
+              ) : (
+                "—"
+              ),
+          },
+        ]
+      : []),
     {
       header: "Planned start",
       cell: ({ definition }) => (
@@ -341,28 +380,28 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
     },
     {
       header: "Evidence",
-      mobile: "aside",
       cell: ({ definition, state }) => {
         const missing = missingRequiredPhotoKinds(definition.key, state.presentPhotoKinds);
         const required = definition.requiredPhotoKinds.length;
         return (
-          <>
-            <StatusBadge
-              tone={missing.length ? "danger" : "success"}
-              title={
-                missing.length
-                  ? `Missing: ${missing.map((kind) => photoKindLabel(kind)).join(", ")}`
-                  : "Minimum set complete"
-              }
-            >
-              {required - missing.length}/{required} required
-            </StatusBadge>
-            <p className="mt-1 text-right text-[11px] text-muted-foreground sm:text-left">
-              {state.photoCount} photo{state.photoCount === 1 ? "" : "s"}
-            </p>
-          </>
+          <StatusBadge
+            tone={missing.length ? "danger" : "success"}
+            title={
+              missing.length
+                ? `Missing: ${missing.map((kind) => photoKindLabel(kind)).join(", ")}`
+                : "Minimum set complete"
+            }
+          >
+            {required - missing.length}/{required} required
+          </StatusBadge>
         );
       },
+    },
+    {
+      header: "Photos",
+      align: "right",
+      className: "tabular-nums",
+      cell: ({ state }) => state.photoCount,
     },
     {
       header: "Report photo",

@@ -13,8 +13,10 @@ import {
   annualisedPremium,
   formatDay,
   formatInr,
+  personalNextDue,
   personalPolicyState,
-  PERSONAL_STATE_LABEL,
+  personalStateLabel,
+  policyCoverType,
   policyFrequency,
   relativeDays,
   toDate,
@@ -47,7 +49,7 @@ const URGENCY: Record<PersonalPolicyState, number> = {
   lapsed: 0, grace: 1, 'due-soon': 2, active: 3, matured: 4, 'paid-up': 5, claimed: 6, surrendered: 7, closed: 8,
 };
 
-type Row = InsurancePolicy & { _state: PersonalPolicyState; _due: Date | null };
+type Row = InsurancePolicy & { _state: PersonalPolicyState; _due: Date | null; _renewable: boolean };
 
 // ─── page ─────────────────────────────────────────────────────────────────────
 
@@ -90,7 +92,7 @@ export default function PersonalInsurancePage() {
 
   const enriched = useMemo<Row[]>(() => {
     const now = new Date();
-    return policies.map((p) => ({ ...p, _state: personalPolicyState(p, now), _due: toDate(p.due_date) }));
+    return policies.map((p) => ({ ...p, _state: personalPolicyState(p, now), _due: personalNextDue(p), _renewable: policyCoverType(p) === 'renewal' }));
   }, [policies]);
 
   const companies = useMemo(() => Array.from(new Set(policies.map((p) => p.insurance_company).filter(Boolean))).sort(), [policies]);
@@ -130,15 +132,15 @@ export default function PersonalInsurancePage() {
       Company: p.insurance_company,
       Category: p.policy_category,
       Plan: p.policy_name,
-      Status: PERSONAL_STATE_LABEL[p._state],
+      Status: personalStateLabel(p._state, p._renewable),
       Frequency: p.payment_type,
       Premium: p.premium || 0,
       'Yearly Outgo': annualisedPremium(p.premium, policyFrequency(p)),
       'Sum Assured': p.sum_insured || 0,
       'Next Due': p._due ? formatDay(p._due) : '',
       Commencement: toDate(p.date_of_comm) ? formatDay(p.date_of_comm) : '',
-      Maturity: toDate(p.date_of_maturity) ? formatDay(p.date_of_maturity) : '',
-      'Term (yrs)': p.tenure || '',
+      Maturity: p._renewable ? 'Renewable' : toDate(p.date_of_maturity) ? formatDay(p.date_of_maturity) : '',
+      'Term (yrs)': p._renewable ? '' : p.tenure || '',
       'Auto Debit': p.auto_debit ? 'Yes' : 'No',
       Nominee: p.nominee_name || '',
       Advisor: p.agent_name || '',
@@ -277,13 +279,13 @@ export default function PersonalInsurancePage() {
                       <p className="truncate text-sm font-semibold">{policy.insured_person}</p>
                       <p className="truncate font-mono text-xs text-muted-foreground">{policy.policy_no}</p>
                     </div>
-                    <PersonalStateBadge state={policy._state} className="shrink-0" />
+                    <PersonalStateBadge state={policy._state} renewable={policy._renewable} className="shrink-0" />
                   </div>
                   <div className="grid grid-cols-2 gap-1 text-xs">
                     <div className="min-w-0 truncate"><span className="text-muted-foreground">Company: </span>{policy.insurance_company}</div>
                     <div><span className="text-muted-foreground">Premium: </span>{formatInr(policy.premium)}</div>
-                    <div><span className="text-muted-foreground">Due: </span>{formatDay(policy._due)}</div>
-                    <div><span className="text-muted-foreground">Maturity: </span>{formatDay(policy.date_of_maturity)}</div>
+                    <div><span className="text-muted-foreground">{policy._renewable ? 'Renews: ' : 'Due: '}</span>{formatDay(policy._due)}</div>
+                    <div>{policy._renewable ? <span className="text-muted-foreground">Renewable cover</span> : <><span className="text-muted-foreground">Maturity: </span>{formatDay(policy.date_of_maturity)}</>}</div>
                   </div>
                 </CardContent>
               </Card>
@@ -337,8 +339,10 @@ export default function PersonalInsurancePage() {
                       </div>
                     ) : '—'}
                   </TableCell>
-                  <TableCell><PersonalStateBadge state={policy._state} /></TableCell>
-                  <TableCell className="whitespace-nowrap">{formatDay(policy.date_of_maturity)}</TableCell>
+                  <TableCell><PersonalStateBadge state={policy._state} renewable={policy._renewable} /></TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {policy._renewable ? <span className="text-xs text-muted-foreground">Renewable</span> : formatDay(policy.date_of_maturity)}
+                  </TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums">{formatInr(policy.sum_insured)}</TableCell>
                   {canEdit && (
                     <TableCell className="text-right">

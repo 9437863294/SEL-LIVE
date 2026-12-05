@@ -167,7 +167,6 @@ function TowerRegister() {
               ];
             }),
           ),
-          "Overall %": tower.overallProgressPct,
         })),
         { filename: `tower-register-${Date.now()}.xlsx`, sheetName: "Towers" },
       );
@@ -229,6 +228,29 @@ function TowerRegister() {
 
   const editHref = (tower: ProjectTower) => towerProgressHref(mappingId, `towers/${tower.id}/edit`);
 
+  /** A built-in tower detail as a column of its own, when Field control shows it. */
+  const detailColumn = (
+    setting: { visible: boolean; label: string },
+    value: (tower: ProjectTower) => string | undefined,
+  ): PmListColumn<ProjectTower>[] =>
+    setting.visible
+      ? [
+          {
+            header: setting.label,
+            mobile: "detail",
+            className: "max-w-40",
+            cell: (tower) => {
+              const text = value(tower)?.trim();
+              return (
+                <span className="block truncate" title={text || undefined}>
+                  {text || "—"}
+                </span>
+              );
+            },
+          },
+        ]
+      : [];
+
   // Location No — the tower's place on the line — is pinned first, Tower No beside it.
   const showLocationNo = locationNoField.visible;
   const columns: PmListColumn<ProjectTower>[] = [
@@ -249,59 +271,33 @@ function TowerRegister() {
     {
       header: towerNoField.label,
       mobile: "title",
-      className: cn("sticky z-10 bg-card", showLocationNo ? "left-20" : "left-0"),
-      cell: (tower) => {
-        const subtitle = [
-          typeField.visible ? tower.towerType : undefined,
-          contractorField.visible ? tower.contractor : undefined,
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        return (
-          <>
-            <Link
-              href={towerProgressHref(mappingId, `towers/${tower.id}`)}
-              className="font-medium hover:underline"
-            >
-              {/* The phone card has no Loc No column, so its headline carries the location. */}
-              {showLocationNo && tower.locationNo ? (
-                <span className="sm:hidden">Loc {tower.locationNo} · </span>
-              ) : null}
-              {tower.towerNo}
-            </Link>
-            {subtitle ? <p className="text-xs font-normal text-muted-foreground">{subtitle}</p> : null}
-          </>
-        );
-      },
+      className: cn("sticky z-10 whitespace-nowrap bg-card", showLocationNo ? "left-20" : "left-0"),
+      cell: (tower) => (
+        <Link
+          href={towerProgressHref(mappingId, `towers/${tower.id}`)}
+          className="font-medium hover:underline"
+        >
+          {/* The phone card has no Loc No column, so its headline carries the location. */}
+          {showLocationNo && tower.locationNo ? (
+            <span className="sm:hidden">Loc {tower.locationNo} · </span>
+          ) : null}
+          {tower.towerNo}
+        </Link>
+      ),
     },
-    ...(locationField.visible || sectionField.visible
-      ? [
-          {
-            header: locationField.visible ? locationField.label : sectionField.label,
-            mobile: "title" as const,
-            className: "max-w-40",
-            cell: (tower: ProjectTower) => (
-              <>
-                {locationField.visible ? (
-                  <p className="truncate text-xs" title={tower.location}>
-                    {tower.location || "—"}
-                  </p>
-                ) : null}
-                {sectionField.visible && tower.section ? (
-                  <p className="truncate text-[11px] text-muted-foreground">{tower.section}</p>
-                ) : null}
-              </>
-            ),
-          },
-        ]
-      : []),
+    // One value per column — nothing stacked under the tower number (the user, 2026-12-05: "keep
+    // it complete column format", then "overall remove this").
+    ...detailColumn(typeField, (tower) => tower.towerType),
+    ...detailColumn(sectionField, (tower) => tower.section),
+    ...detailColumn(locationField, (tower) => tower.location),
+    ...detailColumn(contractorField, (tower) => tower.contractor),
     // The project's own fields it chose to see here (Settings › Tower fields).
     ...registerFields.map((entry) => ({
       header: entry.label,
       mobile: "detail" as const,
       className: "max-w-40",
       cell: (tower: ProjectTower) => (
-        <span className="block truncate text-xs" title={formatCustomFieldValue(entry, tower.customFields[entry.id])}>
+        <span className="block truncate" title={formatCustomFieldValue(entry, tower.customFields[entry.id])}>
           {formatCustomFieldValue(entry, tower.customFields[entry.id]) || "—"}
         </span>
       ),
@@ -312,13 +308,8 @@ function TowerRegister() {
       mobile: "omit" as const,
       cell: (tower: ProjectTower) => activityButton(tower, definition),
     })),
-    {
-      header: "Overall",
-      align: "right",
-      mobile: "aside",
-      cell: (tower) => <span className="font-semibold tabular-nums">{tower.overallProgressPct}%</span>,
-    },
-    // Phone only: a thumb-sized way into the tower, under its percentage.
+    // No Overall % column (the user, 2026-12-05: "Overall remove this").
+    // Phone only: a thumb-sized way into the tower, top right of its card.
     {
       header: "Open",
       mobile: "aside",

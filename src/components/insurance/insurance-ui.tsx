@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 import type { Attachment } from '@/lib/types';
 import {
   parseTypedDate,
-  PERSONAL_STATE_LABEL,
+  personalStateLabel,
   PROJECT_STATE_LABEL,
   type InstalmentState,
   type PersonalPolicyState,
@@ -204,9 +204,8 @@ const PERSONAL_TONE: Partial<Record<PersonalPolicyState, StatusTone>> = {
   surrendered: 'neutral',
 };
 
-export function PersonalStateBadge({ state, className }: { state: PersonalPolicyState; className?: string }) {
-  const label = PERSONAL_STATE_LABEL[state];
-  return <StatusBadge status={label} tone={PERSONAL_TONE[state]} className={className} />;
+export function PersonalStateBadge({ state, renewable, className }: { state: PersonalPolicyState; renewable?: boolean; className?: string }) {
+  return <StatusBadge status={personalStateLabel(state, renewable)} tone={PERSONAL_TONE[state]} className={className} />;
 }
 
 const PROJECT_TONE: Partial<Record<ProjectPolicyState, StatusTone>> = {

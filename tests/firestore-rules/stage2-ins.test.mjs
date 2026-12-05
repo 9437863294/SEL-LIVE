@@ -45,6 +45,8 @@ before(async () => {
 
     'insurance_policies/pp1': { policy_no: 'A1', insured_person: 'Asha', insurance_company: 'LIC', policy_category: 'Life', due_date: Timestamp.fromDate(new Date('2026-10-20')), premium: 100 },
     'insurance_policies/pp1/renewals/r1': { policyId: 'pp1', amount: 100 },
+    'insurance_policies/hp1': { policy_no: 'H1', insured_person: 'Asha', insurance_company: 'Star', policy_category: 'Health', cover_type: 'renewal', status: 'Active', cover_from: Timestamp.fromDate(new Date('2025-11-01')), cover_until: Timestamp.fromDate(new Date('2026-10-31')), due_date: Timestamp.fromDate(new Date('2026-10-31')), payment_type: 'Yearly', premium: 20, sum_insured: 500 },
+    'insurance_policies/hp2': { policy_no: 'H2', insured_person: 'Asha', insurance_company: 'Star', policy_category: 'Health', status: 'Active', due_date: Timestamp.fromDate(new Date('2026-10-31')), premium: 20, sum_insured: 500 },
     'project_insurance_policies/jp1': { policy_no: 'B1', assetId: 'as1', assetName: 'Tower', insurance_company: 'LIC', policy_category: 'CAR', status: 'Active', insurance_start_date: Timestamp.fromDate(new Date('2025-10-20')), insured_until: Timestamp.fromDate(new Date('2026-10-20')), premium: 5 },
     'project_insurance_policies/jp1/history/h1': { renewedBy: 'uJ', premium: 4 },
     'insuranceTasks/t1': { uniqueCheckId: 'pp1_2026-10-20', policyId: 'pp1', status: 'Pending', assignees: ['uA'], currentStepId: '1', currentStage: 'Check', history: [], policyKind: 'personal' },
@@ -104,6 +106,26 @@ test('personal policies: Add creates, Edit edits and settles, Renew records a pr
     await tx.get(policyRef);
     tx.update(policyRef, { due_date: null, premium: 1 });
   }));
+  // CoverRenewalDialog: renewing health cover moves its period, and may change its number, sum insured and premium.
+  const healthRef = doc(db('pRenew'), 'insurance_policies/hp1');
+  const renewedTerms = {
+    cover_type: 'renewal', cover_from: Timestamp.fromDate(new Date('2026-11-01')), cover_until: Timestamp.fromDate(new Date('2027-10-31')),
+    due_date: Timestamp.fromDate(new Date('2027-10-31')), payment_type: 'Yearly', premium: 24, sum_insured: 600, policy_no: 'H1-27',
+    last_renewed_at: Timestamp.now(), last_payment_type: 'UPI', ...audit('uPR'),
+  };
+  await assertFails(updateDoc(healthRef, { ...renewedTerms, status: 'Closed' }));
+  await assertFails(updateDoc(healthRef, { ...renewedTerms, insurance_company: 'Other' }));
+  await assertFails(updateDoc(healthRef, { ...renewedTerms, cover_type: 'maturity' }));
+  await assertSucceeds(runTransaction(db('pRenew'), async (tx) => {
+    await tx.get(healthRef);
+    tx.set(doc(col('pRenew', 'insurance_policies', 'hp1', 'renewals')), { policyId: 'hp1', amount: 24, renewedBy: 'uPR' });
+    tx.update(healthRef, renewedTerms);
+  }));
+  // Not on a life policy, nor on a health row never saved as renewable — Edit sets its type first.
+  await assertFails(updateDoc(policyRef, { ...renewedTerms }));
+  await assertFails(updateDoc(doc(db('pRenew'), 'insurance_policies/hp2'), { ...renewedTerms }));
+  await assertSucceeds(updateDoc(doc(db('pEdit'), 'insurance_policies/hp2'), { ...renewedTerms, ...audit('uPE') }));
+
   // Editing or back-filling a payment: Renew or Edit (canManagePayments).
   await assertSucceeds(updateDoc(doc(db('pEdit'), 'insurance_policies/pp1/renewals/r1'), { amount: 110, ...audit('uPE') }));
   await assertSucceeds(setDoc(doc(col('pRenew', 'insurance_policies', 'pp1', 'renewals')), { policyId: 'pp1', amount: 90 }));

@@ -211,23 +211,30 @@ function ActivityWorkspace() {
     {
       header: field("towerNo").label,
       mobile: "title",
+      className: "whitespace-nowrap",
       cell: ({ tower }) => (
-        <>
-          <Link
-            href={towerProgressHref(mappingId, `towers/${tower.id}`)}
-            className="font-medium hover:underline"
-          >
-            {showLocationNo && tower.locationNo ? (
-              <span className="sm:hidden">Loc {tower.locationNo} · </span>
-            ) : null}
-            {tower.towerNo}
-          </Link>
-          {typeField.visible && tower.towerType ? (
-            <p className="text-xs font-normal text-muted-foreground">{tower.towerType}</p>
+        <Link
+          href={towerProgressHref(mappingId, `towers/${tower.id}`)}
+          className="font-medium hover:underline"
+        >
+          {showLocationNo && tower.locationNo ? (
+            <span className="sm:hidden">Loc {tower.locationNo} · </span>
           ) : null}
-        </>
+          {tower.towerNo}
+        </Link>
       ),
     },
+    // One value per column — the type beside the tower number, not under it (the user,
+    // 2026-12-05: "keep it complete column format", "overall remove this").
+    ...(typeField.visible
+      ? [
+          {
+            header: typeField.label,
+            className: "whitespace-nowrap",
+            cell: ({ tower }: ActivityRow) => tower.towerType || "—",
+          },
+        ]
+      : []),
     // Phone only: the reason or remark in full under the tower number, where a crew will read it.
     // The desktop shows it truncated in its own column further along.
     {
@@ -261,16 +268,13 @@ function ActivityWorkspace() {
     {
       header: "Status",
       mobile: "aside",
-      cell: ({ state, days }) => (
-        <>
-          <StatusBadge status={state.status} tone={ACTIVITY_STATUS_TONE[state.status]} />
-          {!isActivityComplete(state.status) && days !== undefined ? (
-            <p className="mt-1 text-[11px] text-muted-foreground max-sm:text-right">
-              {days}d in status
-            </p>
-          ) : null}
-        </>
-      ),
+      cell: ({ state }) => <StatusBadge status={state.status} tone={ACTIVITY_STATUS_TONE[state.status]} />,
+    },
+    {
+      header: "Days in status",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: ({ state, days }) => (!isActivityComplete(state.status) && days !== undefined ? days : "—"),
     },
     {
       header: "Started",

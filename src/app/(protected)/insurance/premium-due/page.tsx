@@ -15,10 +15,10 @@ import {
   formatInr,
   graceDays,
   isPersonalInForce,
+  personalNextDue,
   personalPolicyState,
   policyFrequency,
   relativeDays,
-  toDate,
   type DueState,
 } from '@/lib/insurance';
 import { PERSONAL_POLICIES } from '@/lib/insurance-service';
@@ -82,11 +82,12 @@ export default function PremiumDuePage() {
     else setIsLoading(false);
   }, [authLoading, canView, fetchPolicies]);
 
-  // Only premiums someone can still pay: policies in force, not matured, with a due date.
+  // Only premiums someone can still pay: policies in force, not matured, with a due date —
+  // renewable cover (health) shows here when its renewal premium falls due.
   const enriched = useMemo<Row[]>(() => {
     const now = new Date();
     return policies.flatMap((p) => {
-      const due = toDate(p.due_date);
+      const due = personalNextDue(p);
       if (!due || !isPersonalInForce(p) || personalPolicyState(p, now) === 'matured') return [];
       const grace = graceDays(policyFrequency(p), p.grace_period_days);
       return [{ ...p, _due: due, _grace: grace, _state: dueState(due, now, grace) }];

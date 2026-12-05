@@ -12,16 +12,24 @@ import { formatCreatedBy, formatUpdatedBy } from '@/lib/audit-fields';
 import type { InsurancePolicy, PolicyRenewal } from '@/lib/types';
 import {
   annualisedPremium,
+  coverPeriodYears,
+  currentCoverPeriod,
+  dayKey,
+  dueState,
   formatDay,
   formatInr,
   graceDays,
   instalmentRegister,
+  nextCoverPeriod,
+  personalNextDue,
   personalPolicyState,
+  policyCoverType,
   policyFrequency,
   premiumSchedule,
   relativeDays,
   SETTLEMENT_TYPES,
   toDate,
+  type InstalmentRow,
   type SettlementType,
 } from '@/lib/insurance';
 import { PERSONAL_POLICIES } from '@/lib/insurance-service';
@@ -42,11 +50,34 @@ import {
 import { PageHeader } from '@/components/shared/page-header';
 import { TableCard } from '@/components/shared/table-card';
 import { RenewalDialog } from '@/components/insurance/RenewalDialog';
+import { CoverRenewalDialog } from '@/components/insurance/CoverRenewalDialog';
 import { SettlementDialog } from '@/components/insurance/SettlementDialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { StatusBadge } from '@/components/shared/status-badge';
+import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { AccessDenied, AttachmentList, Fact, InstalmentBadge, PersonalStateBadge } from '@/components/insurance/insurance-ui';
 import { cn } from '@/lib/utils';
+
+/** One policy period of renewable cover: the one to renew next, the current one, or one already past. */
+interface PeriodRow {
+  key: string;
+  from: Date | null;
+  until: Date | null;
+  /** Shown instead of the period when an older payment never recorded one. */
+  fallbackLabel?: string;
+  status: { label: string; tone: StatusTone };
+  renewal: PolicyRenewal | null;
+  policyNo: string | null;
+  sumInsured: number | null;
+  premium: number | null;
+  isNext: boolean;
+}
+
+const NEXT_PERIOD_STATUS = {
+  'due-soon': { label: 'Renewal Due', tone: 'warning' },
+  grace: { label: 'In Grace', tone: 'warning' },
+  lapsed: { label: 'Expired', tone: 'danger' },
+  upcoming: { label: 'Upcoming', tone: 'neutral' },
+} as const satisfies Record<string, { label: string; tone: StatusTone }>;
 
 export default function PolicyDetailsPage() {
   const { policyId } = useParams() as { policyId: string };
@@ -113,21 +144,68 @@ export default function PolicyDetailsPage() {
   const derived = useMemo(() => {
     if (!policy) return null;
     const now = new Date();
+    const state = personalPolicyState(policy, now);
     const frequency = policyFrequency(policy);
     const grace = graceDays(frequency, policy.grace_period_days);
+    const nextDue = personalNextDue(policy);
+    const recordedPaid = renewals.reduce((s, r) => s + (r.amount ?? 0), 0);
+    const renewable = policyCoverType(policy) === 'renewal';
+
+    if (renewable) {
+      const years = coverPeriodYears(policy);
+      const period = currentCoverPeriod(policy);
+      const inForce = ['active', 'due-soon', 'grace', 'lapsed'].includes(state);
+      const ended = state !== 'active' && state !== 'due-soon';
+      const periods: PeriodRow[] = [];
+      if (inForce && nextDue) {
+        const next = nextCoverPeriod(nextDue, years);
+        periods.push({
+          key: 'next', from: next.from, until: next.until, status: NEXT_PERIOD_STATUS[dueState(nextDue, now, grace)],
+          renewal: null, policyNo: null, sumInsured: null, premium: policy.premium ?? null, isNext: true,
+        });
+      }
+      const untilKey = period.until ? dayKey(period.until) : null;
+      const current = untilKey ? renewals.find((r) => { const to = toDate(r.periodTo); return !!to && dayKey(to) === untilKey; }) ?? null : null;
+      if (period.until || period.from) {
+        periods.push({
+          key: 'current', from: period.from, until: period.until,
+          status: ended ? { label: 'Ended', tone: 'neutral' } : { label: 'Current', tone: 'success' },
+          renewal: current, policyNo: current?.policyNo ?? policy.policy_no, sumInsured: current?.sumInsured ?? policy.sum_insured,
+          premium: current?.amount ?? policy.premium ?? null, isNext: false,
+        });
+      }
+      const sortKey = (r: PolicyRenewal) => (toDate(r.periodTo) ?? toDate(r.instalmentDueDate) ?? toDate(r.paymentDate))?.getTime() ?? 0;
+      renewals
+        .filter((r) => r.id !== current?.id)
+        .sort((a, b) => sortKey(b) - sortKey(a))
+        .forEach((r) => {
+          const from = toDate(r.periodFrom);
+          const until = toDate(r.periodTo);
+          periods.push({
+            key: r.id, from, until,
+            fallbackLabel: from && until ? undefined : `Due ${formatDay(r.instalmentDueDate ?? r.paymentDate)}`,
+            status: { label: 'Ended', tone: 'neutral' },
+            renewal: r, policyNo: r.policyNo ?? null, sumInsured: r.sumInsured ?? null, premium: r.amount ?? null, isNext: false,
+          });
+        });
+      return { state, frequency, grace, nextDue, recordedPaid, renewable, years, period, periods, rows: [] as InstalmentRow<PolicyRenewal>[], unmatched: [] as PolicyRenewal[] };
+    }
+
     const maturity = toDate(policy.date_of_maturity);
     const schedule = premiumSchedule(toDate(policy.date_of_comm), frequency, policy.tenure || 0)
       .filter((d) => !maturity || d < maturity);
-    const nextDue = toDate(policy.due_date);
     const rows = instalmentRegister(schedule, nextDue, renewals, now, grace);
-    const recordedPaid = renewals.reduce((s, r) => s + (r.amount ?? 0), 0);
     return {
-      state: personalPolicyState(policy, now),
+      state,
       frequency,
       grace,
       nextDue,
       rows,
       recordedPaid,
+      renewable,
+      years: 0,
+      period: null,
+      periods: [] as PeriodRow[],
       // Payments that fit no instalment (legacy rows on a policy with no schedule) are still shown.
       unmatched: renewals.filter((r) => !rows.some((row) => row.payment?.id === r.id)),
     };
@@ -164,14 +242,18 @@ export default function PolicyDetailsPage() {
   if (!canView) return <AccessDenied what="view personal insurance policies" />;
   if (!policy || !derived) return null;
 
-  const { state, frequency, grace, nextDue, rows, recordedPaid, unmatched } = derived;
-  const canRecordPayment = canRenew && !!nextDue && ['active', 'due-soon', 'grace', 'lapsed'].includes(state);
+  const { state, frequency, grace, nextDue, rows, recordedPaid, unmatched, renewable, years, period, periods } = derived;
+  const inForce = ['active', 'due-soon', 'grace', 'lapsed'].includes(state);
+  // Renewable cover whose expiry was never captured can still be renewed — the dialog starts it from today.
+  const canRecordPayment = canRenew && inForce && (renewable || !!nextDue);
   /** Correcting a payment or adding a paid instalment's receipt never moves the due date. */
   const canManagePayments = canRenew || canEdit;
   const updatedLine = formatUpdatedBy(policy);
   const settlement = policy.settlement ?? null;
   // Closing is for a policy still on the books; one already settled is corrected from its card.
-  const canClose = canEdit && !settlement && !['claimed', 'surrendered', 'closed'].includes(state);
+  // Renewable cover pays nothing out on closing: it is closed by setting its status when it is not renewed.
+  const canClose = canEdit && !renewable && !settlement && !['claimed', 'surrendered', 'closed'].includes(state);
+  const periodLabel = years > 1 ? `per ${years} years` : 'per year';
 
   return (
     <>
@@ -180,7 +262,7 @@ export default function PolicyDetailsPage() {
           title={policy.policy_name || policy.policy_no}
           backHref="/insurance/personal"
           backLabel="Back to personal insurance"
-          badge={<PersonalStateBadge state={state} />}
+          badge={<PersonalStateBadge state={state} renewable={renewable} />}
           meta={[
             { label: 'Policy No', value: policy.policy_no },
             { label: 'Insured', value: policy.insured_person },
@@ -190,7 +272,7 @@ export default function PolicyDetailsPage() {
             <>
               {canRecordPayment && (
                 <Button size="sm" className="gap-1.5" onClick={() => openPayment()}>
-                  <RotateCcw className="h-3.5 w-3.5" /> Record Payment
+                  <RotateCcw className="h-3.5 w-3.5" /> {renewable ? 'Renew Policy' : 'Record Payment'}
                 </Button>
               )}
               {canClose && (
@@ -221,12 +303,31 @@ export default function PolicyDetailsPage() {
           }
         />
 
-        {state === 'lapsed' && nextDue && (
+        {renewable && state === 'lapsed' && nextDue && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-3 text-sm text-rose-800">
+            Cover ended on {formatDay(nextDue)} and the {grace}-day renewal grace period has passed. Renew it if the insurer still accepts the renewal,
+            or edit the policy and set its status to Closed if it was not renewed.
+          </div>
+        )}
+        {renewable && state === 'grace' && nextDue && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-800">
+            Cover ended on {formatDay(nextDue)} — renew by {formatDay(new Date(nextDue.getTime() + grace * 86_400_000))} to keep its continuity benefits.
+          </div>
+        )}
+        {renewable && period && !period.recorded && canEdit && inForce && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-800">
+            <span>This policy was recorded before its policy period was captured. Check the current period on the policy schedule.</span>
+            <Link href={`/insurance/personal/edit/${policy.id}`}>
+              <Button size="sm" variant="outline" className="gap-1.5"><Edit className="h-3.5 w-3.5" /> Confirm Period</Button>
+            </Link>
+          </div>
+        )}
+        {!renewable && state === 'lapsed' && nextDue && (
           <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-3 text-sm text-rose-800">
             The premium due {formatDay(nextDue)} is unpaid beyond the {grace}-day grace period. Cover may have lapsed — check revival terms with the insurer.
           </div>
         )}
-        {state === 'grace' && nextDue && (
+        {!renewable && state === 'grace' && nextDue && (
           <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-800">
             The premium due {formatDay(nextDue)} is in its grace period — pay by {formatDay(new Date(nextDue.getTime() + grace * 86_400_000))} to keep cover in force.
           </div>
@@ -297,6 +398,32 @@ export default function PolicyDetailsPage() {
           </div>
         )}
 
+        {renewable ? (
+        <Card>
+          <CardHeader><CardTitle>Policy Summary</CardTitle></CardHeader>
+          <CardContent className="grid grid-cols-2 gap-5 md:grid-cols-3 lg:grid-cols-4">
+            <Fact label="Category">{policy.policy_category || '—'} <span className="font-normal text-muted-foreground">· Renewable</span></Fact>
+            <Fact label="Sum Insured">{formatInr(policy.sum_insured)}</Fact>
+            <Fact label="Premium">{formatInr(policy.premium)} <span className="font-normal text-muted-foreground">· {periodLabel}</span></Fact>
+            <Fact label="Current Period">
+              {period?.until ? `${formatDay(period.from)} – ${formatDay(period.until)}` : '—'}
+            </Fact>
+            <Fact label="Renewal Due">
+              {nextDue ? <>{formatDay(nextDue)} <span className="font-normal text-muted-foreground">· {relativeDays(nextDue)}</span></> : '—'}
+            </Fact>
+            <Fact label="Covered Since">{formatDay(policy.date_of_comm)}</Fact>
+            <Fact label="Renewal Grace">{grace} days</Fact>
+            <Fact label="Auto Renewal">{policy.auto_debit ? 'Yes' : 'No'}</Fact>
+            <Fact label="Renewals Recorded">{renewals.length} · {formatInr(recordedPaid)}</Fact>
+            <Fact label="Nominee">{policy.nominee_name ? `${policy.nominee_name}${policy.nominee_relationship ? ` (${policy.nominee_relationship})` : ''}` : '—'}</Fact>
+            <Fact label="Agent / Advisor">{policy.agent_name ? `${policy.agent_name}${policy.agent_contact ? ` · ${policy.agent_contact}` : ''}` : '—'}</Fact>
+            <Fact label="Issued">{formatDay(policy.policy_issue_date)}</Fact>
+            <Fact label="Recorded">{formatCreatedBy(policy)}</Fact>
+            {updatedLine && <Fact label="Last Edited">{updatedLine}</Fact>}
+            {policy.remarks && <Fact label="Remarks" className="col-span-2 md:col-span-3 lg:col-span-4"><span className="font-normal">{policy.remarks}</span></Fact>}
+          </CardContent>
+        </Card>
+        ) : (
         <Card>
           <CardHeader><CardTitle>Policy Summary</CardTitle></CardHeader>
           <CardContent className="grid grid-cols-2 gap-5 md:grid-cols-3 lg:grid-cols-4">
@@ -322,12 +449,80 @@ export default function PolicyDetailsPage() {
             {policy.remarks && <Fact label="Remarks" className="col-span-2 md:col-span-3 lg:col-span-4"><span className="font-normal">{policy.remarks}</span></Fact>}
           </CardContent>
         </Card>
+        )}
 
         <Card>
           <CardHeader><CardTitle>Documents</CardTitle></CardHeader>
           <CardContent><AttachmentList attachments={policy.attachments ?? []} /></CardContent>
         </Card>
 
+        {renewable ? (
+        <TableCard
+          title="Renewal History"
+          description={periods.length ? 'The next renewal, the current policy period and every renewal recorded.' : 'Set the current policy period on the policy to track its renewals.'}
+          scroll="natural"
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Policy Period</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Policy No.</TableHead>
+                <TableHead className="text-right">Sum Insured</TableHead>
+                <TableHead className="text-right">Premium</TableHead>
+                <TableHead>Paid On</TableHead>
+                <TableHead>Mode</TableHead>
+                <TableHead>Reference</TableHead>
+                <TableHead className="text-right">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {periods.length === 0 ? (
+                <TableEmpty colSpan={9}>No policy period or renewals yet.</TableEmpty>
+              ) : (
+                periods.map((row) => (
+                  <TableRow key={row.key} className={cn(row.isNext && 'bg-muted/40')}>
+                    <TableCell className="whitespace-nowrap">
+                      {row.fallbackLabel ?? `${formatDay(row.from)} – ${formatDay(row.until)}`}
+                    </TableCell>
+                    <TableCell><StatusBadge status={row.status.label} tone={row.status.tone} /></TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-xs">{row.policyNo || '—'}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">{row.sumInsured != null ? formatInr(row.sumInsured) : '—'}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {row.premium != null ? formatInr(row.premium) : '—'}
+                      {row.isNext && <span className="block text-[11px] font-normal text-muted-foreground">at current premium</span>}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {row.renewal ? formatDay(row.renewal.paymentDate) : row.isNext ? '—' : <span className="text-muted-foreground">Before tracking</span>}
+                    </TableCell>
+                    <TableCell>{row.renewal?.paymentType || '—'}</TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {row.renewal?.referenceNo || '—'}
+                      {row.renewal?.renewalCopyUrl && (
+                        <a href={row.renewal.renewalCopyUrl} target="_blank" rel="noopener noreferrer" className="ml-2 inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                          Copy <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {row.isNext && canRecordPayment && (
+                        <Button size="sm" className="h-7 gap-1 text-xs" onClick={() => openPayment()}>
+                          <RotateCcw className="h-3 w-3" /> Renew
+                        </Button>
+                      )}
+                      {row.renewal && canManagePayments && (
+                        <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => openPayment({ payment: row.renewal! })}>
+                          <Pencil className="h-3 w-3" /> Edit
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </TableCard>
+        ) : (
         <TableCard
           title="Premium Register"
           description={rows.length ? `${rows.length} instalments across the premium-paying term.` : 'Set commencement and term on the policy to see its full schedule.'}
@@ -416,9 +611,18 @@ export default function PolicyDetailsPage() {
             </TableBody>
           </Table>
         </TableCard>
+        )}
       </div>
 
-      {(canRecordPayment || canManagePayments) && (
+      {(canRecordPayment || canManagePayments) && (renewable ? (
+        <CoverRenewalDialog
+          isOpen={isRenewOpen}
+          onOpenChange={setIsRenewOpen}
+          policy={policy}
+          onSuccess={fetchPolicyData}
+          renewal={editPayment}
+        />
+      ) : (
         <RenewalDialog
           isOpen={isRenewOpen}
           onOpenChange={setIsRenewOpen}
@@ -427,7 +631,7 @@ export default function PolicyDetailsPage() {
           payment={editPayment}
           forInstalment={backfillDue}
         />
-      )}
+      ))}
 
       {canEdit && (
         <SettlementDialog
@@ -445,8 +649,8 @@ export default function PolicyDetailsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete policy {policy.policy_no}?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes the policy and its {renewals.length} recorded payment{renewals.length === 1 ? '' : 's'}. To keep the
-              history, edit the policy and set its status to Surrendered or Closed instead.
+              This permanently removes the policy and its {renewals.length} recorded {renewable ? 'renewal' : 'payment'}{renewals.length === 1 ? '' : 's'}. To keep the
+              history, edit the policy and set its status to {renewable ? 'Closed' : 'Surrendered or Closed'} instead.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
