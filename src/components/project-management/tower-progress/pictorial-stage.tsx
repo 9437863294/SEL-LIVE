@@ -25,6 +25,7 @@ import {
   TODO_FILL,
   lookHex,
   lookOf,
+  chipColumns,
   tagOf,
   type PictorialStageProps,
 } from "./pictorial-shared";
@@ -143,6 +144,9 @@ export function PictorialSchematic({
                 activities={activities}
                 colours={colours}
                 onClick={() => onTowerClick(item.tower.id)}
+                // As tall as the tower beside it, its tags level with the tower's (the card's
+                // border and padding: 11px).
+                className="self-stretch pb-[11px]"
               />
             ) : null}
           </div>
@@ -330,9 +334,10 @@ export function PictorialMatrix({
               </span>
             ) : null}
 
+            {/* At most four to a row, as on the line, so no tag runs into its neighbour. */}
             <span
-              className="grid gap-1"
-              style={{ gridTemplateColumns: `repeat(${Math.max(strip.length, 1)}, minmax(0, 1fr))` }}
+              className="grid gap-x-1 gap-y-1.5"
+              style={{ gridTemplateColumns: `repeat(${chipColumns(strip.length)}, minmax(0, 1fr))` }}
             >
               {strip.map((definition) => {
                 const look = lookOf(item.statuses[definition.key]);
@@ -342,7 +347,9 @@ export function PictorialMatrix({
                       className={cn("block h-1.5 w-full rounded-full", look === "todo" && "bg-muted")}
                       style={lookChipStyle(look, colours[definition.key])}
                     />
-                    <span className="mt-0.5 text-[8px] font-bold text-muted-foreground">{tagOf(definition)}</span>
+                    <span className="mt-0.5 max-w-full truncate text-[8px] font-bold text-muted-foreground">
+                      {tagOf(definition)}
+                    </span>
                   </span>
                 );
               })}

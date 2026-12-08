@@ -28,6 +28,7 @@ import {
   TODO_STROKE,
   lookHex,
   lookOf,
+  chipColumns,
   tagOf,
   type Look,
 } from "./pictorial-shared";
@@ -223,8 +224,9 @@ export function PictorialSpan({
               : "border-border/60 bg-muted text-muted-foreground",
         )}
         style={allDone ? { borderColor: conductorHex, color: conductorHex } : undefined}
+        title={length ? undefined : "Span length not entered"}
       >
-        {length ? `${length} m` : "— m"}
+        {length ? `${length} m` : "—"}
       </span>
       <svg viewBox="0 0 96 126" className="h-28 w-full overflow-visible" aria-hidden="true">
         {earth ? (
@@ -243,7 +245,9 @@ export function PictorialSpan({
         <line x1="0" y1="112" x2="96" y2="112" stroke={TODO_FILL} strokeWidth="1.5" strokeDasharray="3 3" />
       </svg>
       {spanActivities.length ? (
-        <span className="mt-1 flex flex-wrap items-center justify-center gap-1">
+        // mt-auto: where the column is stretched to its tower card's height (the line), the span's
+        // tags sit on the same line as the tower's.
+        <span className="mt-auto flex flex-wrap items-center justify-center gap-1 pt-1">
           {spanActivities.map((definition) => {
             const look = lookOf(item.statuses[definition.key]);
             return (
@@ -310,16 +314,18 @@ export function ActivitySwatches({
   const towerActivities = activities.filter((definition) => definition.measure === "tower");
   if (!towerActivities.length) return null;
   return (
+    // At most four to a row (chipColumns): six activities in one row of a tower card left each chip
+    // about 18px, and cut their tags to "C…", "R…" (the user, 2026-12-08: "adjust the labels").
     <div
       className={cn("grid w-full gap-1 text-center text-[9px] font-bold", className)}
-      style={{ gridTemplateColumns: `repeat(${towerActivities.length}, minmax(0, 1fr))` }}
+      style={{ gridTemplateColumns: `repeat(${chipColumns(towerActivities.length)}, minmax(0, 1fr))` }}
     >
       {towerActivities.map((definition) => {
         const look = lookOf(item.statuses[definition.key]);
         return (
           <div
             key={definition.key}
-            className={cn("truncate rounded py-0.5", look === "todo" && "bg-muted text-muted-foreground")}
+            className={cn("truncate rounded px-0.5 py-0.5", look === "todo" && "bg-muted text-muted-foreground")}
             style={lookChipStyle(look, colours[definition.key])}
             title={`${definition.label}: ${LOOK_WORD[look].toLowerCase()}`}
           >

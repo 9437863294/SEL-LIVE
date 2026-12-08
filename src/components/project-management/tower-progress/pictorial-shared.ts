@@ -84,8 +84,30 @@ const TAGS: Record<string, string> = {
   stringing: "CND",
   opgw: "OPG",
 };
-export const tagOf = (definition: Pick<TowerActivityDefinition, "key" | "shortLabel">): string =>
-  TAGS[definition.key] ?? definition.shortLabel.replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase();
+
+/**
+ * The tag of an activity the project added: its register heading when that is already a tag ("CS"),
+ * the initials of a heading of several words ("Anti Climbing Device" → ACD), else the first three
+ * letters of the word ("Earthing" → EAR). Three characters at most, so a tag always fits its chip.
+ */
+function autoTag(heading: string): string {
+  const words = heading.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const joined = words.join("");
+  if (!joined) return "?";
+  if (joined.length <= 3) return joined.toUpperCase();
+  if (words.length > 1) return words.map((word) => word[0]).join("").slice(0, 3).toUpperCase();
+  return joined.slice(0, 3).toUpperCase();
+}
+
+export const tagOf = (definition: Pick<TowerActivityDefinition, "key" | "shortLabel" | "label">): string =>
+  TAGS[definition.key] ?? autoTag(definition.shortLabel.trim() || definition.label);
+
+/**
+ * Columns for a row of activity chips under a tower: all in one row up to four, else two rows (or
+ * more) of at most four, so a three-letter tag is never cut off on a tower card.
+ */
+export const chipColumns = (count: number): number =>
+  count <= 4 ? Math.max(count, 1) : Math.min(4, Math.ceil(count / 2));
 
 /* ── Keys ───────────────────────────────────────────────────────────────────────────────────── */
 
