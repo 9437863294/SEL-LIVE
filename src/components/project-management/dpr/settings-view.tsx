@@ -61,6 +61,7 @@ import {
   dprProjectDates,
   sanitizeDprSettings,
   type DprHoliday,
+  type DprPastPeriods,
   type DprSettings,
 } from "@/lib/project-management-dpr-plan";
 import {
@@ -158,7 +159,7 @@ const AREA_LABEL = Object.fromEntries(DPR_SETTINGS_AREAS.map((area) => [area.id,
 const AREA_FIELDS: Record<DprSettingsArea, ReadonlyArray<keyof DprSettings>> = {
   schedule: ["recordingSchedule"],
   calendar: ["weeklyOff", "holidays", "startDate", "endDate"],
-  limits: ["tolerancePct", "backdateDays", "shiftHours", "spikeMultiple"],
+  limits: ["tolerancePct", "backdateDays", "shiftHours", "spikeMultiple", "pastPeriods"],
   lists: ["weatherOptions", "units", "wholeNumberUnits", "trades", "equipmentTypes"],
   boq: [],
 };
@@ -173,6 +174,7 @@ interface SettingsForm {
   backdateDays: string;
   shiftHours: string;
   spikeMultiple: string;
+  pastPeriods: DprPastPeriods;
   units: string[];
   wholeNumberUnits: string[];
   weatherOptions: string[];
@@ -192,6 +194,7 @@ const toForm = (settings: DprSettings): SettingsForm => ({
   backdateDays: String(settings.backdateDays),
   shiftHours: String(settings.shiftHours),
   spikeMultiple: String(settings.spikeMultiple),
+  pastPeriods: settings.pastPeriods,
   units: [...settings.units],
   wholeNumberUnits: [...settings.wholeNumberUnits],
   weatherOptions: [...settings.weatherOptions],
@@ -316,6 +319,22 @@ const LIMITS: ReadonlyArray<{
     step: "any",
     tone: "violet",
     icon: TrendingUp,
+  },
+];
+
+/** Settings › Limits › Past periods: what a projection in a period that has ended may do. */
+const PAST_PERIOD_OPTIONS: ReadonlyArray<{ value: DprPastPeriods; label: string; icon: LucideIcon; title: string }> = [
+  {
+    value: "open",
+    label: "Open",
+    icon: History,
+    title: "A period that has ended can still be planned, revised and edited — after the fact, with a warning",
+  },
+  {
+    value: "locked",
+    label: "Locked",
+    icon: Lock,
+    title: "A period that has ended cannot be planned, revised or edited",
   },
 ];
 
@@ -517,6 +536,7 @@ export function DprSettingsView({
           backdateDays: clean.backdateDays,
           shiftHours: clean.shiftHours,
           spikeMultiple: clean.spikeMultiple,
+          pastPeriods: clean.pastPeriods,
           recordingSchedule: DPR_SCOPES.map(
             (scope) => `${scope}: ${describeDprSchedule(clean.recordingSchedule[scope])}`,
           ).join("; "),
@@ -914,6 +934,50 @@ export function DprSettingsView({
                     onChange={(value) => patch({ [limit.key]: value } as Partial<SettingsForm>)}
                   />
                 ))}
+              </div>
+              {/* Projections in a period that has ended: planned after the fact, or locked. */}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 px-4 py-3 sm:px-5">
+                <span className="flex items-center gap-1.5">
+                  <span id="dpr-past-periods-label" className="text-sm font-bold">
+                    Past periods
+                  </span>
+                  <InfoTip label="About past periods">
+                    Whether a projection can be set for a period that has already ended. Open: past periods can
+                    be planned, revised and edited after the fact — say to plan last month against the work
+                    already recorded — and each such line gets a warning; a revision keeps its history. Locked:
+                    once a period has ended, its projections cannot be added to or changed.
+                  </InfoTip>
+                </span>
+                <span
+                  role="group"
+                  aria-labelledby="dpr-past-periods-label"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+                >
+                  {PAST_PERIOD_OPTIONS.map((option) => {
+                    const Icon = option.icon;
+                    const pressed = form.pastPeriods === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={pressed}
+                        title={option.title}
+                        disabled={disabled}
+                        onClick={() => patch({ pastPeriods: option.value })}
+                        className={cn(
+                          "inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                          pressed ? "bg-card text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {form.pastPeriods === "open" ? "Planned after the fact, with a warning." : "Ended periods cannot change."}
+                </span>
               </div>
             </DprReportCard>
           </TabsContent>

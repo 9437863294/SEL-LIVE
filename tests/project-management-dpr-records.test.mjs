@@ -215,13 +215,19 @@ test('row checks: unchanged and removed lines are not checked', () => {
   assert.equal(result.size, 0);
 });
 
-test('row checks: an ended record is locked', () => {
+test('row checks: an ended record is locked while past periods are; open, it changes after the fact', () => {
   const rec = record([target({ id: 'a', startDate: '2026-10-01', endDate: '2026-10-31' })]);
-  const result = checks(rec, new Map([['a', { qty: '10', remarks: '', removed: false }]]), [
-    { boqItemId: 'rwh', qty: '2', remarks: '' },
-  ]);
-  assert.match(result.get('a').errors.join(' '), /ended/);
-  assert.match(result.get(dprAddedRowKey('rwh')).errors.join(' '), /ended/);
+  const rows = new Map([['a', { qty: '10', remarks: '', removed: false }]]);
+  const added = [{ boqItemId: 'rwh', qty: '2', remarks: '' }];
+  const locked = checks(rec, rows, added, { settings: { ...settings, pastPeriods: 'locked' } });
+  assert.match(locked.get('a').errors.join(' '), /ended/);
+  assert.match(locked.get(dprAddedRowKey('rwh')).errors.join(' '), /ended/);
+  // Open (the default): no refusal for the period, a warning instead.
+  const open = checks(rec, rows, added, { settings: { ...settings, pastPeriods: 'open' } });
+  assert.ok(!open.get('a').errors.some((error) => /ended/.test(error)));
+  assert.match(open.get('a').warnings.join(' '), /ended/);
+  assert.ok(!open.get(dprAddedRowKey('rwh')).errors.some((error) => /ended/.test(error)));
+  assert.match(open.get(dprAddedRowKey('rwh')).warnings.join(' '), /already ended/);
 });
 
 test('row checks: an added line overlapping another projection follows the overlap rule', () => {

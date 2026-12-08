@@ -5,7 +5,7 @@
  * for one scope over the same dates make one record (`buildDprProjectionRecords`). Newest period
  * first, one row per record, with the BOQ lines given in it at a glance. Open shows a record's
  * lines; Edit changes quantities (a revision with a reason, the baseline kept — rule P7), adds
- * lines or takes lines off. Ended records are locked.
+ * lines or takes lines off. Ended records are locked while Settings › Limits › Past periods says so.
  *
  * Laid out after the user's mock-up (`sel-projections-colour`): four figures over what is shown,
  * the records in a card with the scope switch in its header, and a "Worth checking" grid of real
@@ -36,6 +36,7 @@ import {
   DPR_DISTRIBUTION_LABELS,
   DPR_PERIOD_LABELS,
   dprCalendar,
+  dprPastPeriodsLocked,
 } from "@/lib/project-management-dpr-plan";
 import {
   buildDprProjectionChecks,
@@ -86,9 +87,9 @@ const PREVIEW_COUNT = 3;
 const ACTION_BUTTON = "h-8 rounded-[10px] px-2.5 text-xs font-bold";
 
 /** Upcoming has no tone of its own among the report pills, so it is drawn here in the same shape. */
-function StatusPill({ status }: { status: DprRecordStatus }) {
+function StatusPill({ status, pastLocked }: { status: DprRecordStatus; pastLocked: boolean }) {
   if (status === "running") return <DprReportPill tone="success">Running</DprReportPill>;
-  if (status === "ended") return <DprReportPill tone="neutral">Ended · locked</DprReportPill>;
+  if (status === "ended") return <DprReportPill tone="neutral">{pastLocked ? "Ended · locked" : "Ended"}</DprReportPill>;
   return (
     <span className="whitespace-nowrap rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-extrabold text-blue-700">
       Upcoming
@@ -120,6 +121,8 @@ export function ProjectionList({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const calendar = useMemo(() => dprCalendar(data.settings), [data.settings]);
+  /** Ended records are locked only while the project's settings lock past periods. */
+  const pastLocked = dprPastPeriodsLocked(data.settings);
   /** The current SL No of each line (a sub-item renumbered since keeps its record row current). */
   const slNoById = useMemo(
     () => new Map(data.boqItems.map((item) => [item.id, item.boqSlNo])),
@@ -269,7 +272,10 @@ export function ProjectionList({
             <InfoTip label="About projection records">
               A record is every {terms.line} planned for one scope over the same dates. Open it to see
               its lines. Edit it to change a quantity (a revision with a reason; the baseline is
-              kept), add lines or take lines off. Records whose period has ended are locked.
+              kept), add lines or take lines off.{" "}
+              {pastLocked
+                ? "Records whose period has ended are locked (Settings › Limits › Past periods)."
+                : "A record whose period has ended can still be changed, after the fact (Settings › Limits › Past periods)."}
               {terms.values
                 ? " Planned value is each line’s planned quantity × its BOQ rate; a line with no rate is left out and marked *."
                 : ""}
@@ -347,7 +353,7 @@ export function ProjectionList({
                   record.distribution === "mixed"
                     ? "Mixed"
                     : (DPR_DISTRIBUTION_LABELS[record.distribution] ?? "Even");
-                const ended = record.status === "ended";
+                const ended = record.status === "ended" && pastLocked;
                 const editTitle = ended
                   ? "This period has ended. Past periods are locked."
                   : !canEdit
@@ -421,7 +427,7 @@ export function ProjectionList({
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-sm">{spread}</TableCell>
                     <TableCell className="whitespace-nowrap py-1.5">
-                      <StatusPill status={record.status} />
+                      <StatusPill status={record.status} pastLocked={pastLocked} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-sm" title={record.madeBy.join(", ") || undefined}>
                       <span className="block max-w-[160px] truncate">{madeBy}</span>

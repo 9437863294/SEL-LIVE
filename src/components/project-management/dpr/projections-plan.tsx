@@ -7,6 +7,11 @@
  * balance and Paste from Excel add the lines they fill. Every row is checked as it is typed (rules
  * P1–P6), so a save only ever writes rows that pass; saved lines leave the planner, and rows that
  * do not pass stay on screen with their messages.
+ *
+ * Each line carries its price (the user, 2026-12-08: "it must show price of the projection and
+ * actual also"): its BOQ rate, the value of the work done to date and the value of the quantity
+ * typed for the period — quantity × rate, as everywhere else in Daily Progress — and the save bar
+ * totals them. A line with no rate shows "—" and is counted, never priced.
  */
 
 import { useMemo, useState } from "react";
@@ -87,6 +92,14 @@ import {
   type NewProjection,
   type ProjectionsContext,
 } from "@/components/project-management/dpr/projections-shared";
+import {
+  buildDprRateLookup,
+  dprRateOf,
+  dprUnpricedText,
+  formatDprRate,
+  formatDprValue,
+  formatDprValueCompact,
+} from "@/lib/project-management-dpr-values";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
@@ -171,6 +184,9 @@ export function ProjectionPlanner({
   const { toast } = useToast();
   const { data, actuals, today, canEdit } = context;
   const terms = projectionTerms(data);
+  /** Prices: the register carries money (the site's own items do not). */
+  const showValues = terms.values;
+  const rates = useMemo(() => buildDprRateLookup(data.boqItems), [data.boqItems]);
 
   const [scope, setScope] = useState<DprScope>("Civil");
   const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Week"));
@@ -364,6 +380,30 @@ export function ProjectionPlanner({
   }, [pickedItems, rows, periodType, range, distribution, data, actuals, today, policy]);
 
   const filledCount = pickedItems.filter((item) => (rows[item.id]?.qty ?? "").trim()).length;
+
+  /**
+   * The picked lines in money: what is typed for the period, and the work done to date on them —
+   * quantity × the BOQ rate. Lines with no rate are counted, never priced.
+   */
+  const valueTotals = useMemo(() => {
+    let plan = 0;
+    let done = 0;
+    let unpriced = 0;
+    let typed = 0;
+    for (const item of pickedItems) {
+      const rate = dprRateOf(rates, item.id);
+      const qty = readQtyText(rows[item.id]?.qty ?? "");
+      const hasQty = qty !== null && Number.isFinite(qty) && qty > 0;
+      if (hasQty) typed += 1;
+      if (rate === null) {
+        unpriced += 1;
+        continue;
+      }
+      done += actuals.total(item.id) * rate;
+      if (hasQty) plan += (qty as number) * rate;
+    }
+    return { plan, done, unpriced, typed };
+  }, [pickedItems, rates, rows, actuals]);
   const blockedCount = [...checks.values()].filter((check) => check.errors.length > 0).length;
 
   /** Each row's problems, named by its BOQ number, for the list above the table. */
@@ -771,7 +811,7 @@ export function ProjectionPlanner({
                   <Table
                     stickyHeader
                     containerClassName="max-h-[65vh]"
-                    className="min-w-[1336px] table-fixed"
+                    className={cn("table-fixed", showValues ? "min-w-[1680px]" : "min-w-[1336px]")}
                   >
                     <colgroup>
                       {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
@@ -779,11 +819,14 @@ export function ProjectionPlanner({
                       <col />
                       <col className="w-[76px]" />
                       <col className="w-[88px]" />
+                      {showValues ? <col className="w-[100px]" /> : null}
                       <col className="w-[76px]" />
+                      {showValues ? <col className="w-[116px]" /> : null}
                       <col className="w-[140px]" />
                       <col className="w-[92px]" />
                       <col className="w-[160px]" />
                       <col className="w-[142px]" />
+                      {showValues ? <col className="w-[128px]" /> : null}
                       <col className="w-[124px]" />
                       <col className="w-[112px]" />
                     </colgroup>
@@ -793,13 +836,28 @@ export function ProjectionPlanner({
                         <TableHead className="truncate">{terms.Line}</TableHead>
                         <TableHead className="truncate">Unit</TableHead>
                         <TableHead className="truncate text-right">{terms.qty}</TableHead>
+                        {showValues ? (
+                          <TableHead className="truncate text-right" title="The BOQ rate per unit">
+                            Rate
+                          </TableHead>
+                        ) : null}
                         <TableHead className="truncate text-right">Done</TableHead>
+                        {showValues ? (
+                          <TableHead className="truncate text-right" title="Work done to date × the rate">
+                            Value done
+                          </TableHead>
+                        ) : null}
                         <TableHead className="truncate text-right">Balance</TableHead>
                         <TableHead className="truncate text-right" title="Already planned in this period">
                           Planned
                         </TableHead>
                         <TableHead className="truncate text-right">Plan for this period</TableHead>
                         <TableHead className="truncate">Works out at</TableHead>
+                        {showValues ? (
+                          <TableHead className="truncate text-right" title="The quantity planned for this period × the rate">
+                            Plan value
+                          </TableHead>
+                        ) : null}
                         <TableHead className="truncate">Remarks</TableHead>
                         <TableHead className="text-right">
                           <span className="sr-only">Actions</span>
@@ -893,7 +951,20 @@ export function ProjectionPlanner({
                         if (!item) {
                           // A group: read-only, its figures rolled up from the sub-items under it.
                           const done = rolledDone.get(node.id) ?? 0;
-                          const leafCount = data.breakdown.leavesUnder(node.id).length;
+                          const leaves = data.breakdown.leavesUnder(node.id);
+                          const leafCount = leaves.length;
+                          // A group's value is its leaves' values added up — never its rolled-up quantity × anything.
+                          let groupDoneValue = 0;
+                          let groupPlanValue = 0;
+                          let groupPriced = 0;
+                          for (const leaf of leaves) {
+                            const rate = dprRateOf(rates, leaf.id);
+                            if (rate === null) continue;
+                            groupPriced += 1;
+                            groupDoneValue += actuals.total(leaf.id) * rate;
+                            const typed = pickedSet.has(leaf.id) ? readQtyText(rows[leaf.id]?.qty ?? "") : null;
+                            if (typed !== null && Number.isFinite(typed) && typed > 0) groupPlanValue += typed * rate;
+                          }
                           return (
                             <TableRow key={node.id} className="bg-muted/40 hover:bg-muted/40">
                               <TableCell className="py-1.5">
@@ -908,9 +979,22 @@ export function ProjectionPlanner({
                               <TableCell className="truncate text-right text-sm tabular-nums">
                                 {node.qty > 0 ? formatQtyAt(node.qty, data.decimalsFor(node.unit)) : "—"}
                               </TableCell>
+                              {showValues ? (
+                                <TableCell className="truncate text-right text-sm text-muted-foreground" title="A line with sub-items is priced on them">
+                                  —
+                                </TableCell>
+                              ) : null}
                               <TableCell className="truncate text-right text-sm tabular-nums">
                                 {formatQtyAt(done, 3)}
                               </TableCell>
+                              {showValues ? (
+                                <TableCell
+                                  className="truncate text-right text-sm font-semibold tabular-nums"
+                                  title={groupPriced > 0 ? "Its sub-items' values added up" : "No sub-item under it has a rate"}
+                                >
+                                  {groupPriced > 0 ? formatDprValue(groupDoneValue) : "—"}
+                                </TableCell>
+                              ) : null}
                               <TableCell className="truncate text-right text-sm font-medium tabular-nums">
                                 {node.qty > 0 ? formatQtyAt(node.qty - done, 3) : "—"}
                               </TableCell>
@@ -918,12 +1002,20 @@ export function ProjectionPlanner({
                                 {rangeOk ? formatQtyAt(rolledPlanned.get(node.id) ?? 0, 3) : "—"}
                               </TableCell>
                               <TableCell
-                                colSpan={3}
+                                colSpan={showValues ? 2 : 3}
                                 className="truncate text-xs text-muted-foreground"
                                 title="A line with sub-items is planned on them; its figures roll up from theirs."
                               >
                                 Plan on its sub-items · {leafCount} below
                               </TableCell>
+                              {showValues ? (
+                                <>
+                                  <TableCell className="truncate text-right text-sm font-semibold tabular-nums" title="What is typed under it, priced">
+                                    {groupPlanValue > 0 ? formatDprValue(groupPlanValue) : "—"}
+                                  </TableCell>
+                                  <TableCell />
+                                </>
+                              ) : null}
                               {actions}
                             </TableRow>
                           );
@@ -941,6 +1033,8 @@ export function ProjectionPlanner({
                         const balance = hasQuantity ? item.boqQty - executed : null;
                         const plannedHere = rangeOk ? data.plan.qtyInRange(item.id, range) : null;
                         const typedOk = typedQty !== null && Number.isFinite(typedQty) && typedQty > 0;
+                        const rate = dprRateOf(rates, item.id);
+                        const noRate = "This BOQ line has no rate, so it has no value.";
                         return (
                           <TableRow key={item.id}>
                             <TableCell className="py-1.5">
@@ -955,6 +1049,11 @@ export function ProjectionPlanner({
                             <TableCell className="truncate text-right text-sm tabular-nums">
                               {hasQuantity ? formatQtyAt(item.boqQty, decimals) : "—"}
                             </TableCell>
+                            {showValues ? (
+                              <TableCell className="truncate text-right text-sm tabular-nums text-muted-foreground" title={rate === null ? noRate : undefined}>
+                                {formatDprRate(rate)}
+                              </TableCell>
+                            ) : null}
                             <TableCell
                               className={cn(
                                 "truncate text-right text-sm tabular-nums",
@@ -963,6 +1062,18 @@ export function ProjectionPlanner({
                             >
                               {formatQtyAt(executed, decimals)}
                             </TableCell>
+                            {showValues ? (
+                              <TableCell
+                                className={cn("truncate text-right text-sm tabular-nums", rate !== null && executed > 0 && "font-bold text-emerald-700")}
+                                title={
+                                  rate === null
+                                    ? noRate
+                                    : `${formatQtyAt(executed, decimals)} ${item.unit} × ${formatDprRate(rate)} = ${formatDprValue(executed * rate)}`
+                                }
+                              >
+                                {rate === null ? <span className="text-muted-foreground">—</span> : formatDprValue(executed * rate)}
+                              </TableCell>
+                            ) : null}
                             <TableCell className="text-right text-sm font-medium tabular-nums">
                               {balance === null ? (
                                 <span className="text-muted-foreground">—</span>
@@ -1070,6 +1181,24 @@ export function ProjectionPlanner({
                                 worksOut
                               )}
                             </TableCell>
+                            {showValues ? (
+                              <TableCell
+                                className={cn("truncate text-right text-sm tabular-nums", typedOk && rate !== null && "font-extrabold text-indigo-700")}
+                                title={
+                                  rate === null
+                                    ? noRate
+                                    : typedOk
+                                      ? `${formatQtyAt(typedQty ?? 0, decimals)} ${item.unit} × ${formatDprRate(rate)} = ${formatDprValue((typedQty ?? 0) * rate)}`
+                                      : "Type a quantity to see its value"
+                                }
+                              >
+                                {typedOk && rate !== null ? (
+                                  formatDprValue((typedQty ?? 0) * rate)
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                            ) : null}
                             <TableCell className="py-1.5">
                               <Input
                                 aria-label={`Remarks for ${item.boqSlNo || "this line"}`}
@@ -1103,6 +1232,22 @@ export function ProjectionPlanner({
                   ? "Nothing typed yet."
                   : "Add projection to choose the lines to plan."}
             </span>
+            {showValues && pickedItems.length > 0 ? (
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-semibold">
+                <span title={formatDprValue(valueTotals.plan)}>
+                  Plan value{" "}
+                  <b className="tabular-nums text-indigo-700">{valueTotals.typed > 0 ? formatDprValueCompact(valueTotals.plan) : "—"}</b>
+                </span>
+                <span title={formatDprValue(valueTotals.done)}>
+                  Value done to date <b className="tabular-nums text-emerald-700">{formatDprValueCompact(valueTotals.done)}</b>
+                </span>
+                {valueTotals.unpriced > 0 ? (
+                  <span className="font-normal" title="Left out of the values: no BOQ rate">
+                    {dprUnpricedText(valueTotals.unpriced)}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
             {missingQuantities > 0 && pickedItems.length > 0 ? (
               <span className="block text-xs font-normal">
                 {missingQuantities} {scope} line{missingQuantities === 1 ? " has" : "s have"} no {terms.quantity},

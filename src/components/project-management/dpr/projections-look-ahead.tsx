@@ -15,7 +15,7 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { AlertTriangle, CalendarDays, CalendarRange, CheckCircle2, Plus, Target, TrendingDown } from "lucide-react";
 import type { DprScope, DprTarget } from "@/lib/project-management-dpr";
-import { buildDprLookAhead, dprShortDate, type DprLookAheadWeek } from "@/lib/project-management-dpr-plan";
+import { buildDprLookAhead, dprPastPeriodsLocked, dprShortDate, type DprLookAheadWeek } from "@/lib/project-management-dpr-plan";
 import {
   buildDprLookAheadChecks,
   dprLookAheadShortfall,
@@ -184,8 +184,9 @@ export function ProjectionLookAhead({
               <Swatch className="bg-rose-100" label="Done < plan" />
               <InfoTip label="About the look-ahead">
                 Planned quantity per week, whatever period each projection was set at, with work
-                done shown for weeks that have started. Click a week that has not ended to plan it:
-                a weekly projection takes those days from a longer one instead of adding to it.
+                done shown for weeks that have started. Click a week to plan it — an ended week only
+                while Settings › Limits › Past periods is open: a weekly projection takes those days
+                from a longer one instead of adding to it.
               </InfoTip>
             </span>
             <DprScopeTabs value={scope} onChange={setScope} includeAll asField />
@@ -263,7 +264,8 @@ export function ProjectionLookAhead({
                     </TableCell>
                     {cells.map((cell, index) => {
                       const week = lookAhead.weeks[index]!;
-                      const editable = canEdit && !week.ended;
+                      // An ended week is planned after the fact, unless the settings lock past periods.
+                      const editable = canEdit && (!week.ended || !dprPastPeriodsLocked(data.settings));
                       const planned = cell.planned > 0 ? formatQtyAt(cell.planned, decimals) : null;
                       const done = cell.done !== null ? formatQtyAt(cell.done, decimals) : null;
                       const doneTone =

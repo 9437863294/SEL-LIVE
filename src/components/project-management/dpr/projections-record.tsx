@@ -11,7 +11,7 @@
  *  - an added line is a new projection over the record's period and spread, checked like any
  *    other (P1–P6), and follows the overlap rule chosen here;
  *  - a line taken off is deleted;
- *  - an ended record is locked.
+ *  - an ended record is locked while Settings › Limits › Past periods says so; else it changes after the fact.
  *
  * Props only: the page does the writes (`onSave`, `onDelete`), so the screen can be rendered with
  * made-up data.
@@ -42,6 +42,7 @@ import {
   DPR_DISTRIBUTION_LABELS,
   DPR_PERIOD_LABELS,
   dprCalendar,
+  dprPastPeriodsLocked,
   unplannedBalance,
   type DprOverlapPolicy,
 } from "@/lib/project-management-dpr-plan";
@@ -125,7 +126,7 @@ const gradient = (from: string, to: string) => ({
 const STATUS_TEXT: Record<DprProjectionRecord["status"], string> = {
   upcoming: "Upcoming",
   running: "Running",
-  ended: "Ended · locked",
+  ended: "Ended",
 };
 const STATUS_PILL: Record<DprProjectionRecord["status"], string> = {
   upcoming: "border-blue-200 bg-blue-50 text-blue-700",
@@ -294,7 +295,8 @@ function RecordBody({
 }) {
   const { data, actuals, today, canEdit, canDelete } = context;
   const terms = projectionTerms(data);
-  const locked = record.status === "ended";
+  /** Ended, and the project's settings lock past periods. */
+  const locked = record.status === "ended" && dprPastPeriodsLocked(data.settings);
   const editing = mode === "edit" && canEdit && !locked;
 
   /** Lines touched in the editor; an untouched line reads as its stored values. */
@@ -473,6 +475,7 @@ function RecordBody({
           >
             {locked ? <Lock className="mr-1 inline h-3 w-3 align-[-2px]" aria-hidden="true" /> : null}
             {STATUS_TEXT[record.status]}
+            {locked ? " · locked" : ""}
           </span>
         </span>
       </div>
@@ -532,7 +535,7 @@ function RecordBody({
           icon={locked ? Lock : History}
           colours={locked ? ["#cbd5e1", "#64748b"] : ["#fcd34d", "#d97706"]}
           label="Status"
-          value={STATUS_TEXT[record.status].split(" · ")[0]}
+          value={STATUS_TEXT[record.status]}
           valueClassName="text-xl"
           detail={
             record.status === "upcoming"
@@ -541,7 +544,9 @@ function RecordBody({
                 : `starts in ${daysToStart} days`
               : record.status === "running"
                 ? `working day ${elapsedWorking} of ${workingDays}`
-                : "past periods cannot change"
+                : locked
+                  ? "past periods cannot change"
+                  : "changes now are made after the fact"
           }
         />
       </DprFigureRow>

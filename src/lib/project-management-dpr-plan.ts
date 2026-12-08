@@ -98,6 +98,12 @@ export interface DprSettings {
   /** An actual above this multiple of the day's plan asks the recorder to confirm it. */
   spikeMultiple: number;
   /**
+   * Projections whose period has ended (`DprPastPeriods`): "open" — planned, revised and edited
+   * after the fact, with a warning (the user, 2026-12-08, of "This period has already ended. Past
+   * periods are locked": "fix this") — or "locked", refused as before.
+   */
+  pastPeriods: DprPastPeriods;
+  /**
    * The units work is measured in, offered wherever a unit is typed — Site progress's items and
    * sub-items (the user, 2026-11-28: "why the units are not pre-define in the settings"). A unit
    * typed in another case or spacing takes the list's spelling ("nos" → "Nos").
@@ -122,6 +128,13 @@ export interface DprSettings {
   recordingSchedule: DprRecordingSchedule;
 }
 
+/** Whether projections can be set in a period that has ended: after the fact, or not at all. */
+export type DprPastPeriods = "open" | "locked";
+
+/** A period that has ended is locked against projections (Settings › Limits › Past periods). */
+export const dprPastPeriodsLocked = (settings: Pick<DprSettings, "pastPeriods">): boolean =>
+  settings.pastPeriods === "locked";
+
 /**
  * Starting values. Every day working matches how projections were spread before the calendar
  * existed, so turning this on changes no figure until someone sets a weekly off or a holiday.
@@ -135,6 +148,7 @@ export const defaultDprSettings = (): DprSettings => ({
   backdateDays: 2,
   shiftHours: 8,
   spikeMultiple: 3,
+  pastPeriods: "open",
   units: ["Nos", "Rmt", "Sqm", "Cum", "MT", "Kg", "Km", "Ltr", "Set", "Pair", "Each", "Pcs", "Lot", "LS", "Bags"],
   wholeNumberUnits: ["Nos", "No", "Each", "Set", "Pair", "Pcs"],
   weatherOptions: ["Clear", "Cloudy", "Rain", "Hot"],
@@ -246,6 +260,7 @@ export function sanitizeDprSettings(raw: unknown): DprSettings {
     }),
     shiftHours: readNumber(source.shiftHours, { min: 1, max: 24, fallback: defaults.shiftHours }),
     spikeMultiple: readNumber(source.spikeMultiple, { min: 1, max: 100, fallback: defaults.spikeMultiple }),
+    pastPeriods: source.pastPeriods === "locked" ? "locked" : defaults.pastPeriods,
     units: readList(source.units, defaults.units),
     wholeNumberUnits: readList(source.wholeNumberUnits, defaults.wholeNumberUnits),
     // The sheet requires a weather, so an emptied list falls back rather than blocking every submit.
@@ -747,11 +762,18 @@ export function checkDprProjection(input: {
     return { errors, warnings };
   }
 
+  // A period that has ended: refused while past periods are locked, else planned after the fact.
+  const pastLocked = dprPastPeriodsLocked(settings);
   if (revising) {
-    if (range.endDate < today) errors.push("This projection's period has ended. Past periods are locked.");
+    if (range.endDate < today) {
+      if (pastLocked) errors.push("This projection's period has ended. Past periods are locked.");
+      else warnings.push("This projection's period has ended: the change is made after the fact, and kept in its history.");
+    }
   } else {
-    if (range.endDate < today) errors.push("This period has already ended. Past periods are locked.");
-    else if (range.startDate < today) {
+    if (range.endDate < today) {
+      if (pastLocked) errors.push("This period has already ended. Past periods are locked.");
+      else warnings.push("This period has already ended: it is planned after the fact, against work already recorded.");
+    } else if (range.startDate < today) {
       warnings.push("Starts before today, so the elapsed days are planned after the fact.");
     }
     if (projectDates.startDate && range.startDate < projectDates.startDate) {

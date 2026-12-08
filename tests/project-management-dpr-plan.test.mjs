@@ -338,11 +338,20 @@ test('P1: quantity above zero, at the unit\'s precision', () => {
   assert.match(projectionCheck({ plannedQty: 1.2345 }).errors.join(), /3 decimals/);
 });
 
-test('P2: an ended period is locked; one already under way is a warning', () => {
+test('P2: an ended period is planned after the fact (a warning), or refused while past periods are locked; one already under way is a warning', () => {
+  // Open — the default since 2026-12-08 (the user: "fix this"): a warning, nothing refused.
+  const past = projectionCheck({ startDate: '2026-11-02', endDate: '2026-11-08' });
+  assert.deepEqual(past.errors, []);
+  assert.match(past.warnings.join(), /already ended: it is planned after the fact/);
+  assert.equal(defaultDprSettings().pastPeriods, 'open');
+  // Locked: refused, as before.
   assert.match(
-    projectionCheck({ startDate: '2026-11-02', endDate: '2026-11-08' }).errors.join(),
-    /already ended/,
+    projectionCheck({ startDate: '2026-11-02', endDate: '2026-11-08' }, { settings: settings({ pastPeriods: 'locked' }) }).errors.join(),
+    /already ended\. Past periods are locked/,
   );
+  assert.equal(sanitizeDprSettings({ pastPeriods: 'locked' }).pastPeriods, 'locked');
+  assert.equal(sanitizeDprSettings({ pastPeriods: 'nonsense' }).pastPeriods, 'open');
+  assert.equal(sanitizeDprSettings({}).pastPeriods, 'open');
   const started = projectionCheck({ startDate: '2026-11-09', endDate: '2026-11-15' });
   assert.deepEqual(started.errors, []);
   assert.match(started.warnings.join(), /Starts before today/);
@@ -418,7 +427,21 @@ test('revising keeps the period, so overlaps are not re-checked but the balance 
     overlapPolicy: 'block',
     revising: { ...month, startDate: '2026-10-01', endDate: '2026-10-31' },
   });
-  assert.match(ended.errors.join(), /period has ended/);
+  // Past periods open (the default): revised after the fact, with a warning.
+  assert.deepEqual(ended.errors, []);
+  assert.match(ended.warnings.join(), /period has ended: the change is made after the fact/);
+  const locked = checkDprProjection({
+    candidate: { ...month, startDate: '2026-10-01', endDate: '2026-10-31', distribution: 'even' },
+    item: { unit: 'Cum', boqQty: 0 },
+    targets: [],
+    actuals: indexDprActuals([]),
+    settings: settings({ pastPeriods: 'locked' }),
+    projectDates: { startDate: '', endDate: '' },
+    today: TODAY,
+    overlapPolicy: 'block',
+    revising: { ...month, startDate: '2026-10-01', endDate: '2026-10-31' },
+  });
+  assert.match(locked.errors.join(), /period has ended\. Past periods are locked/);
 });
 
 /* ── Sheet checks ───────────────────────────────────────────────────────────────────────────── */
