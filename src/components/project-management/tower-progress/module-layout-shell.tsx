@@ -33,6 +33,7 @@ import {
   type ModuleNavGroup,
   type ModuleNavTab,
 } from "@/components/shared/module-shell";
+import { useAuthorization } from "@/hooks/useAuthorization";
 import { useTowerProgress } from "./tower-progress-provider";
 
 const under = (pathname: string, sub: string) => {
@@ -42,6 +43,27 @@ const under = (pathname: string, sub: string) => {
 
 export function TowerProgressModuleShell({ children }: { children: ReactNode }) {
   const { mappingId, project, permissions, settings, isAuthLoading } = useTowerProgress();
+  const { can } = useAuthorization();
+
+  /**
+   * Where "back" goes.
+   *
+   * Tower Progress sits inside Erection, but it answers to its own permission — so somebody
+   * granted only Tower Progress reaches it from the Project Management landing screen instead,
+   * and the Erection hub would refuse them. The arrow follows whichever door they came through.
+   */
+  const canOpenErection = (() => {
+    try {
+      return can("View", "Project Management.Erection");
+    } catch {
+      return false;
+    }
+  })();
+  const backHref = !mappingId
+    ? "/project-management"
+    : canOpenErection
+      ? `/project-management/erection?project=${encodeURIComponent(mappingId)}`
+      : `/project-management?project=${encodeURIComponent(mappingId)}`;
 
   // The activity list is the project's own (refilled when its settings load) and decides whether
   // Stringing shows, so the settings are a dependency.
@@ -147,11 +169,11 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
       }}
       footer={
         <Link
-          href={mappingId ? `/project-management/erection?project=${encodeURIComponent(mappingId)}` : "/project-management"}
+          href={backHref}
           className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Back to Erection
+          {canOpenErection ? "Back to Erection" : "Back to Project Management"}
         </Link>
       }
     >

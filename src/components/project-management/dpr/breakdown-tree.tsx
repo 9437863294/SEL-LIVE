@@ -11,6 +11,10 @@
  * set) carry their unit beside the figure, so a fraction of a lot never reads as a bare decimal.
  *
  * A section's colour is decorative and follows its key (a hash), never its position.
+ *
+ * Given `values`, every row is priced too (the user, 2026-12-08: "this page should [show] … this
+ * price for projection and all"): Rate, BOQ value, Projected value, Value done and Balance value —
+ * quantity × the BOQ rate; a group's are its lowest levels' added up (`buildDprNodeValues`).
  */
 
 import Link from "next/link";
@@ -27,6 +31,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
+import { formatDprRate, formatDprValue, type DprNodeValues } from "@/lib/project-management-dpr-values";
 import { dprSectionOf, groupDprRegisterSections } from "@/lib/project-management-dpr-register";
 import { formatPct, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
 import { isLumpUnit } from "@/components/project-management/dpr/boq-register-add-several";
@@ -75,7 +80,9 @@ const rgbOf = (hex: string): string => {
   return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
 };
 
+/** The columns without values; the five value columns follow Progress when shown. */
 const COLUMNS = 12;
+const VALUE_COLUMNS = 5;
 /** The small square icon buttons of the Actions column. */
 const ACTION_BUTTON =
   "h-[30px] w-[30px] rounded-[9px] border border-border/70 bg-background text-violet-700 hover:bg-violet-50 hover:text-violet-800";
@@ -97,6 +104,7 @@ export function BreakdownTree({
   onAddSeveral,
   onEdit,
   onDelete,
+  values = null,
 }: {
   rows: readonly BreakdownTreeRow[];
   collapsed: ReadonlySet<string>;
@@ -119,11 +127,14 @@ export function BreakdownTree({
   onAddSeveral?: (node: DprBreakdownNode) => void;
   onEdit: (node: DprBreakdownNode) => void;
   onDelete: (node: DprBreakdownNode) => void;
+  /** Each row's price and values (`buildDprNodeValues`); without it no value columns are shown. */
+  values?: ReadonlyMap<string, DprNodeValues> | null;
 }) {
   const sections = groupDprRegisterSections(rows, (row) => breakdownSectionOf(row.node));
+  const showValues = Boolean(values);
   return (
     <TooltipProvider delayDuration={150}>
-      <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[1264px] table-fixed">
+      <Table stickyHeader containerClassName="max-h-[65vh]" className={cn("table-fixed", showValues ? "min-w-[1840px]" : "min-w-[1264px]")}>
         <colgroup>
           <col className="w-[132px]" />
           <col />
@@ -136,6 +147,15 @@ export function BreakdownTree({
           <col className="w-[100px]" />
           <col className="w-[100px]" />
           <col className="w-[120px]" />
+          {showValues ? (
+            <>
+              <col className="w-[112px]" />
+              <col className="w-[116px]" />
+              <col className="w-[116px]" />
+              <col className="w-[112px]" />
+              <col className="w-[120px]" />
+            </>
+          ) : null}
           <col className="w-[84px]" />
         </colgroup>
         <TableHeader>
@@ -163,6 +183,25 @@ export function BreakdownTree({
             <TableHead className="truncate" title="Done ÷ quantity">
               Progress
             </TableHead>
+            {showValues ? (
+              <>
+                <TableHead className="truncate text-right" title="The BOQ price per unit">
+                  Rate
+                </TableHead>
+                <TableHead className="truncate text-right" title="Its whole quantity × the rate">
+                  BOQ value
+                </TableHead>
+                <TableHead className="truncate text-right" title="Everything its projections plan × the rate">
+                  Projected value
+                </TableHead>
+                <TableHead className="truncate text-right" title="Submitted work to date × the rate">
+                  Value done
+                </TableHead>
+                <TableHead className="truncate text-right" title="BOQ value less value done">
+                  Balance value
+                </TableHead>
+              </>
+            ) : null}
             <TableHead className="truncate text-right">
               <span className="sr-only">Actions</span>
             </TableHead>
@@ -179,7 +218,7 @@ export function BreakdownTree({
                 className="hover:bg-transparent"
                 style={{ backgroundImage: `linear-gradient(90deg, rgba(${rgbOf(to)}, 0.1), transparent 60%)` }}
               >
-                <TableCell colSpan={COLUMNS} className="p-0">
+                <TableCell colSpan={COLUMNS + (showValues ? VALUE_COLUMNS : 0)} className="p-0">
                   <button
                     type="button"
                     onClick={() => onToggleSection(section.key)}
@@ -225,6 +264,8 @@ export function BreakdownTree({
                       onAddSeveral={onAddSeveral}
                       onEdit={onEdit}
                       onDelete={onDelete}
+                      showValues={showValues}
+                      value={values?.get(row.node.id) ?? null}
                     />
                   ))
                 : []),
@@ -251,6 +292,8 @@ function TreeRow({
   onAddSeveral,
   onEdit,
   onDelete,
+  showValues,
+  value,
 }: {
   row: BreakdownTreeRow;
   /** The section's colour, for the row's left edge. */
@@ -267,6 +310,8 @@ function TreeRow({
   onAddSeveral?: (node: DprBreakdownNode) => void;
   onEdit: (node: DprBreakdownNode) => void;
   onDelete: (node: DprBreakdownNode) => void;
+  showValues: boolean;
+  value: DprNodeValues | null;
 }) {
   const { node, done, balance, openPlan, addBlockedBy, hasRecords } = row;
   const isGroup = !node.isLeaf;
@@ -403,6 +448,7 @@ function TreeRow({
           </span>
         )}
       </TableCell>
+      {showValues ? <ValueCells node={node} value={value} /> : null}
       <TableCell className="py-1.5">
         <div className="flex items-center justify-end gap-1">
           {canEdit ? (
@@ -510,5 +556,51 @@ function TreeRow({
         </div>
       </TableCell>
     </TableRow>
+  );
+}
+
+/**
+ * A row's price and values. A line with no rate shows "—"; a group whose parts are only partly
+ * priced says how many are left out.
+ */
+function ValueCells({ node, value }: { node: DprBreakdownNode; value: DprNodeValues | null }) {
+  const isGroup = !node.isLeaf;
+  const none = <span className="text-muted-foreground">—</span>;
+  const priced = value !== null && value.boq !== null;
+  const leftOut = value && value.unpriced > 0 && priced ? ` · ${value.unpriced} line${value.unpriced === 1 ? "" : "s"} under it with no rate left out` : "";
+  const noRate = isGroup ? "No line under it has a rate, so it has no value." : "This line has no rate, so it has no value.";
+  const title = (what: string, amount: number | null | undefined) =>
+    priced ? `${what}: ${formatDprValue(amount)}${isGroup ? " — its sub-items' values added up" : ""}${leftOut}` : noRate;
+  return (
+    <>
+      <TableCell
+        className="truncate text-right text-sm tabular-nums text-muted-foreground"
+        title={value?.rate ? (isGroup ? `${formatDprRate(value.rate)} per ${node.unit || "unit"}; its values are its sub-items' added up` : undefined) : noRate}
+      >
+        {value?.rate ? formatDprRate(value.rate) : none}
+      </TableCell>
+      <TableCell className="truncate text-right text-sm font-bold tabular-nums" title={title("BOQ value", value?.boq)}>
+        {priced ? formatDprValue(value.boq) : none}
+      </TableCell>
+      <TableCell className="truncate text-right text-sm tabular-nums" title={title("Projected value", value?.projected)}>
+        {priced && (value.projected ?? 0) > 0.005 ? (
+          <span className="rounded-full bg-violet-50 px-2 py-0.5 font-extrabold text-violet-700">{formatDprValue(value.projected)}</span>
+        ) : (
+          none
+        )}
+      </TableCell>
+      <TableCell
+        className={cn("truncate text-right text-sm tabular-nums", priced && (value.done ?? 0) > 0.005 ? "font-extrabold text-emerald-600" : "text-muted-foreground")}
+        title={title("Value done", value?.done)}
+      >
+        {priced ? formatDprValue(value.done) : "—"}
+      </TableCell>
+      <TableCell
+        className={cn("truncate text-right text-sm tabular-nums", priced && (value.balance ?? 0) < -0.005 && "text-destructive")}
+        title={title("Balance value", value?.balance)}
+      >
+        {priced ? formatDprValue(value.balance) : none}
+      </TableCell>
+    </>
   );
 }

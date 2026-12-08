@@ -104,6 +104,12 @@ export interface DprSettings {
    */
   pastPeriods: DprPastPeriods;
   /**
+   * The BOQ price every value is worked out at (`DprRateBasis`): the line's Unit Rate — what BOQ ›
+   * Costing prices it at (the user, 2026-12-08: "in this page unit rate is their") — or its Budget
+   * Price. A line without the chosen price has no value; the other is never used in its place.
+   */
+  rateBasis: DprRateBasis;
+  /**
    * The units work is measured in, offered wherever a unit is typed — Site progress's items and
    * sub-items (the user, 2026-11-28: "why the units are not pre-define in the settings"). A unit
    * typed in another case or spacing takes the list's spelling ("nos" → "Nos").
@@ -131,6 +137,35 @@ export interface DprSettings {
 /** Whether projections can be set in a period that has ended: after the fact, or not at all. */
 export type DprPastPeriods = "open" | "locked";
 
+/** Which BOQ price values are worked out at: the Unit Rate (BOQ › Costing's) or the Budget Price. */
+export type DprRateBasis = "unitRate" | "budgetPrice";
+
+/** The BOQ columns each price is read from, in order: the first with a price above zero counts. */
+const DPR_RATE_FIELDS: Record<DprRateBasis, readonly string[]> = {
+  unitRate: ["Unit Rate", "UNIT RATE", "Unit rate", "Rate", "RATE", "rate"],
+  budgetPrice: ["Budget Price", "BUDGET PRICE", "Budget price"],
+};
+
+/** A price as stored: a number, or text such as "1,250.50" or "₹ 1,250". Anything else is 0. */
+const readPrice = (value: unknown): number => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value !== "string") return 0;
+  const parsed = Number(value.replace(/[₹,\s]|Rs\.?/gi, ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+/**
+ * A BOQ line's price on the project's basis — its Unit Rate, as BOQ › Costing shows it, or its
+ * Budget Price. 0 when the line has none: it is then left out of values, never priced at the other.
+ */
+export function readDprBoqRate(raw: Record<string, unknown>, basis: DprRateBasis): number {
+  for (const key of DPR_RATE_FIELDS[basis]) {
+    const price = readPrice(raw[key]);
+    if (price > 0) return price;
+  }
+  return 0;
+}
+
 /** A period that has ended is locked against projections (Settings › Limits › Past periods). */
 export const dprPastPeriodsLocked = (settings: Pick<DprSettings, "pastPeriods">): boolean =>
   settings.pastPeriods === "locked";
@@ -149,6 +184,7 @@ export const defaultDprSettings = (): DprSettings => ({
   shiftHours: 8,
   spikeMultiple: 3,
   pastPeriods: "open",
+  rateBasis: "unitRate",
   units: ["Nos", "Rmt", "Sqm", "Cum", "MT", "Kg", "Km", "Ltr", "Set", "Pair", "Each", "Pcs", "Lot", "LS", "Bags"],
   wholeNumberUnits: ["Nos", "No", "Each", "Set", "Pair", "Pcs"],
   weatherOptions: ["Clear", "Cloudy", "Rain", "Hot"],
@@ -261,6 +297,7 @@ export function sanitizeDprSettings(raw: unknown): DprSettings {
     shiftHours: readNumber(source.shiftHours, { min: 1, max: 24, fallback: defaults.shiftHours }),
     spikeMultiple: readNumber(source.spikeMultiple, { min: 1, max: 100, fallback: defaults.spikeMultiple }),
     pastPeriods: source.pastPeriods === "locked" ? "locked" : defaults.pastPeriods,
+    rateBasis: source.rateBasis === "budgetPrice" ? "budgetPrice" : defaults.rateBasis,
     units: readList(source.units, defaults.units),
     wholeNumberUnits: readList(source.wholeNumberUnits, defaults.wholeNumberUnits),
     // The sheet requires a weather, so an emptied list falls back rather than blocking every submit.

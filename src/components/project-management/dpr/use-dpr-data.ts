@@ -41,6 +41,7 @@ import {
   dprCalendar,
   dprProjectDates,
   dprUnitDecimals,
+  readDprBoqRate,
   sanitizeDprSettings,
   type DprPlan,
   type DprSettings,
@@ -261,7 +262,8 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
           (subDoc) => ({ id: subDoc.id, ...subDoc.data() }) as DprSubItem,
         ),
       );
-      setSettings(sanitizeDprSettings(settingsSnapshot?.exists() ? settingsSnapshot.data() : null));
+      const loadedSettings = sanitizeDprSettings(settingsSnapshot?.exists() ? settingsSnapshot.data() : null);
+      setSettings(loadedSettings);
       setSettingsSaved(Boolean(settingsSnapshot?.exists()));
 
       const items: DprBoqItem[] = [];
@@ -278,8 +280,9 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
           description: readText(raw, ["Description", "DESCRIPTION OF ITEMS"]),
           unit: readText(raw, ["Unit", "UNIT", "Units"]),
           boqQty: dprNumber(raw.QTY ?? raw.Quantity ?? raw.quantity),
-          // The same columns the Civil hub prices lines from. Only weights achievement here.
-          rate: dprNumber(raw["Budget Price"] ?? raw["Unit Rate"] ?? raw.Rate ?? raw.rate),
+          // The project's price (Settings › BOQ data): the Unit Rate, as BOQ › Costing prices the
+          // line, or the Budget Price. Every value in Daily Progress is a quantity × this.
+          rate: readDprBoqRate(raw, loadedSettings.rateBasis),
           raw,
         });
       }

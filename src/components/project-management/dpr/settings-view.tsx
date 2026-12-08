@@ -50,7 +50,6 @@ import { logUserActivity } from "@/lib/activity-logger";
 import {
   DPR_PERMISSION_RESOURCE,
   DPR_SCOPES,
-  dprNumber,
   parseIsoDate,
   type DprScope,
 } from "@/lib/project-management-dpr";
@@ -59,9 +58,11 @@ import {
   DPR_SETTINGS_DOC_ID,
   DPR_WEEKDAYS,
   dprProjectDates,
+  readDprBoqRate,
   sanitizeDprSettings,
   type DprHoliday,
   type DprPastPeriods,
+  type DprRateBasis,
   type DprSettings,
 } from "@/lib/project-management-dpr-plan";
 import {
@@ -161,7 +162,7 @@ const AREA_FIELDS: Record<DprSettingsArea, ReadonlyArray<keyof DprSettings>> = {
   calendar: ["weeklyOff", "holidays", "startDate", "endDate"],
   limits: ["tolerancePct", "backdateDays", "shiftHours", "spikeMultiple", "pastPeriods"],
   lists: ["weatherOptions", "units", "wholeNumberUnits", "trades", "equipmentTypes"],
-  boq: [],
+  boq: ["rateBasis"],
 };
 
 /** The form as typed. Numbers stay text so a half-typed "0." is not clamped under the cursor. */
@@ -175,6 +176,7 @@ interface SettingsForm {
   shiftHours: string;
   spikeMultiple: string;
   pastPeriods: DprPastPeriods;
+  rateBasis: DprRateBasis;
   units: string[];
   wholeNumberUnits: string[];
   weatherOptions: string[];
@@ -195,6 +197,7 @@ const toForm = (settings: DprSettings): SettingsForm => ({
   shiftHours: String(settings.shiftHours),
   spikeMultiple: String(settings.spikeMultiple),
   pastPeriods: settings.pastPeriods,
+  rateBasis: settings.rateBasis,
   units: [...settings.units],
   wholeNumberUnits: [...settings.wholeNumberUnits],
   weatherOptions: [...settings.weatherOptions],
@@ -338,6 +341,12 @@ const PAST_PERIOD_OPTIONS: ReadonlyArray<{ value: DprPastPeriods; label: string;
   },
 ];
 
+/** Settings › BOQ data › Price lines at: the BOQ column every value is worked out from. */
+const RATE_BASIS_OPTIONS: ReadonlyArray<{ value: DprRateBasis; label: string; title: string }> = [
+  { value: "unitRate", label: "Unit Rate", title: "The BOQ Unit Rate — what BOQ › Costing prices each line at" },
+  { value: "budgetPrice", label: "Budget Price", title: "The BOQ Budget Price — the line's budgeted cost" },
+];
+
 // Locations and agencies left the daily sheet on 2026-11-21 (user: "not required"), so their lists
 // are no longer edited here; whatever a project saved is kept as it was.
 type ListKey = "weatherOptions" | "units" | "wholeNumberUnits" | "trades" | "equipmentTypes";
@@ -435,14 +444,15 @@ export function DprSettingsView({
           scope,
           lines: lines.length,
           withQty: lines.filter((item) => item.boqQty > 0).length,
-          withRate: lines.filter((item) => dprNumber(item.rate) > 0).length,
+          // Read on the price chosen on this tab, so switching it shows at once how many lines it prices.
+          withRate: lines.filter((item) => readDprBoqRate(item.raw, form.rateBasis) > 0).length,
           brokenDown: lines.filter((item) => breakdown.groupLineIds.has(item.id)).length,
           subItems: [...breakdown.nodes.values()].filter(
             (node) => node.kind === "sub" && node.scope === scope,
           ).length,
         };
       }),
-    [boqLines, breakdown],
+    [boqLines, breakdown, form.rateBasis],
   );
   const missingQty = boqSummary.reduce((sum, row) => sum + (row.lines - row.withQty), 0);
   const missingRate = boqSummary.reduce((sum, row) => sum + (row.lines - row.withRate), 0);
@@ -537,6 +547,7 @@ export function DprSettingsView({
           shiftHours: clean.shiftHours,
           spikeMultiple: clean.spikeMultiple,
           pastPeriods: clean.pastPeriods,
+          rateBasis: clean.rateBasis,
           recordingSchedule: DPR_SCOPES.map(
             (scope) => `${scope}: ${describeDprSchedule(clean.recordingSchedule[scope])}`,
           ).join("; "),
@@ -1029,8 +1040,8 @@ export function DprSettingsView({
                 <>
                   <InfoTip label="About the BOQ data">
                     BOQ quantity and rate come from the BOQ register, not from here. The quantity turns on
-                    the balance checks; the rate lets achievement across lines of different units be
-                    weighted by BOQ value.
+                    the balance checks; the rate prices every value in Daily Progress — projections, work
+                    done, balances — and weights achievement across lines of different units.
                   </InfoTip>
                   <Button asChild size="sm" variant="outline" className="rounded-[10px]">
                     <Link href={dprHref("/project-management/boq", mappingId)}>Open the BOQ register</Link>
@@ -1038,13 +1049,52 @@ export function DprSettingsView({
                 </>
               }
             >
+              {/* The price every value is worked out at. */}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 px-4 py-3 sm:px-5">
+                <span className="flex items-center gap-1.5">
+                  <span id="dpr-rate-basis-label" className="text-sm font-bold">
+                    Price lines at
+                  </span>
+                  <InfoTip label="About the price">
+                    Which BOQ price Daily Progress values each line at: quantity × this price, for projections,
+                    work done and balances. Unit Rate is what BOQ › Costing shows for the line; Budget Price is
+                    its budgeted cost. A line without the chosen price shows no value — the other price is
+                    never used in its place.
+                  </InfoTip>
+                </span>
+                <span
+                  role="group"
+                  aria-labelledby="dpr-rate-basis-label"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+                >
+                  {RATE_BASIS_OPTIONS.map((option) => {
+                    const pressed = form.rateBasis === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={pressed}
+                        title={option.title}
+                        disabled={disabled}
+                        onClick={() => patch({ rateBasis: option.value })}
+                        className={cn(
+                          "inline-flex h-7 items-center whitespace-nowrap rounded-md px-2.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                          pressed ? "bg-card text-blue-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </span>
+              </div>
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Scope</TableHead>
                     <TableHead className="text-right">BOQ lines</TableHead>
                     <TableHead className="text-right">With a quantity</TableHead>
-                    <TableHead className="text-right">With a rate</TableHead>
+                    <TableHead className="text-right">With a {form.rateBasis === "budgetPrice" ? "Budget Price" : "Unit Rate"}</TableHead>
                     <TableHead className="text-right" title="BOQ lines split into sub-items in Work breakdown">
                       Broken down
                     </TableHead>
@@ -1076,9 +1126,10 @@ export function DprSettingsView({
                   ) : null}
                   {missingRate > 0 ? (
                     <li>
-                      {missingRate} line{missingRate === 1 ? " has" : "s have"} no rate. Wherever one of them
-                      is planned, achievement is the average of each line’s own percentage rather than
-                      weighted by BOQ value.
+                      {missingRate} line{missingRate === 1 ? " has" : "s have"} no{" "}
+                      {form.rateBasis === "budgetPrice" ? "Budget Price" : "Unit Rate"}, so {missingRate === 1 ? "it shows" : "they show"} no
+                      value. Wherever one of them is planned, achievement is the average of each line’s own
+                      percentage rather than weighted by BOQ value.
                     </li>
                   ) : null}
                 </ul>

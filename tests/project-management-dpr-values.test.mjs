@@ -214,3 +214,54 @@ test('value to date stops each scope at its last recording day, and says when sc
   const supplyOnly = buildDprValueToDate({ items, entries, plan, range, scope: 'Supply', settings, today: '2026-11-18' });
   assert.deepEqual(supplyOnly, { asOf: '2026-11-14', mixed: false, plannedValue: 14000, actualValue: 14000 });
 });
+
+/* ── The price, and the BOQ register's values (the user, 2026-12-08) ── */
+
+const { readDprBoqRate, sanitizeDprSettings, defaultDprSettings } = await import('../src/lib/project-management-dpr-plan.ts');
+const { buildDprNodeValues, sumDprNodeValues } = await import('../src/lib/project-management-dpr-values.ts');
+const { buildDprBreakdown } = await import('../src/lib/project-management-dpr-breakdown.ts');
+
+test("the price is the BOQ Unit Rate (BOQ › Costing's) by default, or the Budget Price — never the other in its place", () => {
+  assert.equal(defaultDprSettings().rateBasis, 'unitRate');
+  assert.equal(sanitizeDprSettings({ rateBasis: 'budgetPrice' }).rateBasis, 'budgetPrice');
+  assert.equal(sanitizeDprSettings({ rateBasis: 'other' }).rateBasis, 'unitRate');
+  // The line the user saw: a Unit Rate, and a Budget Price stored blank or 0 — once read as no rate.
+  const line = { 'Unit Rate': '1,250.50', 'Budget Price': 0 };
+  assert.equal(readDprBoqRate(line, 'unitRate'), 1250.5);
+  assert.equal(readDprBoqRate({ 'Unit Rate': 480, 'Budget Price': '' }, 'unitRate'), 480);
+  assert.equal(readDprBoqRate({ 'Unit Rate': '₹ 2,000' }, 'unitRate'), 2000);
+  assert.equal(readDprBoqRate({ Rate: 75 }, 'unitRate'), 75);
+  // On Budget Price, only the Budget Price prices a line.
+  assert.equal(readDprBoqRate(line, 'budgetPrice'), 0);
+  assert.equal(readDprBoqRate({ 'Unit Rate': 100, 'Budget Price': '90' }, 'budgetPrice'), 90);
+  assert.equal(readDprBoqRate({ 'Unit Rate': 'n/a' }, 'unitRate'), 0);
+});
+
+test('the BOQ register in money: each line its quantities × rate, a broken-down line its sub-items added up, a line with no rate counted', () => {
+  const lines = [
+    { id: 'exc', boqSlNo: '1', description: 'Excavation', unit: 'Cum', boqQty: 500, rate: 250, scope: 'Civil' },
+    { id: 'lot', boqSlNo: '2', description: 'Earthing lot', unit: 'LOT', boqQty: 1, rate: 100000, scope: 'Civil' },
+    { id: 'free', boqSlNo: '3', description: 'Unpriced', unit: 'Nos', boqQty: 10, rate: 0, scope: 'Civil' },
+  ];
+  const subs = [
+    { id: 'pit', boqItemId: 'lot', parentId: 'lot', slNo: '2.1', description: 'Pits', unit: 'Nos', qty: 10, weightPct: 60, order: 0 },
+    { id: 'strip', boqItemId: 'lot', parentId: 'lot', slNo: '2.2', description: 'Strip', unit: 'Rmt', qty: 200, weightPct: 40, order: 1 },
+  ];
+  const breakdown = buildDprBreakdown(lines, subs);
+  const done = { exc: 40, pit: 5, strip: 50, free: 4 };
+  const projected = { exc: 100, pit: 10, strip: 0, free: 10 };
+  const values = buildDprNodeValues({ breakdown, done: (id) => done[id] ?? 0, projected: (id) => projected[id] ?? 0 });
+
+  assert.deepEqual(values.get('exc'), { rate: 250, boq: 125000, projected: 25000, done: 10000, balance: 115000, unpriced: 0 });
+  // Pits carry 60% of the lot: ₹6,000 each; strip 40% over 200 m: ₹200 a metre.
+  const pit = values.get('pit');
+  assert.deepEqual([pit.rate, pit.boq, pit.projected, pit.done], [6000, 60000, 60000, 30000]);
+  // The lot is its parts added up — 60,000 + 40,000 — whatever units they are in.
+  const lot = values.get('lot');
+  assert.deepEqual([lot.rate, lot.boq, lot.projected, lot.done, lot.balance], [100000, 100000, 60000, 40000, 60000]);
+  // No rate: no value, counted.
+  assert.deepEqual(values.get('free'), { rate: null, boq: null, projected: null, done: null, balance: null, unpriced: 1 });
+
+  const total = sumDprNodeValues(breakdown.leaves, values);
+  assert.deepEqual(total, { boq: 225000, projected: 85000, done: 50000, balance: 175000, priced: 3, unpriced: 1 });
+});

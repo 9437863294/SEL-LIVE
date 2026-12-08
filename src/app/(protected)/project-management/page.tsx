@@ -24,17 +24,30 @@ import {
   Building2,
   CalendarClock,
   ChevronRight,
+  ClipboardCheck,
   ClipboardList,
+  Compass,
+  Factory,
   FileBarChart2,
+  FileCheck2,
+  FileSearch,
   FileStack,
   FolderKanban,
   FolderOpen,
   HardHat,
   IndianRupee,
+  KeyRound,
+  ListChecks,
   Package,
+  PackageCheck,
+  PenTool,
+  RadioTower,
+  ShoppingCart,
+  Truck,
   Settings,
   ShieldAlert,
   TrendingUp,
+  type LucideIcon,
 } from "lucide-react";
 import { collection, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -53,6 +66,7 @@ import {
 import { useControlTowerSummary } from "@/components/project-management/use-control-tower-summary";
 import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
 import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
+import { directAccessScreens } from "@/lib/project-management-direct-access";
 import {
   Card,
   CardContent,
@@ -73,6 +87,23 @@ import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { cn } from "@/lib/utils";
 
+/** An icon per directly-offered screen; the table itself is in the lib, which holds no JSX. */
+const DIRECT_ACCESS_ICONS: Record<string, LucideIcon> = {
+  "tower-progress": RadioTower,
+  jmc: FileCheck2,
+  survey: Compass,
+  "requirement-planner": CalendarClock,
+  indent: ListChecks,
+  rfq: FileSearch,
+  "purchase-orders": ShoppingCart,
+  drawing: PenTool,
+  "manufacturing-clearance": Factory,
+  inspections: ClipboardCheck,
+  mdcc: FileStack,
+  "dispatch-instructions": Truck,
+  grn: PackageCheck,
+  mvac: ClipboardCheck,
+};
 const MODULE_NAME = "Project Management";
 const PROJECTS_COLLECTION = "projectManagementProjects";
 
@@ -292,12 +323,29 @@ export default function ProjectManagementPage() {
     civil: canViewCivil,
     jmc: can("View", `${MODULE_NAME}.JMC`),
   };
+  /**
+   * Screens this person may use that live inside a workspace they cannot open.
+   *
+   * A hub shows its scope's figures, so it rightly refuses anybody without its own View right
+   * — which used to leave, say, a tower-line engineer granted only Tower Progress with no route
+   * to it at all. These cards are that route. Somebody who can open the hub sees nothing new:
+   * the ordinary way in already exists for them.
+   */
+  const directScreens = directAccessScreens((resource) => can("View", resource));
+  /**
+   * The landing screen opens for the module's own viewers, and for anybody whose only Project
+   * Management right is a screen inside it — otherwise the door to that screen is behind a
+   * door they cannot open. They get the way in and nothing else: no figures, no scopes, no
+   * rail, because those are what View Module actually gates.
+   */
+  const canOpenLanding = canViewModule || directScreens.length > 0;
+
   const selectedProjectId = searchParams?.get("project") ?? "";
 
   useEffect(() => {
     // Nothing to load while auth is resolving, or for someone who cannot see the module; "not
     // loading" is derived from those below rather than written back through setState here.
-    if (isAuthLoading || !canViewModule) return;
+    if (isAuthLoading || !canOpenLanding) return;
 
     const loadProjects = async () => {
       setIsFetchingProjects(true);
@@ -317,10 +365,10 @@ export default function ProjectManagementPage() {
     };
 
     void loadProjects();
-  }, [canViewModule, isAuthLoading]);
+  }, [canOpenLanding, isAuthLoading]);
 
   // Only loading when a load is actually going to happen.
-  const isLoadingProjects = isFetchingProjects && canViewModule;
+  const isLoadingProjects = isFetchingProjects && canOpenLanding;
 
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
@@ -407,6 +455,58 @@ export default function ProjectManagementPage() {
   const attentionItems = summary?.attention.filter((item) => targetAllowed[item.target]) ?? [];
   const upcomingItems = summary?.upcoming.filter((item) => targetAllowed[item.target]) ?? [];
 
+  /** The way in to the screens this person may use; rendered on both versions of the page. */
+  const directAccessSection =
+    directScreens.length > 0 ? (
+          <section>
+            <div className="mb-3 flex items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 text-white">
+                <KeyRound className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold">Open directly</h2>
+                <p className="text-xs text-muted-foreground">
+                  Yours to use, inside a workspace you cannot open
+                </p>
+              </div>
+              <span className="hidden h-px flex-1 bg-border sm:block" />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+              {directScreens.map((screen) => {
+                const Icon = DIRECT_ACCESS_ICONS[screen.key] ?? Package;
+                return (
+                  <Link
+                    key={screen.key}
+                    href={selectedProject ? withProject(screen.path) : "#"}
+                    aria-disabled={!selectedProject}
+                    onClick={(event) => {
+                      if (!selectedProject) event.preventDefault();
+                    }}
+                    className={cn(
+                      "group flex items-start gap-3 rounded-2xl border border-border/60 bg-card p-3.5 no-underline transition",
+                      selectedProject
+                        ? "hover:-translate-y-0.5 hover:shadow-lg"
+                        : "cursor-not-allowed opacity-60",
+                    )}
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-sm">
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold">{screen.title}</p>
+                      <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                        {screen.description}
+                      </p>
+                    </div>
+                    <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-muted-foreground transition group-hover:translate-x-0.5" />
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+    ) : null;
+
   if (isAuthLoading) {
     return (
       <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
@@ -420,7 +520,7 @@ export default function ProjectManagementPage() {
     );
   }
 
-  if (!canViewModule) {
+  if (!canOpenLanding) {
     return (
       <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
         <PageHeader title={MODULE_NAME} icon={FolderKanban} />
@@ -433,6 +533,48 @@ export default function ProjectManagementPage() {
             <ShieldAlert className="h-16 w-16 text-destructive" />
           </CardContent>
         </Card>
+      </main>
+    );
+  }
+
+  /*
+   * The way-in-only page: for somebody who has a screen inside Project Management but not the
+   * module itself. It carries the project picker and their screens — the figures, the scopes and
+   * the rail are what View Module gates, and none of them render here.
+   */
+  if (!canViewModule) {
+    return (
+      <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
+        <PageHeader title={MODULE_NAME} icon={FolderKanban} />
+
+        <div className="max-w-md">
+          {isLoadingProjects ? (
+            <Skeleton className="h-11 w-full rounded-xl" />
+          ) : (
+            <Select value={selectedProjectId} onValueChange={handleProjectChange}>
+              <SelectTrigger className="h-11 rounded-xl text-left">
+                <div className="flex min-w-0 items-center gap-2">
+                  <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <SelectValue placeholder="Select a project to open it" />
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                {projects.map((project) => (
+                  <SelectItem key={project.id} value={project.id}>
+                    {project.projectName}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {!selectedProject && projects.length > 0 ? (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Choose a project to open your screens on it.
+            </p>
+          ) : null}
+        </div>
+
+        {directAccessSection}
       </main>
     );
   }
@@ -776,6 +918,8 @@ export default function ProjectManagementPage() {
               </div>
             </section>
           ) : null}
+          {directAccessSection}
+
         </div>
 
         {/* ── Rail ───────────────────────────────────────────────────────────────────────── */}

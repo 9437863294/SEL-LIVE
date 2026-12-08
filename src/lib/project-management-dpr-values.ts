@@ -111,6 +111,91 @@ export function dprPlannedValue(
   return total;
 }
 
+/* ── The BOQ register ───────────────────────────────────────────────────────────────────────── */
+
+/** A register row in money: its price, and its quantities priced. null where nothing under it has a rate. */
+export interface DprNodeValues {
+  /** Its price per unit: the line's own, a sub-item's share of it (`boq-breakdown.ts`). */
+  rate: number | null;
+  /** Its whole quantity × the rate. */
+  boq: number | null;
+  /** Everything its projections plan × the rate. */
+  projected: number | null;
+  /** Submitted work to date × the rate. */
+  done: number | null;
+  /** Its value less the work done: negative once work runs past the quantity. */
+  balance: number | null;
+  /** Lowest-level lines under it (itself, for one) left out for want of a rate. */
+  unpriced: number;
+}
+
+/**
+ * Each register row's values (the user, 2026-12-08, of the DPR BOQ register: "this page should
+ * [show] … this price for projection and all"): a line's own quantities × its rate; a line split
+ * into sub-items, the sum of its lowest levels' — never its rolled-up quantity × anything, so a
+ * group adds up whatever units its parts are in. A level with no rate is counted, never priced.
+ */
+export function buildDprNodeValues(input: {
+  breakdown: {
+    ordered: ReadonlyArray<{ id: string; qty: number; rate: number; isLeaf: boolean }>;
+    leavesUnder(id: string): ReadonlyArray<{ id: string; qty: number; rate: number }>;
+  };
+  /** Submitted work to date on a lowest-level line, in its unit. */
+  done: (leafId: string) => number;
+  /** Everything projected on a lowest-level line, in its unit. */
+  projected: (leafId: string) => number;
+}): Map<string, DprNodeValues> {
+  const values = new Map<string, DprNodeValues>();
+  for (const node of input.breakdown.ordered) {
+    const rate = dprNumber(node.rate) > 0 ? dprNumber(node.rate) : null;
+    const leaves = node.isLeaf ? [node] : input.breakdown.leavesUnder(node.id);
+    let boq = 0;
+    let projected = 0;
+    let done = 0;
+    let priced = 0;
+    let unpriced = 0;
+    for (const leaf of leaves) {
+      const leafRate = dprNumber(leaf.rate);
+      if (!(leafRate > 0)) {
+        unpriced += 1;
+        continue;
+      }
+      priced += 1;
+      boq += dprNumber(leaf.qty) * leafRate;
+      projected += dprNumber(input.projected(leaf.id)) * leafRate;
+      done += dprNumber(input.done(leaf.id)) * leafRate;
+    }
+    values.set(
+      node.id,
+      priced === 0
+        ? { rate, boq: null, projected: null, done: null, balance: null, unpriced }
+        : { rate, boq, projected, done, balance: boq - done, unpriced },
+    );
+  }
+  return values;
+}
+
+/** The scope's totals in money: its lowest-level lines added up, and how many have no rate. */
+export function sumDprNodeValues(
+  leaves: ReadonlyArray<{ id: string }>,
+  values: ReadonlyMap<string, DprNodeValues>,
+): { boq: number; projected: number; done: number; balance: number; priced: number; unpriced: number } {
+  const total = { boq: 0, projected: 0, done: 0, balance: 0, priced: 0, unpriced: 0 };
+  for (const leaf of leaves) {
+    const value = values.get(leaf.id);
+    if (!value || value.boq === null) {
+      total.unpriced += 1;
+      continue;
+    }
+    total.priced += 1;
+    total.boq += value.boq;
+    total.projected += value.projected ?? 0;
+    total.done += value.done ?? 0;
+    total.balance += value.balance ?? 0;
+  }
+  return total;
+}
+
 /* ── A progress sheet ───────────────────────────────────────────────────────────────────────── */
 
 export interface DprSheetValue {

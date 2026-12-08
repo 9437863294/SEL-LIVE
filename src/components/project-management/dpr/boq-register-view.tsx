@@ -11,16 +11,40 @@
  * whose figures roll up from its leaves in its own unit (see project-management-dpr-breakdown.ts),
  * so a 1 LOT line whose parts are 40% done reads 0.4 LOT. The client's BOQ register (billing, JMC)
  * is never changed: the breakdown lives in this module only.
+ *
+ * Every row is priced (the user, 2026-12-08: "this page should [show] … this price for projection
+ * and all"): its rate, BOQ value, projected value, value done and balance value — quantity × the
+ * BOQ rate on the project's basis (Settings › BOQ data: the Unit Rate BOQ › Costing shows, or the
+ * Budget Price) — and the scope's totals sit in a second row of tiles.
  */
 
 import { useMemo, useState } from "react";
-import { CheckCircle2, ChevronsDownUp, ChevronsUpDown, GitFork, Indent, ListTree, Search } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  GitFork,
+  Hourglass,
+  IndianRupee,
+  Indent,
+  ListTree,
+  Search,
+  Target,
+  Wallet,
+} from "lucide-react";
 import { doc, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
 import { DPR_BASE_PATH, type DprScope } from "@/lib/project-management-dpr";
 import { dprOpenPlanFrom, indexDprActuals, openPlanQtyFrom } from "@/lib/project-management-dpr-plan";
+import {
+  buildDprNodeValues,
+  dprUnpricedText,
+  formatDprValue,
+  formatDprValueCompact,
+  sumDprNodeValues,
+} from "@/lib/project-management-dpr-values";
 import {
   DPR_MAX_BREAKDOWN_DEPTH,
   DPR_SUB_ITEM_COLLECTION,
@@ -141,6 +165,22 @@ export function DprBoqRegisterView({
     });
   }, [breakdown, data.plan, data.settings, actuals, todayProp]);
 
+  /**
+   * Every row in money: quantity × the BOQ rate — its whole quantity, everything projected on it, the
+   * work done to date, the balance. A group adds up its lowest levels'.
+   */
+  const values = useMemo(
+    () =>
+      buildDprNodeValues({
+        breakdown,
+        done: (id) => actuals.total(id),
+        // Blank ends: every projection on the line, whatever its period.
+        projected: (id) => data.plan.qtyInRange(id, { startDate: "", endDate: "" }),
+      }),
+    [breakdown, actuals, data.plan],
+  );
+  const rateName = data.settings.rateBasis === "budgetPrice" ? "Budget Price" : "Unit Rate";
+
   const scopeNodes = useMemo(
     () =>
       breakdown.ordered.filter(
@@ -164,6 +204,18 @@ export function DprBoqRegisterView({
       subItems: all.filter((node) => node.kind === "sub").length,
     };
   }, [breakdown, scope]);
+
+  /** The scope in money: its lowest-level lines added up, whatever the "Show" filter hides. */
+  const scopeValues = useMemo(
+    () => sumDprNodeValues(breakdown.leaves.filter((node) => node.scope === scope), values),
+    [breakdown, scope, values],
+  );
+  const valueDetail = (what: string) =>
+    scopeValues.priced === 0
+      ? `no ${scope} line has a ${rateName}`
+      : scopeValues.unpriced > 0
+        ? `${what} · ${dprUnpricedText(scopeValues.unpriced)}`
+        : what;
 
   /** The leaf with the largest share of its own quantity done, in this scope. */
   const furthest = useMemo(
@@ -353,6 +405,40 @@ export function DprBoqRegisterView({
         />
       </DprFigureRow>
 
+      {/* The scope in money: quantity × the BOQ rate. */}
+      <DprFigureRow>
+        <DprFigureTile
+          icon={IndianRupee}
+          colours={["#93c5fd", "#2563eb"]}
+          label="BOQ value"
+          value={<span title={formatDprValue(scopeValues.boq)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.boq) : "—"}</span>}
+          detail={valueDetail(`${scope} quantity × ${rateName}`)}
+        />
+        <DprFigureTile
+          icon={Target}
+          colours={["#c4b5fd", "#7c3aed"]}
+          label="Projected value"
+          value={<span title={formatDprValue(scopeValues.projected)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.projected) : "—"}</span>}
+          valueClassName={scopeValues.projected > 0 ? "text-violet-700" : undefined}
+          detail={valueDetail("projections × rate")}
+        />
+        <DprFigureTile
+          icon={Wallet}
+          colours={["#6ee7b7", "#059669"]}
+          label="Value done"
+          value={<span title={formatDprValue(scopeValues.done)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.done) : "—"}</span>}
+          valueClassName={scopeValues.done > 0 ? "text-emerald-600" : undefined}
+          detail={valueDetail("work done × rate")}
+        />
+        <DprFigureTile
+          icon={Hourglass}
+          colours={["#fcd34d", "#d97706"]}
+          label="Balance value"
+          value={<span title={formatDprValue(scopeValues.balance)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.balance) : "—"}</span>}
+          detail={valueDetail("BOQ value less done")}
+        />
+      </DprFigureRow>
+
       <DprReportCard
         icon={ListTree}
         colours={["#67e8f9", "#0891b2"]}
@@ -370,7 +456,9 @@ export function DprBoqRegisterView({
             menu) to break a line into all its parts at once, or paste them from Excel. Sub-items
             can only be added before anything is planned or recorded on a line, so nothing is
             counted twice. Lines are grouped into sections by the first number of their SL No; click
-            a section to fold it. The client&apos;s BOQ (billing, JMC) is not changed.
+            a section to fold it. The client&apos;s BOQ (billing, JMC) is not changed. Rate and the value
+            columns are quantity × the BOQ {rateName} (Settings › BOQ data); a line split into sub-items
+            adds up its sub-items&apos; values. A line with no rate shows —.
           </InfoTip>
         }
       >
@@ -494,6 +582,7 @@ export function DprBoqRegisterView({
             onAddSeveral={(node) => setAddingSeveral(node.id)}
             onEdit={(node) => setDialog({ mode: "edit", id: node.id })}
             onDelete={askDelete}
+            values={values}
           />
         )}
       </DprReportCard>
