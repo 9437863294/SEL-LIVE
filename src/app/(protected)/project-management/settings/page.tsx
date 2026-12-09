@@ -51,6 +51,7 @@ export default function ProjectManagementSettingsPage() {
     general: canViewSettings,
     boq: canViewSettings,
     "field-control": canViewSettings || can("Manage Field Control", SETTINGS_PERMISSION),
+    access: can("View", `${MODULE_NAME}.Access`) || can("Manage", `${MODULE_NAME}.Access`),
   };
   const sections = PM_SETTINGS_SECTIONS.filter((section) => sectionAllowed[section.key] ?? canViewSettings);
 

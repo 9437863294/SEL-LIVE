@@ -124,7 +124,7 @@ export function isAppWideOnly(resource: string, action: string): boolean {
 type Registry = Record<string, Record<string, readonly string[]>>;
 
 /** The Project Management rights this screen offers, grouped. Never includes Access itself. */
-export function pmAccessCatalogue(registry: Registry = permissionModules as Registry): PmAccessGroup[] {
+export function pmAccessCatalogue(registry: Registry = permissionModules as unknown as Registry): PmAccessGroup[] {
   const block = registry[PM_MODULE] ?? {};
   const byName = new Map<string, PmAccessResource>();
   for (const [name, actions] of Object.entries(block)) {

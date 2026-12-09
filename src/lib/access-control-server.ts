@@ -81,7 +81,7 @@ export interface AccessRequestContext {
 const ACCESS_CONFIG_TTL_MS = 30_000;
 let accessConfigCache: { at: number; value: Promise<{ roles: RoleLike[]; scopeGrants: ScopeGrantConfig[] }> } | null = null;
 
-function loadAccessConfig(): Promise<{ roles: RoleLike[]; scopeGrants: ScopeGrantConfig[] }> {
+export function loadAccessConfig(): Promise<{ roles: RoleLike[]; scopeGrants: ScopeGrantConfig[] }> {
   const now = Date.now();
   if (accessConfigCache && now - accessConfigCache.at < ACCESS_CONFIG_TTL_MS) return accessConfigCache.value;
   const firestore = getFirebaseAdminFirestore();

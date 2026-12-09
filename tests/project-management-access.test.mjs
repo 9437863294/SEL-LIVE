@@ -120,9 +120,9 @@ test('other modules\' rights, memberships and time-boxed grants survive every sa
   const next = apply(current, []); // remove every PM right this screen manages
 
   assert.deepEqual(next.directPermissions.map((entry) => entry.resource).sort(), [
-    BOQ, // the time-boxed one
     'Expenses.Claims',
     'Project Management.Access',
+    BOQ, // the time-boxed one
   ]);
   const p1 = next.projectAccess.find((entry) => entry.projectId === 'P1');
   assert.deepEqual(p1.permissions, { 'Store & Stock Management.Projects': ['View BOQ'] });

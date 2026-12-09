@@ -13,10 +13,10 @@
 import { useMemo, useState, type MouseEvent } from "react";
 import Link from "next/link";
 import {
-  ArrowRight,
   Building2,
   ClipboardList,
   FolderCog,
+  KeyRound,
   Search,
   Settings2,
   SlidersHorizontal,
@@ -90,14 +90,15 @@ export const PM_SETTINGS_SECTIONS: readonly PmSettingsSection[] = [
     icon: SlidersHorizontal,
     colours: ["#7dd3fc", "#0284c7"],
   },
+  {
+    key: "access",
+    title: "Access",
+    description: "Who can do what in Project Management, on all projects or on chosen ones.",
+    href: "/project-management/settings/access",
+    icon: KeyRound,
+    colours: ["#fcd34d", "#d97706"],
+  },
 ];
-
-const TILE_BAND_DOTS = {
-  backgroundImage: "radial-gradient(rgba(255, 255, 255, 0.15) 1.2px, transparent 1.2px)",
-  backgroundSize: "16px 16px",
-  WebkitMaskImage: "linear-gradient(120deg, transparent 30%, #000)",
-  maskImage: "linear-gradient(120deg, transparent 30%, #000)",
-} as const;
 
 export function PmSettingsHubView({
   back,
@@ -152,57 +153,42 @@ export function PmSettingsHubView({
         />
       </HeroBand>
 
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6" aria-label="Settings">
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-label="Settings">
         {shown.length === 0 ? (
-          <div className="col-span-full rounded-[22px] border border-dashed border-border bg-card px-5 py-12 text-center font-semibold text-muted-foreground">
+          <div className="col-span-full rounded-2xl border border-dashed border-border bg-card px-5 py-10 text-center font-semibold text-muted-foreground">
             No setting matches “{query.trim()}”.
           </div>
         ) : (
-          shown.map(({ section, number }, index) => {
+          shown.map(({ section, number }) => {
             const [from, to] = section.colours;
             const rgb = rgbOf(to);
             const Icon = section.icon;
+            // The whole card is the link, so it carries no "Open" of its own.
             return (
               <Link
                 key={section.key}
                 href={section.href}
-                className={cn(
-                  "group relative flex min-w-0 flex-col overflow-hidden rounded-[22px] border border-border/60 bg-card text-left no-underline shadow-sm transition-[transform,box-shadow] duration-200 hover:-translate-y-[3px] hover:shadow-lg focus-visible:-translate-y-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  index < 3 ? "xl:col-span-2" : "xl:col-span-3",
-                )}
+                className="group flex min-w-0 items-start gap-3.5 rounded-2xl border border-border/60 bg-card p-4 text-left no-underline shadow-sm transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-[2px] hover:border-[var(--card-accent)] hover:shadow-md focus-visible:-translate-y-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                style={{ ["--card-accent" as string]: `rgba(${rgb}, 0.45)` }}
               >
-                <div
-                  className="keep-light relative h-[92px] shrink-0"
-                  style={{
-                    backgroundImage: `radial-gradient(220px 120px at 100% 0%, rgba(255, 255, 255, 0.33), transparent 70%), linear-gradient(135deg, ${from}, ${to})`,
-                  }}
+                <span
+                  className="keep-light flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-sm transition-transform duration-200 group-hover:scale-105"
+                  style={{ backgroundImage: `linear-gradient(135deg, ${from}, ${to})` }}
+                  aria-hidden="true"
                 >
-                  <span className="pointer-events-none absolute inset-0" style={TILE_BAND_DOTS} aria-hidden="true" />
-                  <span className="absolute right-[18px] top-3.5 z-[1] rounded-full border border-white/35 bg-white/20 px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-white">
-                    {String(number).padStart(2, "0")}
-                  </span>
-                  <span
-                    className="absolute -bottom-[26px] left-5 z-[1] flex h-[58px] w-[58px] items-center justify-center rounded-[18px] border bg-card shadow-lg"
-                    style={{ color: to, borderColor: `rgba(${rgb}, 0.18)` }}
-                    aria-hidden="true"
-                  >
-                    <Icon className="h-[26px] w-[26px]" />
-                  </span>
-                </div>
-                <div className="flex flex-1 flex-col gap-1.5 px-5 pb-[18px] pt-[38px]">
-                  <b className="text-[16.5px] font-extrabold tracking-tight text-foreground">{section.title}</b>
-                  <span className="text-[13px] leading-relaxed text-muted-foreground">{section.description}</span>
-                  <span className="mt-auto flex items-center gap-2 pt-3 text-[12.5px] font-extrabold" style={{ color: to }}>
-                    Open
-                    <span
-                      className="flex h-[30px] w-[30px] items-center justify-center rounded-[10px] transition-transform duration-200 group-hover:translate-x-[3px]"
-                      style={{ backgroundColor: `rgba(${rgb}, 0.1)` }}
-                      aria-hidden="true"
-                    >
-                      <ArrowRight className="h-[15px] w-[15px]" />
+                  <Icon className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-2">
+                    <b className="min-w-0 truncate text-[15px] font-bold tracking-tight text-foreground">{section.title}</b>
+                    <span className="ml-auto shrink-0 text-[11px] font-bold tabular-nums text-muted-foreground">
+                      {String(number).padStart(2, "0")}
                     </span>
                   </span>
-                </div>
+                  <span className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-muted-foreground">
+                    {section.description}
+                  </span>
+                </span>
               </Link>
             );
           })

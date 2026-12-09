@@ -83,6 +83,12 @@ export const HERO_BANDS = {
     "radial-gradient(520px 260px at 40% 150%, rgba(244, 63, 94, 0.63), transparent 65%)",
     "linear-gradient(115deg, #7c2d12, #ea580c 45%, #be123c)",
   ],
+  /** Settings › Access — the Access card's amber, into burnt orange. */
+  amber: [
+    "radial-gradient(520px 230px at 92% 0%, rgba(253, 224, 71, 0.55), transparent 65%)",
+    "radial-gradient(520px 260px at 40% 150%, rgba(244, 114, 182, 0.45), transparent 65%)",
+    "linear-gradient(115deg, #78350f, #d97706 48%, #c2410c)",
+  ],
   /** Field Control. */
   sky: [
     "radial-gradient(520px 230px at 92% 0%, rgba(103, 232, 249, 0.63), transparent 65%)",

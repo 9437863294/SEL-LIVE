@@ -317,7 +317,9 @@ export default function ProjectManagementPage() {
   const canViewSettings =
     can("View", `${MODULE_NAME}.Settings`) ||
     can("View", `${MODULE_NAME}.Project Mappings`) ||
-    can("View", `${MODULE_NAME}.Clients`);
+    can("View", `${MODULE_NAME}.Clients`) ||
+    can("View", `${MODULE_NAME}.Access`) ||
+    can("Manage", `${MODULE_NAME}.Access`);
   /** Whether each "Needs attention" / "Coming up" row's register may be opened by this person. */
   const targetAllowed: Record<ProjectAttentionTarget, boolean> = {
     boq: canViewBoq,

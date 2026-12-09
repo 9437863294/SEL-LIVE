@@ -276,7 +276,7 @@ export const PM_WORKSPACE_SCREENS: readonly WorkspaceScreen[] = [
     description: "Projects, clients and the module’s own settings.",
     path: "/project-management/settings",
     resource: `${MODULE}.Settings`,
-    alsoOpenedBy: [`${MODULE}.Project Mappings`, `${MODULE}.Clients`],
+    alsoOpenedBy: [`${MODULE}.Project Mappings`, `${MODULE}.Clients`, `${MODULE}.Access`],
     hosts: [],
   },
 ];
