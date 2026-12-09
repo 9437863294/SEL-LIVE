@@ -40,7 +40,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 const MODULE_NAME = "Project Management";
 
 export default function ProjectRegisterPage() {
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, canReachPmProject, isLoading: isAuthLoading } = useAuthorization();
   const { toast } = useToast();
   const back = useBackNavigation("/project-management", { fallbackLabel: "Back to Project Management" });
   const canView = can("View Module", MODULE_NAME);
@@ -63,6 +63,8 @@ export default function ProjectRegisterPage() {
       setProjects(
         pmSnapshot.docs
           .map((docSnapshot) => ({ id: docSnapshot.id, ...docSnapshot.data() }) as PmProject)
+          // Only the projects this person holds a Project Management right on.
+          .filter((project) => canReachPmProject(project.globalProjectId))
           .sort((a, b) => a.projectName.localeCompare(b.projectName)),
       );
       setGlobalProjects(
@@ -79,7 +81,7 @@ export default function ProjectRegisterPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [toast]);
+  }, [canReachPmProject, toast]);
 
   // Reading Firestore once is the "sync with an external system" case effects are for; the state is
   // set after the reads resolve. Without access nothing is read, and the skeleton below only shows

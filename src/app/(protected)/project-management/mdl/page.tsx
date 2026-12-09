@@ -626,15 +626,30 @@ export default function MdlPage() {
     openDrawingDialog(item, emptySubDrawing(crypto.randomUUID()), true);
   };
 
+  /**
+   * Whether this person may save the drawing (or sub-drawing) the dialog would open on — the same
+   * rule as the register’s edit buttons: MDL Edit, or being the sub-drawing’s assignee.
+   */
+  const mayEditDrawing = (sub: MdlSubDrawing | null, isNew = false) =>
+    sub && !isNew ? canEditMdlSubDrawing(sub, user?.id, canEdit) : canEdit;
+
+  // The Reports, Pending, Calendar and Gantt tabs open the editor from a row click. They used to
+  // open it for anybody with View, and the dialog saved without checking Edit.
+  const refuseViewOnly = () =>
+    toast({ title: "View only", description: "You may view the drawing list but not edit it." });
+
   const handleSelectMdlItem = (boqItemId: string, subDrawingId?: string) => {
     const item = allBoqItems.find((candidate) => candidate.id === boqItemId);
     if (!item) return;
     if (!subDrawingId) {
+      if (!mayEditDrawing(null)) return refuseViewOnly();
       openDrawingDialog(item, null);
       return;
     }
     const sub = getMdlSubDrawings(drawings[boqItemId]).find((candidate) => candidate.id === subDrawingId);
-    if (sub) openDrawingDialog(item, sub);
+    if (!sub) return;
+    if (!mayEditDrawing(sub)) return refuseViewOnly();
+    openDrawingDialog(item, sub);
   };
 
   const toggleSelectedToAdd = (itemId: string, checked: boolean) => {
@@ -678,6 +693,7 @@ export default function MdlPage() {
   const handleSave = async () => {
     if (!mapping || !user || !editTarget) return;
     const { item: editingBoqItem, sub: editingSub } = editTarget;
+    if (!mayEditDrawing(editingSub, editTarget.isNew)) return refuseViewOnly();
 
     if (editingSub && !form.title.trim()) {
       toast({
@@ -2220,7 +2236,10 @@ export default function MdlPage() {
 
           <DialogFooter className={PM_DIALOG.footer}>
             <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-            <Button onClick={() => void handleSave()} disabled={isSaving}>
+            <Button
+              onClick={() => void handleSave()}
+              disabled={isSaving || !editTarget || !mayEditDrawing(editTarget.sub, editTarget.isNew)}
+            >
               {isSaving ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : editTarget?.isNew ? (

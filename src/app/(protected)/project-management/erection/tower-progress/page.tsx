@@ -55,6 +55,7 @@ import {
 import { buildLatestPhotoRows } from "@/lib/project-management-tower-reports";
 import { TowerPictorialView } from "@/components/project-management/tower-progress/line-view";
 import { useTowerProgress } from "@/components/project-management/tower-progress/tower-progress-provider";
+import { useTowerProgressBack } from "@/components/project-management/tower-progress/module-layout-shell";
 import {
   ACTIVITY_STATUS_TONE,
   EmptyState,
@@ -109,6 +110,7 @@ type DashboardView = (typeof DASHBOARD_VIEWS)[number]["key"];
 function Dashboard() {
   const { mappingId, project, actor, towers, updates, summary, permissions, reload, error, towerById } =
     useTowerProgress();
+  const back = useTowerProgressBack();
   const { toast } = useToast();
   const [isApproving, setIsApproving] = useState(false);
   const router = useRouter();
@@ -150,7 +152,7 @@ function Dashboard() {
       <TowerProgressHero
         title="Tower Progress"
         icon={RadioTower}
-        backTo={`/project-management/erection?project=${encodeURIComponent(mappingId)}`}
+        backTo={back.href}
         inlineActions
         actions={
           <>

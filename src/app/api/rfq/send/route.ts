@@ -1,6 +1,14 @@
 import { sendEmail } from '@/lib/mail';
 import { companyEmailSignature, companyLetterheadHtml, type CompanyProfile } from '@/lib/company-profile';
 import { getCompanyProfile } from '@/lib/company-profile-server';
+import {
+  accessErrorResponse,
+  authenticateAccess,
+  requireAccess,
+} from '@/lib/access-control-server';
+
+/** Kept inline: `@/lib/rfq` pulls in the browser Firestore SDK. Matches `RFQ_PERMISSION_RESOURCE`. */
+const RFQ_PERMISSION_RESOURCE = 'Project Management.RFQ';
 
 interface RfqEmailItem {
   description: string;
@@ -14,18 +22,40 @@ interface RfqEmailVendor {
   email?: string;
 }
 
+interface RfqSendBody {
+  rfqNumber: string;
+  rfqDate?: string;
+  dueDate?: string;
+  projectName?: string;
+  /** The RFQ's project (a `projects` doc id); the Send right is checked on it. */
+  globalProjectId?: string;
+  remarks?: string;
+  items: RfqEmailItem[];
+  vendors: RfqEmailVendor[];
+}
+
 export async function POST(req: Request) {
+  let body: RfqSendBody;
   try {
-    const { rfqNumber, rfqDate, dueDate, projectName, remarks, items, vendors } =
-      (await req.json()) as {
-        rfqNumber: string;
-        rfqDate?: string;
-        dueDate?: string;
-        projectName?: string;
-        remarks?: string;
-        items: RfqEmailItem[];
-        vendors: RfqEmailVendor[];
-      };
+    body = (await req.json()) as RfqSendBody;
+  } catch {
+    return Response.json({ ok: false, error: 'Invalid request body' }, { status: 400 });
+  }
+
+  // This sends company-letterhead mail to whatever addresses it is given, so only a signed-in user
+  // who may send RFQs gets that far — the same right the RFQ screens check before calling it, on
+  // the RFQ's own project so a per-project grant counts.
+  try {
+    const context = await authenticateAccess(req);
+    const projectId = typeof body?.globalProjectId === 'string' ? body.globalProjectId : undefined;
+    requireAccess(context, RFQ_PERMISSION_RESOURCE, 'Send', projectId || undefined);
+  } catch (error) {
+    const { message, status } = accessErrorResponse(error);
+    return Response.json({ ok: false, error: message }, { status });
+  }
+
+  try {
+    const { rfqNumber, rfqDate, dueDate, projectName, remarks, items, vendors } = body;
 
     if (!rfqNumber || !Array.isArray(items) || !items.length || !Array.isArray(vendors) || !vendors.length) {
       return Response.json({ ok: false, error: 'Missing required fields' }, { status: 400 });

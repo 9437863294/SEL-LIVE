@@ -31,6 +31,7 @@ const PROJECTS_COLLECTION = "projectManagementProjects";
 type ProjectMapping = {
   id: string;
   projectName: string;
+  globalProjectId?: string;
   status: "Active" | "Inactive";
 };
 
@@ -46,7 +47,7 @@ const slugify = (text: string) =>
 
 export default function OperationalBoqPage() {
   const router = useRouter();
-  const { can, isLoading } = useAuthorization();
+  const { can, canReachPmProject, isLoading } = useAuthorization();
   const canView = can("View", BOQ_PERMISSION);
 
   const [mappings, setMappings] = useState<ProjectMapping[]>([]);
@@ -62,7 +63,8 @@ export default function OperationalBoqPage() {
         setMappings(
           snapshot.docs
             .map((d) => ({ id: d.id, ...d.data() }) as ProjectMapping)
-            .filter((mapping) => mapping.status === "Active")
+            // Only the projects this person holds a Project Management right on.
+          .filter((mapping) => mapping.status === "Active" && canReachPmProject(mapping.globalProjectId))
             .sort((a, b) => a.projectName.localeCompare(b.projectName)),
         );
       } catch (error) {
@@ -73,7 +75,7 @@ export default function OperationalBoqPage() {
     };
 
     fetchProjects();
-  }, [isLoading, canView]);
+  }, [isLoading, canReachPmProject, canView]);
 
   const handleProjectChange = (mappingId: string) => {
     const mapping = mappings.find((item) => item.id === mappingId);

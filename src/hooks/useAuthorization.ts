@@ -2,7 +2,7 @@
 'use client';
 
 import { useAuth } from '@/components/auth/AuthProvider';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
 import {
   canAccessModule as canAccessModuleFor,
   canAccessPage as canAccessPageFor,
@@ -14,11 +14,24 @@ import {
   type PermissionSource,
 } from '@/lib/access-control';
 import { candidateResourcesFor } from '@/lib/permission-aliases';
+import { PmProjectScopeContext } from '@/hooks/pm-project-scope-context';
+import {
+  checkWithPmScope,
+  pmProjectReach,
+  reachesPmProject,
+} from '@/lib/project-management-project-scope';
 
 export const useAuthorization = () => {
   const { permissions, effectiveAccess, loading } = useAuth();
+  const pmScope = useContext(PmProjectScopeContext);
+  const grantedProjectIds = effectiveAccess?.projectIds;
+  /** The projects this person can reach in Project Management, for pickers and registers. */
+  const pmReach = useMemo(
+    () => pmProjectReach(permissions ?? {}, grantedProjectIds ?? []),
+    [permissions, grantedProjectIds],
+  );
 
-  const can = useCallback((action: string, resource: string, scope?: string): boolean => {
+  const checkPermission = useCallback((action: string, resource: string, scope?: string): boolean => {
     if (loading) {
       return false;
     }
@@ -92,6 +105,49 @@ export const useAuthorization = () => {
     return false;
   }, [permissions, loading]);
 
+  /**
+   * `checkPermission`, with Project Management's open project as the default scope.
+   *
+   * On a Project Management screen (inside `PmProjectScopeProvider`) a PM check that names no
+   * scope is checked against the open project, so a grant for that project counts. With no
+   * project open (the landing page before one is picked) it counts a grant on any project the
+   * person holds one for. An app-wide grant satisfies either, exactly as before; outside Project
+   * Management nothing changes.
+   */
+  const can = useCallback(
+    (action: string, resource: string, scope?: string): boolean =>
+      checkWithPmScope(checkPermission, pmScope, pmReach, action, resource, scope),
+    [checkPermission, pmScope, pmReach],
+  );
+
+  /**
+   * The right held app-wide, never through a project grant — for settings that are one document
+   * for every project (the approval workflows), which a grant on one site must not change.
+   */
+  const canAppWide = useCallback(
+    (action: string, resource: string): boolean => checkPermission(action, resource),
+    [checkPermission],
+  );
+
+  /** `can` on any project at all — for a way in, such as the Home card, before a project is open. */
+  const canInAnyPmProject = useCallback(
+    (action: string, resource: string): boolean =>
+      checkPermission(action, resource) ||
+      pmReach.projectIds.some((projectId) => checkPermission(action, resource, projectId)),
+    [checkPermission, pmReach],
+  );
+
+  /** Whether a project belongs in this person's Project Management pickers and registers. */
+  const canReachPmProject = useCallback(
+    (globalProjectId: string | null | undefined): boolean =>
+      !loading && reachesPmProject(pmReach, globalProjectId),
+    [loading, pmReach],
+  );
+
+  // Somebody whose PM rights come from project grants waits for the open project to be known, so
+  // a screen does not refuse them on the first render and then decide nothing more.
+  const isResolvingPmScope = Boolean(pmScope?.isResolving) && pmReach.projectIds.length > 0;
+
   /* ------------------------------------------------------------------------------------------
    * The §19 vocabulary.
    *
@@ -164,7 +220,11 @@ export const useAuthorization = () => {
 
   return {
     can,
-    isLoading: loading,
+    isLoading: loading || isResolvingPmScope,
+    canAppWide,
+    canInAnyPmProject,
+    canReachPmProject,
+    pmProjectReach: pmReach,
     hasPermission: canPerformAction,
     hasAnyPermission,
     hasAllPermissions,

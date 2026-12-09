@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { PM_DIRECT_ACCESS_SCREENS, directAccessScreens } = await import(
+const { PM_DIRECT_ACCESS_SCREENS, PM_WORKSPACE_SCREENS, directAccessScreens, wayInScreens } = await import(
   '../src/lib/project-management-direct-access.ts'
 );
 
@@ -104,4 +104,50 @@ test('a screen the landing already has a tile for is not listed twice', () => {
       `${resource} already has its own tile`,
     );
   }
+});
+
+/* ── The way-in-only page ───────────────────────────────────────────────────────────────────── */
+
+test("without View Module, an open host is offered instead of the screen inside it", () => {
+  // Used to be refused outright: Tower Progress was left off because Erection was open, and the
+  // Erection card renders only on the full page.
+  const screens = wayInScreens(
+    granted("Project Management.Tower Progress", "Project Management.Erection"),
+  );
+  assert.deepEqual(keys(screens), ["erection"]);
+});
+
+test("tile-only rights open the way-in page", () => {
+  assert.deepEqual(keys(wayInScreens(granted("Project Management.DPR"))), ["dpr"]);
+  assert.deepEqual(keys(wayInScreens(granted("Project Management.BOQ"))), ["boq"]);
+  assert.deepEqual(keys(wayInScreens(granted("Project Management.Reports"))), ["reports"]);
+  assert.deepEqual(keys(wayInScreens(() => false)), []);
+});
+
+test("Site progress is offered alone only when Daily Progress is closed", () => {
+  assert.deepEqual(
+    keys(wayInScreens(granted("Project Management.Site Progress"))),
+    ["site-progress"],
+  );
+  assert.deepEqual(
+    keys(wayInScreens(granted("Project Management.Site Progress", "Project Management.DPR"))),
+    ["dpr"],
+  );
+});
+
+test("the Settings hub opens for any one of its pages", () => {
+  assert.deepEqual(keys(wayInScreens(granted("Project Management.Clients"))), ["settings"]);
+  assert.deepEqual(
+    keys(wayInScreens(granted("Project Management.Project Mappings"))),
+    ["settings"],
+  );
+});
+
+test("workspaces come before stranded screens, and nothing is listed twice", () => {
+  const screens = wayInScreens(
+    granted("Project Management.BOQ", "Project Management.GRN", "Project Management.Tower Progress"),
+  );
+  assert.deepEqual(keys(screens), ["boq", "tower-progress", "grn"]);
+  const all = [...PM_WORKSPACE_SCREENS, ...PM_DIRECT_ACCESS_SCREENS].map((screen) => screen.key);
+  assert.equal(new Set(all).size, all.length, "workspace and screen keys must not collide");
 });

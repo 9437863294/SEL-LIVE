@@ -16,6 +16,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { logUserActivity } from '@/lib/activity-logger';
 import type { Project } from '@/lib/types';
 import { projectMatchesSlug } from '@/lib/project-slug';
+import { StoreBoqAccessGate } from '@/components/store-stock-management/store-boq-access-gate';
 
 const initialBoqItem = {
     'Project': '',
@@ -28,7 +29,7 @@ const initialBoqItem = {
     'UNIT PRICE': '',
 };
 
-export default function AddBoqItemPage() {
+function AddBoqItemPageScreen() {
   const { toast } = useToast();
   const { user } = useAuth();
   const params = useParams();
@@ -154,5 +155,16 @@ export default function AddBoqItemPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/** Writes the project's BOQ lines — the ones Project Management uses — so it answers to that module's BOQ right too. */
+export default function AddBoqItemPage() {
+  const params = useParams();
+  const projectSlug = String(params?.project ?? "");
+  return (
+    <StoreBoqAccessGate projectSlug={projectSlug} title="Add BOQ Items" allowed={(access) => access.canAdd}>
+      {() => <AddBoqItemPageScreen />}
+    </StoreBoqAccessGate>
   );
 }

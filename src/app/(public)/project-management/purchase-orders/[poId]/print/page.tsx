@@ -8,6 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { SignatureBlock } from "@/components/shared/company-letterhead";
 import { collection, doc, getDoc, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { PmProjectScopeProvider } from "@/components/project-management/pm-project-scope-provider";
 import { PO_COLLECTION, formatCurrency, formatQuantity, toNumber, type PurchaseOrder } from "@/lib/purchase-orders";
 
 const formatDateSafe = (value?: string) => {
@@ -41,10 +43,23 @@ const PrintableStyles = () => (
   `}</style>
 );
 
+/** Outside the Project Management layout, so it brings the open-project scope itself. */
 export default function PrintPurchaseOrderPage() {
+  return (
+    <PmProjectScopeProvider>
+      <PrintPurchaseOrder />
+    </PmProjectScopeProvider>
+  );
+}
+
+function PrintPurchaseOrder() {
   const { poId } = useParams() as { poId: string };
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
+  // The print shows the order and the BOQ budget prices beside it, so it answers to the same
+  // right as the purchase order register. It used to need only a signed-in session.
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const canView = !isAuthLoading && can("View", "Project Management.Purchase Orders");
 
   const [po, setPo] = useState<PurchaseOrder | null>(null);
   const [projectName, setProjectName] = useState("");
@@ -54,13 +69,20 @@ export default function PrintPurchaseOrderPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (isAuthLoading) return;
     const load = async () => {
+      if (!canView) {
+        setIsLoading(false);
+        setError("You do not have permission to view purchase orders.");
+        return;
+      }
       if (!mappingId || !poId) {
         setIsLoading(false);
         setError("Missing project or purchase order.");
         return;
       }
       setIsLoading(true);
+      setError("");
       try {
         const mappingSnapshot = await getDoc(doc(db, "projectManagementProjects", mappingId));
         if (!mappingSnapshot.exists()) throw new Error("Project mapping not found.");
@@ -100,7 +122,7 @@ export default function PrintPurchaseOrderPage() {
       }
     };
     void load();
-  }, [mappingId, poId]);
+  }, [canView, isAuthLoading, mappingId, poId]);
 
   useEffect(() => {
     if (!isLoading && po) {
@@ -111,7 +133,7 @@ export default function PrintPurchaseOrderPage() {
     }
   }, [isLoading, po]);
 
-  if (isLoading) {
+  if (isLoading || isAuthLoading) {
     return (
       <div className="p-8">
         <Skeleton className="h-[80vh]" />

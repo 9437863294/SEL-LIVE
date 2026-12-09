@@ -6,7 +6,9 @@
  *
  *  - **Save / Submit**: a new sheet is keyed `{scope}-{date}`, so two people opening the same empty
  *    day cannot file two sheets for it; an existing one is merged into. Submitting stamps who
- *    submitted, which locks the sheet.
+ *    submitted, which locks the sheet. The stored sheet is re-read in the same transaction, and a
+ *    write onto a sheet somebody submitted meanwhile is refused — a stale draft used to land on it
+ *    and turn it back into a draft without anybody reopening it.
  *  - **Reopen** (a DPR approver, the `Reopen` action) turns a submitted sheet back into a draft.
  *  - **Delete** (the `Delete` action) removes a sheet, never a submitted one.
  *
@@ -15,7 +17,14 @@
  */
 
 import { useCallback } from "react";
-import { collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  runTransaction,
+  serverTimestamp,
+  updateDoc,
+} from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useToast } from "@/hooks/use-toast";
@@ -72,7 +81,29 @@ export function useDprSheetActions({
           status === "Submitted"
             ? { submittedAt: serverTimestamp(), submittedBy: user.id, submittedByName: user.name ?? "" }
             : {};
-        await setDoc(entryRef, { ...draft, ...audit, ...submitted }, { merge: true });
+        const outcome = await runTransaction(db, async (transaction) => {
+          const stored = await transaction.get(entryRef);
+          if (stored.exists() && stored.data()?.status === "Submitted") {
+            return { submittedBy: String(stored.data()?.submittedByName ?? "") };
+          }
+          // A new day somebody else filed while this form was open: merge into theirs, but keep
+          // who created it.
+          const writeAudit =
+            !existing && stored.exists()
+              ? { updatedAt: serverTimestamp(), updatedBy: user.id, updatedByName: user.name ?? "" }
+              : audit;
+          transaction.set(entryRef, { ...draft, ...writeAudit, ...submitted }, { merge: true });
+          return null;
+        });
+        if (outcome) {
+          toast({
+            title: "Already submitted",
+            description: `${outcome.submittedBy || "Somebody"} submitted this sheet while you had it open. It was not changed — reload to see it, or ask for it to be reopened.`,
+            variant: "destructive",
+          });
+          await reload();
+          return null;
+        }
 
         void logUserActivity({
           userId: user.id,

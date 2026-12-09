@@ -2,7 +2,7 @@
 
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useCallback, useState, useEffect, useMemo } from 'react';
 import {
   Save,
   Loader2,
@@ -193,6 +193,18 @@ export default function JmcEntryPage() {
 
   const [allProjects, setAllProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  /** May raise a JMC on this project — the picker can switch projects, so each answers for itself. */
+  const canCreateOn = useCallback(
+    (projectId: string) => {
+      if (authIsLoading || !projectId) return false;
+      try {
+        return can('Create JMC Entry', context.permissionResource, projectId);
+      } catch {
+        return false;
+      }
+    },
+    [authIsLoading, can, context.permissionResource],
+  );
 
   const currentProject = useMemo(
     () => allProjects.find((p) => p.id === selectedProjectId) || null,
@@ -429,6 +441,14 @@ export default function JmcEntryPage() {
   const handleSave = async () => {
     if (!user) {
       toast({ title: 'Authentication Error', description: 'You must be logged in.', variant: 'destructive' });
+      return;
+    }
+    if (currentProject && !canCreateOn(currentProject.id)) {
+      toast({
+        title: 'No permission',
+        description: 'You may not raise a JMC on this project.',
+        variant: 'destructive',
+      });
       return;
     }
     setIsSaving(true);
@@ -781,7 +801,7 @@ export default function JmcEntryPage() {
                     <SelectValue placeholder="Select a project" />
                   </SelectTrigger>
                   <SelectContent>
-                    {allProjects.map((p) => (
+                    {allProjects.filter((p) => canCreateOn(p.id)).map((p) => (
                       <SelectItem key={p.id} value={p.id}>
                         {p.projectName}
                       </SelectItem>

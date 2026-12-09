@@ -66,7 +66,7 @@ import {
 import { useControlTowerSummary } from "@/components/project-management/use-control-tower-summary";
 import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
 import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
-import { directAccessScreens } from "@/lib/project-management-direct-access";
+import { directAccessScreens, wayInScreens } from "@/lib/project-management-direct-access";
 import {
   Card,
   CardContent,
@@ -103,6 +103,16 @@ const DIRECT_ACCESS_ICONS: Record<string, LucideIcon> = {
   "dispatch-instructions": Truck,
   grn: PackageCheck,
   mvac: ClipboardCheck,
+  boq: ClipboardList,
+  mdl: FileStack,
+  supply: Package,
+  civil: Building2,
+  erection: HardHat,
+  dpr: Activity,
+  "site-progress": Activity,
+  documents: FolderOpen,
+  reports: FileBarChart2,
+  settings: Settings,
 };
 const MODULE_NAME = "Project Management";
 const PROJECTS_COLLECTION = "projectManagementProjects";
@@ -284,7 +294,7 @@ function KpiCard({
 export default function ProjectManagementPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, canReachPmProject, isLoading: isAuthLoading } = useAuthorization();
   const [projects, setProjects] = useState<ProjectMapping[]>([]);
   const [isFetchingProjects, setIsFetchingProjects] = useState(true);
 
@@ -331,14 +341,21 @@ export default function ProjectManagementPage() {
    * to it at all. These cards are that route. Somebody who can open the hub sees nothing new:
    * the ordinary way in already exists for them.
    */
-  const directScreens = directAccessScreens((resource) => can("View", resource));
+  const canView = (resource: string) => can("View", resource);
+  const directScreens = directAccessScreens(canView);
   /**
    * The landing screen opens for the module's own viewers, and for anybody whose only Project
    * Management right is a screen inside it — otherwise the door to that screen is behind a
    * door they cannot open. They get the way in and nothing else: no figures, no scopes, no
    * rail, because those are what View Module actually gates.
+   *
+   * What the way-in-only page offers: the workspaces and tiles this person may open, then the
+   * screens stranded inside workspaces they may not. Without the workspaces, somebody with
+   * Erection and Tower Progress (or only DPR, BOQ, Reports…) was refused here, because the cards
+   * for those render only on the full page.
    */
-  const canOpenLanding = canViewModule || directScreens.length > 0;
+  const wayIn = canViewModule ? [] : wayInScreens(canView);
+  const canOpenLanding = canViewModule || wayIn.length > 0;
 
   const selectedProjectId = searchParams?.get("project") ?? "";
 
@@ -353,7 +370,8 @@ export default function ProjectManagementPage() {
         const snapshot = await getDocs(collection(db, PROJECTS_COLLECTION));
         const activeProjects = snapshot.docs
           .map((projectDoc) => ({ id: projectDoc.id, ...projectDoc.data() }) as ProjectMapping)
-          .filter((project) => project.status === "Active")
+          // Only the projects this person holds a Project Management right on.
+          .filter((project) => project.status === "Active" && canReachPmProject(project.globalProjectId))
           .sort((a, b) => a.projectName.localeCompare(b.projectName));
         setProjects(activeProjects);
       } catch (error) {
@@ -365,7 +383,7 @@ export default function ProjectManagementPage() {
     };
 
     void loadProjects();
-  }, [canOpenLanding, isAuthLoading]);
+  }, [canOpenLanding, canReachPmProject, isAuthLoading]);
 
   // Only loading when a load is actually going to happen.
   const isLoadingProjects = isFetchingProjects && canOpenLanding;
@@ -456,8 +474,8 @@ export default function ProjectManagementPage() {
   const upcomingItems = summary?.upcoming.filter((item) => targetAllowed[item.target]) ?? [];
 
   /** The way in to the screens this person may use; rendered on both versions of the page. */
-  const directAccessSection =
-    directScreens.length > 0 ? (
+  const renderWayIn = (screensToOffer: typeof directScreens, subtitle: string) =>
+    screensToOffer.length > 0 ? (
           <section>
             <div className="mb-3 flex items-center gap-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 text-white">
@@ -466,14 +484,14 @@ export default function ProjectManagementPage() {
               <div className="min-w-0">
                 <h2 className="text-base font-bold">Open directly</h2>
                 <p className="text-xs text-muted-foreground">
-                  Yours to use, inside a workspace you cannot open
+                  {subtitle}
                 </p>
               </div>
               <span className="hidden h-px flex-1 bg-border sm:block" />
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">
-              {directScreens.map((screen) => {
+              {screensToOffer.map((screen) => {
                 const Icon = DIRECT_ACCESS_ICONS[screen.key] ?? Package;
                 return (
                   <Link
@@ -574,7 +592,7 @@ export default function ProjectManagementPage() {
           ) : null}
         </div>
 
-        {directAccessSection}
+        {renderWayIn(wayIn, "Yours to use in this module")}
       </main>
     );
   }
@@ -918,7 +936,7 @@ export default function ProjectManagementPage() {
               </div>
             </section>
           ) : null}
-          {directAccessSection}
+          {renderWayIn(directScreens, "Yours to use, inside a workspace you cannot open")}
 
         </div>
 

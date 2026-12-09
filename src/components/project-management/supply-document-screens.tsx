@@ -473,6 +473,9 @@ export function SupplyDocumentNew({ stage }: { stage: SupplyLedgerStage }) {
        * allocated with it — rather than leaving an orphan behind.
        */
       const existingItemIds = draftItems.map((item) => item.id);
+      // The vendor can be changed on a draft (its lines are cleared and re-picked), so the header
+      // must follow — otherwise the saved draft kept the old vendor over the new vendor’s lines.
+      const vendorFields = { vendorId: vendor.vendorId, vendorName: vendor.vendorName };
       const { docNumber } = isEditing
         ? submit
           ? await submitSupplyDraft({
@@ -487,6 +490,7 @@ export function SupplyDocumentNew({ stage }: { stage: SupplyLedgerStage }) {
               existingItemIds,
               upstreamQtyByLineKey: upstreamQtyByLineKey(state),
               actor: { id: user.id, name: user.name },
+              docFields: vendorFields,
             })
           : await updateSupplyDraft({
               globalProjectId,
@@ -499,6 +503,7 @@ export function SupplyDocumentNew({ stage }: { stage: SupplyLedgerStage }) {
               lines,
               existingItemIds,
               actor: { id: user.id, name: user.name },
+              docFields: vendorFields,
             })
         : await createSupplyDoc({
             globalProjectId,

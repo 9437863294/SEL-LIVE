@@ -44,7 +44,7 @@ type ProjectMapping = {
 export default function ProjectManagementReportsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, canReachPmProject, isLoading: isAuthLoading } = useAuthorization();
   const [projects, setProjects] = useState<ProjectMapping[]>([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
 
@@ -67,7 +67,8 @@ export default function ProjectManagementReportsPage() {
         setProjects(
           snapshot.docs
             .map((projectDoc) => ({ id: projectDoc.id, ...projectDoc.data() }) as ProjectMapping)
-            .filter((project) => project.status === "Active")
+            // Only the projects this person holds a Project Management right on.
+          .filter((project) => project.status === "Active" && canReachPmProject(project.globalProjectId))
             .sort((a, b) => a.projectName.localeCompare(b.projectName)),
         );
       } catch (error) {
@@ -79,7 +80,7 @@ export default function ProjectManagementReportsPage() {
     };
 
     void loadProjects();
-  }, [canViewReports, isAuthLoading]);
+  }, [canReachPmProject, canViewReports, isAuthLoading]);
 
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,

@@ -97,7 +97,7 @@ const allActions: (string | ActionConfig)[] = [
 export default function JmcWorkflowConfigurationPage() {
   const { toast } = useToast();
   const { user } = useAuth();
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, canAppWide, isLoading: isAuthLoading } = useAuthorization();
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get('project') ?? '';
   const { context, isResolving, notFound, projectName } = useProjectManagementJmcContext(mappingId);
@@ -115,9 +115,11 @@ export default function JmcWorkflowConfigurationPage() {
     () => !isAuthLoading && safeCan(can, 'View Settings', context.permissionResource),
     [isAuthLoading, can, context.permissionResource],
   );
+  // One workflow serves every project, so changing it needs the right app-wide: a grant on one
+  // project would otherwise change the run for all of them.
   const canEditPage = useMemo(
-    () => !isAuthLoading && safeCan(can, 'Edit Settings', context.permissionResource),
-    [isAuthLoading, can, context.permissionResource],
+    () => !isAuthLoading && safeCan(canAppWide, 'Edit Settings', context.permissionResource),
+    [isAuthLoading, canAppWide, context.permissionResource],
   );
 
   useEffect(() => {

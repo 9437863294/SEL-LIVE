@@ -247,7 +247,7 @@ export function moduleHref(moduleTitle: string): string {
  */
 export function usePermittedModules(): Module[] {
   const { modules, isLoading } = useModules();
-  const { can, isLoading: authLoading } = useAuthorization();
+  const { can, canInAnyPmProject, isLoading: authLoading } = useAuthorization();
 
   return useMemo(() => {
     if (isLoading || authLoading) {
@@ -261,6 +261,9 @@ export function usePermittedModules(): Module[] {
         if (HIDDEN_FROM_DASHBOARD.has(moduleName)) return false;
         // Every employee records their own trips and claims there; its pages check anything more.
         if (moduleName === "Driver Management") return true;
+        // Project Management honours per-project grants: View Module on any one project is a
+        // way in, and the landing page then offers only that person’s projects.
+        if (moduleName === "Project Management") return canInAnyPmProject("View Module", moduleName);
         return can("View Module", moduleName);
       },
     );
@@ -288,6 +291,7 @@ export function usePermittedModules(): Module[] {
     modules,
     isLoading,
     can,
+    canInAnyPmProject,
     authLoading,
   ]);
 }

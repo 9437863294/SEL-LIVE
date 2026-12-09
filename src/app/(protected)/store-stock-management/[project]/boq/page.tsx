@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import type { LucideIcon } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { useParams } from 'next/navigation';
-import { useAuthorization } from '@/hooks/useAuthorization';
+import { useStoreBoqAccess } from '@/components/store-stock-management/use-store-boq-access';
 import { Skeleton } from '@/components/ui/skeleton';
 
 interface BoqCardProps {
@@ -61,15 +61,16 @@ function BoqCard({ item }: BoqCardProps) {
 export default function BoqPage() {
   const params = useParams();
   const projectSlug = (params?.project as string) || '';
-  const { can, isLoading } = useAuthorization();
+  const access = useStoreBoqAccess(projectSlug);
+  const isLoading = access.isLoading;
   
   const boqItems = [
-    { icon: UploadCloud, text: 'Import BOQ', href: `/store-stock-management/${projectSlug}/boq/import`, description: 'Upload and process a new BOQ file.', disabled: false },
+    { icon: UploadCloud, text: 'Import BOQ', href: `/store-stock-management/${projectSlug}/boq/import`, description: 'Upload and process a new BOQ file.', disabled: !access.canImport },
     { icon: Eye, text: 'View BOQ', href: `/store-stock-management/${projectSlug}/boq/view`, description: 'See the details of existing BOQs.', disabled: false },
-    { icon: PlusSquare, text: 'Add BOQ Items', href: `/store-stock-management/${projectSlug}/boq/add`, description: 'Manually add items to a BOQ.', disabled: false },
+    { icon: PlusSquare, text: 'Add BOQ Items', href: `/store-stock-management/${projectSlug}/boq/add`, description: 'Manually add items to a BOQ.', disabled: !access.canAdd },
   ];
   
-  const canViewModule = true; // Simplified for this context
+  const canViewModule = access.canView;
 
   if(isLoading) {
     return (

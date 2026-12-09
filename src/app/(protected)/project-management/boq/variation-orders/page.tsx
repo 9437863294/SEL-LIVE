@@ -118,12 +118,33 @@ export default function VariationOrdersPage() {
   const canAdd = can("Add", VARIATION_PERMISSION_RESOURCE);
   // Separate rights: approving rewrites a BOQ quantity, rejecting does not. Both buttons used to show
   // for whoever held either one, so a reject-only reviewer could approve.
-  const canApprove = can("Approve", VARIATION_PERMISSION_RESOURCE);
-  const canReject = can("Reject", VARIATION_PERMISSION_RESOURCE);
-  const canDecide = canApprove || canReject;
 
-  const [variations, setVariations] = useState<BoqVariation[]>([]);
-  const [mappings, setMappings] = useState<ProjectMapping[]>([]);
+  const [allVariations, setVariations] = useState<BoqVariation[]>([]);
+  const [allMappings, setMappings] = useState<ProjectMapping[]>([]);
+  /*
+   * This register spans every project, so each row answers to the right for its own project —
+   * a per-project grant on one site must not show, raise or decide variations on another.
+   */
+  const canFor = (action: string, globalProjectId: string | undefined) =>
+    Boolean(globalProjectId) && can(action, VARIATION_PERMISSION_RESOURCE, globalProjectId);
+  const variations = useMemo(
+    () =>
+      allVariations.filter(
+        (variation) =>
+          Boolean(variation.globalProjectId) &&
+          can("View", VARIATION_PERMISSION_RESOURCE, variation.globalProjectId),
+      ),
+    [allVariations, can],
+  );
+  const mappings = useMemo(
+    () =>
+      allMappings.filter(
+        (mapping) =>
+          Boolean(mapping.globalProjectId) &&
+          can("Add", VARIATION_PERMISSION_RESOURCE, mapping.globalProjectId),
+      ),
+    [allMappings, can],
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -178,7 +199,9 @@ export default function VariationOrdersPage() {
   // Arriving from Survey with ?project=&boqItemId= — open the request dialog pre-filled instead
   // of making the user re-select what they just came from.
   useEffect(() => {
-    if (deepLinkApplied || !deepLinkMappingId || !mappings.length) return;
+    // Only for somebody who may raise a variation: the link used to open the request form for a
+    // View-only user too, and the form saved without checking Add.
+    if (deepLinkApplied || !deepLinkMappingId || !mappings.length || !canAdd) return;
     const mapping = mappings.find((item) => item.id === deepLinkMappingId);
     if (!mapping) return;
     setDeepLinkApplied(true);
@@ -202,7 +225,7 @@ export default function VariationOrdersPage() {
         setIsLoadingBoqItems(false);
       }
     })();
-  }, [deepLinkApplied, deepLinkMappingId, deepLinkBoqItemId, deepLinkSurveyedQty, mappings, toast]);
+  }, [canAdd, deepLinkApplied, deepLinkMappingId, deepLinkBoqItemId, deepLinkSurveyedQty, mappings, toast]);
 
   const resetDialog = () => {
     setSelectedMappingId("");
@@ -230,6 +253,10 @@ export default function VariationOrdersPage() {
   };
 
   const handleCreate = async () => {
+    if (!canAdd) {
+      toast({ title: "You may not raise variations", variant: "destructive" });
+      return;
+    }
     const mapping = mappings.find((item) => item.id === selectedMappingId);
     if (!mapping || !selectedBoqItem || !user) {
       toast({ title: "Select a project and a BOQ item", variant: "destructive" });
@@ -287,7 +314,7 @@ export default function VariationOrdersPage() {
 
   const decide = async (variation: BoqVariation, status: "Approved" | "Rejected") => {
     if (!user) return;
-    if (status === "Approved" ? !canApprove : !canReject) {
+    if (!canFor(status === "Approved" ? "Approve" : "Reject", variation.globalProjectId)) {
       toast({
         title: "No permission",
         description: `You are not allowed to ${status === "Approved" ? "approve" : "reject"} variation orders.`,
@@ -416,10 +443,11 @@ export default function VariationOrdersPage() {
       mobile: "footer",
       className: "w-28",
       cell: (variation) =>
-        variation.status === "Pending" && canDecide ? (
+        variation.status === "Pending" &&
+        (canFor("Approve", variation.globalProjectId) || canFor("Reject", variation.globalProjectId)) ? (
           // Icon-only in the table; on a phone card each stretches into a labelled button.
           <div className="flex w-full justify-end gap-1 sm:w-auto">
-            {canApprove && (
+            {canFor("Approve", variation.globalProjectId) && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -432,7 +460,7 @@ export default function VariationOrdersPage() {
                 <span className="ml-2 sm:hidden">Approve</span>
               </Button>
             )}
-            {canReject && (
+            {canFor("Reject", variation.globalProjectId) && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -441,7 +469,7 @@ export default function VariationOrdersPage() {
                 onClick={() => void decide(variation, "Rejected")}
                 title="Reject"
               >
-                {decidingId === variation.id && !canApprove ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4 text-destructive" />}
+                {decidingId === variation.id && !canFor("Approve", variation.globalProjectId) ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4 text-destructive" />}
                 <span className="ml-2 sm:hidden">Reject</span>
               </Button>
             )}
@@ -532,7 +560,7 @@ export default function VariationOrdersPage() {
               <DialogClose asChild>
                 <Button variant="outline">Cancel</Button>
               </DialogClose>
-              <Button onClick={handleCreate} disabled={isSaving}>
+              <Button onClick={handleCreate} disabled={isSaving || !canAdd}>
                 {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 Submit Request
               </Button>

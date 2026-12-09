@@ -179,3 +179,121 @@ export function directAccessScreens(
     (screen) => canView(screen.resource) && !screen.hosts.some((host) => canView(host)),
   );
 }
+
+/**
+ * The workspaces and tiles of the full landing page, for the way-in-only page.
+ *
+ * Somebody without View Module gets the reduced landing page, which has no scope cards and no
+ * tiles. Without this list a person granted, say, Erection and Tower Progress was refused
+ * outright: Tower Progress is left off the direct list because Erection is open to them, yet the
+ * Erection card only renders with View Module. So the reduced page offers each workspace or tile
+ * the person may open, beside the screens whose workspaces are all closed.
+ *
+ * `alsoOpenedBy` lists other rights that open the same screen (the Settings hub opens for any
+ * of its pages). `hosts` works as above: Site progress is reached through Daily Progress, so it
+ * is offered on its own only to somebody who cannot open Daily Progress.
+ */
+export interface WorkspaceScreen extends DirectAccessScreen {
+  alsoOpenedBy?: readonly string[];
+}
+
+export const PM_WORKSPACE_SCREENS: readonly WorkspaceScreen[] = [
+  {
+    key: "boq",
+    title: "BOQ",
+    description: "Costing and operational BOQs, with every gate quantity alongside.",
+    path: "/project-management/boq",
+    resource: `${MODULE}.BOQ`,
+    hosts: [],
+  },
+  {
+    key: "mdl",
+    title: "Engineering",
+    description: "The master drawing list and its approval status.",
+    path: "/project-management/mdl",
+    resource: `${MODULE}.MDL`,
+    hosts: [],
+  },
+  {
+    key: "supply",
+    title: "Supply",
+    description: "Indent to MVAC: the whole supply chain for this project.",
+    path: "/project-management/supply",
+    resource: `${MODULE}.Supply`,
+    hosts: [],
+  },
+  {
+    key: "civil",
+    title: "Civil",
+    description: "Civil works, its BOQ lines and measurement.",
+    path: "/project-management/civil",
+    resource: `${MODULE}.Civil`,
+    hosts: [],
+  },
+  {
+    key: "erection",
+    title: "Erection",
+    description: "Erection works, work packages and tower progress.",
+    path: "/project-management/erection",
+    resource: `${MODULE}.Erection`,
+    hosts: [],
+  },
+  {
+    key: "dpr",
+    title: "Daily Progress",
+    description: "Projected against actual work, day by day.",
+    path: "/project-management/dpr",
+    resource: `${MODULE}.DPR`,
+    hosts: [],
+  },
+  {
+    key: "site-progress",
+    title: "Site progress",
+    description: "The daily site entry against your items.",
+    path: "/project-management/dpr/site",
+    resource: `${MODULE}.Site Progress`,
+    hosts: [`${MODULE}.DPR`],
+  },
+  {
+    key: "documents",
+    title: "Documents",
+    description: "Drawings, certificates and other filed evidence for this project.",
+    path: "/project-management/documents",
+    resource: `${MODULE}.Documents`,
+    hosts: [],
+  },
+  {
+    key: "reports",
+    title: "Reports",
+    description: "Commercial, engineering, procurement and site-control indicators.",
+    path: "/project-management/reports",
+    resource: `${MODULE}.Reports`,
+    hosts: [],
+  },
+  {
+    key: "settings",
+    title: "Settings",
+    description: "Projects, clients and the module’s own settings.",
+    path: "/project-management/settings",
+    resource: `${MODULE}.Settings`,
+    alsoOpenedBy: [`${MODULE}.Project Mappings`, `${MODULE}.Clients`],
+    hosts: [],
+  },
+];
+
+/**
+ * Everything the way-in-only page should offer: the workspaces this person may open, then the
+ * screens stranded inside workspaces they may not.
+ */
+export function wayInScreens(
+  canView: (resource: string) => boolean,
+  workspaces: readonly WorkspaceScreen[] = PM_WORKSPACE_SCREENS,
+  screens: readonly DirectAccessScreen[] = PM_DIRECT_ACCESS_SCREENS,
+): DirectAccessScreen[] {
+  const opens = (screen: WorkspaceScreen) =>
+    canView(screen.resource) || (screen.alsoOpenedBy ?? []).some((resource) => canView(resource));
+  const open = workspaces.filter(
+    (screen) => opens(screen) && !screen.hosts.some((host) => canView(host)),
+  );
+  return [...open, ...directAccessScreens(canView, screens)];
+}

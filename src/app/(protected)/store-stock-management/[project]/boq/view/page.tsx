@@ -55,6 +55,8 @@ import { projectMatchesSlug } from '@/lib/project-slug';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { PageHeader } from '@/components/shared/page-header';
 import { TableCard } from '@/components/shared/table-card';
+import { StoreBoqAccessGate } from '@/components/store-stock-management/store-boq-access-gate';
+import type { StoreBoqAccess } from '@/components/store-stock-management/use-store-boq-access';
 
 
 export type BoqItem = {
@@ -103,7 +105,7 @@ const baseTableHeaders = [
 const compositeKey = (scope1: unknown, scope2: unknown, slNo: unknown) =>
   `${String(scope1 ?? '').trim().toLowerCase()}__${String(scope2 ?? '').trim().toLowerCase()}__${String(slNo ?? '').trim()}`;
 
-export default function ViewBoqPage() {
+function ViewBoqPageScreen({ access }: { access: StoreBoqAccess }) {
   const { toast } = useToast();
   const { project: projectSlug } = useParams() as { project: string };
   const [isClient, setIsClient] = useState(false);
@@ -444,7 +446,7 @@ export default function ViewBoqPage() {
   };
 
   const handleSaveChanges = async () => {
-    if (!editingItem || !currentProject) return;
+    if (!editingItem || !currentProject || !access.canEdit) return;
     setIsSaving(true);
     try {
       const itemRef = doc(db, 'projects', (currentProject as any).id, 'boqItems', editingItem.id);
@@ -502,7 +504,7 @@ export default function ViewBoqPage() {
 
   /** DELETE **/
   const handleDelete = async () => {
-    if (!currentProject || selectedItemIds.length === 0) return;
+    if (!currentProject || selectedItemIds.length === 0 || !access.canDelete) return;
     setIsDeleting(true);
     try {
       const batch = writeBatch(db);
@@ -556,7 +558,7 @@ export default function ViewBoqPage() {
         noun="item"
         actions={
         <>
-          {selectedItemIds.length > 0 && (
+          {access.canDelete && selectedItemIds.length > 0 && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button variant="destructive" disabled={isDeleting}>
@@ -820,7 +822,7 @@ export default function ViewBoqPage() {
                               })}
 
                               <TableCell className="text-right">
-                                <Button variant="outline" size="sm" onClick={(e) => handleOpenEditDialog(e, item)}>
+                                <Button variant="outline" size="sm" disabled={!access.canEdit} onClick={(e) => handleOpenEditDialog(e, item)}>
                                   <Edit className="mr-2 h-4 w-4" /> Edit
                                 </Button>
                               </TableCell>
@@ -905,3 +907,13 @@ export default function ViewBoqPage() {
   );
 }
 
+/** Viewing answers to Store & Stock View BOQ; editing and deleting to Project Management BOQ. */
+export default function ViewBoqPage() {
+  const params = useParams();
+  const projectSlug = String(params?.project ?? "");
+  return (
+    <StoreBoqAccessGate projectSlug={projectSlug} title="View BOQ" allowed={(access) => access.canView}>
+      {(access) => <ViewBoqPageScreen access={access} />}
+    </StoreBoqAccessGate>
+  );
+}

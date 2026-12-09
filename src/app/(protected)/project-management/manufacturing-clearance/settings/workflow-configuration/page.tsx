@@ -32,7 +32,7 @@ import { PageHeader } from "@/components/shared/page-header";
 export default function McClearanceWorkflowConfigurationPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, canAppWide, isLoading: isAuthLoading } = useAuthorization();
   const { context, isResolving, notFound, projectName } = useProjectManagementMcContext(mappingId);
 
   const safeCan = useMemo(
@@ -48,7 +48,9 @@ export default function McClearanceWorkflowConfigurationPage() {
   );
 
   const canViewPage = safeCan("View Settings");
-  const canEditPage = safeCan("Edit Settings");
+  // One workflow serves every project, so changing it needs the right app-wide: a grant on one
+  // project would otherwise change the run for all of them.
+  const canEditPage = !isAuthLoading && canAppWide("Edit Settings", context.permissionResource);
 
   if (isAuthLoading || isResolving) {
     return <McLoadingState />;

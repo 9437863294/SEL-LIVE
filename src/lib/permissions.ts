@@ -881,6 +881,11 @@ export const permissionModules = {
     // The module's Reports screen: the control tower across BOQ, MDL, procurement and the gates.
     Reports: ["View"],
     Settings: ["View", "Edit", "Manage Field Control"],
+    // Settings › Access: who can do what in Project Management, on all projects or on chosen ones
+    // (see src/lib/project-management-access.ts). "Manage" changes other people's Project
+    // Management rights — never the caller's own, and never this right, which only Access Management
+    // grants. Held app-wide only: a project grant of it counts for nothing.
+    Access: ["View", "Manage"],
   },
   "Vendor Management": {
     "View Module": [],

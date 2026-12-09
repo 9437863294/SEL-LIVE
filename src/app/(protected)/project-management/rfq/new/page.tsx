@@ -21,7 +21,7 @@ import {
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { auth, db } from "@/lib/firebase";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useToast } from "@/hooks/use-toast";
@@ -289,12 +289,18 @@ export default function NewRfqPage() {
         try {
           const response = await fetch("/api/rfq/send", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              // The route sends company-letterhead mail, so it checks who is asking.
+              Authorization: `Bearer ${await auth.currentUser?.getIdToken()}`,
+            },
             body: JSON.stringify({
               rfqNumber: generateRfqNumber(rfqDate, rfqRef.id),
               rfqDate,
-              dueDate,
+              dueDate,
               projectName: mapping.globalProjectName,
+              // RFQ Send is checked on this project, so a per-project grant counts.
+              globalProjectId: mapping.globalProjectId,
               remarks: remarks.trim(),
               items: items.map((item) => ({ description: item.description, unit: item.unit, qty: item.qty })),
               vendors: chosenVendors.map((v) => ({ vendorId: v.id, name: v.vendorName, email: v.email })),

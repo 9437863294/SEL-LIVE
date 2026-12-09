@@ -97,7 +97,14 @@ export interface WorkflowConfigurationEditorProps {
   emptyStateDescription: string;
   /** Noun for a single routed document, e.g. "survey" or "indent". */
   subjectNoun: string;
+  /**
+   * The actions that move a document past a stage in this workflow’s engine. Every stage needs
+   * one. Defaults to Approve; MVAC’s engine also advances on Complete and Verified.
+   */
+  advancingActions?: readonly string[];
 }
+
+const DEFAULT_ADVANCING_ACTIONS: readonly string[] = ["Approve"];
 
 export function WorkflowConfigurationEditor({
   workflowDocId,
@@ -110,6 +117,7 @@ export function WorkflowConfigurationEditor({
   behaviourDescription,
   emptyStateDescription,
   subjectNoun,
+  advancingActions = DEFAULT_ADVANCING_ACTIONS,
 }: WorkflowConfigurationEditorProps) {
   const { toast } = useToast();
   const { user } = useAuth();
@@ -231,11 +239,13 @@ export function WorkflowConfigurationEditor({
     if (unnamed >= 0) return `Stage ${unnamed + 1} needs a name.`;
     const actionless = steps.findIndex((step) => stepActionNames(step).length === 0);
     if (actionless >= 0) return `“${steps[actionless].name}” needs at least one action.`;
-    const noApprove = steps.findIndex((step) => !stepActionNames(step).includes("Approve"));
+    const noApprove = steps.findIndex(
+      (step) => !stepActionNames(step).some((action) => advancingActions.includes(action)),
+    );
     if (noApprove >= 0)
-      return `“${steps[noApprove].name}” has no Approve action, so nothing could ever move past it.`;
+      return `“${steps[noApprove].name}” has no ${advancingActions.join(" or ")} action, so nothing could ever move past it.`;
     return null;
-  }, [steps]);
+  }, [steps, advancingActions]);
 
   const handleSave = async () => {
     if (!canEdit || !user) return;

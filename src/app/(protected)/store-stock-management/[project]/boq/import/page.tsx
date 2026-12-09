@@ -43,6 +43,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { logUserActivity } from '@/lib/activity-logger';
 import type { Project } from '@/lib/types';
 import { projectMatchesSlug } from '@/lib/project-slug';
+import { StoreBoqAccessGate } from '@/components/store-stock-management/store-boq-access-gate';
 
 
 type BoqItem = Record<string, any>;
@@ -85,7 +86,7 @@ function worksheetToJson(worksheet: ExcelJS.Worksheet): Record<string, any>[] {
   return result;
 }
 
-export default function ImportBoqPage() {
+function ImportBoqPageScreen() {
   const { toast } = useToast();
   const { user } = useAuth();
   const params = useParams();
@@ -440,5 +441,16 @@ export default function ImportBoqPage() {
         )}
       </div>
     </div>
+  );
+}
+
+/** Writes the project's BOQ lines — the ones Project Management uses — so it answers to that module's BOQ right too. */
+export default function ImportBoqPage() {
+  const params = useParams();
+  const projectSlug = String(params?.project ?? "");
+  return (
+    <StoreBoqAccessGate projectSlug={projectSlug} title="Import BOQ" allowed={(access) => access.canImport}>
+      {() => <ImportBoqPageScreen />}
+    </StoreBoqAccessGate>
   );
 }

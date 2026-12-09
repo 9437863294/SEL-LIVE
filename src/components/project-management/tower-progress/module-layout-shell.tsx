@@ -41,17 +41,16 @@ const under = (pathname: string, sub: string) => {
   return pathname === root || pathname.startsWith(`${root}/`);
 };
 
-export function TowerProgressModuleShell({ children }: { children: ReactNode }) {
-  const { mappingId, project, permissions, settings, isAuthLoading } = useTowerProgress();
+/**
+ * Where "back" goes from Tower Progress — the sidebar link and the dashboard arrow share it.
+ *
+ * Tower Progress sits inside Erection, but it answers to its own permission — so somebody
+ * granted only Tower Progress reaches it from the Project Management landing screen instead,
+ * and the Erection hub would refuse them. The arrow follows whichever door they came through.
+ */
+export function useTowerProgressBack(): { href: string; label: string } {
+  const { mappingId } = useTowerProgress();
   const { can } = useAuthorization();
-
-  /**
-   * Where "back" goes.
-   *
-   * Tower Progress sits inside Erection, but it answers to its own permission — so somebody
-   * granted only Tower Progress reaches it from the Project Management landing screen instead,
-   * and the Erection hub would refuse them. The arrow follows whichever door they came through.
-   */
   const canOpenErection = (() => {
     try {
       return can("View", "Project Management.Erection");
@@ -64,6 +63,15 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
     : canOpenErection
       ? `/project-management/erection?project=${encodeURIComponent(mappingId)}`
       : `/project-management?project=${encodeURIComponent(mappingId)}`;
+  return {
+    href: backHref,
+    label: canOpenErection ? "Back to Erection" : "Back to Project Management",
+  };
+}
+
+export function TowerProgressModuleShell({ children }: { children: ReactNode }) {
+  const { mappingId, project, permissions, settings, isAuthLoading } = useTowerProgress();
+  const { href: backHref, label: backLabel } = useTowerProgressBack();
 
   // The activity list is the project's own (refilled when its settings load) and decides whether
   // Stringing shows, so the settings are a dependency.
@@ -173,7 +181,7 @@ export function TowerProgressModuleShell({ children }: { children: ReactNode }) 
           className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          {canOpenErection ? "Back to Erection" : "Back to Project Management"}
+          {backLabel}
         </Link>
       }
     >

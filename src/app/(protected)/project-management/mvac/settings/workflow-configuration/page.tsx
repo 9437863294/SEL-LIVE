@@ -16,6 +16,7 @@
 import { useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { GitMerge } from "lucide-react";
+import { WORKFLOW_APPROVE_ACTIONS } from "@/lib/workflow-run-position";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useSupplyProject } from "@/components/project-management/supply-document-screens";
 import {
@@ -37,7 +38,7 @@ import {
 export default function MvacWorkflowConfigurationPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { can, canAppWide, isLoading: isAuthLoading } = useAuthorization();
   const { projectName, isResolving, notFound } = useSupplyProject(mappingId);
 
   const safeCan = useMemo(
@@ -53,7 +54,9 @@ export default function MvacWorkflowConfigurationPage() {
   );
 
   const canViewPage = safeCan("View Settings");
-  const canEditPage = safeCan("Edit Settings");
+  // One workflow serves every project, so changing it needs the right app-wide: a grant on one
+  // project would otherwise change the run for all of them.
+  const canEditPage = !isAuthLoading && canAppWide("Edit Settings", PM_MVAC_PERMISSION_RESOURCE);
 
   if (isAuthLoading || isResolving) return <MvacLoadingState />;
 
@@ -78,6 +81,7 @@ export default function MvacWorkflowConfigurationPage() {
       />
 
       <WorkflowConfigurationEditor
+        advancingActions={WORKFLOW_APPROVE_ACTIONS}
         workflowDocId={PM_MVAC_WORKFLOW_ID}
         defaultSteps={PM_MVAC_DEFAULT_STEPS}
         allowedActions={PM_MVAC_WORKFLOW_ACTIONS}
