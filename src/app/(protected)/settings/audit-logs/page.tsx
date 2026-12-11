@@ -18,6 +18,7 @@ import { FilterBar } from '@/components/shared/filter-bar';
 import { TableCard } from '@/components/shared/table-card';
 import { db } from '@/lib/firebase';
 import { ACTIVITY_MODULE_NAMES, canonicalModuleName } from '@/lib/activity-modules';
+import { extendDetailOrder, readAuditLogPages } from '@/lib/audit-log-paging';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -61,8 +62,13 @@ type SortKey = 'newest' | 'oldest' | 'user' | 'module' | 'action';
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
 const PAGE_SIZES = [50, 100, 250, 500] as const;
+const DEFAULT_PAGE_SIZE = 100;
+/** Most pages one load reads while looking for rows that pass the search and row filters. */
+const MAX_FILTERED_PAGES = 10;
 /** "Load all" stops here so an unbounded query cannot exhaust the browser. */
 const LOAD_ALL_CAP = 10_000;
+/** Rows per read during "Load all". */
+const LOAD_ALL_PAGE = 500;
 const COLUMNS_STORAGE_KEY = 'audit-logs.hidden-columns';
 const FIXED_HEADERS = new Set([
   '', 'Timestamp', 'User', 'Module', 'Action', 'Record', 'Changes', 'Source', 'IP Address', 'Device', 'Session',
@@ -157,32 +163,32 @@ interface DetailField {
 }
 
 /**
- * One column per key found in the rows' `details`, most common first, so
- * `category · amount · project` reads as a table rather than a run-on line.
+ * One column per key found in the rows' `details`, in `order` (see extendDetailOrder),
+ * so `category · amount · project` reads as a table rather than a run-on line.
  * `changes` is left out — it has its own column. Headers that would collide with
  * a fixed column get a suffix, since DataList keys cells by header.
  */
-const detailFieldsOf = (rows: AuditLog[], reserved: Set<string>): DetailField[] => {
-  const stats = new Map<string, { count: number; numeric: boolean }>();
+const detailFieldsOf = (rows: AuditLog[], order: readonly string[], reserved: Set<string>): DetailField[] => {
+  const numeric = new Map<string, boolean>();
   rows.forEach((l) => {
     Object.entries(l.details ?? {}).forEach(([k, v]) => {
       if (k === 'changes' || !hasValue(v)) return;
-      const s = stats.get(k) ?? { count: 0, numeric: true };
-      s.count += 1;
-      if (typeof v !== 'number') s.numeric = false;
-      stats.set(k, s);
+      numeric.set(k, (numeric.get(k) ?? true) && typeof v === 'number');
     });
   });
+  const placed = new Set(order);
+  const keys = [
+    ...order.filter((k) => numeric.has(k)),
+    ...[...numeric.keys()].filter((k) => !placed.has(k)).sort((a, b) => a.localeCompare(b)),
+  ];
   const used = new Set(reserved);
-  return [...stats.entries()]
-    .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-    .map(([key, s]) => {
-      let header = humanize(key) || key;
-      if (used.has(header)) header = `${header} (detail)`;
-      while (used.has(header)) header = `${header}·`;
-      used.add(header);
-      return { key, header, numeric: s.numeric };
-    });
+  return keys.map((key) => {
+    let header = humanize(key) || key;
+    if (used.has(header)) header = `${header} (detail)`;
+    while (used.has(header)) header = `${header}·`;
+    used.add(header);
+    return { key, header, numeric: numeric.get(key) ?? false };
+  });
 };
 
 const userLabel = (l: AuditLog): string => l.userName ?? l.userEmail ?? l.userId?.slice(0, 8) ?? '—';
@@ -215,8 +221,23 @@ export default function AuditLogsPage() {
   const [isExporting, setIsExporting] = useState(false);
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot | null>(null);
   const [hasMore, setHasMore] = useState(false);
-  const [pageSize, setPageSize] = useState<number>(100);
-  const cancelLoadAll = useRef(false);
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
+  // Read by the loader through a ref. As a loader dependency, changing "Rows per load"
+  // re-ran the fresh-query effect and threw away every row loaded so far.
+  const pageSizeRef = useRef<number>(DEFAULT_PAGE_SIZE);
+  const changePageSize = (value: string) => {
+    pageSizeRef.current = Number(value);
+    setPageSize(Number(value));
+  };
+  /** Detail keys in column order, extended as rows load. See extendDetailOrder. */
+  const [detailOrder, setDetailOrder] = useState<string[]>([]);
+  // How many of the filtered rows the table draws. DataList draws every row twice (phone
+  // card and desktop row), so drawing all 10,000 rows of a "Load all" — again after each
+  // 500-row read — froze the page, and the Stop click waited behind the redraws. Load all
+  // still brings every row in for search, filters and export; Load more draws more.
+  const [shownCount, setShownCount] = useState<number>(DEFAULT_PAGE_SIZE);
+  /** Bumped to stop a running "Load all" at once; the read in flight is then discarded. */
+  const loadAllRun = useRef(0);
 
   // ── server-side filters (whole collection) ──
   const [moduleFilter, setModuleFilter] = useState('All');
@@ -304,11 +325,15 @@ export default function AuditLogsPage() {
   // Firestore has no substring operator, and every further equality filter would
   // need its own composite index per combination. "Load all" pulls the full result
   // of the server filters in so these cover it too.
-  const filtered = useMemo(() => {
+  // The search and row filters as one test, or null when none is set. The loader
+  // reads it through a ref, so it can keep fetching until rows match without the
+  // filters becoming query dependencies (typing in search would otherwise re-query).
+  const clientMatch = useMemo((): ((l: AuditLog) => boolean) | null => {
     const q = search.trim().toLowerCase();
     const rec = recordFilter.trim().toLowerCase();
     const ip = ipFilter.trim().toLowerCase();
-    const rows = logs.filter((l) => {
+    if (!q && !rec && !ip && actionFilter === 'All' && sourceFilter === 'All' && !changesOnly) return null;
+    return (l) => {
       if (actionFilter !== 'All' && l.action !== actionFilter) return false;
       if (sourceFilter !== 'All' && sourceOf(l) !== sourceFilter) return false;
       if (rec && !(l.recordRef ?? '').toLowerCase().includes(rec) && !(l.recordId ?? '').toLowerCase().includes(rec)) return false;
@@ -328,7 +353,16 @@ export default function AuditLogsPage() {
         (l.userAgent ?? '').toLowerCase().includes(q) ||
         formatDetails(l.details).toLowerCase().includes(q)
       );
-    });
+    };
+  }, [search, actionFilter, sourceFilter, recordFilter, ipFilter, changesOnly]);
+
+  const clientMatchRef = useRef(clientMatch);
+  useEffect(() => {
+    clientMatchRef.current = clientMatch;
+  }, [clientMatch]);
+
+  const filtered = useMemo(() => {
+    const rows = clientMatch ? logs.filter(clientMatch) : logs;
     const time = (l: AuditLog) => l.timestamp?.seconds ?? 0;
     const text = (a: string, b: string) => a.localeCompare(b);
     switch (sortKey) {
@@ -338,11 +372,16 @@ export default function AuditLogsPage() {
       case 'action': return [...rows].sort((a, b) => text(a.action ?? '', b.action ?? '') || time(b) - time(a));
       default: return rows; // the query already returns newest first
     }
-  }, [logs, search, actionFilter, sourceFilter, recordFilter, ipFilter, changesOnly, sortKey]);
+  }, [logs, clientMatch, sortKey]);
 
-  // Taken from the filtered rows, so narrowing to one module shows just that
-  // module's fields instead of every key any module has ever written.
-  const detailFields = useMemo(() => detailFieldsOf(filtered, FIXED_HEADERS), [filtered]);
+  const visible = useMemo(() => filtered.slice(0, shownCount), [filtered, shownCount]);
+  /** Filtered rows already loaded but not drawn yet. */
+  const undrawn = filtered.length - visible.length;
+
+  // Taken from the rows on screen, so narrowing to one module shows just that
+  // module's fields instead of every key any module has ever written. Export takes
+  // its own from every filtered row.
+  const detailFields = useMemo(() => detailFieldsOf(visible, detailOrder, FIXED_HEADERS), [visible, detailOrder]);
 
   // ── load ──
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -383,17 +422,29 @@ export default function AuditLogsPage() {
     const gen = generation.current;
     setLoadError(null);
     try {
-      const snap = await getDocs(buildQuery(cursor, pageSize));
-      if (gen !== generation.current) return;
-      const rows = toRows(snap.docs);
+      const result = await readAuditLogPages({
+        fetchPage: async (after: QueryDocumentSnapshot | null, size: number) => {
+          const snap = await getDocs(buildQuery(after, size));
+          return { rows: toRows(snap.docs), last: snap.docs[snap.docs.length - 1] ?? null };
+        },
+        cursor,
+        size: pageSizeRef.current,
+        match: clientMatchRef.current,
+        maxPages: MAX_FILTERED_PAGES,
+        isStale: () => gen !== generation.current,
+      });
+      if (!result) return;
       if (isRefresh) {
-        setLogs(rows);
+        setLogs(result.rows);
+        setDetailOrder(extendDetailOrder([], result.rows));
+        setShownCount(pageSizeRef.current);
         setExpandedIds(new Set());
       } else {
-        setLogs((prev) => [...prev, ...rows]);
+        setLogs((prev) => [...prev, ...result.rows]);
+        setDetailOrder((prev) => extendDetailOrder(prev, result.rows));
       }
-      setLastDoc(snap.docs[snap.docs.length - 1] ?? null);
-      setHasMore(snap.docs.length === pageSize);
+      setLastDoc(result.last);
+      setHasMore(result.hasMore);
     } catch (err) {
       if (gen === generation.current) setLoadError(loadErrorMessage(err));
     } finally {
@@ -402,42 +453,61 @@ export default function AuditLogsPage() {
         setIsLoadingMore(false);
       }
     }
-  }, [buildQuery, pageSize]);
+  }, [buildQuery]);
 
-  /** Pages through everything the server filters match, up to LOAD_ALL_CAP rows. */
+  /**
+   * Pages through everything the server filters match, up to LOAD_ALL_CAP rows. The
+   * cursor is saved after every read, so Stop can end the run at once — dropping only
+   * the read in flight — and Load all or Load more carries on from there.
+   */
   const loadAll = async () => {
     if (isLoadingAll) return;
-    cancelLoadAll.current = false;
+    const run = ++loadAllRun.current;
+    const gen = generation.current;
+    // Stopped, or overtaken by a fresh query (a server filter changed, or Refresh).
+    const live = () => run === loadAllRun.current && gen === generation.current;
     setIsLoadingAll(true);
     setLoadError(null);
-    const gen = generation.current;
     let cursor = lastDoc;
     let count = logs.length;
     let more = hasMore;
     try {
-      while (more && count < LOAD_ALL_CAP && !cancelLoadAll.current) {
-        const snap = await getDocs(buildQuery(cursor, 500));
-        if (gen !== generation.current) return;
+      while (more && count < LOAD_ALL_CAP) {
+        const snap = await getDocs(buildQuery(cursor, LOAD_ALL_PAGE));
+        if (!live()) return;
         const rows = toRows(snap.docs);
-        setLogs((prev) => [...prev, ...rows]);
         cursor = snap.docs[snap.docs.length - 1] ?? cursor;
         count += rows.length;
-        more = snap.docs.length === 500;
+        more = snap.docs.length === LOAD_ALL_PAGE;
+        setLogs((prev) => [...prev, ...rows]);
+        setDetailOrder((prev) => extendDetailOrder(prev, rows));
+        setLastDoc(cursor);
+        setHasMore(more);
       }
-      setLastDoc(cursor);
-      setHasMore(more);
     } catch (err) {
-      if (gen === generation.current) setLoadError(loadErrorMessage(err));
+      if (live()) setLoadError(loadErrorMessage(err));
     } finally {
-      setIsLoadingAll(false);
+      // A Stop has already cleared the flag, and a later run owns it.
+      if (run === loadAllRun.current) setIsLoadingAll(false);
     }
+  };
+
+  const stopLoadAll = () => {
+    loadAllRun.current += 1;
+    setIsLoadingAll(false);
+  };
+
+  /** Draws the next rows, reading from the server only when too few are loaded already. */
+  const loadMore = () => {
+    const size = pageSizeRef.current;
+    setShownCount((n) => n + size);
+    if (undrawn < size && hasMore) void loadLogs(false, lastDoc);
   };
 
   // Re-query whenever a server-side filter changes, resetting pagination — keeping
   // the old cursor would page into the previous filter's result set.
   useEffect(() => {
     if (canView) {
-      cancelLoadAll.current = true;
       setLastDoc(null);
       void loadLogs(true, null);
     } else {
@@ -451,6 +521,8 @@ export default function AuditLogsPage() {
     setIsExporting(true);
     try {
       const { default: ExcelJS } = await import('exceljs');
+      // Every filtered row is exported, drawn or not, so its detail columns come from all of them.
+      const exportFields = detailFieldsOf(filtered, detailOrder, FIXED_HEADERS);
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('Audit Logs');
       ws.columns = [
@@ -470,7 +542,7 @@ export default function AuditLogsPage() {
         { header: 'Session ID', key: 'sessionId', width: 36 },
         // One column per detail field, as on screen; keys are prefixed so a detail
         // named e.g. 'action' cannot overwrite the fixed column of that name.
-        ...detailFields.map((f) => ({ header: f.header, key: `d:${f.key}`, width: f.numeric ? 14 : 24 })),
+        ...exportFields.map((f) => ({ header: f.header, key: `d:${f.key}`, width: f.numeric ? 14 : 24 })),
       ];
       ws.getRow(1).font = { bold: true };
       filtered.forEach((l) =>
@@ -490,7 +562,7 @@ export default function AuditLogsPage() {
           device: shortDevice(l.userAgent),
           userAgent: l.userAgent ?? '',
           sessionId: l.sessionId ?? '',
-          ...Object.fromEntries(detailFields.map((f) => {
+          ...Object.fromEntries(exportFields.map((f) => {
             const v = l.details?.[f.key];
             return [`d:${f.key}`, !hasValue(v) ? '' : typeof v === 'number' ? v : displayValue(v)];
           })),
@@ -778,7 +850,7 @@ export default function AuditLogsPage() {
               search={{ value: search, onChange: setSearch, placeholder: 'Search user, action, record, details, IP…' }}
               activeCount={activeFilterCount}
               onClear={clearFilters}
-              summary={`${filtered.length} shown`}
+              summary={undrawn > 0 ? `${visible.length} of ${filtered.length} shown` : `${filtered.length} shown`}
               actions={
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -888,7 +960,8 @@ export default function AuditLogsPage() {
             </FilterBar>
             <p className="text-[11px] text-muted-foreground">
               Module, user and dates filter the full history on the server. Action, source, record, IP,
-              changes and search narrow the rows already loaded — use <strong>Load all</strong> to apply
+              changes and search narrow the rows already loaded. While one is set, <strong>Load more</strong> keeps
+              reading (up to {MAX_FILTERED_PAGES} pages) until it finds a full load of matching rows, and <strong>Load all</strong> applies
               them to everything the server filters match. Click a row for its full details.
             </p>
           </div>
@@ -898,7 +971,7 @@ export default function AuditLogsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span>Rows per load</span>
-                <Select value={String(pageSize)} onValueChange={(v) => setPageSize(Number(v))}>
+                <Select value={String(pageSize)} onValueChange={changePageSize}>
                   <SelectTrigger aria-label="Rows per load" className="h-8 w-[5.5rem]">
                     <SelectValue />
                   </SelectTrigger>
@@ -906,20 +979,28 @@ export default function AuditLogsPage() {
                     {PAGE_SIZES.map((n) => <SelectItem key={n} value={String(n)}>{n}</SelectItem>)}
                   </SelectContent>
                 </Select>
-                <span>{logs.length} loaded{hasMore ? ', more available' : ', all loaded'}</span>
+                <span>
+                  {visible.length} shown · {logs.length} loaded{hasMore ? ', more available' : ', all loaded'}
+                </span>
               </div>
-              {hasMore && (
+              {(undrawn > 0 || hasMore || isLoadingAll) && (
                 <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => loadLogs(false, lastDoc)} disabled={busy} className="gap-1.5">
-                    {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {isLoadingMore ? 'Loading…' : `Load ${pageSize} more`}
-                  </Button>
-                  {isLoadingAll ? (
-                    <Button variant="outline" size="sm" onClick={() => { cancelLoadAll.current = true; }} className="gap-1.5">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Stop ({logs.length})
+                  {(undrawn > 0 || hasMore) && (
+                    <Button variant="outline" size="sm" onClick={loadMore} disabled={busy} className="gap-1.5">
+                      {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {isLoadingMore
+                        ? 'Loading…'
+                        : hasMore && undrawn < pageSize
+                          ? `Load ${pageSize} more`
+                          : `Show ${Math.min(pageSize, undrawn)} more`}
                     </Button>
-                  ) : (
+                  )}
+                  {isLoadingAll ? (
+                    <Button variant="outline" size="sm" onClick={stopLoadAll} className="gap-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Stop ({logs.length} loaded)
+                    </Button>
+                  ) : hasMore && (
                     <Button variant="outline" size="sm" onClick={loadAll} disabled={busy || logs.length >= LOAD_ALL_CAP}>
                       Load all
                     </Button>
@@ -939,7 +1020,7 @@ export default function AuditLogsPage() {
             <DataList
               frameless
               dense
-              rows={filtered}
+              rows={visible}
               columns={columns}
               onRowClick={toggleExpanded}
               expandedIds={expandedIds}
