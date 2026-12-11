@@ -8,6 +8,7 @@ import 'server-only';
 
 import { FieldValue, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
 
+import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { resolveRegistrationsDoc } from '@/lib/gst-registrations';
 
 import { DEFAULT_CONFIG, withConfigDefaults } from '../defaults.ts';
@@ -286,9 +287,20 @@ export interface ActivityInput {
   previous?: Record<string, unknown>;
   next?: Record<string, unknown>;
   reason?: string;
+  /**
+   * The record's human reference for the app-wide audit log's Record column — a bill's GST invoice
+   * or serial number (`billRecordRef`), an import's job number. Not kept in the module's own trail.
+   */
+  recordRef?: string;
 }
 
-const activityDoc = (context: BtContext, input: ActivityInput) =>
+/** The app-wide audit log Settings › Audit Logs reads (`logServerActivity` writes it too). */
+const AUDIT_LOG_COLLECTION = 'userLogs';
+
+/** A bill's reference as people search for it: its GST invoice number, else its serial number. */
+export const billRecordRef = (bill: Pick<Bill, 'gstInvoiceNumber' | 'billSerialNumber'>): string | undefined => bill.gstInvoiceNumber || bill.billSerialNumber || undefined;
+
+const activityDoc = (context: BtContext, { recordRef: _recordRef, ...input }: ActivityInput) =>
   clean({
     ...input,
     organizationId: context.organizationId,
@@ -298,13 +310,54 @@ const activityDoc = (context: BtContext, input: ActivityInput) =>
     userAgent: context.userAgent,
   });
 
-/** Appends an audit entry inside a transaction, so the change and its record commit together. */
-export function logActivityTx(transaction: Transaction, context: BtContext, input: ActivityInput): void {
-  transaction.set(db().collection(BT_COLLECTIONS.activity).doc(), activityDoc(context, input));
+/** "bill_amount_changed" → "Bill amount changed": an action as Settings › Audit Logs lists it. */
+export const auditActionLabel = (action: string): string => {
+  const words = action.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+/**
+ * The same entry as the app-wide audit log holds it, under "Bill Tracking": the summary and what it
+ * was done to in `details`, and the fields it changed as `details.changes` — `{ field: { from, to } }`,
+ * the shape the log's Changes column reads.
+ */
+export function auditLogDoc(context: BtContext, input: ActivityInput) {
+  const fields = [...new Set([...Object.keys(input.previous ?? {}), ...Object.keys(input.next ?? {})])];
+  const changes = fields.length ? Object.fromEntries(fields.map((field) => [field, { from: input.previous?.[field] ?? null, to: input.next?.[field] ?? null }])) : undefined;
+  return {
+    ...clean({
+      userId: context.userId,
+      userName: context.userName || null,
+      userEmail: context.userEmail ?? null,
+      module: ACTIVITY_MODULES.BILL_TRACKING,
+      action: auditActionLabel(input.action),
+      details: { summary: input.summary, entityType: input.entityType, billId: input.billId, projectId: input.projectId, reason: input.reason, changes },
+      recordId: input.entityId,
+      recordRef: input.recordRef ?? null,
+      sessionId: null,
+      ipAddress: context.ipAddress ?? null,
+      userAgent: context.userAgent ?? null,
+      source: 'api',
+    }),
+    timestamp: FieldValue.serverTimestamp(),
+  };
 }
 
+/**
+ * Appends an audit entry inside a transaction, so the change and its record commit together: to the
+ * module's own trail (a bill's history) and to the app-wide audit log.
+ */
+export function logActivityTx(transaction: Transaction, context: BtContext, input: ActivityInput): void {
+  transaction.set(db().collection(BT_COLLECTIONS.activity).doc(), activityDoc(context, input));
+  transaction.set(db().collection(AUDIT_LOG_COLLECTION).doc(), auditLogDoc(context, input));
+}
+
+/** The same, for a change already committed: both entries in one batch. */
 export async function logActivity(context: BtContext, input: ActivityInput): Promise<void> {
-  await db().collection(BT_COLLECTIONS.activity).add(activityDoc(context, input));
+  const batch = db().batch();
+  batch.set(db().collection(BT_COLLECTIONS.activity).doc(), activityDoc(context, input));
+  batch.set(db().collection(AUDIT_LOG_COLLECTION).doc(), auditLogDoc(context, input));
+  await batch.commit();
 }
 
 export const activityRef = (): DocumentReference => db().collection(BT_COLLECTIONS.activity).doc();

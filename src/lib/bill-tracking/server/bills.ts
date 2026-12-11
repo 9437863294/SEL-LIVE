@@ -48,6 +48,7 @@ import type {
 } from '../types';
 import { BtError, db, type BtContext, type BtResource } from './context';
 import {
+  billRecordRef,
   BT_COLLECTIONS,
   clean,
   diffFields,
@@ -590,6 +591,7 @@ export async function createBill(context: BtContext, input: BillInput): Promise<
       billId: ref.id,
       projectId: project.id,
       action: 'bill_created',
+      recordRef: billRecordRef({ ...composed, billSerialNumber }),
       summary: `Bill ${billSerialNumber ?? ''} created for ${project.name} — net ${bill.netReceivable}`,
       next: { netReceivable: bill.netReceivable, taxableAmount: bill.taxableAmount, gstAmount: bill.gstAmount },
     });
@@ -660,6 +662,7 @@ export async function updateBill(context: BtContext, billId: string, input: Bill
         billId,
         projectId: current.projectId,
         action: financialChange ? 'bill_amount_changed' : 'bill_edited',
+        recordRef: billRecordRef(composed),
         summary: `Bill ${current.billSerialNumber ?? ''} edited: ${Object.keys(diff.next).join(', ')}`,
         ...diff,
         reason: input.changeReason,
@@ -693,7 +696,7 @@ export async function deleteBill(context: BtContext, billId: string, reason: str
     }
     assertMonthOpen(context, config, [bill.billDate], 'Deleting a bill dated in it');
     transaction.update(ref, { isDeleted: true, deletedAt: nowIso(), deletedBy: context.userId, deleteReason: reason, paymentStatus: 'cancelled', outstandingAmount: 0, version: (bill.version ?? 1) + 1, updatedAt: nowIso(), updatedBy: context.userId });
-    logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'bill_deleted', summary: `Bill ${bill.billSerialNumber ?? ''} deleted (soft)`, previous: { netReceivable: bill.netReceivable }, reason });
+    logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'bill_deleted', recordRef: billRecordRef(bill), summary: `Bill ${bill.billSerialNumber ?? ''} deleted (soft)`, previous: { netReceivable: bill.netReceivable }, reason });
   });
 }
 
@@ -784,6 +787,7 @@ export async function applyWorkflowAction(context: BtContext, billId: string, ac
       billId,
       projectId: bill.projectId,
       action: `workflow_${action}`,
+      recordRef: billRecordRef(bill),
       summary: `Bill ${bill.billSerialNumber ?? ''}: ${stepLabel(settings, bill.workflowStatus)} → ${stepLabel(settings, to)}`,
       previous: { workflowStatus: bill.workflowStatus },
       next: { workflowStatus: to },
@@ -823,6 +827,7 @@ export async function overridePaymentStatus(context: BtContext, billId: string, 
       billId,
       projectId: bill.projectId,
       action: status ? 'status_override' : 'status_override_cleared',
+      recordRef: billRecordRef(bill),
       summary: status ? `Payment status overridden to ${status.replace(/_/g, ' ')} (computed: ${totals.computedPaymentStatus.replace(/_/g, ' ')})` : 'Payment status override removed',
       previous: { paymentStatus: bill.paymentStatus, outstandingAmount: bill.outstandingAmount },
       next: { paymentStatus: totals.paymentStatus, outstandingAmount: totals.outstandingAmount },
@@ -846,7 +851,7 @@ export async function resolveNetMismatch(context: BtContext, billId: string, res
     if (!bill.netMismatch) throw new BtError('This bill has no net mismatch to resolve.', 409);
     const netMismatch = { ...bill.netMismatch, resolvedBy: context.userId, resolvedAt: nowIso(), resolution: `${resolution}: ${reason}` };
     transaction.update(ref, { netMismatch, version: (bill.version ?? 1) + 1, updatedAt: nowIso(), updatedBy: context.userId });
-    logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'net_mismatch_resolved', summary: `Net mismatch resolved (imported ${bill.netMismatch.imported}, calculated ${bill.netMismatch.calculated})`, reason });
+    logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'net_mismatch_resolved', recordRef: billRecordRef(bill), summary: `Net mismatch resolved (imported ${bill.netMismatch.imported}, calculated ${bill.netMismatch.calculated})`, reason });
   });
 }
 
@@ -866,7 +871,7 @@ export async function changeDueDate(context: BtContext, billId: string, dueDate:
       updatedAt: nowIso(),
       updatedBy: context.userId,
     });
-    logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'due_date_changed', summary: `Due date ${bill.dueDate ?? '—'} → ${dueDate}`, previous: { dueDate: bill.dueDate ?? null }, next: { dueDate }, reason });
+    logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'due_date_changed', recordRef: billRecordRef(bill), summary: `Due date ${bill.dueDate ?? '—'} → ${dueDate}`, previous: { dueDate: bill.dueDate ?? null }, next: { dueDate }, reason });
   });
 }
 
@@ -893,7 +898,7 @@ export async function bulkUpdate(context: BtContext, billIds: string[], action: 
               ? { nextFollowUpDate: values.date ?? FieldValue.delete() }
               : { expectedPaymentDate: values.date ?? FieldValue.delete() };
       transaction.update(ref, { ...patch, version: (bill.version ?? 1) + 1, updatedAt: nowIso(), updatedBy: context.userId });
-      logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: `bulk_${action}`, summary: `Bulk update: ${action.replace(/_/g, ' ')}`, next: { ...values, ownerName } });
+      logActivityTx(transaction, context, { entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: `bulk_${action}`, recordRef: billRecordRef(bill), summary: `Bulk update: ${action.replace(/_/g, ' ')}`, next: { ...values, ownerName } });
       updated += 1;
     });
   }

@@ -35,7 +35,7 @@ import type { Bill, BillCollection, BillCollectionRef, BillTrackingConfig, Colle
 import { isNoteType, receiptBlockReason } from '../certification.ts';
 import { assertMonthOpen, calculationOptions, totalsUpdate } from './bills';
 import { BtError, db, type BtContext } from './context';
-import { BT_COLLECTIONS, clean, loadConfig, logActivityTx, nowIso } from './store';
+import { billRecordRef, BT_COLLECTIONS, clean, loadConfig, logActivityTx, nowIso } from './store';
 
 type StoredBill = Bill & { organizationId: string };
 type StoredCollection = BillCollection & { organizationId: string };
@@ -249,6 +249,7 @@ export async function createCollection(context: BtContext, input: CollectionInpu
         billId: bill.id,
         projectId: bill.projectId,
         action: 'receipt_added',
+        recordRef: billRecordRef(bill),
         summary: `₹${entry.amount.toLocaleString('en-IN')} receipt ${verify ? 'recorded and verified' : 'recorded (draft)'} against ${bill.gstInvoiceNumber || bill.billSerialNumber || 'bill'}${input.utrNumber ? ` · UTR ${input.utrNumber}` : ''}`,
         previous: { totalReceived: bill.totalReceived, outstandingAmount: bill.outstandingAmount },
         next: { receiptAmount: entry.amount, receiptDate: input.receiptDate, status },
@@ -352,6 +353,7 @@ export async function changeCollectionStatus(context: BtContext, collectionId: s
         billId: bill.id,
         projectId: bill.projectId,
         action: action === 'verify' ? 'receipt_verified' : 'receipt_cancelled',
+        recordRef: billRecordRef(bill),
         summary: `₹${allocation.amount.toLocaleString('en-IN')} receipt ${action === 'verify' ? 'verified' : 'cancelled'} on ${bill.gstInvoiceNumber || bill.billSerialNumber || 'bill'}`,
         previous: { status: collection.status, outstandingAmount: bill.outstandingAmount },
         next: { status },
@@ -401,6 +403,7 @@ export async function updateCollectionDetails(
         billId: bill.id,
         projectId: bill.projectId,
         action: 'receipt_details_edited',
+        recordRef: billRecordRef(bill),
         summary: `Receipt reference details edited on ${billReference(bill)}`,
         previous: { utrNumber: collection.utrNumber ?? null, paymentMode: collection.paymentMode ?? null, bankReference: collection.bankReference ?? null },
         next: { utrNumber: patch.utrNumber ?? null, paymentMode: paymentMode ?? null, bankReference: patch.bankReference ?? null },

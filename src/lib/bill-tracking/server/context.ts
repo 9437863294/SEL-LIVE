@@ -45,6 +45,8 @@ export interface BtContext extends AccessRequestContext {
   inScope: (projectId: string) => boolean;
   today: string;
   userAgent?: string;
+  /** The caller's address, for the app-wide audit log (the first `x-forwarded-for` hop behind the proxy). */
+  ipAddress?: string;
 }
 
 /** "Today" in India, whatever timezone the server runs in (production hosts are UTC). */
@@ -79,6 +81,7 @@ export async function btContext(request: Request): Promise<BtContext> {
     workflowOnly,
     today: indiaToday(),
     userAgent: request.headers.get('user-agent')?.slice(0, 200) ?? undefined,
+    ipAddress: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim().slice(0, 64) || request.headers.get('x-real-ip')?.slice(0, 64) || undefined,
   };
 }
 

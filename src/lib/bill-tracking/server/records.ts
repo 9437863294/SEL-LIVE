@@ -28,7 +28,7 @@ import type { z } from 'zod';
 import type { commitmentUpdateSchema, followUpInputSchema, retentionReleaseSchema, targetInputSchema } from '../schemas';
 import { assertMonthOpen, retentionHead, roundSlabRate } from './bills';
 import { BtError, db, type BtContext } from './context';
-import { BT_COLLECTIONS, clean, loadBill, loadProject, loadConfig, logActivity, logActivityTx, nowIso, userName } from './store';
+import { billRecordRef, BT_COLLECTIONS, clean, loadBill, loadProject, loadConfig, logActivity, logActivityTx, nowIso, userName } from './store';
 
 /* ── follow-ups ──────────────────────────────────────────────────────────── */
 
@@ -61,6 +61,7 @@ async function writeRollup(context: BtContext, billId: string, extra: { followUp
       entityId: newRef?.id ?? extra.followUpId ?? billId,
       billId,
       projectId: String(billSnapshot.data()?.projectId ?? ''),
+      recordRef: billRecordRef({ gstInvoiceNumber: billSnapshot.data()?.gstInvoiceNumber, billSerialNumber: billSnapshot.data()?.billSerialNumber }),
       action: extra.followUp ? (extra.followUp.commitment ? 'commitment_added' : 'followup_added') : 'commitment_updated',
       summary: extra.followUp
         ? `${extra.followUp.method} follow-up${extra.followUp.commitment ? ` · client committed ₹${extra.followUp.commitment.amount.toLocaleString('en-IN')} by ${extra.followUp.commitment.date}` : ''}`
@@ -126,7 +127,7 @@ export async function addComment(context: BtContext, billId: string, text: strin
     createdAt: nowIso(),
   };
   await ref.set(comment);
-  await logActivity(context, { entityType: 'comment', entityId: ref.id, billId, projectId: bill.projectId, action: 'comment_added', summary: `Comment: ${text.slice(0, 120)}` });
+  await logActivity(context, { entityType: 'comment', entityId: ref.id, billId, projectId: bill.projectId, action: 'comment_added', recordRef: billRecordRef(bill), summary: `Comment: ${text.slice(0, 120)}` });
   const recipients = mentions.filter((id) => id !== context.userId);
   if (recipients.length) {
     try {
@@ -214,7 +215,7 @@ export async function uploadDocument(context: BtContext, billId: string, file: F
     uploadedAt: nowIso(),
   });
   await ref.set(document);
-  await logActivity(context, { entityType: 'document', entityId: ref.id, billId, projectId: bill.projectId, action: 'document_uploaded', summary: `${category} uploaded: ${file.name}` });
+  await logActivity(context, { entityType: 'document', entityId: ref.id, billId, projectId: bill.projectId, action: 'document_uploaded', recordRef: billRecordRef(bill), summary: `${category} uploaded: ${file.name}` });
   return { id: ref.id };
 }
 
@@ -240,7 +241,7 @@ export async function removeDocument(context: BtContext, documentId: string): Pr
   context.require('Bills', 'Edit', bill.projectId);
   // The file is kept: financial attachments are evidence, and the audit trail refers to them.
   await ref.update({ isDeleted: true, deletedBy: context.userId, deletedAt: nowIso() });
-  await logActivity(context, { entityType: 'document', entityId: documentId, billId: document.billId, projectId: bill.projectId, action: 'document_removed', summary: `${document.category} removed from the bill: ${document.fileName}` });
+  await logActivity(context, { entityType: 'document', entityId: documentId, billId: document.billId, projectId: bill.projectId, action: 'document_removed', recordRef: billRecordRef(bill), summary: `${document.category} removed from the bill: ${document.fileName}` });
 }
 
 /* ── retention releases ──────────────────────────────────────────────────── */
@@ -283,7 +284,7 @@ export async function addRetentionRelease(context: BtContext, input: z.infer<typ
     createdAt: nowIso(),
   });
   await ref.set(release);
-  await logActivity(context, { entityType: 'retention', entityId: ref.id, billId: against?.id, projectId: project.id, action: 'retention_released', summary: `Retention release ₹${input.amount.toLocaleString('en-IN')} recorded for ${project.name}` });
+  await logActivity(context, { entityType: 'retention', entityId: ref.id, billId: against?.id, projectId: project.id, action: 'retention_released', recordRef: against ? billRecordRef(against) : project.name, summary: `Retention release ₹${input.amount.toLocaleString('en-IN')} recorded for ${project.name}` });
   return { id: ref.id };
 }
 
@@ -345,7 +346,7 @@ export async function saveTarget(context: BtContext, input: z.infer<typeof targe
     updatedAt: nowIso(),
   });
   await ref.set(target);
-  await logActivity(context, { entityType: 'target', entityId: ref.id, projectId: project?.id, action: targetId ? 'target_updated' : 'target_set', summary: `Collection target ₹${input.amount.toLocaleString('en-IN')} for ${input.week}${project ? ` · ${project.name}` : ''}` });
+  await logActivity(context, { entityType: 'target', entityId: ref.id, projectId: project?.id, action: targetId ? 'target_updated' : 'target_set', recordRef: input.week, summary: `Collection target ₹${input.amount.toLocaleString('en-IN')} for ${input.week}${project ? ` · ${project.name}` : ''}` });
   return { id: ref.id };
 }
 
@@ -357,7 +358,7 @@ export async function deleteTarget(context: BtContext, targetId: string): Promis
   requireTargetManage(context, target.projectId);
   // Targets are plans, not financial records — removing one is allowed, and audited.
   await ref.delete();
-  await logActivity(context, { entityType: 'target', entityId: targetId, projectId: target.projectId, action: 'target_removed', summary: `Collection target ${target.week} (₹${target.amount}) removed`, previous: { amount: target.amount, week: target.week } });
+  await logActivity(context, { entityType: 'target', entityId: targetId, projectId: target.projectId, action: 'target_removed', recordRef: target.week, summary: `Collection target ${target.week} (₹${target.amount}) removed`, previous: { amount: target.amount, week: target.week } });
 }
 
 export const commitmentShortfall = (commitment: NonNullable<BillFollowUp['commitment']>) => subtractMoney(commitment.amount, commitment.fulfilledAmount ?? 0);

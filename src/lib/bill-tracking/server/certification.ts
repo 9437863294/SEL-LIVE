@@ -27,7 +27,7 @@ import type { Bill, BillCertification, BillTrackingConfig } from '../types';
 import { certificationAdvances, certificationBlocked } from '../workflow.ts';
 import { assertMonthOpen, calculationOptions, composeGst, derivedFields, notifyWaiting, resolveDeductions, totalsUpdate, workflowActor } from './bills';
 import { BtError, db, type BtContext } from './context';
-import { BT_COLLECTIONS, clean, loadConfig, logActivityTx, nowIso } from './store';
+import { billRecordRef, BT_COLLECTIONS, clean, loadConfig, logActivityTx, nowIso } from './store';
 
 type StoredBill = Bill & { organizationId: string };
 
@@ -158,6 +158,7 @@ export async function recordCertification(context: BtContext, billId: string, in
         billId,
         projectId: bill.projectId,
         action: 'workflow_certified',
+        recordRef: billRecordRef(bill),
         summary: `Bill ${bill.billSerialNumber ?? ''}: ${bill.workflowStatus.replace(/_/g, ' ')} → certified (client certification recorded)`,
         previous: { workflowStatus: bill.workflowStatus },
         next: { workflowStatus: 'certified' },
@@ -171,6 +172,7 @@ export async function recordCertification(context: BtContext, billId: string, in
       billId,
       projectId: bill.projectId,
       action: previous ? 'certification_changed' : 'certification_recorded',
+      recordRef: billRecordRef(bill),
       summary: previous
         ? `Client certification${reference} changed — certified net ${certification.netAmount} (was ${previous.netAmount}), raised net ${totals.raisedNetReceivable}. ${applied}`
         : `Client certification${reference} of ${certification.certifiedDate} recorded — certified net ${certification.netAmount} against raised net ${totals.raisedNetReceivable}. ${applied}`,
@@ -208,6 +210,7 @@ export async function removeCertification(context: BtContext, billId: string, re
       billId,
       projectId: bill.projectId,
       action: 'certification_removed',
+      recordRef: billRecordRef(bill),
       summary: `Client certification${previous.reference ? ` ${previous.reference}` : ''} removed. The raised deductions apply again: ${netChange(bill.netReceivable, totals.netReceivable)}.`,
       previous: { ...headline(previous), ...receivable(bill) },
       next: receivable(totals),

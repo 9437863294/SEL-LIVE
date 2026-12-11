@@ -20,6 +20,18 @@ caller's permissions and project scope, recomputes all derived amounts (gross, n
 outstanding, status) inside a transaction, and writes the audit entry in the same commit. Values
 the browser sends for derived fields are ignored.
 
+**Audit entries go to two places** (2026-12-11), both from `logActivityTx` / `logActivity` in
+`server/store.ts`, in the same commit:
+- `billTrackingActivity`, the module's own trail, which a bill's history reads;
+- `userLogs`, which Settings › Audit Logs reads, under the module "Bill Tracking"
+  (`auditLogDoc`). There the action is worded ("Bill amount changed"), the record is the bill's
+  GST invoice or serial number (`recordRef`, `billRecordRef`), and the changed fields are
+  `details.changes`. The row also carries the caller's IP and device.
+
+Before that date entries went to `billTrackingActivity` only, so earlier work does not appear in
+Settings › Audit Logs. Never write `billTrackingActivity` directly: a direct write skips the
+app-wide log.
+
 ### Collections (Firestore)
 
 | Collection | Contents |
@@ -29,7 +41,7 @@ the browser sends for derived fields are ignored.
 | `billTrackingRetention` | The retention release ledger. "Held" is derived from bill deductions (the certified ones, once a bill is certified). |
 | `billTrackingFollowUps`, `billTrackingComments`, `billTrackingDocuments` | Records attached to a bill. |
 | `billTrackingTargets` | Weekly collection targets. |
-| `billTrackingActivity` | The immutable audit trail. |
+| `billTrackingActivity` | The immutable audit trail (a bill's history). Each entry is also written to `userLogs`, the app-wide log. |
 | `billTrackingImportJobs` | One document per import. The `rows` subcollection keeps each row's original cells. |
 | `billTrackingConfig/{org}` | Settings, the masters, project profiles (DGM office, billing client, credit days) and remembered import mappings. |
 | `billTrackingCounters`, `billTrackingSavedViews` | Bill numbering counters and saved filter views. |

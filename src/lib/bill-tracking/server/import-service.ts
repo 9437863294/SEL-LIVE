@@ -63,7 +63,7 @@ import type {
 } from '../types';
 import { calculationOptions, computeDueDate, derivedFields } from './bills';
 import { BtError, db, type BtContext } from './context';
-import { BT_COLLECTIONS, clean, configRef, invalidateConfig, loadClients, loadConfig, loadProjects, loadScopedBills, logActivity, nowIso, type ProjectRecord } from './store';
+import { billRecordRef, BT_COLLECTIONS, clean, configRef, invalidateConfig, loadClients, loadConfig, loadProjects, loadScopedBills, logActivity, logActivityTx, nowIso, type ProjectRecord } from './store';
 
 type StoredBill = Bill & { organizationId: string };
 /** `headings`: the sheet's own column headings, so the error-rows CSV labels its cells as the sheet did. */
@@ -418,6 +418,7 @@ export async function startImport(context: BtContext, input: ImportPreviewInput,
     entityType: 'import',
     entityId: jobRef.id,
     action: 'import_started',
+    recordRef: jobNumber,
     summary: `Import ${jobNumber} started from ${input.fileName}: ${preview.summary.toImport} to import, ${preview.summary.toUpdate} to update, ${preview.summary.toSkip} skipped`,
   });
   return { jobId: jobRef.id, preview };
@@ -609,11 +610,10 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
             updatedByName: context.userName,
           }));
           transaction.update(rowDoc.ref, { state: 'updated', billId, importVersion: version, previous: clean(previous), error: FieldValue.delete() });
-          transaction.set(firestore.collection(BT_COLLECTIONS.activity).doc(), clean({
-            organizationId: context.organizationId, entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'bill_updated_by_import',
+          logActivityTx(transaction, context, {
+            entityType: 'bill', entityId: billId, billId, projectId: bill.projectId, action: 'bill_updated_by_import', recordRef: billRecordRef(merged),
             summary: `Updated from ${job.fileName} row ${row.row} (${job.jobNumber})`, previous, next: { taxableAmount: row.taxableAmount, gstAmount: row.gstAmount, netReceivable: totals.netReceivable },
-            actorId: context.userId, actorName: context.userName, at: nowIso(),
-          }));
+          });
         });
         continue;
       }
@@ -707,11 +707,10 @@ export async function processImport(context: BtContext, jobId: string, chunkSize
           }
         }
         transaction.update(rowDoc.ref, { state: 'imported', billId, collectionId: hasReceipt ? collectionRef.id : FieldValue.delete(), importVersion: 1, error: FieldValue.delete() });
-        transaction.set(firestore.collection(BT_COLLECTIONS.activity).doc(), clean({
-          organizationId: context.organizationId, entityType: 'bill', entityId: billId, billId, projectId: project.id, action: 'bill_imported',
+        logActivityTx(transaction, context, {
+          entityType: 'bill', entityId: billId, billId, projectId: project.id, action: 'bill_imported', recordRef: billRecordRef(row),
           summary: `Imported from ${job.fileName} row ${row.row} (${job.jobNumber})`, next: { netReceivable: totals.netReceivable, received: totals.totalReceived },
-          actorId: context.userId, actorName: context.userName, at: nowIso(),
-        }));
+        });
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Import failed';
@@ -835,7 +834,7 @@ export async function rollbackImport(context: BtContext, jobId: string, reason: 
     await batch.commit();
   }
   await firestore.collection(BT_COLLECTIONS.importJobs).doc(jobId).update({ status: 'rolled_back', rolledBackAt: nowIso(), rolledBackBy: context.userId, rollbackReason: reason });
-  await logActivity(context, { entityType: 'import', entityId: jobId, action: 'import_rolled_back', summary: `Import ${job.jobNumber} rolled back: ${deleted} bill(s) removed, ${restored} restored`, reason });
+  await logActivity(context, { entityType: 'import', entityId: jobId, action: 'import_rolled_back', recordRef: job.jobNumber, summary: `Import ${job.jobNumber} rolled back: ${deleted} bill(s) removed, ${restored} restored`, reason });
   return { deleted, restored };
 }
 

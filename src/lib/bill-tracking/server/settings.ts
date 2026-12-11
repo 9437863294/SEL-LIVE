@@ -143,7 +143,7 @@ export async function setMonthClosed(context: BtContext, month: string, action: 
   });
   // The next read (a bill save's month check, a Settings save) must see the month as it now is.
   invalidateConfig(context.organizationId);
-  await logActivity(context, { entityType: 'settings', entityId: month, action: action === 'close' ? 'month_closed' : 'month_reopened', summary: `${month} ${action === 'close' ? 'closed' : 'reopened'} for Bill Tracking`, reason });
+  await logActivity(context, { entityType: 'settings', entityId: month, action: action === 'close' ? 'month_closed' : 'month_reopened', recordRef: month, summary: `${month} ${action === 'close' ? 'closed' : 'reopened'} for Bill Tracking`, reason });
   return closedMonths;
 }
 
