@@ -26,6 +26,7 @@ import {
   type TowerSettingsPart,
 } from "./settings-editor";
 import { CustomFieldListEditor, SettingsPill } from "./settings-parts";
+import { CopySettingsFromProject } from "./settings-copy";
 
 const trimFields = (fields: readonly TowerCustomFieldDef[]): TowerCustomFieldDef[] =>
   fields.map((field) => ({ ...field, label: field.label.trim() }));
@@ -69,7 +70,14 @@ export function TowerFieldsSettingsPage() {
   const onPages = fields.filter((field) => field.enabled && (field.activityColumns ?? []).length).length;
 
   return (
-    <SettingsPageFrame title={area.title} icon={area.icon} band={area.band} editor={editor}>
+    <SettingsPageFrame
+      title={area.title}
+      icon={area.icon}
+      band={area.band}
+      editor={editor}
+      // Another project's whole setup, in one go (the user, 2026-12-14).
+      actions={<CopySettingsFromProject disabled={editor.isDirty} disabledReason="Save or reset your changes first" />}
+    >
       <ConfigCard
         title="Fields on every tower"
         note={

@@ -39,6 +39,7 @@ import {
 import { SettingsPill } from "./settings-parts";
 import { COMPACT_CELL, COMPACT_HEAD_CELL, COMPACT_HEAD_ROW, COMPACT_ROW, ConfigCard } from "./settings-compact";
 import { ACCENT_HEX } from "./pictorial-shared";
+import { CopySettingsFromProject } from "./settings-copy";
 
 export {
   TOWER_SETTINGS_AREAS,
@@ -118,7 +119,14 @@ export function TowerSettingsHubView() {
 
   return (
     <TowerProgressShell>
-      <SettingsCompactBar title="Settings" icon={SettingsIcon} backTo={towerProgressHref(mappingId)} crumbs={[]} />
+      <SettingsCompactBar
+        title="Settings"
+        icon={SettingsIcon}
+        backTo={towerProgressHref(mappingId)}
+        crumbs={[]}
+        // Another project's whole setup, in one go (the user, 2026-12-14).
+        actions={<CopySettingsFromProject />}
+      />
 
       {!permissions.editSettings ? <SettingsReadOnlyNote /> : null}
       <SettingsUnsavedProjectNote />

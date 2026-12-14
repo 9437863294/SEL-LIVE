@@ -346,6 +346,15 @@ export const TOWER_SETTINGS_KEYS = [
 ] as const;
 export type TowerSettingsKey = (typeof TOWER_SETTINGS_KEYS)[number];
 
+/**
+ * Another project's saved Tower Progress setup, read as this one's is — for copying it (Copy from
+ * project). Null when that project has saved none. Does not make its activities the open ones.
+ */
+export async function loadTowerProgressSettingsOf(globalProjectId: string): Promise<TowerProgressSettings | null> {
+  const snapshot = await getDoc(settingsRef(globalProjectId));
+  return snapshot.exists() ? resolveTowerProgressSettings(snapshot.data()) : null;
+}
+
 export async function saveTowerProgressSettings(
   context: TowerProjectContext,
   settings: TowerProgressSettings,

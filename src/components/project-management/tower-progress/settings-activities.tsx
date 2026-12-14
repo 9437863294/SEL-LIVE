@@ -72,6 +72,7 @@ import {
   Segmented,
 } from "./settings-compact";
 import { ACCENT_HEX } from "./pictorial-shared";
+import { CopySettingsFromProject } from "./settings-copy";
 
 /* ── Shared pieces of an activity's settings ────────────────────────────────────────────────── */
 
@@ -604,14 +605,21 @@ export function ActivitiesSettingsPage() {
       editor={editor}
       actions={
         canEdit ? (
-          // Sized for the slim settings bar, as its Reset and Save.
-          <Link
-            href={newHref}
-            onClick={onLeave(newHref)}
-            className="flex h-7 items-center gap-1 rounded-md border border-white/20 bg-white/15 px-2.5 text-[11px] font-semibold text-white no-underline transition hover:bg-white/25"
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" /> Add activity
-          </Link>
+          <>
+            {/* Another project's whole setup, in one go (the user, 2026-12-14). */}
+            <CopySettingsFromProject
+              disabled={editor.isDirty}
+              disabledReason="Save or reset your changes first"
+            />
+            {/* Sized for the slim settings bar, as its Reset and Save. */}
+            <Link
+              href={newHref}
+              onClick={onLeave(newHref)}
+              className="flex h-7 items-center gap-1 rounded-md border border-white/20 bg-white/15 px-2.5 text-[11px] font-semibold text-white no-underline transition hover:bg-white/25"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" /> Add activity
+            </Link>
+          </>
         ) : undefined
       }
     >
