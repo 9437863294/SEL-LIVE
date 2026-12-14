@@ -86,6 +86,12 @@ export default function TowerRegisterPage() {
   );
 }
 
+/**
+ * The register's frame from `sm` up: the screen's height less the app header, the title bar, the
+ * heading, the filters and the legend (about 20rem), never under 16rem.
+ */
+const REGISTER_FRAME = "sm:max-h-[max(16rem,calc(100dvh-20rem))]";
+
 /** Columns for the phone's activity tiles: an even grid for any number of activities. */
 function tileColumns(count: number): string {
   if (count <= 2) return "grid-cols-2";
@@ -534,10 +540,15 @@ function TowerRegister() {
         <PmDataList
           rows={filtered}
           columns={columns}
-          // The pinned headers must be opaque, or the headers scrolled under them show through.
+          // The table is a frame as tall as the screen leaves it: the rows scroll inside it, under a
+          // header row that stays, and the page itself does not move (the user, 2026-12-14: "only
+          // data will scroll not the table"). Phones keep their cards on the page.
+          maxHeightClassName={REGISTER_FRAME}
+          // The pinned header cells sit above both the pinned rows and the header scrolling under
+          // them, opaque in the header's own colour.
           tableClassName={cn(
-            "[&_th:first-child]:bg-muted",
-            showLocationNo && "[&_th:nth-child(2)]:bg-muted",
+            "[&_th:first-child]:z-20 [&_th:first-child]:bg-slate-100",
+            showLocationNo && "[&_th:nth-child(2)]:z-20 [&_th:nth-child(2)]:bg-slate-100",
           )}
           empty={
             !towers.length ? (
