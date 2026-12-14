@@ -10,6 +10,9 @@
  * number is a "Loc No" column still imports as before: with no Tower No column, that column is read
  * as the tower number.
  *
+ * Rows keep the file's order, and a whole schedule's order becomes the line's (planTowerImportOrder —
+ * the user, 2026-12-14: "it should be as i upload").
+ *
  * The parse is deliberately all-or-nothing per row and never partially applies: a row with a bad
  * coordinate is reported and skipped rather than imported with the coordinate dropped, because a
  * tower silently missing its GPS is a tower missing from the map report with no trace of why.
@@ -25,12 +28,12 @@
  */
 
 import {
-  compareTowers,
   parseCustomFieldInput,
-  parseTowerSequence,
+  sequencesForNewTowers,
   towerFieldsAtEntry,
   towerFieldSetting,
   validateTowerDraft,
+  type ProjectTower,
   type ProjectTowerDraft,
   type TowerCustomFieldDef,
   type TowerCustomFieldValues,
@@ -176,11 +179,13 @@ export interface TowerImportIssue {
 const foldKey = (value: string) => value.trim().toLowerCase();
 
 export interface TowerImportResult {
-  /** Rows that parsed and validated, ready to write. */
+  /** Rows that parsed and validated, ready to write — in the file's order. */
   towers: ProjectTowerDraft[];
-  /** Rows that were rejected, each with the reason. */
+  /** The sheet row of each of `towers`, for placing them on the line (planTowerImportOrder). */
+  towerRows: number[];
+  /** Rows that were rejected, each with the reason. A tower number repeated in the file is one. */
   issues: TowerImportIssue[];
-  /** Rows skipped because the tower already exists in the project or repeats within the file. */
+  /** Rows skipped because the tower already exists in the project. */
   duplicates: TowerImportIssue[];
   /** Which sheet column each recognised field was read from, for the preview's header mapping. */
   columnMap: Partial<Record<keyof ProjectTowerDraft, string>>;
@@ -234,6 +239,7 @@ export function parseTowerImportRows(
 ): TowerImportResult {
   const result: TowerImportResult = {
     towers: [],
+    towerRows: [],
     issues: [],
     duplicates: [],
     columnMap: {},
@@ -320,6 +326,8 @@ export function parseTowerImportRows(
   };
 
   const seen = new Set(existingTowerNos.map((towerNo) => towerNo.trim().toLowerCase()));
+  /** Tower numbers taken by earlier rows of this file, with the row that took each. */
+  const fileTowers = new Map<string, number>();
   const projectLocations = new Set(existingLocationNos.map(foldKey).filter(Boolean));
   /** Location Nos taken by earlier rows of this file, with the row that took each. */
   const fileLocations = new Map<string, number>();
@@ -333,7 +341,15 @@ export function parseTowerImportRows(
       result.issues.push({ row: rowNumber, towerNo: "", message: "Tower number is blank." });
       return;
     }
+    // A number an earlier row of this file already used is a mistake to fix, not a tower to skip —
+    // two towers cannot share a number ("15" twice: is the second "15A"?).
+    const earlierRow = fileTowers.get(towerNo.toLowerCase());
+    if (earlierRow !== undefined) {
+      result.issues.push({ row: rowNumber, towerNo, message: `Tower ${towerNo} is also on row ${earlierRow} of this file.` });
+      return;
+    }
     if (seen.has(towerNo.toLowerCase())) {
+      fileTowers.set(towerNo.toLowerCase(), rowNumber);
       result.duplicates.push({
         row: rowNumber,
         towerNo,
@@ -411,19 +427,67 @@ export function parseTowerImportRows(
     }
 
     seen.add(towerNo.toLowerCase());
+    fileTowers.set(towerNo.toLowerCase(), rowNumber);
     if (locationNo) fileLocations.set(foldKey(locationNo), rowNumber);
     result.towers.push(draft);
+    result.towerRows.push(rowNumber);
   });
 
-  // Line order: by Location No where the sheet gives one, then by tower number.
-  result.towers.sort((a, b) =>
-    compareTowers(
-      { ...a, sequence: parseTowerSequence(a.towerNo) },
-      { ...b, sequence: parseTowerSequence(b.towerNo) },
-    ),
-  );
-
+  // Kept in the file's order — the line's order once imported (the user, 2026-12-14: "it should be
+  // as i upload"); sorting by the number in each name put "BAY-1" beside "Prop.1/0").
   return result;
+}
+
+/** Where an import puts towers on the line: places for the new ones, and existing ones it moves. */
+export interface TowerImportOrder {
+  /** A place for each of `result.towers`, in that order. */
+  sequences: number[];
+  /** Towers already on the project that the file puts somewhere else. */
+  moves: Array<{ id: string; towerNo: string; sequence: number }>;
+  /** The file names every tower the project has, so its order is the line's order. */
+  wholeSchedule: boolean;
+}
+
+/**
+ * The line order an import leaves (the user, 2026-12-14: "it should be as i upload"). A file naming
+ * every tower the project has — or the first file — is the schedule: its rows are the line, in their
+ * order, towers already on the project moving to their row too (their progress untouched). A file of
+ * extra towers adds them as `sequencesForNewTowers` does: by number on a line that runs by number,
+ * else after the last tower, in the file's order.
+ */
+export function planTowerImportOrder(
+  result: Pick<TowerImportResult, "towers" | "towerRows" | "duplicates">,
+  existing: readonly Pick<ProjectTower, "id" | "towerNo" | "sequence">[],
+): TowerImportOrder {
+  const byNumber = new Map(existing.map((tower) => [foldKey(tower.towerNo), tower]));
+  const named = result.duplicates
+    .map((duplicate) => ({ row: duplicate.row, tower: byNumber.get(foldKey(duplicate.towerNo)) }))
+    .filter((entry): entry is { row: number; tower: (typeof existing)[number] } => Boolean(entry.tower));
+  const namedIds = new Set(named.map((entry) => entry.tower.id));
+  const wholeSchedule = existing.every((tower) => namedIds.has(tower.id));
+
+  if (!wholeSchedule) {
+    return {
+      sequences: sequencesForNewTowers(existing, result.towers.map((tower) => tower.towerNo)),
+      moves: [],
+      wholeSchedule,
+    };
+  }
+
+  const rows: Array<{ row: number; index?: number; tower?: (typeof existing)[number] }> = [
+    ...result.towers.map((_, index) => ({ row: result.towerRows[index] ?? index, index })),
+    ...named,
+  ].sort((a, b) => a.row - b.row);
+  const sequences = new Array<number>(result.towers.length);
+  const moves: TowerImportOrder["moves"] = [];
+  rows.forEach((entry, position) => {
+    const sequence = position + 1;
+    if (entry.index !== undefined) sequences[entry.index] = sequence;
+    else if (entry.tower && entry.tower.sequence !== sequence) {
+      moves.push({ id: entry.tower.id, towerNo: entry.tower.towerNo, sequence });
+    }
+  });
+  return { sequences, moves, wholeSchedule };
 }
 
 /**

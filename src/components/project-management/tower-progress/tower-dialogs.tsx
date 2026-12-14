@@ -15,6 +15,7 @@ import {
   Copy,
   FileSpreadsheet,
   FileUp,
+  ListOrdered,
   Loader2,
   Upload,
 } from "lucide-react";
@@ -55,6 +56,7 @@ import { exportWorkbook } from "@/lib/report-excel";
 import {
   TOWER_ACTIVITIES,
   formatCustomFieldValue,
+  lineFollowsTowerNumbers,
   towerLabel,
   validateTowerDraft,
   type ProjectTower,
@@ -64,6 +66,7 @@ import {
   detectDelimiter,
   parseDelimitedText,
   parseTowerImportRows,
+  planTowerImportOrder,
   towerImportRecognisedColumns,
   towerImportTemplate,
   type TowerImportResult,
@@ -74,6 +77,7 @@ import {
   deleteTower,
   importTowers,
   saveTower,
+  setTowerSequences,
 } from "@/lib/project-management-tower-service";
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import { useTowerProgress } from "./tower-progress-provider";
@@ -505,16 +509,35 @@ export function TowerImportDialog({
     ]);
   };
 
+  // Where the file puts towers on the line: a whole schedule is the line, in the file's order (the
+  // user, 2026-12-14: "it should be as i upload"); extra towers go after the last one.
+  const order = useMemo(() => (result ? planTowerImportOrder(result, towers) : null), [result, towers]);
+  const moveCount = order?.moves.length ?? 0;
+  const createCount = result?.towers.length ?? 0;
+
   const handleImport = async () => {
-    if (!project || !actor || !result?.towers.length) return;
+    if (!project || !actor || !result || !order || (!createCount && !moveCount)) return;
     setIsImporting(true);
     try {
-      const written = await importTowers(project, result.towers, actor);
+      const written = createCount
+        ? await importTowers(
+            project,
+            result.towers.map((tower, index) => ({ ...tower, sequence: order.sequences[index] })),
+            actor,
+          )
+        : 0;
+      const moved = moveCount ? await setTowerSequences(project, order.moves, actor) : 0;
       toast({
-        title: `${written} tower${written === 1 ? "" : "s"} imported`,
-        description: result.duplicates.length
-          ? `${result.duplicates.length} already existed and were left untouched.`
-          : undefined,
+        title: written
+          ? `${written} tower${written === 1 ? "" : "s"} imported`
+          : `${moved} tower${moved === 1 ? "" : "s"} put in the file's order`,
+        description:
+          [
+            written && moved ? `${moved} already on the project moved to the file's order.` : "",
+            result.duplicates.length ? "Towers already on the project kept their progress and details." : "",
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined,
       });
       reset();
       onOpenChange(false);
@@ -627,9 +650,22 @@ export function TowerImportDialog({
                       .map((duplicate) => duplicate.towerNo)
                       .join(", ")}
                     {result.duplicates.length > 25 ? ` and ${result.duplicates.length - 25} more` : ""}
-                    . Their recorded progress and photographs are left untouched.
+                    . Their details, recorded progress and photographs are left untouched
+                    {moveCount ? `; ${moveCount} of them move to their place in this file's order` : ""}.
                   </AlertDescription>
                 </Alert>
+              ) : null}
+
+              {/* Where the towers will stand on the line. */}
+              {order && (createCount || moveCount) ? (
+                <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                  <ListOrdered className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {order.wholeSchedule
+                    ? "The line will follow this file's order, row by row."
+                    : lineFollowsTowerNumbers(towers)
+                      ? "The new towers take their place on the line by their numbers."
+                      : "The new towers go after the line's last tower, in this file's order. To change the order of the whole line, import the complete schedule in the order you want."}
+                </p>
               ) : null}
 
               {result.towers.length ? (
@@ -717,14 +753,18 @@ export function TowerImportDialog({
           </Button>
           <Button
             onClick={() => void handleImport()}
-            disabled={isImporting || !result?.towers.length}
+            disabled={isImporting || (!createCount && !moveCount)}
           >
             {isImporting ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
+            ) : createCount ? (
               <Upload className="mr-2 h-4 w-4" />
+            ) : (
+              <ListOrdered className="mr-2 h-4 w-4" />
             )}
-            Import {result?.towers.length ?? 0} tower{result?.towers.length === 1 ? "" : "s"}
+            {createCount || !moveCount
+              ? `Import ${createCount} tower${createCount === 1 ? "" : "s"}`
+              : `Put ${moveCount} tower${moveCount === 1 ? "" : "s"} in this order`}
           </Button>
         </DialogFooter>
       </DialogContent>

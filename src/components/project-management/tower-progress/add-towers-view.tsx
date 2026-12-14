@@ -34,7 +34,11 @@ import { InfoTip } from "@/components/shared/info-tip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { towerProgressHref, type ProjectTowerDraft } from "@/lib/project-management-tower-progress";
+import {
+  sequencesForNewTowers,
+  towerProgressHref,
+  type ProjectTowerDraft,
+} from "@/lib/project-management-tower-progress";
 import { importTowers } from "@/lib/project-management-tower-service";
 import { CustomFieldInput } from "./tower-custom-fields";
 import { TowerImportDialog } from "./tower-dialogs";
@@ -285,9 +289,14 @@ export function AddTowersView() {
     }
     setIsSaving(true);
     try {
+      // In the order typed: by number on a line that runs by number, else after the last tower.
+      const places = sequencesForNewTowers(
+        towers,
+        ready.map((entry) => entry.draft.towerNo),
+      );
       const written = await importTowers(
         project,
-        ready.map((entry) => entry.draft),
+        ready.map((entry, index) => ({ ...entry.draft, sequence: places[index] })),
         actor,
         { action: "Add Towers" },
       );

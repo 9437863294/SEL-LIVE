@@ -1068,7 +1068,11 @@ export interface ProjectTower {
   contractor?: string;
   /** Span to the next tower in metres — what turns "5 spans strung" into "2.8 km". */
   spanToNextM?: number;
-  /** Numeric part of the tower number, for ordering and for drawing the route in sequence. */
+  /**
+   * The tower's place on the line (after Location No order). The number in its tower number — or,
+   * once a whole schedule is imported, its row in that file (the user, 2026-12-14: "it should be as
+   * i upload"), with towers added later after the last one (`sequencesForNewTowers`).
+   */
   sequence: number;
   /** Values of the project’s own tower fields (Settings › Tower fields), by field id. */
   customFields: TowerCustomFieldValues;
@@ -1094,7 +1098,11 @@ export type ProjectTowerDraft = Pick<
   | "longitude"
   | "contractor"
   | "spanToNextM"
-> & { customFields?: TowerCustomFieldValues };
+> & {
+  customFields?: TowerCustomFieldValues;
+  /** Its place on the line; left out, the number in its tower number. */
+  sequence?: number;
+};
 
 /* ── Settings ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -1816,8 +1824,9 @@ export function compareLocationNos(a: string, b: string): number {
 }
 
 /**
- * The line order. Towers with a Location No come first, in location order; the rest follow by the
- * numeric sequence of their tower number, then by label, so "T-37" and "T-37/A" stay adjacent.
+ * The line order. Towers with a Location No come first, in location order; the rest follow by their
+ * place on the line (`sequence`: the number in the tower number, or the row of an imported schedule),
+ * then by label, so "T-37" and "T-37/A" stay adjacent.
  */
 export function compareTowers(
   a: Pick<ProjectTower, "sequence" | "towerNo"> & { locationNo?: string },
@@ -1831,6 +1840,32 @@ export function compareTowers(
   }
   if (a.sequence !== b.sequence) return a.sequence - b.sequence;
   return a.towerNo.localeCompare(b.towerNo, undefined, { numeric: true, sensitivity: "base" });
+}
+
+/**
+ * Whether a project's line runs by tower number: every tower's place is the number in its name, as
+ * it is until a whole schedule is imported in an order of its own. True for a project with no towers.
+ */
+export function lineFollowsTowerNumbers(towers: readonly Pick<ProjectTower, "towerNo" | "sequence">[]): boolean {
+  return towers.every((tower) => tower.sequence === parseTowerSequence(tower.towerNo));
+}
+
+/**
+ * Places for towers being added (Add towers, or a file of extra towers). On a line that runs by tower
+ * number, by their numbers, so "T-37A" lands beside T-37 as it always has. On a line in a schedule's
+ * own order, after its last tower, in the order given — the file decides, not the number.
+ */
+export function sequencesForNewTowers(
+  existing: readonly Pick<ProjectTower, "towerNo" | "sequence">[],
+  towerNos: readonly string[],
+): number[] {
+  if (lineFollowsTowerNumbers(existing)) return towerNos.map(parseTowerSequence);
+  const last = existing.reduce(
+    (max, tower) =>
+      Number.isFinite(tower.sequence) && tower.sequence < Number.MAX_SAFE_INTEGER ? Math.max(max, tower.sequence) : max,
+    0,
+  );
+  return towerNos.map((_, index) => last + index + 1);
 }
 
 /** Tolerant read of a stored tower document. */

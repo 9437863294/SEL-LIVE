@@ -115,6 +115,7 @@ function TowerRegister() {
   const sectionField = field("section");
   const locationField = field("location");
   const contractorField = field("contractor");
+  const spanField = field("spanToNextM");
 
   const enabledTowerFields = useMemo(
     () => settings.towerFields.filter((entry) => entry.enabled),
@@ -291,6 +292,19 @@ function TowerRegister() {
     ...detailColumn(sectionField, (tower) => tower.section),
     ...detailColumn(locationField, (tower) => tower.location),
     ...detailColumn(contractorField, (tower) => tower.contractor),
+    // The span to the next tower, as imported or typed — what the line and stringing measure by.
+    ...(spanField.visible
+      ? [
+          {
+            header: spanField.label,
+            align: "right" as const,
+            mobile: "detail" as const,
+            className: "whitespace-nowrap tabular-nums",
+            cell: (tower: ProjectTower) =>
+              tower.spanToNextM !== undefined ? tower.spanToNextM.toLocaleString("en-IN") : "—",
+          },
+        ]
+      : []),
     // The project's own fields it chose to see here (Settings › Tower fields).
     ...registerFields.map((entry) => ({
       header: entry.label,

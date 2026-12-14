@@ -1005,8 +1005,13 @@ test('import skips towers already in the project rather than overwriting their p
   const result = parseTowerImportRows(rows, ['T-001']);
   assert.equal(result.towers.length, 1);
   assert.equal(result.towers[0].towerNo, 'T-002');
-  assert.equal(result.duplicates.length, 2, 'the in-file repeat is caught too');
+  assert.equal(result.duplicates.length, 1);
   assert.match(result.duplicates[0].message, /not overwritten|not be overwritten|not overwritten|progress/);
+  // The repeat within the file is a mistake to fix, not a tower to skip (2026-12-14).
+  assert.deepEqual(
+    result.issues.map((issue) => `${issue.row} ${issue.message}`),
+    ['3 Tower t-001 is also on row 2 of this file.'],
+  );
 });
 
 test('import rejects a bad row rather than importing it with the field dropped', () => {
@@ -1038,7 +1043,7 @@ test('import reads hemisphere suffixes and refuses a sheet with no tower column'
   assert.match(noColumn.issues[0].message, /needs a "Tower No" column/);
 });
 
-test('import reports the headings it ignored and sorts the result numerically', () => {
+test('import reports the headings it ignored and keeps the file’s order', () => {
   const result = parseTowerImportRows(
     [
       ['Tower No', 'Remarks', 'Weight'],
@@ -1047,7 +1052,8 @@ test('import reports the headings it ignored and sorts the result numerically', 
     ],
     [],
   );
-  assert.deepEqual(result.towers.map((t) => t.towerNo), ['T-002', 'T-010']);
+  // The file's order, not the numbers' (the user, 2026-12-14: "it should be as i upload").
+  assert.deepEqual(result.towers.map((t) => t.towerNo), ['T-010', 'T-002']);
   assert.deepEqual(result.unmappedHeadings, ['Remarks', 'Weight']);
 });
 
