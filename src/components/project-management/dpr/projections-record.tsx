@@ -11,6 +11,9 @@
  *  - an added line is a new projection over the record's period and spread, checked like any
  *    other (P1–P6), and follows the overlap rule chosen here;
  *  - a line taken off is deleted;
+ *  - its period can be changed (the user, 2026-12-14: "not allowing to edit date and period" —
+ *    back-dated lines had landed on the current week): every line kept moves to the new period,
+ *    checked as a projection of it, with the move in each line's history;
  *  - an ended record is locked while Settings › Limits › Past periods says so; else it changes after the fact.
  *
  * Props only: the page does the writes (`onSave`, `onDelete`), so the screen can be rendered with
@@ -37,12 +40,13 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { daysInRange, dprNumber, type DprTarget } from "@/lib/project-management-dpr";
+import { daysInRange, dprNumber, periodRangeFor, type DprTarget } from "@/lib/project-management-dpr";
 import {
   DPR_DISTRIBUTION_LABELS,
   DPR_PERIOD_LABELS,
   dprCalendar,
   dprPastPeriodsLocked,
+  isValidRange,
   unplannedBalance,
   type DprOverlapPolicy,
 } from "@/lib/project-management-dpr-plan";
@@ -52,6 +56,7 @@ import {
   planDprRecordEdit,
   readDprQtyText,
   type DprProjectionRecord,
+  type DprRecordPeriod,
   type DprRecordAddedDraft,
   type DprRecordEditPlan,
   type DprRecordRowDraft,
@@ -68,9 +73,12 @@ import {
 import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
 import {
   DprMessages,
+  DprPeriodPicker,
   formatDisplayDate,
   formatQtyAt,
   formatRangeCompact,
+  resolvePeriodRange,
+  type DprPeriodSelection,
 } from "@/components/project-management/dpr/dpr-shell";
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import {
@@ -150,6 +158,18 @@ const perDayFigure = (qty: number, decimals: number, workingDays: number): strin
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
+/** The period picker set to a record's own period: its preset when the dates are one, else Custom. */
+function periodSelectionOf(record: Pick<DprProjectionRecord, "periodType" | "startDate" | "endDate">): DprPeriodSelection {
+  const { periodType, startDate, endDate } = record;
+  if (periodType !== "Custom") {
+    const preset = periodRangeFor(periodType, startDate);
+    if (preset.startDate === startDate && preset.endDate === endDate) {
+      return { choice: periodType, anchorDate: startDate, customStart: startDate, customEnd: endDate };
+    }
+  }
+  return { choice: "Custom", anchorDate: startDate, customStart: startDate, customEnd: endDate };
+}
+
 /**
  * A line's Rate and Value cells: quantity × the BOQ line's rate. No rate, no value — never a
  * guessed one. While editing, `wasQty` is the stored quantity, so the value says what it was.
@@ -194,9 +214,10 @@ function ValueCells({
   );
 }
 
-/** "2 quantities changed · 1 line added · 1 taken off". */
+/** "Moved to 30 Nov – 06 Dec · 2 quantities changed · 1 line added · 1 taken off". */
 export function changeSummary(plan: DprRecordEditPlan): string {
   const parts: string[] = [];
+  if (plan.move) parts.push(`Moved to ${formatRangeCompact(plan.move.startDate, plan.move.endDate)}`);
   if (plan.revise.length) parts.push(`${plural(plan.revise.length, "quantity", "quantities")} changed`);
   if (plan.remarksOnly.length) parts.push(`${plural(plan.remarksOnly.length, "note")} changed`);
   if (plan.add.length) parts.push(`${plural(plan.add.length, "line")} added`);
@@ -309,6 +330,19 @@ function RecordBody({
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  /** The record's period as set in the editor: another one moves every line kept to it. */
+  const [period, setPeriod] = useState<DprPeriodSelection>(() => periodSelectionOf(record));
+  const nextRange = useMemo(() => resolvePeriodRange(period), [period]);
+  const nextPeriod = useMemo<DprRecordPeriod | null>(() => {
+    if (!isValidRange(nextRange)) return null;
+    const sameDates = nextRange.startDate === record.startDate && nextRange.endDate === record.endDate;
+    // The same dates under another name are no move.
+    return {
+      periodType: sameDates ? record.periodType : period.choice,
+      startDate: nextRange.startDate,
+      endDate: nextRange.endDate,
+    };
+  }, [nextRange, period.choice, record]);
 
   const range = useMemo(() => ({ startDate: record.startDate, endDate: record.endDate }), [record]);
   const calendar = useMemo(() => dprCalendar(data.settings), [data.settings]);
@@ -333,7 +367,7 @@ function RecordBody({
   const setAddedRow = (boqItemId: string, patch: Partial<DprRecordAddedDraft>) =>
     setAdded((previous) => previous.map((line) => (line.boqItemId === boqItemId ? { ...line, ...patch } : line)));
 
-  const plan = useMemo(() => planDprRecordEdit(record, rows, added), [record, rows, added]);
+  const plan = useMemo(() => planDprRecordEdit(record, rows, added, nextPeriod), [record, rows, added, nextPeriod]);
   const checks = useMemo(
     () =>
       checkDprRecordRows({
@@ -347,8 +381,9 @@ function RecordBody({
         projectDates: data.projectDates,
         today,
         overlapPolicy: policy,
+        period: nextPeriod,
       }),
-    [record, rows, added, itemInfo, data.targets, data.settings, data.projectDates, actuals, today, policy],
+    [record, rows, added, itemInfo, data.targets, data.settings, data.projectDates, actuals, today, policy, nextPeriod],
   );
 
   /** The line's open balance at its unit's precision — what an added line's fill button types. */
@@ -383,6 +418,7 @@ function RecordBody({
   );
   const reasonMissing = plan.needsReason && !reason.trim();
   const errors = [
+    ...(nextPeriod ? [] : ["Pick a valid period: its last day cannot be before its first."]),
     ...rowErrors,
     ...(attempted && reasonMissing
       ? ["Give a reason for the change. The baseline is kept and the change is logged."]
@@ -399,7 +435,7 @@ function RecordBody({
         ]
       : []),
   ];
-  const blocked = rowErrors.length > 0 || reasonMissing;
+  const blocked = rowErrors.length > 0 || reasonMissing || !nextPeriod;
 
   const handleSave = async () => {
     setAttempted(true);
@@ -564,8 +600,11 @@ function RecordBody({
               <InfoTip label="About editing a record">
                 A changed quantity is saved as a revision: one reason covers every change, and each
                 line keeps its baseline and history. An added line is a new projection over this
-                period, spread the record&apos;s way. A line taken off is deleted. The overlap rule
-                only matters for added lines that already have a projection in these dates.
+                period, spread the record&apos;s way. A line taken off is deleted. Change the period
+                above the lines to move the whole record — say a back-dated plan saved on the current
+                week: every line goes to the new dates, is checked there like a new projection, and
+                keeps the move in its history. The overlap rule matters for lines that already have a
+                projection in the dates they go to.
               </InfoTip>
               <Select value={policy} onValueChange={(next) => setPolicy(next as DprOverlapPolicy)}>
                 <SelectTrigger
@@ -618,6 +657,31 @@ function RecordBody({
           )
         }
       >
+        {/* The record's period: pick another to move every line kept to it. */}
+        {editing ? (
+          <div className="flex flex-wrap items-end gap-3 border-b border-border/60 px-4 py-3 sm:px-5">
+            <DprPeriodPicker value={period} onChange={setPeriod} settings={data.settings} inline decorated stepper />
+            {plan.move ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-2 pb-1">
+                <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800">
+                  Moves {plural(plan.moved.length + plan.add.length, terms.line)} from{" "}
+                  {formatRangeCompact(record.startDate, record.endDate)} to{" "}
+                  {formatRangeCompact(plan.move.startDate, plan.move.endDate)}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 rounded-[10px] px-2.5 text-xs font-bold"
+                  onClick={() => setPeriod(periodSelectionOf(record))}
+                >
+                  <Undo2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Keep its period
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {editing && (errors.length > 0 || warnings.length > 0) ? (
           <div className="px-4 pt-3 sm:px-5">
             <DprMessages errors={errors} warnings={warnings} errorTitle="Fix these before saving" />
@@ -1167,7 +1231,11 @@ function RevisionPill({
         {(target.revisions ?? []).map((entry) => (
           <span key={entry.revisionNo} className="block">
             <span className="font-medium">R{entry.revisionNo}</span>: {formatQtyAt(dprNumber(entry.fromQty), decimals)} →{" "}
-            {formatQtyAt(dprNumber(entry.toQty), decimals)} · {entry.reason}
+            {formatQtyAt(dprNumber(entry.toQty), decimals)}
+            {entry.fromPeriod && entry.toPeriod
+              ? ` · moved ${formatRangeCompact(entry.fromPeriod.startDate, entry.fromPeriod.endDate)} → ${formatRangeCompact(entry.toPeriod.startDate, entry.toPeriod.endDate)}`
+              : ""}
+            {` · ${entry.reason}`}
             {entry.changedByName ? ` · ${entry.changedByName}` : ""}
             {entry.changedAt ? ` · ${formatDisplayDate(String(entry.changedAt).slice(0, 10))}` : ""}
           </span>

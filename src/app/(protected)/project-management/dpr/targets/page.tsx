@@ -31,6 +31,7 @@ import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE, type DprTarget } from "@/lib/pr
 import { indexDprActuals } from "@/lib/project-management-dpr-plan";
 import {
   buildDprProjectionRecords,
+  dprRecordKey,
   type DprProjectionRecord,
   type DprRecordEditPlan,
 } from "@/lib/project-management-dpr-records";
@@ -162,11 +163,15 @@ export default function DprProjectionsPage() {
     try {
       await saveProjectionRecordEdit(context, record, plan, reason);
       toast({
-        title: plan.removesAll ? "Record removed" : "Record saved",
+        title: plan.removesAll ? "Record removed" : plan.move ? "Record moved" : "Record saved",
         description: `${record.scope} · ${formatRangeCompact(record.startDate, record.endDate)}: ${changeSummary(plan)}.`,
       });
       await data.reload();
-      showRecord(plan.removesAll ? null : record.key, "view");
+      // Moved, the record is found under its new dates.
+      showRecord(
+        plan.removesAll ? null : plan.move ? dprRecordKey({ scope: record.scope, ...plan.move }) : record.key,
+        "view",
+      );
       return true;
     } catch (error) {
       console.error("Failed to save the projection record:", error);

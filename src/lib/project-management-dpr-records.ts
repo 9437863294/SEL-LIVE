@@ -11,7 +11,10 @@
  *  - a quantity change is a revision (rule P7): a reason, the baseline kept, the history appended;
  *  - an added line is a new projection over the record's period, checked like any other (P1–P6);
  *  - a removed line is deleted;
- *  - an ended record is locked.
+ *  - the record can be moved to another period (the user, 2026-12-14: "not allowing to edit date
+ *    and period", after back-dated lines landed on the current week): every line kept goes with it,
+ *    each checked as a projection of the new period (P1–P6) and the move kept in its history;
+ *  - an ended record is locked while Settings › Limits › Past periods says so.
  *
  * Pure — no Firebase, no React — so it is tested with `node --experimental-strip-types --test`.
  */
@@ -173,7 +176,32 @@ export function readDprQtyText(text: string): number | null {
 
 const sameQty = (a: number, b: number) => Math.abs(a - b) < 1e-9;
 
+/** A record's period: its preset (Day / Week / Month / Custom) and its dates. */
+export interface DprRecordPeriod {
+  periodType: DprProjectionPeriod;
+  startDate: string;
+  endDate: string;
+}
+
+/** `next` names another period than the record's own (other dates, or another preset). */
+export function dprRecordPeriodChanged(
+  record: Pick<DprProjectionRecord, "periodType" | "startDate" | "endDate">,
+  next: DprRecordPeriod | null | undefined,
+): next is DprRecordPeriod {
+  return Boolean(
+    next &&
+      (next.startDate !== record.startDate || next.endDate !== record.endDate || next.periodType !== record.periodType),
+  );
+}
+
 export interface DprRecordEditPlan {
+  /**
+   * The period the record moves to, or null when it stays: every line kept (`moved`) and every line
+   * added goes there.
+   */
+  move: DprRecordPeriod | null;
+  /** The lines that move with it: every line not taken off. */
+  moved: DprTarget[];
   /** Lines whose quantity changes — each becomes a revision. `remarks` is the (possibly new) note. */
   revise: Array<{ target: DprTarget; toQty: number; remarks: string }>;
   /** Lines where only the note changes — no revision. */
@@ -182,9 +210,9 @@ export interface DprRecordEditPlan {
   add: Array<{ boqItemId: string; qty: number; remarks: string }>;
   /** Row keys whose quantity cannot be saved as typed (blank, not a number, zero or less). */
   invalid: string[];
-  /** Revisions, note changes, removals and additions together. */
+  /** Lines changed (moved, revised or re-noted — each once), removed and added together. */
   changeCount: number;
-  /** A quantity changes or a line goes: the edit needs a reason. */
+  /** A quantity changes, a line goes, or the record moves: the edit needs a reason. */
   needsReason: boolean;
   /** Every line already in the record is removed and none is added. */
   removesAll: boolean;
@@ -192,14 +220,20 @@ export interface DprRecordEditPlan {
 
 /**
  * What saving the editor would write. A row with nothing changed is left out; a row the editor
- * never touched reads as unchanged (`rows` need only hold the touched ones).
+ * never touched reads as unchanged (`rows` need only hold the touched ones). `period`, when it is
+ * another than the record's, moves the record there.
  */
 export function planDprRecordEdit(
-  record: Pick<DprProjectionRecord, "targets">,
+  record: Pick<DprProjectionRecord, "targets"> & Partial<Pick<DprProjectionRecord, "periodType" | "startDate" | "endDate">>,
   rows: ReadonlyMap<string, DprRecordRowDraft>,
   added: readonly DprRecordAddedDraft[],
+  period?: DprRecordPeriod | null,
 ): DprRecordEditPlan {
+  const own = { periodType: record.periodType ?? "Custom", startDate: record.startDate ?? "", endDate: record.endDate ?? "" };
+  const move = dprRecordPeriodChanged(own, period) ? { ...period } : null;
   const plan: DprRecordEditPlan = {
+    move,
+    moved: [],
     revise: [],
     remarksOnly: [],
     remove: [],
@@ -238,8 +272,18 @@ export function planDprRecordEdit(
     plan.add.push({ boqItemId: line.boqItemId, qty, remarks: line.remarks.trim() });
   }
 
-  plan.changeCount = plan.revise.length + plan.remarksOnly.length + plan.remove.length + plan.add.length;
-  plan.needsReason = plan.revise.length > 0 || plan.remove.length > 0;
+  if (move) {
+    const gone = new Set(plan.remove.map((target) => target.id));
+    plan.moved = record.targets.filter((target) => !gone.has(target.id));
+  }
+  // A line moved and revised (or re-noted) is one change.
+  const changed = new Set([
+    ...plan.revise.map(({ target }) => target.id),
+    ...plan.remarksOnly.map(({ target }) => target.id),
+    ...plan.moved.map((target) => target.id),
+  ]);
+  plan.changeCount = changed.size + plan.remove.length + plan.add.length;
+  plan.needsReason = plan.revise.length > 0 || plan.remove.length > 0 || move !== null;
   plan.removesAll =
     record.targets.length > 0 && plan.remove.length === record.targets.length && added.length === 0;
   return plan;
@@ -249,6 +293,10 @@ export function planDprRecordEdit(
  * The projection checks for every row the edit would write, keyed like the editor's rows: a
  * changed line is checked as a revision of its projection, an added line as a new projection over
  * the record's period. Unchanged and removed lines are not checked.
+ *
+ * Moved to another period (`period`), every line kept is checked as a new projection of that
+ * period — its dates, overlaps, working days, the past-period rule and the balance — against the
+ * other projections only: the record's own leave their old period.
  */
 export function checkDprRecordRows(input: {
   record: Pick<DprProjectionRecord, "scope" | "startDate" | "endDate" | "periodType" | "spreadForNew" | "targets">;
@@ -261,10 +309,69 @@ export function checkDprRecordRows(input: {
   projectDates: DprDateRange;
   today: string;
   overlapPolicy: DprOverlapPolicy;
+  /** The period the record is moved to, if it is (`dprRecordPeriodChanged`). */
+  period?: DprRecordPeriod | null;
 }): Map<string, DprCheckResult> {
   const { record, rows, added, items, targets, actuals, settings, projectDates, today, overlapPolicy } = input;
   const results = new Map<string, DprCheckResult>();
   const shared = { targets, actuals, settings, projectDates, today, overlapPolicy };
+
+  if (dprRecordPeriodChanged(record, input.period)) {
+    const to = input.period;
+    const ownIds = new Set(record.targets.map((target) => target.id));
+    // The record's own projections leave their old period: only the others can clash or share the balance.
+    const others = { ...shared, targets: targets.filter((target) => !ownIds.has(target.id)) };
+    for (const target of record.targets) {
+      const row = rows.get(target.id);
+      if (row?.removed) continue;
+      const qty = row ? readDprQtyText(row.qty) : dprNumber(target.plannedQty);
+      if (qty === null || !Number.isFinite(qty)) {
+        results.set(target.id, { errors: ["Enter the new quantity, or take the line off the record."], warnings: [] });
+        continue;
+      }
+      results.set(
+        target.id,
+        checkDprProjection({
+          ...others,
+          candidate: {
+            scope: target.scope,
+            boqItemId: target.boqItemId,
+            periodType: to.periodType,
+            startDate: to.startDate,
+            endDate: to.endDate,
+            plannedQty: qty,
+            distribution: target.distribution ?? "even",
+          },
+          item: items.get(target.boqItemId) ?? { unit: target.unit, boqQty: 0 },
+        }),
+      );
+    }
+    for (const line of added) {
+      const key = dprAddedRowKey(line.boqItemId);
+      const qty = readDprQtyText(line.qty);
+      if (qty === null || !Number.isFinite(qty)) {
+        results.set(key, { errors: ["Enter a quantity, or take the line off the record."], warnings: [] });
+        continue;
+      }
+      results.set(
+        key,
+        checkDprProjection({
+          ...others,
+          candidate: {
+            scope: record.scope,
+            boqItemId: line.boqItemId,
+            periodType: to.periodType,
+            startDate: to.startDate,
+            endDate: to.endDate,
+            plannedQty: qty,
+            distribution: record.spreadForNew,
+          },
+          item: items.get(line.boqItemId) ?? { unit: "", boqQty: 0 },
+        }),
+      );
+    }
+    return results;
+  }
 
   for (const target of record.targets) {
     const row = rows.get(target.id);

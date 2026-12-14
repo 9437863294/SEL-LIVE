@@ -230,6 +230,12 @@ export interface DprProjectionRevision {
   revisionNo: number;
   fromQty: number;
   toQty: number;
+  /**
+   * Set when the revision moved the projection to another period (its record was moved — the user,
+   * 2026-12-14: "not allowing to edit date and period"): the period before and after.
+   */
+  fromPeriod?: { periodType: DprProjectionPeriod; startDate: string; endDate: string };
+  toPeriod?: { periodType: DprProjectionPeriod; startDate: string; endDate: string };
   reason: string;
   /** ISO timestamp. Not a server timestamp, which Firestore refuses inside an array. */
   changedAt: string;

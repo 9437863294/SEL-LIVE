@@ -19,6 +19,7 @@ import {
   type DprProjectionPeriod,
   type DprProjectionRevision,
   type DprScope,
+  type DprTarget,
 } from "@/lib/project-management-dpr";
 import type { DprActualIndex, DprProjectionCandidate } from "@/lib/project-management-dpr-plan";
 import type { DprProjectionRecord, DprRecordEditPlan } from "@/lib/project-management-dpr-records";
@@ -171,7 +172,9 @@ export async function createProjections(
 /**
  * Saves an edit of a projection record in one batch: each quantity change as a revision (reason
  * kept, baseline kept, history appended — rule P7), note-only changes in place, removed lines
- * deleted, added lines created over the record's period at its spread.
+ * deleted, added lines created over the record's period at its spread. A record moved to another
+ * period (`plan.move`) takes every line kept there — each one revision carrying the old and new
+ * period beside any quantity change — and its added lines are created in the new period.
  */
 export async function saveProjectionRecordEdit(
   context: ProjectionsContext,
@@ -186,13 +189,29 @@ export async function saveProjectionRecordEdit(
   const stamp = { updatedAt: serverTimestamp(), updatedBy: user.id ?? "", updatedByName: user.name ?? "" };
   const changedAt = new Date().toISOString();
 
-  for (const { target, toQty, remarks } of plan.revise) {
+  const move = plan.move;
+  // The period a line lands in: the new one when the record moves.
+  const period = move ?? { periodType: record.periodType, startDate: record.startDate, endDate: record.endDate };
+  const reviseById = new Map(plan.revise.map((change) => [change.target.id, change]));
+  const notesById = new Map(plan.remarksOnly.map((change) => [change.target.id, change.remarks]));
+  // Revised lines, and every line a move takes: one revision each.
+  const revised = new Map<string, DprTarget>(plan.revise.map(({ target }) => [target.id, target]));
+  for (const target of plan.moved) revised.set(target.id, target);
+  for (const target of revised.values()) {
     const fromQty = dprNumber(target.plannedQty);
+    const change = reviseById.get(target.id);
+    const toQty = change?.toQty ?? fromQty;
     const revisionNo = (target.revisionNo ?? 0) + 1;
     const revision: DprProjectionRevision = {
       revisionNo,
       fromQty,
       toQty,
+      ...(move
+        ? {
+            fromPeriod: { periodType: target.periodType, startDate: target.startDate, endDate: target.endDate },
+            toPeriod: { periodType: move.periodType, startDate: move.startDate, endDate: move.endDate },
+          }
+        : {}),
       reason: reason.trim(),
       changedAt,
       changedBy: user.id ?? "",
@@ -203,11 +222,13 @@ export async function saveProjectionRecordEdit(
       revisionNo,
       baselineQty: target.baselineQty ?? fromQty,
       revisions: [...(target.revisions ?? []), revision],
-      remarks,
+      remarks: change?.remarks ?? notesById.get(target.id) ?? target.remarks ?? "",
+      ...(move ? { periodType: move.periodType, startDate: move.startDate, endDate: move.endDate } : {}),
       ...stamp,
     });
   }
   for (const { target, remarks } of plan.remarksOnly) {
+    if (revised.has(target.id)) continue;
     batch.update(doc(db, "projects", gid, dprTargetCollection(data), target.id), { remarks, ...stamp });
   }
   for (const target of plan.remove) {
@@ -224,9 +245,9 @@ export async function saveProjectionRecordEdit(
       boqSlNo: item.boqSlNo ?? "",
       description: item.description ?? "",
       unit: item.unit ?? "",
-      periodType: record.periodType,
-      startDate: record.startDate,
-      endDate: record.endDate,
+      periodType: period.periodType,
+      startDate: period.startDate,
+      endDate: period.endDate,
       plannedQty: line.qty,
       baselineQty: line.qty,
       revisionNo: 0,
@@ -253,6 +274,7 @@ export async function saveProjectionRecordEdit(
       scope: record.scope,
       startDate: record.startDate,
       endDate: record.endDate,
+      ...(move ? { movedTo: { periodType: move.periodType, startDate: move.startDate, endDate: move.endDate }, linesMoved: plan.moved.length } : {}),
       reason: reason.trim(),
       revised: plan.revise.map(({ target, toQty }) => ({
         boqSlNo: target.boqSlNo,

@@ -30,6 +30,7 @@ import { DPR_SCOPES, type DprScope, type DprTarget } from "@/lib/project-managem
 import { indexDprActuals } from "@/lib/project-management-dpr-plan";
 import {
   buildDprProjectionRecords,
+  dprRecordKey,
   type DprProjectionRecord,
   type DprRecordEditPlan,
 } from "@/lib/project-management-dpr-records";
@@ -191,11 +192,15 @@ export default function SiteTargetsPage() {
     try {
       await saveProjectionRecordEdit(context, record, plan, reason);
       toast({
-        title: plan.removesAll ? "Record removed" : "Record saved",
+        title: plan.removesAll ? "Record removed" : plan.move ? "Record moved" : "Record saved",
         description: `${record.scope} · ${formatRangeCompact(record.startDate, record.endDate)}: ${changeSummary(plan)}.`,
       });
       await register.reload();
-      navigate({ record: plan.removesAll ? null : record.key, recordMode: "view" });
+      // Moved, the record is found under its new dates.
+      navigate({
+        record: plan.removesAll ? null : plan.move ? dprRecordKey({ scope: record.scope, ...plan.move }) : record.key,
+        recordMode: "view",
+      });
       return true;
     } catch (error) {
       console.error("Failed to save the site projection record:", error);

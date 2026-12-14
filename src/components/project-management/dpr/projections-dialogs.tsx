@@ -31,6 +31,7 @@ import {
   DprMessages,
   formatDisplayDate,
   formatQtyAt,
+  formatRangeCompact,
 } from "@/components/project-management/dpr/dpr-shell";
 import {
   candidateFor,
@@ -243,7 +244,11 @@ function ReviseBody({
             {(target.revisions ?? []).map((entry) => (
               <li key={entry.revisionNo}>
                 R{entry.revisionNo}: {formatQtyAt(dprNumber(entry.fromQty), decimals)} →{" "}
-                {formatQtyAt(dprNumber(entry.toQty), decimals)} · {entry.reason}
+                {formatQtyAt(dprNumber(entry.toQty), decimals)}
+                {entry.fromPeriod && entry.toPeriod
+              ? ` · moved ${formatRangeCompact(entry.fromPeriod.startDate, entry.fromPeriod.endDate)} → ${formatRangeCompact(entry.toPeriod.startDate, entry.toPeriod.endDate)}`
+              : ""}
+                {` · ${entry.reason}`}
                 {entry.changedByName ? ` · ${entry.changedByName}` : ""}
                 {entry.changedAt ? ` · ${formatDisplayDate(String(entry.changedAt).slice(0, 10))}` : ""}
               </li>
