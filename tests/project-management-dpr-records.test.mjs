@@ -9,6 +9,7 @@ const {
   dprRecordStatus,
   parseDprRecordKey,
   planDprRecordEdit,
+  dprRecordPeriodChanged,
 } = await import('../src/lib/project-management-dpr-records.ts');
 const { indexDprActuals, sanitizeDprSettings } = await import('../src/lib/project-management-dpr-plan.ts');
 
@@ -248,4 +249,78 @@ test('row checks: an added line overlapping another projection follows the overl
   const finer = checks(rec, new Map(), added, { targets: [...rec.targets, weekOnRwh], overlapPolicy: 'finer' });
   assert.deepEqual(finer.get(dprAddedRowKey('rwh')).errors, []);
   assert.match(finer.get(dprAddedRowKey('rwh')).warnings.join(' '), /Overlaps/);
+});
+
+/* ── Moving a record to another period (the user, 2026-12-14: "not allowing to edit date and period") ── */
+
+const week = (over = {}) => target({ periodType: 'Week', startDate: '2026-12-14', endDate: '2026-12-20', ...over });
+const lastWeek = { periodType: 'Week', startDate: '2026-11-30', endDate: '2026-12-06' };
+
+test('a period other than the record\'s moves every line kept, and needs a reason; the same period is no move', () => {
+  const rec = buildDprProjectionRecords([week({ id: 'a', boqSlNo: '1' }), week({ id: 'b', boqItemId: 'rwh', boqSlNo: '2' })], '2026-12-14')[0];
+  assert.equal(dprRecordPeriodChanged(rec, { periodType: 'Week', startDate: '2026-12-14', endDate: '2026-12-20' }), false);
+  assert.equal(dprRecordPeriodChanged(rec, lastWeek), true);
+  assert.equal(dprRecordPeriodChanged(rec, null), false);
+
+  const stays = planDprRecordEdit(rec, new Map(), [], { ...lastWeek, startDate: rec.startDate, endDate: rec.endDate });
+  assert.deepEqual([stays.move, stays.changeCount, stays.needsReason], [null, 0, false]);
+
+  // Moved, with b taken off and a's quantity changed: a moves (one change), b goes, c is added in the new period.
+  const plan = planDprRecordEdit(
+    rec,
+    new Map([
+      ['a', { qty: '25', remarks: '', removed: false }],
+      ['b', { qty: '20', remarks: '', removed: true }],
+    ]),
+    [{ boqItemId: 'sub', qty: '4', remarks: '' }],
+    lastWeek,
+  );
+  assert.deepEqual(plan.move, lastWeek);
+  assert.deepEqual(plan.moved.map((t) => t.id), ['a']);
+  assert.deepEqual([plan.revise.length, plan.remove.length, plan.add.length], [1, 1, 1]);
+  assert.equal(plan.changeCount, 3);
+  assert.equal(plan.needsReason, true);
+
+  // A move alone is a change of every line, and needs a reason.
+  const moveOnly = planDprRecordEdit(rec, new Map(), [], lastWeek);
+  assert.deepEqual([moveOnly.moved.length, moveOnly.changeCount, moveOnly.needsReason], [2, 2, true]);
+});
+
+test('moved lines are checked as projections of the new period, against the other projections only', () => {
+  const rec = buildDprProjectionRecords([week({ id: 'a' }), week({ id: 'b', boqItemId: 'rwh', boqSlNo: '2', unit: 'Nos', plannedQty: 6 })], '2026-12-14')[0];
+  const run = (period, over = {}) =>
+    checkDprRecordRows({
+      record: rec,
+      rows: new Map(),
+      added: [{ boqItemId: 'sub', qty: '3', remarks: '' }],
+      items,
+      targets: rec.targets,
+      actuals,
+      settings,
+      projectDates: { startDate: '', endDate: '' },
+      today: '2026-12-14',
+      overlapPolicy: 'block',
+      period,
+      ...over,
+    });
+
+  // Back a week: past periods open — a warning on every line, no refusal; the record's own old lines never clash.
+  const back = run(lastWeek);
+  assert.deepEqual([...back.keys()].sort(), ['a', dprAddedRowKey('sub'), 'b'].sort());
+  for (const result of back.values()) {
+    assert.deepEqual(result.errors, []);
+    assert.match(result.warnings.join(' '), /already ended/);
+  }
+  // Locked past periods refuse the move.
+  const locked = run(lastWeek, { settings: { ...settings, pastPeriods: 'locked' } });
+  assert.match(locked.get('a').errors.join(' '), /Past periods are locked/);
+
+  // Another projection of the same line in the new period clashes, as for any new projection.
+  const other = target({ id: 'x', periodType: 'Week', startDate: '2026-11-30', endDate: '2026-12-06', plannedQty: 5 });
+  const clash = run(lastWeek, { targets: [...rec.targets, other] });
+  assert.match(clash.get('a').errors.join(' '), /Overlaps/);
+  assert.deepEqual(clash.get('b').errors, []);
+
+  // Not moved: only changed rows are checked, as before.
+  assert.deepEqual([...run(null).keys()], [dprAddedRowKey('sub')]);
 });
