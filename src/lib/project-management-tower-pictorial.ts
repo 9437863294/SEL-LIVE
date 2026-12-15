@@ -137,20 +137,25 @@ export interface ReplayWeek {
   live: boolean;
 }
 
-/** What bulk "mark done" would do for one activity across the selected towers. */
+/**
+ * What bulk "mark done" would do for one activity across the selected towers. A span activity is
+ * planned on every span of a ticked tower (2026-12-15): a tower stringing to several (15 → 16 and
+ * 17) has an entry for each, naming the span in `spanTo`; a tower with one span names none.
+ */
 export interface BulkCompletionPlan {
-  /** Towers that can be marked Completed at once — nothing more is required of them. */
+  /** Towers (spans) that can be marked Completed at once — nothing more is required of them. */
   record: Array<{
     tower: ProjectTower;
     fromStatus: TowerActivityStatus;
     /** Span activities: the span's recorded length, which a completion carries. */
     quantityM?: number;
+    spanTo?: ProjectTower;
   }>;
   /** Already complete — nothing to do. */
-  alreadyDone: ProjectTower[];
+  alreadyDone: Array<{ tower: ProjectTower; spanTo?: ProjectTower }>;
   /** Need the progress form (a photograph, GPS, remarks, a field, a span length…), with why. */
-  needsForm: Array<{ tower: ProjectTower; reason: string }>;
-  /** The last tower, for a span activity: it carries no span. */
+  needsForm: Array<{ tower: ProjectTower; reason: string; spanTo?: ProjectTower }>;
+  /** A bay (no work at all), or — for a span activity — a tower with no span to record on. */
   notApplicable: ProjectTower[];
 }
 
@@ -503,7 +508,8 @@ function shortReason(message: string, photos: string): string {
 /**
  * What marking one activity done across the ticked towers would do: which can be recorded at once
  * (exactly what a one-click completion would send, dated today), which are done already, which need
- * the progress form and why, and — for a span activity — the last tower, which carries no span.
+ * the progress form and why, and which it does not apply to — a bay, and for a span activity a tower
+ * with no span. A span activity is planned span by span, branches included (15 → 17).
  */
 export function planBulkCompletion(input: {
   items: readonly PictorialTower[];
@@ -526,61 +532,76 @@ export function planBulkCompletion(input: {
       plan.notApplicable.push(tower);
       continue;
     }
-    const fromStatus = item.statuses[activity.key] ?? readActivityStatus(tower.activities[activity.key]?.status);
-    if (isActivityComplete(fromStatus)) {
-      plan.alreadyDone.push(tower);
-      continue;
-    }
+    // A tower activity once; a span activity on each span — 15 → 16, then 15 → 17.
+    const forked = item.spans.length > 1;
+    const targets: Array<PictorialSpanView | undefined> = isSpan ? item.spans : [undefined];
+    for (const view of targets) {
+      const where = view && forked ? { spanTo: view.span.to } : {};
+      const fromStatus = view
+        ? view.statuses[activity.key] ?? "Not Started"
+        : item.statuses[activity.key] ?? readActivityStatus(tower.activities[activity.key]?.status);
+      if (isActivityComplete(fromStatus)) {
+        plan.alreadyDone.push({ tower, ...where });
+        continue;
+      }
 
-    const quantityM = isSpan ? spanLength(tower) : undefined;
-    if (isSpan && quantityM === undefined) {
-      plan.needsForm.push({ tower, reason: "Needs the span length" });
-      continue;
-    }
-    const fieldIssue = validateCustomFieldValues(towerFields, tower.customFields)[0];
-    if (fieldIssue) {
-      plan.needsForm.push({ tower, reason: shortReason(fieldIssue.message, "") });
-      continue;
-    }
+      const quantityM = view?.span.lengthM && view.span.lengthM > 0 ? view.span.lengthM : undefined;
+      if (view && quantityM === undefined) {
+        plan.needsForm.push({ tower, reason: "Needs the span length", ...where });
+        continue;
+      }
+      const fieldIssue = validateCustomFieldValues(towerFields, tower.customFields)[0];
+      if (fieldIssue) {
+        plan.needsForm.push({ tower, reason: shortReason(fieldIssue.message, ""), ...where });
+        continue;
+      }
 
-    const state = tower.activities[activity.key];
-    // Files a document slot requires can only be attached on the form.
-    const missingDocuments = missingRequiredDocumentSlots(activity, state?.presentDocumentSlots ?? []);
-    if (missingDocuments.length) {
-      plan.needsForm.push({
-        tower,
-        reason: `Needs documents: ${missingDocuments.map((entry) => entry.label).join(", ")}`,
-      });
-      continue;
+      // The span's own state — a branch keeps its documents and photographs apart from the main span.
+      const state = view ? spanActivityState(view.span, activity.key) : tower.activities[activity.key];
+      // Files a document slot requires can only be attached on the form.
+      const missingDocuments = missingRequiredDocumentSlots(activity, state?.presentDocumentSlots ?? []);
+      if (missingDocuments.length) {
+        plan.needsForm.push({
+          tower,
+          reason: `Needs documents: ${missingDocuments.map((entry) => entry.label).join(", ")}`,
+          ...where,
+        });
+        continue;
+      }
+      const check = validateTowerProgressUpdate(
+        {
+          activity: activity.key,
+          fromStatus,
+          toStatus: "Completed",
+          progressDate: today,
+          remarks: "",
+          reason: "",
+          quantityM,
+          gps: null,
+          photoKinds: [],
+          customFields: state?.customFields,
+          ...(view ? { spanToId: view.span.to.id } : {}),
+        },
+        { tower, settings, today: todayDate },
+        { anyTransition: true },
+      );
+      const missingPhotos = missingRequiredPhotoKinds(activity.key, state?.presentPhotoKinds ?? [])
+        .map((kind) => photoKindLabel(kind))
+        .join(", ");
+      if (check.errors.length) {
+        plan.needsForm.push({ tower, reason: shortReason(check.errors[0], missingPhotos), ...where });
+        continue;
+      }
+      if (check.evidenceShortfall) {
+        plan.needsForm.push({
+          tower,
+          reason: missingPhotos ? `Needs photographs: ${missingPhotos}` : "Needs photographs",
+          ...where,
+        });
+        continue;
+      }
+      plan.record.push({ tower, fromStatus, ...(quantityM === undefined ? {} : { quantityM }), ...where });
     }
-    const check = validateTowerProgressUpdate(
-      {
-        activity: activity.key,
-        fromStatus,
-        toStatus: "Completed",
-        progressDate: today,
-        remarks: "",
-        reason: "",
-        quantityM,
-        gps: null,
-        photoKinds: [],
-        customFields: state?.customFields,
-      },
-      { tower, settings, today: todayDate },
-      { anyTransition: true },
-    );
-    const missingPhotos = missingRequiredPhotoKinds(activity.key, state?.presentPhotoKinds ?? [])
-      .map((kind) => photoKindLabel(kind))
-      .join(", ");
-    if (check.errors.length) {
-      plan.needsForm.push({ tower, reason: shortReason(check.errors[0], missingPhotos) });
-      continue;
-    }
-    if (check.evidenceShortfall) {
-      plan.needsForm.push({ tower, reason: missingPhotos ? `Needs photographs: ${missingPhotos}` : "Needs photographs" });
-      continue;
-    }
-    plan.record.push(quantityM === undefined ? { tower, fromStatus } : { tower, fromStatus, quantityM });
   }
   return plan;
 }

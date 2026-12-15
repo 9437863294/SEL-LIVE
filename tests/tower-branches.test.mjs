@@ -8,6 +8,8 @@ import {
   emptyActivityState,
   emptyTowerActivities,
   isMainSpanUpdate,
+  applyTowerActivityConfig,
+  defaultTowerActivityConfig,
   leastAdvancedStatus,
   branchTargetIds,
   looksLikeBay,
@@ -17,7 +19,7 @@ import {
 } from '../src/lib/project-management-tower-progress.ts';
 import { parseTowerImportRows, planTowerImportOrder, planTowerImportTopology } from '../src/lib/project-management-tower-import.ts';
 import { planTowerStretch, spanPath, spanStatusRuns } from '../src/lib/project-management-tower-stretches.ts';
-import { buildPictorialLine, pictorialSnapshotRows, replaySpanStatuses } from '../src/lib/project-management-tower-pictorial.ts';
+import { buildPictorialLine, pictorialSnapshotRows, planBulkCompletion, replaySpanStatuses } from '../src/lib/project-management-tower-pictorial.ts';
 import { buildActivityRegisterRows } from '../src/lib/project-management-tower-reports.ts';
 import { TOWER_ACTIVITY_LIST } from '../src/lib/project-management-tower-progress.ts';
 
@@ -219,6 +221,57 @@ test('a branch span’s hold and readiness are its tower’s, and the snapshot h
   assert.equal('Span to' in straight[0], false);
   assert.equal(straight[1][label('stringing')], '', 'the last tower has no span to be on');
 });
+
+test('bulk "mark done" plans a span activity on every span, branches included', () => {
+  // Foundation and stringing with optional photographs, so a one-click completion can go through.
+  const config = defaultTowerActivityConfig().map((activity) =>
+    activity.key === 'foundation' || activity.key === 'stringing'
+      ? { ...activity, form: { ...activity.form, photos: 'optional' } }
+      : activity,
+  );
+  applyTowerActivityConfig(config);
+  try {
+    bulkPlanChecks({ ...DEFAULT_TOWER_PROGRESS_SETTINGS, activities: config });
+  } finally {
+    applyTowerActivityConfig(defaultTowerActivityConfig());
+  }
+});
+
+function bulkPlanChecks(settings) {
+  const towers = LINE();
+  towers[3].activities.stringing = { ...emptyActivityState(), status: 'Completed' }; // 15 → 16 strung
+  const activities = [...TOWER_ACTIVITY_LIST];
+  const { items } = buildPictorialLine(towers, { activities });
+  const definition = (key) => activities.find((entry) => entry.key === key);
+  const ticked = new Set(['id-15', 'id-16', 'id-BAY-1', 'id-17']);
+  const name = (entry) => (entry.spanTo ? `${entry.tower.towerNo}>${entry.spanTo.towerNo}` : entry.tower.towerNo);
+  const plan = (key) =>
+    planBulkCompletion({ items, activity: definition(key), selectedIds: ticked, settings, today: '2026-12-15' });
+
+  const stringing = plan('stringing');
+  assert.deepEqual(
+    stringing.record.map((entry) => [name(entry), entry.quantityM]),
+    [['15>17', 90], ['16', 11], ['17', 62]],
+    'the branch is recorded with its own length; a tower with one span names none',
+  );
+  assert.deepEqual(stringing.alreadyDone.map(name), ['15>16']);
+  assert.deepEqual(stringing.notApplicable.map((tower) => tower.towerNo), ['BAY-1']);
+
+  // A branch without a length goes to the form, naming the span.
+  towers[3].spansTo = [{ towerId: 'id-16', lengthM: 78 }, { towerId: 'id-17' }];
+  const unmeasured = planBulkCompletion({
+    items: buildPictorialLine(towers, { activities }).items,
+    activity: definition('stringing'),
+    selectedIds: new Set(['id-15']),
+    settings,
+    today: '2026-12-15',
+  });
+  assert.deepEqual(unmeasured.needsForm.map((entry) => [name(entry), entry.reason]), [['15>17', 'Needs the span length']]);
+
+  const foundation = plan('foundation');
+  assert.deepEqual(foundation.record.map(name), ['15', '16', '17'], 'a tower activity: once per tower');
+  assert.deepEqual(foundation.notApplicable.map((tower) => tower.towerNo), ['BAY-1']);
+}
 
 test('a forked tower shows its least advanced span', () => {
   assert.equal(leastAdvancedStatus(['Completed', 'In Progress', 'Hold']), 'Hold');

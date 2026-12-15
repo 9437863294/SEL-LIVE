@@ -99,6 +99,14 @@ const LOOK_TONE: Record<Look, StatusTone> = {
 const shortName = (tower: Pick<ProjectTower, "locationNo" | "towerNo">) =>
   tower.locationNo ? `Loc ${tower.locationNo}` : tower.towerNo;
 
+/** A bulk entry's name: the tower, or — one span of a tower stringing to several — "15 → 17". */
+const entryName = (entry: { tower: ProjectTower; spanTo?: ProjectTower }) =>
+  entry.spanTo ? `${shortName(entry.tower)} → ${shortName(entry.spanTo)}` : shortName(entry.tower);
+
+/** A bulk entry's key: a tower can have an entry for each of its spans. */
+const entryKey = (entry: { tower: ProjectTower; spanTo?: ProjectTower }) =>
+  entry.spanTo ? `${entry.tower.id}>${entry.spanTo.id}` : entry.tower.id;
+
 /** Two tasks at a time — a site link is slow, and every update reloads its tower. */
 async function runTwoAtATime<T>(items: readonly T[], task: (item: T) => Promise<void>): Promise<void> {
   let cursor = 0;
@@ -603,12 +611,15 @@ export function PictorialInspector({
 interface BulkResult {
   activity: TowerActivity;
   activityLabel: string;
+  /** A span activity: entries are spans, and a tower without one is "not applicable" for that. */
+  perSpan: boolean;
   recorded: string[];
   /** Recorded but waiting for the site in-charge's verification. */
   pendingVerification: boolean;
-  failed: Array<{ towerId: string; label: string }>;
+  failed: Array<{ key: string; label: string }>;
   alreadyDone: string[];
-  needsForm: Array<{ towerId: string; label: string; reason: string }>;
+  /** `spanToId`: the span the form opens on, for one span of a tower stringing to several. */
+  needsForm: Array<{ key: string; towerId: string; spanToId?: string; label: string; reason: string }>;
   notApplicable: string[];
 }
 
@@ -633,7 +644,7 @@ export function PictorialBulkPanel({
   const [busy, setBusy] = useState<TowerActivity | null>(null);
   const [confirm, setConfirm] = useState<{ definition: TowerActivityDefinition; plan: BulkCompletionPlan } | null>(null);
   const [result, setResult] = useState<BulkResult | null>(null);
-  const [formFor, setFormFor] = useState<{ towerId: string; activity: TowerActivity } | null>(null);
+  const [formFor, setFormFor] = useState<{ towerId: string; activity: TowerActivity; spanToId?: string } | null>(null);
 
   const ticked = allItems.filter((item) => bulkIds.has(item.tower.id));
   const canRecord = !readOnly && permissions.updateProgress && Boolean(project && actor);
@@ -665,15 +676,17 @@ export function PictorialBulkPanel({
               gps: null,
               photos: [],
               evidenceShortfall: false,
+              // One span of a tower stringing to several: the update names it (15 → 17).
+              ...(entry.spanTo ? { spanToId: entry.spanTo.id } : {}),
             },
             settings,
             actor,
           );
-          recorded.push(shortName(entry.tower));
+          recorded.push(entryName(entry));
           if (outcome.verificationState === "Pending") pendingVerification = true;
         } catch (error) {
-          console.error(`Bulk mark done failed for ${entry.tower.towerNo}:`, error);
-          failed.push({ towerId: entry.tower.id, label: shortName(entry.tower) });
+          console.error(`Bulk mark done failed for ${entryName(entry)}:`, error);
+          failed.push({ key: entryKey(entry), label: entryName(entry) });
         }
       });
       if (recorded.length) await reload();
@@ -685,13 +698,16 @@ export function PictorialBulkPanel({
     const summary: BulkResult = {
       activity: definition.key,
       activityLabel: definition.label,
+      perSpan: definition.measure === "span",
       recorded,
       pendingVerification,
       failed,
-      alreadyDone: plan.alreadyDone.map(shortName),
+      alreadyDone: plan.alreadyDone.map(entryName),
       needsForm: plan.needsForm.map((entry) => ({
+        key: entryKey(entry),
         towerId: entry.tower.id,
-        label: shortName(entry.tower),
+        ...(entry.spanTo ? { spanToId: entry.spanTo.id } : {}),
+        label: entryName(entry),
         reason: entry.reason,
       })),
       notApplicable: plan.notApplicable.map(shortName),
@@ -855,7 +871,7 @@ export function PictorialBulkPanel({
                 </summary>
                 <ul className="mt-1.5 space-y-1.5">
                   {result.needsForm.map((entry) => (
-                    <li key={entry.towerId} className="flex items-start justify-between gap-2 text-[11px]">
+                    <li key={entry.key} className="flex items-start justify-between gap-2 text-[11px]">
                       <span className="min-w-0">
                         <b>{entry.label}</b>
                         <span className="block text-muted-foreground">{entry.reason}</span>
@@ -866,7 +882,9 @@ export function PictorialBulkPanel({
                           variant="outline"
                           size="sm"
                           className="h-7 shrink-0 px-2 text-[11px]"
-                          onClick={() => setFormFor({ towerId: entry.towerId, activity: result.activity })}
+                          onClick={() =>
+                            setFormFor({ towerId: entry.towerId, activity: result.activity, spanToId: entry.spanToId })
+                          }
                         >
                           Open form
                         </Button>
@@ -877,7 +895,11 @@ export function PictorialBulkPanel({
               </details>
             ) : null}
             {listBlock("Already done", result.alreadyDone, "muted")}
-            {listBlock("Not applicable — the last tower has no span", result.notApplicable, "muted")}
+            {listBlock(
+              result.perSpan ? "Not applicable — no span from these" : "Not applicable — bays take no work",
+              result.notApplicable,
+              "muted",
+            )}
           </div>
         ) : null}
       </div>
@@ -886,12 +908,13 @@ export function PictorialBulkPanel({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Mark {confirm?.definition.label} done on {confirm?.plan.record.length} towers?
+              Mark {confirm?.definition.label} done on {confirm?.plan.record.length}{" "}
+              {confirm?.definition.measure === "span" ? "spans" : "towers"}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Each tower gets its own progress update, dated today
-              {confirm?.definition.measure === "span" ? ", with its span's recorded length" : ""}. Towers that
-              need a photograph, a field or a length are left for the form.
+              {confirm?.definition.measure === "span"
+                ? "Each span gets its own progress update, dated today, with its recorded length — a tower stringing to several gets one for each. Spans that need a photograph, a field or a length are left for the form."
+                : "Each tower gets its own progress update, dated today. Towers that need a photograph or a field are left for the form."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -913,6 +936,7 @@ export function PictorialBulkPanel({
         tower={formTower}
         activity={formFor?.activity ?? activities[0]?.key ?? "survey"}
         initialStatus="Completed"
+        initialSpanTo={formFor?.spanToId}
         open={Boolean(formFor && formTower)}
         onOpenChange={(open) => !open && setFormFor(null)}
       />

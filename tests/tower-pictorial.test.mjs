@@ -228,7 +228,7 @@ test('a bulk plan sorts the ticked towers into record, done, needs the form and 
 
   const foundation = planBulkCompletion({ items, activity: definition('foundation'), selectedIds: all, settings, today: '2026-12-04' });
   assert.deepEqual(foundation.record.map((entry) => entry.tower.id), ['id-1', 'id-4']);
-  assert.deepEqual(foundation.alreadyDone.map((entry) => entry.id), ['id-3']);
+  assert.deepEqual(foundation.alreadyDone.map((entry) => entry.tower.id), ['id-3']);
   assert.deepEqual(foundation.needsForm.map((entry) => [entry.tower.id, entry.reason]), [['id-2', 'Needs Foundation type']]);
 
   const stringing = planBulkCompletion({ items, activity: definition('stringing'), selectedIds: all, settings, today: '2026-12-04' });
