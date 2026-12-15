@@ -1,22 +1,29 @@
 /**
- * Who may see which activity in the Application Update Status module.
+ * Who may open which screen of Application Update Status, and whose activity they see there.
  *
- * The catalogue entry is "Application Update Status" in `permissions.ts`. Five reaches, which add
- * up — somebody with "View Department" and "View Module" sees both sets:
+ * Every screen answers only to its own permission (catalogue entry "Application Update Status" in
+ * `permissions.ts`). Nobody holds any of them until an administrator ticks them in Access
+ * Management; no other permission — Settings › Audit Logs included — opens this module.
  *
- *   View Own         their own events
- *   View Department  events by people in their department (from the employee master)
- *   View Project     events tagged with a project they hold a grant on
- *   View Module      events in the modules they may open
- *   View All         everything
+ *   Screens            Dashboard › View        the home page tab and the module's dashboard
+ *                      Modules › View          module tiles and each module's tabs
+ *                      Users › View            people and each person's page
+ *                      History › View, Export  the activity list, and downloading it
+ *                      Data Search › View      finding a record or a value
+ *                      Deleted Records › View  deletions (and what was recorded about them)
+ *                      Failed Activities › View
+ *                      Coverage › View         how much of the app reaches the audit trail
+ *                      Settings › View, Edit
  *
- * plus "View Sensitive" (unmasked personal fields), "Deleted Records › View", "Activity › Export",
- * "Coverage › View" and "Settings › View/Edit".
+ *   Whose activity     Activity › View Own        the viewer's own
+ *   (these add up)              View Department the viewer's department
+ *                               View Project    projects they hold a grant on
+ *                               View Module     the modules they may open
+ *                               View All        everyone's
  *
- * **Nobody loses anything on day one, and nobody gains a new reach.** Settings › Audit Logs › View
- * has always opened the whole `userLogs` collection in Settings, so it counts as "View All" here,
- * with export, deleted records and coverage — exactly what that page already shows. Every other
- * right is nobody's until an administrator ticks it.
+ *   Change Details › View Sensitive   personal fields unmasked
+ *
+ * A screen with no "Activity" reach opens but shows nothing; the screens say so.
  *
  * The same functions decide on the server (the only place data is filtered) and in the browser
  * (which only uses them to decide what to draw).
@@ -27,57 +34,116 @@ import type { AuditEvent, SummaryCell } from './audit-types.ts';
 export const AUDIT_MODULE = 'Application Update Status';
 
 export const AUDIT_RESOURCES = {
-  activity: `${AUDIT_MODULE}.Activity`,
-  changeDetails: `${AUDIT_MODULE}.Change Details`,
+  dashboard: `${AUDIT_MODULE}.Dashboard`,
+  modules: `${AUDIT_MODULE}.Modules`,
+  users: `${AUDIT_MODULE}.Users`,
+  history: `${AUDIT_MODULE}.History`,
+  search: `${AUDIT_MODULE}.Data Search`,
   deleted: `${AUDIT_MODULE}.Deleted Records`,
+  failed: `${AUDIT_MODULE}.Failed Activities`,
   coverage: `${AUDIT_MODULE}.Coverage`,
   settings: `${AUDIT_MODULE}.Settings`,
+  activity: `${AUDIT_MODULE}.Activity`,
+  changeDetails: `${AUDIT_MODULE}.Change Details`,
 } as const;
 
-/** The pre-existing right that already opens the whole log in Settings › Audit Logs. */
-export const LEGACY_AUDIT_RESOURCE = 'Settings.Audit Logs';
-
 export interface AuditRights {
+  /* whose activity */
   all: boolean;
   own: boolean;
   department: boolean;
   project: boolean;
+  /** "View Module": activity in the modules the viewer may open. */
   modules: boolean;
-  /** Holds at least one reach: the home tab and the module are shown. */
-  any: boolean;
-  viewSensitive: boolean;
+  /** Holds at least one of the five reaches above. */
+  hasReach: boolean;
+  /* which screens */
+  dashboard: boolean;
+  moduleList: boolean;
+  users: boolean;
+  history: boolean;
+  search: boolean;
   viewDeleted: boolean;
-  export: boolean;
+  failed: boolean;
   coverage: boolean;
   settingsView: boolean;
   settingsEdit: boolean;
+  /** Opens at least one activity screen (dashboard to failed); record and activity details follow. */
+  any: boolean;
+  export: boolean;
+  viewSensitive: boolean;
 }
 
 export type PermissionCheck = (action: string, resource: string) => boolean;
 
 export function auditRightsFrom(can: PermissionCheck): AuditRights {
-  const legacy = can('View', LEGACY_AUDIT_RESOURCE);
-  const all = legacy || can('View All', AUDIT_RESOURCES.activity);
+  const all = can('View All', AUDIT_RESOURCES.activity);
   const own = can('View Own', AUDIT_RESOURCES.activity);
   const department = can('View Department', AUDIT_RESOURCES.activity);
   const project = can('View Project', AUDIT_RESOURCES.activity);
   const modules = can('View Module', AUDIT_RESOURCES.activity);
-  const any = all || own || department || project || modules;
+
+  const dashboard = can('View', AUDIT_RESOURCES.dashboard);
+  const moduleList = can('View', AUDIT_RESOURCES.modules);
+  const users = can('View', AUDIT_RESOURCES.users);
+  const history = can('View', AUDIT_RESOURCES.history);
+  const search = can('View', AUDIT_RESOURCES.search);
+  const viewDeleted = can('View', AUDIT_RESOURCES.deleted);
+  const failed = can('View', AUDIT_RESOURCES.failed);
   const settingsEdit = can('Edit', AUDIT_RESOURCES.settings);
+
   return {
     all,
     own,
     department,
     project,
     modules,
-    any,
-    viewSensitive: can('View Sensitive', AUDIT_RESOURCES.changeDetails),
-    viewDeleted: any && (legacy || can('View', AUDIT_RESOURCES.deleted)),
-    export: any && (legacy || can('Export', AUDIT_RESOURCES.activity)),
-    coverage: legacy || can('View', AUDIT_RESOURCES.coverage),
+    hasReach: all || own || department || project || modules,
+    dashboard,
+    moduleList,
+    users,
+    history,
+    search,
+    viewDeleted,
+    failed,
+    coverage: can('View', AUDIT_RESOURCES.coverage),
     settingsView: settingsEdit || can('View', AUDIT_RESOURCES.settings),
     settingsEdit,
+    any: dashboard || moduleList || users || history || search || viewDeleted || failed,
+    export: history && can('Export', AUDIT_RESOURCES.history),
+    viewSensitive: can('View Sensitive', AUDIT_RESOURCES.changeDetails),
   };
+}
+
+/** The screen a path of the module belongs to, and the right that opens it. */
+export function rightForPath(path: string): keyof AuditRights {
+  const rest = path.replace(/^\/application-update-status/, '').replace(/\/+$/, '');
+  const first = rest.split('/')[1] ?? '';
+  switch (first) {
+    case '':
+      return 'dashboard';
+    case 'modules':
+      if (/^\/modules\/[^/]+\/deleted-records/.test(rest)) return 'viewDeleted';
+      if (/^\/modules\/[^/]+\/failed/.test(rest)) return 'failed';
+      return 'moduleList';
+    case 'users':
+      return 'users';
+    case 'history':
+      return 'history';
+    case 'search':
+      return 'search';
+    case 'deleted-records':
+      return 'viewDeleted';
+    case 'failed':
+      return 'failed';
+    case 'coverage':
+      return 'coverage';
+    case 'settings':
+      return 'settingsView';
+    // Record and activity details are where every list leads: any activity screen opens them.
+    default:
+      return 'any';
+  }
 }
 
 /** The viewer as the filters need them. */
@@ -116,11 +182,11 @@ export const onlyOwn = (rights: AuditRights): boolean =>
 
 /** A short description of the viewer's reach, for the screens' (i) tips. */
 export function describeReach(rights: AuditRights): string {
-  if (rights.all) return 'all activity';
+  if (rights.all) return 'everyone’s activity';
   const parts: string[] = [];
-  if (rights.modules) parts.push('the modules you can open');
-  if (rights.department) parts.push('your department');
-  if (rights.project) parts.push('your projects');
+  if (rights.modules) parts.push('activity in the modules you can open');
+  if (rights.department) parts.push('your department’s activity');
+  if (rights.project) parts.push('your projects’ activity');
   if (rights.own) parts.push('your own activity');
-  return parts.length ? parts.join(', ') : 'nothing';
+  return parts.length ? parts.join(', ') : 'no activity';
 }

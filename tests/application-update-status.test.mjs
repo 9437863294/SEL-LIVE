@@ -9,8 +9,8 @@ import { dayKeyOf, dayStartMs, periodRange, clampPeriod, daysBetween, formatIstD
 import { buildAuditModules, auditModuleFor, auditModuleById, moduleSlug, storedNamesOf } from '../src/lib/audit/audit-registry.ts';
 import { buildAuditEventFields, normalizeAuditEvent, isEmptyUpdate } from '../src/lib/audit/audit-event.ts';
 import { summarizeDay, combineSummaries, headlineOf, isUsableSummary } from '../src/lib/audit/audit-summary.ts';
-import { auditRightsFrom, eventVisible, cellVisible, onlyOwn } from '../src/lib/audit/audit-permissions.ts';
-import { parseAuditFilters, auditFiltersToParams, eventMatchesFilters, encodeAuditCursor, decodeAuditCursor } from '../src/lib/audit/audit-query.ts';
+import { auditRightsFrom, eventVisible, cellVisible, onlyOwn, rightForPath } from '../src/lib/audit/audit-permissions.ts';
+import { parseAuditFilters, auditFiltersToParams, eventMatchesFilters, encodeAuditCursor, decodeAuditCursor, searchableValues } from '../src/lib/audit/audit-query.ts';
 import { MODULE_NAME_ALIASES } from '../src/lib/activity-modules.ts';
 
 /* ── classification ──────────────────────────────────────────────────────── */
@@ -316,19 +316,48 @@ test('a day summarises into cells; ranges combine with the viewer filter', () =>
 
 const grants = (held) => (action, resource) => held.includes(`${resource}:${action}`);
 
-test('Settings › Audit Logs › View keeps its whole-log reach; nothing else is granted by default', () => {
-  const legacy = auditRightsFrom(grants(['Settings.Audit Logs:View']));
-  assert.equal(legacy.all, true);
-  assert.equal(legacy.export, true);
-  assert.equal(legacy.viewDeleted, true);
-  assert.equal(legacy.viewSensitive, false);
-  assert.equal(legacy.settingsEdit, false);
-  const none = auditRightsFrom(grants([]));
-  assert.equal(none.any, false);
-  assert.equal(none.export, false);
-  const own = auditRightsFrom(grants(['Application Update Status.Activity:View Own']));
-  assert.equal(onlyOwn(own), true);
-  assert.equal(own.export, false);
+const AUS = 'Application Update Status';
+
+test('every screen answers only to its own permission; nothing else opens the module', () => {
+  const none = auditRightsFrom(grants(['Settings.Audit Logs:View', 'Settings.User Management:View']));
+  assert.equal(none.any, false, 'Settings › Audit Logs no longer opens it');
+  assert.equal(none.hasReach, false);
+  assert.equal(none.coverage, false);
+
+  const historyOnly = auditRightsFrom(grants([`${AUS}.History:View`]));
+  assert.equal(historyOnly.any, true);
+  assert.equal(historyOnly.history, true);
+  assert.equal(historyOnly.dashboard, false);
+  assert.equal(historyOnly.viewDeleted, false);
+  assert.equal(historyOnly.export, false);
+  assert.equal(historyOnly.hasReach, false, 'a screen without an Activity reach shows nothing');
+
+  const exporter = auditRightsFrom(grants([`${AUS}.History:View`, `${AUS}.History:Export`, `${AUS}.Activity:View Own`]));
+  assert.equal(exporter.export, true);
+  assert.equal(onlyOwn(exporter), true);
+  assert.equal(auditRightsFrom(grants([`${AUS}.History:Export`])).export, false, 'export needs the history screen');
+
+  const admin = auditRightsFrom(grants([`${AUS}.Settings:Edit`]));
+  assert.equal(admin.settingsView, true);
+  assert.equal(admin.any, false);
+});
+
+test('each path of the module maps to the right that opens it', () => {
+  assert.equal(rightForPath('/application-update-status'), 'dashboard');
+  assert.equal(rightForPath('/application-update-status/'), 'dashboard');
+  assert.equal(rightForPath('/application-update-status/modules/expenses'), 'moduleList');
+  assert.equal(rightForPath('/application-update-status/modules/expenses/pages'), 'moduleList');
+  assert.equal(rightForPath('/application-update-status/modules/expenses/deleted-records'), 'viewDeleted');
+  assert.equal(rightForPath('/application-update-status/modules/expenses/failed'), 'failed');
+  assert.equal(rightForPath('/application-update-status/users/u1'), 'users');
+  assert.equal(rightForPath('/application-update-status/history'), 'history');
+  assert.equal(rightForPath('/application-update-status/search'), 'search');
+  assert.equal(rightForPath('/application-update-status/deleted-records'), 'viewDeleted');
+  assert.equal(rightForPath('/application-update-status/failed'), 'failed');
+  assert.equal(rightForPath('/application-update-status/coverage'), 'coverage');
+  assert.equal(rightForPath('/application-update-status/settings'), 'settingsView');
+  assert.equal(rightForPath('/application-update-status/records/SAS-1'), 'any');
+  assert.equal(rightForPath('/application-update-status/activity/e1'), 'any');
 });
 
 test('reaches add up, for events and summary cells alike', () => {
@@ -364,6 +393,24 @@ test('filters round-trip through the URL and match events', () => {
   assert.equal(eventMatchesFilters(event, { ...filters, from: '2026-12-13' }), false);
   assert.equal(eventMatchesFilters(event, { ...filters, status: 'failed' }), false);
   assert.equal(parseAuditFilters(new URLSearchParams('type=BOGUS&status=weird'), now).actionType, undefined);
+});
+
+test('the search finds values recorded in a change, amounts with or without commas', () => {
+  const now = Date.parse('2026-12-15T05:00:00Z');
+  const event = normalizeAuditEvent('e', {
+    userId: 'u', module: 'Vehicle Management', action: 'Update Vehicle', timestamp: new Date(Date.parse('2026-12-14T06:00:00Z')),
+    details: { vehicleNumber: 'OD-02-AB-1234', changes: { amount: { from: 15000, to: 18500 }, panNumber: { from: null, to: 'ABCDE1234F' } } },
+  });
+  const base = { from: '2026-12-01', to: '2026-12-15' };
+  assert.equal(eventMatchesFilters(event, { ...base, search: 'od-02-ab-1234' }), true, 'a detail value');
+  assert.equal(eventMatchesFilters(event, { ...base, search: '18500' }), true, 'a new value');
+  assert.equal(eventMatchesFilters(event, { ...base, search: '₹18,500' }), true, 'an amount as people type it');
+  assert.equal(eventMatchesFilters(event, { ...base, search: '15000' }), true, 'a previous value');
+  assert.equal(eventMatchesFilters(event, { ...base, search: 'not there' }), false);
+  assert.equal(eventMatchesFilters(event, { ...base, search: 'ABCDE1234F' }), true);
+  assert.equal(eventMatchesFilters(event, { ...base, search: 'ABCDE1234F' }, { hiddenFields: ['panNumber'] }), false, 'a masked field cannot be found by searching for it');
+  assert.equal(searchableValues(event, ['panNumber']).includes('abcde1234f'), false);
+  assert.ok(now);
 });
 
 test('cursors keep nanoseconds and refuse junk', () => {

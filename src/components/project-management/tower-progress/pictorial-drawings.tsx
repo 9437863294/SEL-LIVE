@@ -18,7 +18,7 @@ import type {
   TowerActivity,
   TowerActivityDefinition,
 } from "@/lib/project-management-tower-progress";
-import type { PictorialTower } from "@/lib/project-management-tower-pictorial";
+import type { PictorialSpanView, PictorialTower } from "@/lib/project-management-tower-pictorial";
 import { cn } from "@/lib/utils";
 import {
   ACTIVE_HEX,
@@ -99,6 +99,32 @@ export function PictorialTowerSvg({
   const arm2 = isTension ? 42 : 34;
   const arm3 = isTension ? 38 : 31;
   const right = (x: number) => 110 - x;
+
+  // A bay (2026-12-15): the substation gantry the line ends on — two posts and a beam, no work drawn.
+  if (item.bay) {
+    return (
+      <svg
+        viewBox="0 0 110 126"
+        className={cn("mx-auto h-28 w-24 select-none overflow-visible", className)}
+        aria-hidden="true"
+      >
+        {highlighted ? (
+          <circle cx="55" cy="62" r="54" fill="none" stroke="#7c3aed" strokeWidth="2" className="motion-safe:animate-pulse" />
+        ) : null}
+        <rect x="8" y="108" width="94" height="8" rx="2" fill={NEUTRAL_FILL} stroke={NEUTRAL_STROKE} strokeWidth="1" />
+        <line x1="26" y1="108" x2="26" y2="40" stroke="#64748b" strokeWidth="3" />
+        <line x1="84" y1="108" x2="84" y2="40" stroke="#64748b" strokeWidth="3" />
+        <line x1="20" y1="40" x2="90" y2="40" stroke="#64748b" strokeWidth="3.5" />
+        <line x1="26" y1="56" x2="84" y2="56" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="3 2" />
+        {[40, 55, 70].map((x) => (
+          <line key={x} x1={x} y1="40" x2={x} y2="50" stroke="#94a3b8" strokeWidth="1.5" />
+        ))}
+        <text x="55" y="88" textAnchor="middle" fill="#64748b" fontSize="13" fontWeight="800">
+          BAY
+        </text>
+      </svg>
+    );
+  }
 
   return (
     <svg
@@ -189,37 +215,55 @@ const wireStyle = (look: Look, doneHex: string, doneWidth: number) =>
       ? { stroke: TODO_STROKE, strokeWidth: 1.5, strokeDasharray: "3 3" }
       : { stroke: look === "active" ? ACTIVE_HEX : HOLD_HEX, strokeWidth: 1.8, strokeDasharray: "6 3" };
 
-/** The span to the next tower: its length, the earth wire on top and the conductor beneath. */
+/**
+ * One of a tower's spans: its length, the earth wire on top and the conductor beneath. Its main span
+ * unless `view` names another (2026-12-15: a tower may string to several); `fromLabel` marks a span
+ * drawn in front of the tower it reaches rather than after the tower it leaves — "from 15".
+ */
 export function PictorialSpan({
   item,
+  view,
+  fromLabel,
   activities,
   colours,
   onClick,
   className,
 }: {
   item: PictorialTower;
+  view?: PictorialSpanView;
+  fromLabel?: string;
   activities: readonly TowerActivityDefinition[];
   colours: Record<TowerActivity, string>;
   onClick?: () => void;
   className?: string;
 }) {
+  const shown = view ?? item.spans[0];
+  const statuses = shown?.statuses ?? item.statuses;
+  const ready = shown?.ready ?? item.readyForStringing;
+  const next = shown?.span.to ?? item.next;
+  const length = shown ? shown.span.lengthM : item.tower.spanToNextM;
   const spanActivities = activities.filter((definition) => definition.measure === "span");
-  const earth = lookFor(item, activities, "opgw");
-  const conductor = lookFor(item, activities, "stringing");
+  const lookOn = (key: string): Look | null => (runs(activities, key) ? lookOf(statuses[key as TowerActivity]) : null);
+  const earth = lookOn("opgw");
+  const conductor = lookOn("stringing");
   const allDone =
     spanActivities.length > 0 &&
-    spanActivities.every((definition) => lookOf(item.statuses[definition.key]) === "done");
+    spanActivities.every((definition) => lookOf(statuses[definition.key]) === "done");
   const conductorHex = colours.stringing ?? (spanActivities[0] ? colours[spanActivities[0].key] : undefined) ?? "#7c3aed";
-  const length = item.tower.spanToNextM;
 
   const body = (
     <>
+      {fromLabel ? (
+        <span className="mb-0.5 max-w-full truncate text-[10px] font-bold text-violet-700" title={`A branch from ${fromLabel}`}>
+          ↳ from {fromLabel}
+        </span>
+      ) : null}
       <span
         className={cn(
           "mb-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tabular-nums",
           allDone
             ? "bg-card"
-            : item.readyForStringing
+            : ready
               ? "border-amber-300 bg-amber-50 text-amber-800"
               : "border-border/60 bg-muted text-muted-foreground",
         )}
@@ -249,7 +293,7 @@ export function PictorialSpan({
         // tags sit on the same line as the tower's.
         <span className="mt-auto flex flex-wrap items-center justify-center gap-1 pt-1">
           {spanActivities.map((definition) => {
-            const look = lookOf(item.statuses[definition.key]);
+            const look = lookOf(statuses[definition.key]);
             return (
               <span
                 key={definition.key}
@@ -271,17 +315,16 @@ export function PictorialSpan({
   const frame = cn("flex w-20 shrink-0 flex-col items-center justify-center sm:w-24", className);
   if (!onClick) return <div className={frame}>{body}</div>;
 
-  const next = item.next;
   const label = [
     `Span ${item.tower.locationNo ? `Loc ${item.tower.locationNo}` : item.tower.towerNo}`,
     next ? ` to ${next.locationNo ? `Loc ${next.locationNo}` : next.towerNo}` : "",
     length ? `, ${length} metres` : "",
     spanActivities.length
       ? `: ${spanActivities
-          .map((definition) => `${definition.label} ${LOOK_WORD[lookOf(item.statuses[definition.key])].toLowerCase()}`)
+          .map((definition) => `${definition.label} ${LOOK_WORD[lookOf(statuses[definition.key])].toLowerCase()}`)
           .join(", ")}`
       : "",
-    item.readyForStringing ? ". Ready for stringing" : "",
+    ready ? ". Ready for stringing" : "",
   ].join("");
 
   return (
@@ -313,6 +356,14 @@ export function ActivitySwatches({
 }) {
   const towerActivities = activities.filter((definition) => definition.measure === "tower");
   if (!towerActivities.length) return null;
+  // A bay takes no tower work: no chips, just what it is.
+  if (item.bay) {
+    return (
+      <p className={cn("w-full text-center text-[10px] font-semibold text-muted-foreground", className)}>
+        Strings end here
+      </p>
+    );
+  }
   return (
     // At most four to a row (chipColumns): six activities in one row of a tower card left each chip
     // about 18px, and cut their tags to "C…", "R…" (the user, 2026-12-08: "adjust the labels").

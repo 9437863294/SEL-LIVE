@@ -105,10 +105,11 @@ test('a first schedule goes on the line row by row', () => {
   assert.deepEqual(order.moves, []);
 });
 
-test('a tower number twice in one file is rejected, naming the first row', () => {
+test('a tower named again is where the line goes on from, not a second tower (2026-12-15)', () => {
   const result = parseTowerImportRows([...SCHEDULE.slice(0, 7), ['3', 'OC+0', '']]);
-  assert.deepEqual(result.issues.map((issue) => `${issue.row} ${issue.message}`), ['8 Tower 3 is also on row 4 of this file.']);
+  assert.deepEqual(result.issues, []);
   assert.equal(result.duplicates.length, 0, 'not "already in the project"');
+  assert.deepEqual(result.continues.map((entry) => `${entry.row} ${entry.message}`), ['8 The line goes on from 3 (row 4).']);
 });
 
 test('re-importing the whole schedule puts the towers already there in its order', () => {

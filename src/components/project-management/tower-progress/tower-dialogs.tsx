@@ -15,6 +15,7 @@ import {
   Copy,
   FileSpreadsheet,
   FileUp,
+  GitFork,
   ListOrdered,
   Loader2,
   Upload,
@@ -67,6 +68,7 @@ import {
   parseDelimitedText,
   parseTowerImportRows,
   planTowerImportOrder,
+  planTowerImportTopology,
   towerImportRecognisedColumns,
   towerImportTemplate,
   type TowerImportResult,
@@ -76,8 +78,10 @@ import {
   TOWER_HAS_HISTORY,
   deleteTower,
   importTowers,
+  newTowerIds,
   saveTower,
-  setTowerSequences,
+  updateTowerPlacement,
+  type TowerPlacementChange,
 } from "@/lib/project-management-tower-service";
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import { useTowerProgress } from "./tower-progress-provider";
@@ -512,28 +516,61 @@ export function TowerImportDialog({
   // Where the file puts towers on the line: a whole schedule is the line, in the file's order (the
   // user, 2026-12-14: "it should be as i upload"); extra towers go after the last one.
   const order = useMemo(() => (result ? planTowerImportOrder(result, towers) : null), [result, towers]);
-  const moveCount = order?.moves.length ?? 0;
+  // The new towers' ids, made before they are written so the file's strings can name them.
+  const newIds = useMemo(
+    () => (result && project ? newTowerIds(project, result.towers.length) : []),
+    [result, project],
+  );
+  // Where the strings go (2026-12-15): a tower named again branches, a bay ends a branch.
+  const topology = useMemo(
+    () => (result && order ? planTowerImportTopology(result, towers, { ids: newIds, order }) : null),
+    [result, order, towers, newIds],
+  );
+  // Towers already on the project that move, become bays or string somewhere new — one change each.
+  const placements = useMemo(() => {
+    const byId = new Map<string, TowerPlacementChange>();
+    order?.moves.forEach((move) => byId.set(move.id, { id: move.id, sequence: move.sequence }));
+    topology?.updates.forEach((update) =>
+      byId.set(update.id, {
+        ...(byId.get(update.id) ?? { id: update.id }),
+        ...(update.kind ? { kind: update.kind } : {}),
+        ...(update.spansTo !== undefined ? { spansTo: update.spansTo } : {}),
+      }),
+    );
+    return [...byId.values()];
+  }, [order, topology]);
+  const moveCount = placements.length;
   const createCount = result?.towers.length ?? 0;
+  const branchCount = (topology?.spansTo.filter((links) => (links?.length ?? 0) > 1).length ?? 0) +
+    (topology?.updates.filter((update) => (update.spansTo?.length ?? 0) > 1).length ?? 0);
+  const bayCount =
+    (result?.towers.filter((tower) => tower.kind === "bay").length ?? 0) +
+    (topology?.updates.filter((update) => update.kind === "bay").length ?? 0);
 
   const handleImport = async () => {
-    if (!project || !actor || !result || !order || (!createCount && !moveCount)) return;
+    if (!project || !actor || !result || !order || !topology || (!createCount && !moveCount)) return;
     setIsImporting(true);
     try {
       const written = createCount
         ? await importTowers(
             project,
-            result.towers.map((tower, index) => ({ ...tower, sequence: order.sequences[index] })),
+            result.towers.map((tower, index) => ({
+              ...tower,
+              sequence: order.sequences[index],
+              ...(topology.spansTo[index] ? { spansTo: topology.spansTo[index] } : {}),
+            })),
             actor,
+            { ids: newIds },
           )
         : 0;
-      const moved = moveCount ? await setTowerSequences(project, order.moves, actor) : 0;
+      const moved = moveCount ? await updateTowerPlacement(project, placements, actor) : 0;
       toast({
         title: written
           ? `${written} tower${written === 1 ? "" : "s"} imported`
-          : `${moved} tower${moved === 1 ? "" : "s"} put in the file's order`,
+          : `${moved} tower${moved === 1 ? "" : "s"} put as the file has them`,
         description:
           [
-            written && moved ? `${moved} already on the project moved to the file's order.` : "",
+            written && moved ? `${moved} already on the project put as the file has them.` : "",
             result.duplicates.length ? "Towers already on the project kept their progress and details." : "",
           ]
             .filter(Boolean)
@@ -656,16 +693,31 @@ export function TowerImportDialog({
                 </Alert>
               ) : null}
 
-              {/* Where the towers will stand on the line. */}
+              {/* Where the towers will stand on the line, and where the strings go. */}
               {order && (createCount || moveCount) ? (
-                <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-                  <ListOrdered className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {order.wholeSchedule
-                    ? "The line will follow this file's order, row by row."
-                    : lineFollowsTowerNumbers(towers)
-                      ? "The new towers take their place on the line by their numbers."
-                      : "The new towers go after the line's last tower, in this file's order. To change the order of the whole line, import the complete schedule in the order you want."}
-                </p>
+                <div className="space-y-1 text-xs text-muted-foreground">
+                  <p className="flex items-start gap-1.5">
+                    <ListOrdered className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {order.wholeSchedule
+                      ? "The line will follow this file's order, row by row."
+                      : lineFollowsTowerNumbers(towers)
+                        ? "The new towers take their place on the line by their numbers."
+                        : "The new towers go after the line's last tower, in this file's order. To change the order of the whole line, import the complete schedule in the order you want."}
+                  </p>
+                  {result.continues.length || bayCount || branchCount ? (
+                    <p className="flex items-start gap-1.5">
+                      <GitFork className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {[
+                        bayCount ? `${bayCount} bay${bayCount === 1 ? "" : "s"} — strings end on them` : "",
+                        branchCount ? `${branchCount} tower${branchCount === 1 ? " strings" : "s string"} to more than one` : "",
+                        ...result.continues.map((entry) => `row ${entry.row}: ${entry.message}`),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      .
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
 
               {result.towers.length ? (

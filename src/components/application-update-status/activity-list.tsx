@@ -28,7 +28,7 @@ import { formatIstDateTime, type Period } from '@/lib/audit/audit-time';
 import { ACTION_TYPES, AUDIT_SOURCES, isActionType, type ActionType, type AuditEvent } from '@/lib/audit/audit-types';
 
 import { auditDownload, type ModuleInfo, type PersonInfo } from './api';
-import { useEventPages } from './hooks';
+import { useAuditRights, useEventPages } from './hooks';
 import { ActionTypePill, AUS_ROOT, ErrorNotice, StatusPill, personName } from './ui';
 
 const ALL = '__all';
@@ -57,6 +57,8 @@ export interface ActivityListProps {
   showReason?: boolean;
   /** An Error column — the Failed Activities views. */
   showError?: boolean;
+  /** The toolbar's own search box. Off on Find Data, whose search box is the page's. */
+  searchBox?: boolean;
   empty?: string;
 }
 
@@ -73,12 +75,14 @@ export function ActivityList({
   typeFilter = true,
   showReason = false,
   showError = false,
+  searchBox = true,
   empty = 'No activity matches these filters',
 }: ActivityListProps) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const { toast } = useToast();
+  const { rights } = useAuditRights();
   const [exporting, setExporting] = useState(false);
 
   const fromUrl = useMemo(() => {
@@ -125,10 +129,10 @@ export function ActivityList({
   }
 
   const typeValue = fromUrl.actionType ?? (fromUrl.actionTypes?.length === 1 ? fromUrl.actionTypes[0] : fromUrl.actionTypes ? 'several' : ALL);
-  const activeCount = [fromUrl.actionType || fromUrl.actionTypes, fromUrl.status, fromUrl.source, fromUrl.search, fromUrl.department, fromUrl.userId && !fixed.userId, fromUrl.pageRoute !== undefined && fixed.pageRoute === undefined, fromUrl.record].filter(Boolean).length;
+  const activeCount = [fromUrl.actionType || fromUrl.actionTypes, fromUrl.status, fromUrl.source, searchBox && fromUrl.search, fromUrl.department, fromUrl.userId && !fixed.userId, fromUrl.pageRoute !== undefined && fixed.pageRoute === undefined, fromUrl.record].filter(Boolean).length;
   const clear = () => {
     const next = new URLSearchParams(params.toString());
-    ['type', 'types', 'status', 'source', 'q', 'department', 'record', ...(fixed.userId ? [] : ['user']), ...(fixed.pageRoute !== undefined ? [] : ['page'])].forEach((k) => next.delete(k));
+    ['type', 'types', 'status', 'source', ...(searchBox ? ['q'] : []), 'department', 'record', ...(fixed.userId ? [] : ['user']), ...(fixed.pageRoute !== undefined ? [] : ['page'])].forEach((k) => next.delete(k));
     setSearch('');
     const query = next.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
@@ -223,7 +227,7 @@ export function ActivityList({
       }
       toolbar={
         <FilterBar
-          search={{ value: search, onChange: setSearch, placeholder: 'Search action, record, person, field…', label: 'Search activity' }}
+          search={searchBox ? { value: search, onChange: setSearch, placeholder: 'Search action, record, person, value…', label: 'Search activity' } : undefined}
           activeCount={activeCount}
           onClear={clear}
         >
@@ -235,7 +239,8 @@ export function ActivityList({
               <SelectContent>
                 <SelectItem value={ALL}>All types</SelectItem>
                 {typeValue === 'several' ? <SelectItem value="several">Several types</SelectItem> : null}
-                {ACTION_TYPES.map((type: ActionType) => (
+                {/* Deletions are a permission of their own; without it they are not listed at all. */}
+                {ACTION_TYPES.filter((type) => type !== 'DELETE' || rights.viewDeleted).map((type: ActionType) => (
                   <SelectItem key={type} value={type}>
                     {ACTION_TYPE_META[type].label}
                   </SelectItem>
@@ -251,7 +256,7 @@ export function ActivityList({
               <SelectContent>
                 <SelectItem value={ALL}>Any status</SelectItem>
                 <SelectItem value="success">Success</SelectItem>
-                <SelectItem value="failed">Failed</SelectItem>
+                {rights.failed ? <SelectItem value="failed">Failed</SelectItem> : null}
               </SelectContent>
             </Select>
           )}

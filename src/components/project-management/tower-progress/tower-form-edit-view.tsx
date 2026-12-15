@@ -32,6 +32,12 @@ import {
 } from "./tower-progress-ui";
 import { useTowerProgress } from "./tower-progress-provider";
 import {
+  TowerStringsSection,
+  towerStringsDraft,
+  towerStringsValueOf,
+  type TowerStringsValue,
+} from "./tower-strings-section";
+import {
   TowerBuiltInInput,
   towerDraftFromValues,
   towerFormValuesOf,
@@ -52,6 +58,8 @@ export function TowerEditView() {
   const columns = useTowerFormColumns();
 
   const [values, setValues] = useState<TowerFormValues | null>(null);
+  /** Tower or bay, and where its strings go (2026-12-15). */
+  const [strings, setStrings] = useState<TowerStringsValue | null>(null);
   const [seededFor, setSeededFor] = useState("");
   const [attempted, setAttempted] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -60,7 +68,9 @@ export function TowerEditView() {
   if (tower && seededFor !== tower.id) {
     setSeededFor(tower.id);
     setValues(towerFormValuesOf(tower));
+    setStrings(towerStringsValueOf(tower));
   }
+  const stringsDraft = strings ? towerStringsDraft(strings) : null;
 
   const otherTowerNos = useMemo(
     () => towers.filter((entry) => entry.id !== towerId).map((entry) => entry.towerNo),
@@ -91,7 +101,7 @@ export function TowerEditView() {
     [values, tower, settings.fieldControl, settings.towerFields, otherTowerNos, otherLocationNos],
   );
 
-  if (!tower || !values || !result) {
+  if (!tower || !values || !result || !strings || !stringsDraft) {
     return (
       <TowerProgressShell>
         <TowerProgressHero title="Edit tower" icon={Pencil} backTo={towerProgressHref(mappingId, "towers")} />
@@ -103,8 +113,11 @@ export function TowerEditView() {
     );
   }
 
+  // With a list of its own (or as a bay), span lengths live in Strings, not in the details.
+  const ownStrings = strings.bay || strings.mode === "own";
   const builtInColumns = columns.filter(
-    (column): column is TowerFormColumn & { builtIn: TowerBuiltInKey } => Boolean(column.builtIn),
+    (column): column is TowerFormColumn & { builtIn: TowerBuiltInKey } =>
+      Boolean(column.builtIn) && !(ownStrings && column.builtIn === "spanToNextM"),
   );
   // Required is dropped from the fields filled in during an activity's update: their update asks.
   const ownFields = towerFieldsForRecord(settings.towerFields).filter((field) => field.enabled);
@@ -121,7 +134,7 @@ export function TowerEditView() {
       return [field.id, errorFor(field.id, typed)];
     }),
   );
-  const errorCount = Object.keys(result.errors).length;
+  const errorCount = Object.keys(result.errors).length + (stringsDraft.error ? 1 : 0);
 
   const handleSave = async () => {
     if (!project || !actor) return;
@@ -129,14 +142,20 @@ export function TowerEditView() {
     if (errorCount) {
       toast({
         title: "Fix before saving",
-        description: Object.values(result.errors)[0],
+        description: Object.values(result.errors)[0] ?? stringsDraft.error,
         variant: "destructive",
       });
       return;
     }
     setIsSaving(true);
     try {
-      await saveTower(project, result.draft, actor, tower);
+      // Both keys always given, so "a tower" and "the next on the line" are saved as such.
+      await saveTower(
+        project,
+        { ...result.draft, kind: stringsDraft.kind, spansTo: stringsDraft.spansTo },
+        actor,
+        tower,
+      );
       toast({ title: `Tower ${result.draft.towerNo} updated` });
       await reload();
       back.go({ replace: true });
@@ -219,6 +238,15 @@ export function TowerEditView() {
           })}
         </div>
       </section>
+
+      <TowerStringsSection
+        tower={tower}
+        towers={towers}
+        value={strings}
+        onChange={setStrings}
+        disabled={isSaving}
+        error={attempted ? stringsDraft.error : undefined}
+      />
 
       {entryFields.length ? (
         <section className="rounded-2xl border bg-card">

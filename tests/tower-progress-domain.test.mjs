@@ -557,7 +557,9 @@ test('span activities are counted against spans, not towers', () => {
   assert.equal(stringing.total, 2);
   assert.equal(stringing.completed, 2, 'clamped to the number of spans');
   assert.equal(stringing.completionPct, 100);
-  assert.equal(stringing.quantityM, 900);
+  // Counted over the spans themselves (2026-12-15): the last tower carries no span, so its stray
+  // state adds no metres.
+  assert.equal(stringing.quantityM, 600);
 
   const survey = summary.activities.find((a) => a.activity === 'survey');
   assert.equal(survey.total, 3);
@@ -1007,11 +1009,10 @@ test('import skips towers already in the project rather than overwriting their p
   assert.equal(result.towers[0].towerNo, 'T-002');
   assert.equal(result.duplicates.length, 1);
   assert.match(result.duplicates[0].message, /not overwritten|not be overwritten|not overwritten|progress/);
-  // The repeat within the file is a mistake to fix, not a tower to skip (2026-12-14).
-  assert.deepEqual(
-    result.issues.map((issue) => `${issue.row} ${issue.message}`),
-    ['3 Tower t-001 is also on row 2 of this file.'],
-  );
+  // Named again within the file, a tower is where the line goes on from (2026-12-15), not an error.
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(result.continues.map((entry) => entry.row), [3]);
+  assert.deepEqual(result.links, [{ from: 't-001', to: 'T-002' }]);
 });
 
 test('import rejects a bad row rather than importing it with the field dropped', () => {

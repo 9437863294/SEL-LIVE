@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_TOWER_PROGRESS_SETTINGS,
+  buildTowerSpans,
+  calculateTowerProgressSummary,
+  computeTowerProgressPct,
+  emptyActivityState,
+  emptyTowerActivities,
+  isMainSpanUpdate,
+  branchTargetIds,
+  looksLikeBay,
+  readTower,
+  spanActivityState,
+  validateTowerProgressUpdate,
+} from '../src/lib/project-management-tower-progress.ts';
+import { parseTowerImportRows, planTowerImportOrder, planTowerImportTopology } from '../src/lib/project-management-tower-import.ts';
+import { planTowerStretch, spanPath, spanStatusRuns } from '../src/lib/project-management-tower-stretches.ts';
+import { buildPictorialLine, replaySpanStatuses } from '../src/lib/project-management-tower-pictorial.ts';
+import { buildActivityRegisterRows } from '../src/lib/project-management-tower-reports.ts';
+import { TOWER_ACTIVITY_LIST } from '../src/lib/project-management-tower-progress.ts';
+
+/* ── The user's line (2026-12-15) ────────────────────────────────────────────────────────────── */
+//
+//            Bay-1     Bay-2
+//              ↑         ↑
+//              16        17
+//                \      /
+//                  15
+//                  |
+//                  14 — 13 — 12
+
+const tower = (towerNo, sequence, extra = {}, states = {}) => {
+  const activities = emptyTowerActivities();
+  Object.entries(states).forEach(([key, value]) => {
+    activities[key] = { ...activities[key], ...(typeof value === 'string' ? { status: value } : value) };
+  });
+  return { id: `id-${towerNo}`, towerNo, sequence, customFields: {}, activities, overallProgressPct: 0, ...extra };
+};
+
+const LINE = () => [
+  tower('12', 1, { spanToNextM: 300 }),
+  tower('13', 2, { spanToNextM: 310 }),
+  tower('14', 3, { spanToNextM: 320 }),
+  tower('15', 4, { spansTo: [{ towerId: 'id-16', lengthM: 78 }, { towerId: 'id-17', lengthM: 90 }] }),
+  tower('16', 5, { spanToNextM: 11 }),
+  tower('BAY-1', 6, { kind: 'bay', spanToNextM: 61 }),
+  tower('17', 7, { spanToNextM: 62 }),
+  tower('BAY-2', 8, { kind: 'bay', spanToNextM: 88 }),
+];
+
+const spanNames = (spans) => spans.map((span) => `${span.from.towerNo}>${span.to.towerNo}${span.main ? '' : '*'}`);
+
+test('the line’s spans follow each tower’s strings: a fork has two, a bay none', () => {
+  const spans = buildTowerSpans(LINE());
+  assert.deepEqual(spanNames(spans), ['12>13', '13>14', '14>15', '15>16', '15>17*', '16>BAY-1', '17>BAY-2']);
+  assert.equal(spans.find((span) => span.to.towerNo === '17').lengthM, 90);
+  assert.equal(spans.find((span) => span.to.towerNo === 'BAY-1').lengthM, 11, 'the default span carries its tower’s length');
+  assert.ok(looksLikeBay('BAY-1') && looksLikeBay('bay 2') && !looksLikeBay('Bayan-3'));
+});
+
+test('a straight line without bays or lists is as it always was', () => {
+  const spans = buildTowerSpans([tower('T-1', 1, { spanToNextM: 100 }), tower('T-2', 2), tower('T-3', 3)]);
+  assert.deepEqual(spanNames(spans), ['T-1>T-2', 'T-2>T-3']);
+});
+
+test('the summary counts work towers without bays, and every span with its own state', () => {
+  const towers = LINE();
+  towers[3].activities.stringing = { ...emptyActivityState(), status: 'Completed', quantityM: 78 };
+  towers[3].branchActivities = { 'id-17': { stringing: { ...emptyActivityState(), status: 'In Progress' } } };
+  const summary = calculateTowerProgressSummary(towers, DEFAULT_TOWER_PROGRESS_SETTINGS);
+  assert.equal(summary.totalTowers, 6, 'two bays left out');
+  assert.equal(summary.totalSpans, 7);
+  const stringing = summary.activities.find((entry) => entry.activity === 'stringing');
+  assert.equal(stringing.total, 7);
+  assert.equal(stringing.completed, 1);
+  assert.equal(stringing.inProgress, 1, 'the branch 15 → 17 counts on its own');
+  assert.equal(computeTowerProgressPct(towers[5]), 0, 'a bay has no progress of its own');
+});
+
+test('a branch span reads its own state; updates belong to it only when they name it', () => {
+  const towers = LINE();
+  towers[3].branchActivities = { 'id-17': { stringing: { ...emptyActivityState(), status: 'Completed' } } };
+  const [main, branch] = buildTowerSpans(towers).filter((span) => span.from.towerNo === '15');
+  assert.equal(spanActivityState(main, 'stringing').status, 'Not Started');
+  assert.equal(spanActivityState(branch, 'stringing').status, 'Completed');
+  assert.deepEqual(branchTargetIds(towers[3]), ['id-17']);
+  assert.equal(isMainSpanUpdate({}, ['id-17']), true, 'an update from before branches is the main span’s');
+  assert.equal(isMainSpanUpdate({ spanToId: 'id-16' }, ['id-17']), true);
+  assert.equal(isMainSpanUpdate({ spanToId: 'id-17' }, ['id-17']), false);
+});
+
+test('a stored tower reads its bay mark, its strings and its branches’ states tolerantly', () => {
+  const read = readTower('id-15', {
+    towerNo: '15',
+    kind: 'tower',
+    spansTo: [{ towerId: 'id-16', lengthM: '78' }, { towerId: 'id-16' }, { towerId: '' }, { towerId: 'id-17', lengthM: -3 }],
+    branchActivities: { 'id-17': { stringing: { status: 'Completed' }, 'Bad Key': {} } },
+  });
+  assert.equal(read.kind, undefined);
+  assert.deepEqual(read.spansTo, [{ towerId: 'id-16', lengthM: 78 }, { towerId: 'id-17' }]);
+  assert.equal(read.branchActivities['id-17'].stringing.status, 'Completed');
+  assert.equal(readTower('b', { towerNo: 'BAY-1', kind: 'bay' }).kind, 'bay');
+});
+
+test('nothing is recorded on a bay, and a branch is checked against its own state', () => {
+  const towers = LINE();
+  const today = new Date('2026-12-15T12:00:00');
+  const bay = validateTowerProgressUpdate(
+    { activity: 'survey', fromStatus: 'Not Started', toStatus: 'Completed', progressDate: '2026-12-15', remarks: '', reason: '', gps: null, photoKinds: [] },
+    { tower: towers[5], settings: DEFAULT_TOWER_PROGRESS_SETTINGS, today },
+  );
+  assert.ok(bay.errors.some((message) => /BAY-1 is a bay/.test(message)));
+
+  // 15's main span has its photographs; its branch to 17 has none, so completing the branch is short.
+  towers[3].activities.stringing = { ...emptyActivityState(), status: 'In Progress', presentPhotoKinds: ['conductor-pulling', 'span-complete'] };
+  const check = (spanToId) =>
+    validateTowerProgressUpdate(
+      { activity: 'stringing', fromStatus: 'In Progress', toStatus: 'Completed', progressDate: '2026-12-15', remarks: '', reason: '', quantityM: 90, gps: null, photoKinds: [], spanToId },
+      { tower: towers[3], settings: DEFAULT_TOWER_PROGRESS_SETTINGS, today },
+    );
+  assert.equal(check('id-16').errors.some((message) => /photographic evidence/.test(message)), false);
+  assert.equal(check('id-17').errors.some((message) => /photographic evidence/.test(message)), true);
+});
+
+test('a stretch follows the strings, branch included', () => {
+  const towers = LINE();
+  assert.deepEqual(spanNames(spanPath(towers, 'id-14', 'id-BAY-2')), ['14>15', '15>17*', '17>BAY-2']);
+  assert.equal(spanPath(towers, 'id-16', 'id-17'), null, '16 does not string to 17');
+  assert.equal(spanPath(towers, 'id-15', 'id-12'), null, 'not backwards');
+
+  const plan = planTowerStretch({ towers, activity: 'stringing', fromTowerId: 'id-14', toTowerId: 'id-BAY-2', toStatus: 'Completed' });
+  assert.deepEqual(plan.errors, []);
+  assert.deepEqual(plan.writes.map((span) => `${span.tower.towerNo}>${span.nextTower.towerNo}:${span.quantityM}`), ['14>15:320', '15>17:90', '17>BAY-2:62']);
+  assert.equal(plan.writes[1].main, false);
+
+  // One run per unbroken chain: 12 → … → 16 → BAY-1, then the branch 15 → 17 → BAY-2 on its own.
+  const runs = spanStatusRuns(towers, 'stringing');
+  assert.deepEqual(
+    runs.map((run) => `${run.fromTower.towerNo}>${run.toTower.towerNo}:${run.spans}`),
+    ['12>BAY-1:5', '15>BAY-2:2'],
+  );
+});
+
+test('the pictorial line knows each tower’s spans and measures branches from where they leave', () => {
+  const towers = LINE();
+  const { items, routeM } = buildPictorialLine(towers, { activities: [...TOWER_ACTIVITY_LIST] });
+  const byNo = Object.fromEntries(items.map((item) => [item.tower.towerNo, item]));
+  assert.equal(byNo['15'].spans.length, 2);
+  assert.equal(byNo['15'].next.towerNo, '16');
+  assert.equal(byNo['16'].next.towerNo, 'BAY-1');
+  assert.equal(byNo['BAY-1'].last, true);
+  assert.equal(byNo['BAY-1'].bay, true);
+  assert.equal(byNo['17'].chainageM, 300 + 310 + 320 + 90, '17 is measured along 15 → 17');
+  assert.equal(byNo['BAY-2'].chainageM, 300 + 310 + 320 + 90 + 62);
+  assert.equal(routeM, 300 + 310 + 320 + 78 + 90 + 11 + 62);
+
+  const replay = replaySpanStatuses(
+    [
+      { towerId: 'id-15', activity: 'stringing', fromStatus: 'Not Started', toStatus: 'Completed', progressDate: '2026-12-01', spanToId: 'id-17', photos: [], documents: [], verificationState: 'Approved' },
+    ],
+    [...TOWER_ACTIVITY_LIST],
+    '2026-12-10',
+  );
+  const [main, branch] = byNo['15'].spans.map((view) => view.span);
+  assert.equal(replay(main).stringing, 'Not Started');
+  assert.equal(replay(branch).stringing, 'Completed');
+});
+
+test('a span activity’s report lists each span; a tower activity’s leaves the bays out', () => {
+  const towers = LINE();
+  const stringing = buildActivityRegisterRows(towers, [], 'stringing', DEFAULT_TOWER_PROGRESS_SETTINGS);
+  assert.deepEqual(stringing.map((row) => `${row.towerNo}>${row.spanToNo}`), [
+    '12>13', '13>14', '14>15', '15>16', '15>17', '16>BAY-1', '17>BAY-2',
+  ]);
+  assert.equal(new Set(stringing.map((row) => row.rowId)).size, stringing.length, 'each row its own id');
+  // Filtered to 15 alone, its two spans still run where the line says.
+  const filtered = buildActivityRegisterRows([towers[3]], [], 'stringing', DEFAULT_TOWER_PROGRESS_SETTINGS, undefined, towers);
+  assert.deepEqual(filtered.map((row) => row.spanToNo), ['16', '17']);
+  const survey = buildActivityRegisterRows(towers, [], 'survey', DEFAULT_TOWER_PROGRESS_SETTINGS);
+  assert.equal(survey.length, 6, 'no bays');
+});
+
+/* ── The import ─────────────────────────────────────────────────────────────────────────────── */
+
+const FILE = [
+  ['Tower Location No', 'Tower Type', 'Span To Next (m)'],
+  ['12', 'OC+0', '300'],
+  ['13', 'OC+0', '310'],
+  ['14', 'OC+0', '320'],
+  ['15', 'OC+0', '78'],
+  ['16', 'OC+0', '11'],
+  ['BAY-1', 'CKT-1', ''],
+  ['15', 'OC+0', '90'],
+  ['17', 'OC+0', '62'],
+  ['BAY-2', 'CKT-2', ''],
+];
+
+test('the file draws the strings: the second “15” branches from 15, a bay ends its branch', () => {
+  const result = parseTowerImportRows(FILE);
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(result.towers.map((entry) => `${entry.towerNo}${entry.kind === 'bay' ? ' (bay)' : ''}`), [
+    '12', '13', '14', '15', '16', 'BAY-1 (bay)', '17', 'BAY-2 (bay)',
+  ]);
+  assert.deepEqual(result.links, [
+    { from: '12', to: '13', lengthM: 300 },
+    { from: '13', to: '14', lengthM: 310 },
+    { from: '14', to: '15', lengthM: 320 },
+    { from: '15', to: '16', lengthM: 78 },
+    { from: '16', to: 'BAY-1', lengthM: 11 },
+    { from: '15', to: '17', lengthM: 90 },
+    { from: '17', to: 'BAY-2', lengthM: 62 },
+  ]);
+
+  const ids = result.towers.map((entry) => `id-${entry.towerNo}`);
+  const order = planTowerImportOrder(result, []);
+  const topology = planTowerImportTopology(result, [], { ids, order });
+  // Only 15 needs a list of its own; everything else strings to the next on the line.
+  assert.deepEqual(
+    topology.spansTo.map((links, index) => (links ? `${result.towers[index].towerNo}: ${links.map((link) => `${link.towerId}/${link.lengthM ?? '-'}`).join(', ')}` : null)).filter(Boolean),
+    ['15: id-16/78, id-17/90'],
+  );
+
+  // Written as planned, the line is the user's drawing.
+  const written = result.towers.map((entry, index) =>
+    tower(entry.towerNo, order.sequences[index], { id: ids[index], ...entry, ...(topology.spansTo[index] ? { spansTo: topology.spansTo[index] } : {}) }),
+  );
+  assert.deepEqual(spanNames(buildTowerSpans(written)), ['12>13', '13>14', '14>15', '15>16', '15>17*', '16>BAY-1', '17>BAY-2']);
+});
+
+test('re-importing it over towers already there makes the bays and the fork', () => {
+  // As the first import left them: one straight run by number, bays as towers.
+  const existing = ['12', '13', '14', '15', '16', 'BAY-1', '17', 'BAY-2'].map((towerNo, index) =>
+    tower(towerNo, index + 1, { spanToNextM: 50 }),
+  );
+  const result = parseTowerImportRows(FILE, existing.map((entry) => entry.towerNo));
+  assert.equal(result.towers.length, 0);
+  const order = planTowerImportOrder(result, existing);
+  const topology = planTowerImportTopology(result, existing, { ids: [], order });
+  const changes = Object.fromEntries(topology.updates.map((update) => [update.towerNo, update]));
+  assert.equal(changes['BAY-1'].kind, 'bay');
+  assert.equal(changes['BAY-2'].kind, 'bay');
+  assert.deepEqual(changes['15'].spansTo, [{ towerId: 'id-16', lengthM: 78 }, { towerId: 'id-17', lengthM: 90 }]);
+  assert.equal(changes['13'], undefined, 'a tower already stringing where the file says is left alone');
+});

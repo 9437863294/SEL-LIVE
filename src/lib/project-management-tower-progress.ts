@@ -984,6 +984,11 @@ export interface TowerProgressUpdate {
   towerNo: string;
   /** The tower's Location No when the update was recorded. */
   locationNo?: string;
+  /**
+   * Span activities: the structure the span runs to (2026-12-15, when a tower could string to several).
+   * Left out — every update before then — the tower's main span.
+   */
+  spanToId?: string;
   /** Set on the updates a stretch entry wrote. */
   stretch?: TowerStretchRef;
   towerType?: string;
@@ -1066,8 +1071,25 @@ export interface ProjectTower {
   latitude?: number;
   longitude?: number;
   contractor?: string;
-  /** Span to the next tower in metres — what turns "5 spans strung" into "2.8 km". */
+  /**
+   * The length of its main span in metres — what turns "5 spans strung" into "2.8 km". With an own
+   * list of spans (`spansTo`), the first one's length.
+   */
   spanToNextM?: number;
+  /**
+   * "bay": a substation bay — where a line ends. Strings finish on it and it takes no tower work (the
+   * user, 2026-12-15: "bay are already there we dont need to do with"). Left out: a tower.
+   */
+  kind?: "bay";
+  /**
+   * The structures it strings to, each with its span length (2026-12-15: "from a single tower we can
+   * take to multiple tower like from the 15 to 16 and 17"). Never set: the next structure on the line,
+   * at `spanToNextM` — none from a bay or from the last. The first is its main span, recorded in its own
+   * activity state; any others are its branches (`branchActivities`). See `buildTowerSpans`.
+   */
+  spansTo?: TowerSpanLink[];
+  /** The span-activity states of its branch spans, by the structure each runs to. */
+  branchActivities?: Record<string, Partial<Record<TowerActivity, TowerActivityState>>>;
   /**
    * The tower's place on the line (after Location No order). The number in its tower number — or,
    * once a whole schedule is imported, its row in that file (the user, 2026-12-14: "it should be as
@@ -1102,6 +1124,9 @@ export type ProjectTowerDraft = Pick<
   customFields?: TowerCustomFieldValues;
   /** Its place on the line; left out, the number in its tower number. */
   sequence?: number;
+  kind?: "bay";
+  /** Its own list of spans; left out, the next structure on the line (`ProjectTower.spansTo`). */
+  spansTo?: TowerSpanLink[];
 };
 
 /* ── Settings ───────────────────────────────────────────────────────────────────────────────── */
@@ -1842,6 +1867,84 @@ export function compareTowers(
   return a.towerNo.localeCompare(b.towerNo, undefined, { numeric: true, sensitivity: "base" });
 }
 
+/* ── Spans: which structure each tower strings to (2026-12-15) ─────────────────────────────── */
+
+/** One of a tower's spans as stored: the structure it runs to, and its length when known. */
+export interface TowerSpanLink {
+  towerId: string;
+  lengthM?: number;
+}
+
+/** A bay: where a line ends at a substation; strings finish on it, it takes no tower work. */
+export const isBay = (tower: Pick<ProjectTower, "kind">): boolean => tower.kind === "bay";
+
+/** A name that reads as a bay — "BAY-1", "Bay 2" — which an import marks as one. */
+export const looksLikeBay = (name: string): boolean => /^\s*bay\b/i.test(name);
+
+/** One span of the line: a tower to the structure it strings to. */
+export interface TowerSpan {
+  /** `${from}>${to}` — the same span keeps the same id. */
+  id: string;
+  from: ProjectTower;
+  to: ProjectTower;
+  lengthM?: number;
+  /** The tower's first span, recorded in its own activity state; the others are its branches. */
+  main: boolean;
+}
+
+/**
+ * The structures a tower strings to: its own list (those that still exist), or — never set — the next
+ * structure on the line, at its recorded span length. A bay strings to nothing.
+ */
+export function towerSpanLinks(
+  tower: Pick<ProjectTower, "id" | "kind" | "spansTo" | "spanToNextM">,
+  nextOnLine: Pick<ProjectTower, "id"> | undefined,
+  exists: (towerId: string) => boolean,
+): TowerSpanLink[] {
+  if (isBay(tower)) return [];
+  if (tower.spansTo) return tower.spansTo.filter((link) => link.towerId !== tower.id && exists(link.towerId));
+  return nextOnLine ? [{ towerId: nextOnLine.id, ...(tower.spanToNextM ? { lengthM: tower.spanToNextM } : {}) }] : [];
+}
+
+/**
+ * Every span of the line, by the line order of the tower at its near end, each tower's main span
+ * first. On a straight line, one per tower but the last; a tower stringing to two (15 → 16, 15 → 17)
+ * has two; a bay none.
+ */
+export function buildTowerSpans(towers: readonly ProjectTower[]): TowerSpan[] {
+  const line = [...towers].sort(compareTowers);
+  const byId = new Map(line.map((tower) => [tower.id, tower]));
+  return line.flatMap((tower, index) =>
+    towerSpanLinks(tower, line[index + 1], (id) => byId.has(id)).map((link, position) => ({
+      id: `${tower.id}>${link.towerId}`,
+      from: tower,
+      to: byId.get(link.towerId) as ProjectTower,
+      lengthM: link.lengthM,
+      main: position === 0,
+    })),
+  );
+}
+
+/** A span activity's state on one span: the tower's own for its main span, the branch's otherwise. */
+export function spanActivityState(
+  span: Pick<TowerSpan, "from" | "to" | "main">,
+  activity: TowerActivity,
+): TowerActivityState {
+  return span.main
+    ? span.from.activities[activity] ?? emptyActivityState()
+    : span.from.branchActivities?.[span.to.id]?.[activity] ?? emptyActivityState();
+}
+
+/** The structures a tower's branch spans run to: its own list after the first. */
+export function branchTargetIds(tower: Pick<ProjectTower, "kind" | "spansTo">): string[] {
+  return isBay(tower) ? [] : (tower.spansTo ?? []).slice(1).map((link) => link.towerId);
+}
+
+/** Whether an update belongs to its tower's main span: it names no branch of it. */
+export function isMainSpanUpdate(update: Pick<TowerProgressUpdate, "spanToId">, branchIds: readonly string[]): boolean {
+  return !update.spanToId || !branchIds.includes(update.spanToId);
+}
+
 /**
  * Whether a project's line runs by tower number: every tower's place is the number in its name, as
  * it is until a whole schedule is imported in an order of its own. True for a project with no towers.
@@ -1868,6 +1971,37 @@ export function sequencesForNewTowers(
   return towerNos.map((_, index) => last + index + 1);
 }
 
+/** A tower's own list of spans; undefined when it has none (the next on the line applies). */
+function readSpanLinks(raw: unknown): TowerSpanLink[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const links: TowerSpanLink[] = [];
+  for (const entry of raw) {
+    const stored = (entry ?? {}) as Record<string, unknown>;
+    const towerId = typeof stored.towerId === "string" ? stored.towerId.trim() : "";
+    if (!towerId || seen.has(towerId)) continue;
+    seen.add(towerId);
+    const length = finiteNumber(stored.lengthM);
+    links.push(length !== undefined && length > 0 ? { towerId, lengthM: length } : { towerId });
+  }
+  return links;
+}
+
+/** Branch spans' activity states, by the structure each runs to; undefined when there are none. */
+function readBranchActivities(raw: unknown): ProjectTower["branchActivities"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const result: NonNullable<ProjectTower["branchActivities"]> = {};
+  for (const [targetId, states] of Object.entries(raw as Record<string, unknown>)) {
+    if (!targetId || !states || typeof states !== "object") continue;
+    const byActivity: Partial<Record<TowerActivity, TowerActivityState>> = {};
+    for (const [activity, state] of Object.entries(states as Record<string, unknown>)) {
+      if (CONFIG_KEY_PATTERN.test(activity)) byActivity[activity] = readActivityState(state);
+    }
+    if (Object.keys(byActivity).length) result[targetId] = byActivity;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 /** Tolerant read of a stored tower document. */
 export function readTower(id: string, raw: unknown): ProjectTower {
   const stored = (raw ?? {}) as Record<string, unknown>;
@@ -1881,8 +2015,13 @@ export function readTower(id: string, raw: unknown): ProjectTower {
     {} as Record<TowerActivity, TowerActivityState>,
   );
   const sequence = finiteNumber(stored.sequence) ?? parseTowerSequence(towerNo);
+  const spansTo = readSpanLinks(stored.spansTo);
+  const branchActivities = readBranchActivities(stored.branchActivities);
   return {
     id,
+    ...(stored.kind === "bay" ? { kind: "bay" as const } : {}),
+    ...(spansTo ? { spansTo } : {}),
+    ...(branchActivities ? { branchActivities } : {}),
     locationNo: optionalText(stored.locationNo),
     towerNo,
     towerType: optionalText(stored.towerType),
@@ -1912,8 +2051,9 @@ export function readTower(id: string, raw: unknown): ProjectTower {
  * share, earned in full when complete and half when started (activityStatusCredit). A project that
  * does not run an activity switches it off, which takes it out of the count.
  */
-export function computeTowerProgressPct(tower: Pick<ProjectTower, "activities">): number {
-  if (!TOWER_ACTIVITIES.length) return 0;
+export function computeTowerProgressPct(tower: Pick<ProjectTower, "activities"> & { kind?: "bay" }): number {
+  // A bay takes no tower work: it has no progress of its own, and the summary leaves it out.
+  if (!TOWER_ACTIVITIES.length || isBay(tower)) return 0;
   const earned = TOWER_ACTIVITIES.reduce(
     (sum, activity) => sum + activityStatusCredit(tower.activities[activity]?.status ?? "Not Started"),
     0,
@@ -2002,6 +2142,8 @@ export interface TowerProgressUpdateInput {
   towerFields?: TowerCustomFieldValues;
   /** Document slots given a file with this update (Settings › Activities › Documents); left out, none. */
   documentSlots?: string[];
+  /** Span activities: the structure the span runs to — a branch's own state is checked; left out, the main span. */
+  spanToId?: string;
 }
 
 export interface TowerProgressValidation {
@@ -2044,7 +2186,8 @@ export function toDateKey(value: Date): string {
 export function validateTowerProgressUpdate(
   input: TowerProgressUpdateInput,
   options: {
-    tower: Pick<ProjectTower, "activities" | "towerNo"> & Partial<Pick<ProjectTower, "customFields">>;
+    tower: Pick<ProjectTower, "activities" | "towerNo"> &
+      Partial<Pick<ProjectTower, "customFields" | "kind" | "branchActivities" | "spansTo">>;
     settings: Pick<TowerProgressSettings, "evidenceEnforcement" | "requireGps"> &
       Partial<Pick<TowerProgressSettings, "fieldControl" | "towerFields">>;
     today?: Date;
@@ -2058,6 +2201,18 @@ export function validateTowerProgressUpdate(
   const { tower, settings } = options;
   const today = options.today ?? new Date();
   const definition = activityDefinition(input.activity);
+  // The state this update moves on: a branch span's own, when it names one (2026-12-15).
+  const onBranch =
+    definition.measure === "span" &&
+    input.spanToId !== undefined &&
+    branchTargetIds({ kind: tower.kind, spansTo: tower.spansTo }).includes(input.spanToId);
+  const current: TowerActivityState | undefined = onBranch
+    ? tower.branchActivities?.[input.spanToId as string]?.[input.activity] ?? emptyActivityState()
+    : tower.activities[input.activity];
+
+  if (isBay(tower)) {
+    errors.push(`${tower.towerNo} is a bay: strings finish on it, and nothing is recorded on it.`);
+  }
 
   if (
     !rules.anyTransition &&
@@ -2118,7 +2273,7 @@ export function validateTowerProgressUpdate(
   // held to them, as with the tower fields; the pictorial bulk planner checks them itself.
   if (!rules.anyTransition && isActivityComplete(input.toStatus)) {
     const missingDocuments = missingRequiredDocumentSlots(definition, [
-      ...(tower.activities[input.activity]?.presentDocumentSlots ?? []),
+      ...(current?.presentDocumentSlots ?? []),
       ...(input.documentSlots ?? []),
     ]);
     if (missingDocuments.length) {
@@ -2134,7 +2289,7 @@ export function validateTowerProgressUpdate(
   // photographs to say work has started.
   let evidenceShortfall = false;
   if (isActivityComplete(input.toStatus)) {
-    const existing = tower.activities[input.activity]?.presentPhotoKinds ?? [];
+    const existing = current?.presentPhotoKinds ?? [];
     const combined = [...existing, ...input.photoKinds];
     const missing = missingRequiredPhotoKinds(input.activity, combined);
     if (missing.length) {
@@ -2291,10 +2446,14 @@ export interface TowerProgressSummary {
  * work advances instead of jumping when an activity finishes across the whole line.
  */
 export function calculateTowerProgressSummary(
-  towers: readonly ProjectTower[],
+  allStructures: readonly ProjectTower[],
 ): TowerProgressSummary {
+  // Bays take no tower work (2026-12-15); the spans are the line's own (buildTowerSpans), so a
+  // tower stringing to two counts both, and the span into a bay counts once.
+  const towers = allStructures.filter((tower) => !isBay(tower));
+  const spans = buildTowerSpans(allStructures);
   const totalTowers = towers.length;
-  const totalSpans = totalTowers > 0 ? totalTowers - 1 : 0;
+  const totalSpans = spans.length;
 
   const activities = TOWER_ACTIVITY_LIST.map((definition) => {
     const total = definition.measure === "span" ? totalSpans : totalTowers;
@@ -2313,8 +2472,11 @@ export function calculateTowerProgressSummary(
       completionPct: 0,
       quantityM: 0,
     };
-    towers.forEach((tower) => {
-      const state = tower.activities[definition.key];
+    const states =
+      definition.measure === "span"
+        ? spans.map((span) => spanActivityState(span, definition.key))
+        : towers.map((tower) => tower.activities[definition.key] ?? emptyActivityState());
+    states.forEach((state) => {
       summary.quantityM += state.quantityM ?? 0;
       if (isActivityComplete(state.status)) {
         summary.completed += 1;
@@ -2328,8 +2490,7 @@ export function calculateTowerProgressSummary(
       if (state.status === "Blocked") summary.blocked += 1;
       if (state.status === "Hold") summary.hold += 1;
     });
-    // Span activities are recorded on the tower at the near end of the span, so the last tower on
-    // the line carries no span of its own and its state must not count against the denominator.
+    // Counted over the spans themselves, so this can no longer overshoot; kept as a guard.
     if (definition.measure === "span" && summary.completed > totalSpans) {
       summary.completed = totalSpans;
     }

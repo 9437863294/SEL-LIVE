@@ -287,7 +287,12 @@ export function StretchFormView() {
           fromTower,
           toTower,
           spanCount: plan.spans.length,
-          spans: plan.writes.map((span) => ({ tower: span.tower, fromStatus: span.fromStatus, quantityM: span.quantityM })),
+          spans: plan.writes.map((span) => ({
+            tower: span.tower,
+            nextTower: span.nextTower,
+            fromStatus: span.fromStatus,
+            quantityM: span.quantityM,
+          })),
           toStatus,
           progressDate,
           remarks: remarksUse === "hidden" ? "" : remarks,

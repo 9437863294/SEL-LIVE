@@ -42,6 +42,7 @@ import { exportRowsToExcel } from "@/lib/report-excel";
 import {
   TOWER_ACTIVITY_LIST,
   activityStatusStyles,
+  buildTowerSpans,
   activityStatusToken,
   defaultTowerActivity,
   formatCustomFieldValue,
@@ -49,11 +50,14 @@ import {
   hasCompleteEvidence,
   statusesInUse,
   isActivityComplete,
+  isBay,
+  spanActivityState,
   towerFieldSetting,
   towerProgressHref,
   type ProjectTower,
   type TowerActivity,
   type TowerActivityStatus,
+  type TowerSpan,
 } from "@/lib/project-management-tower-progress";
 import { distinctValues, filterTowers } from "@/lib/project-management-tower-reports";
 import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
@@ -91,6 +95,19 @@ export default function TowerRegisterPage() {
  * heading, the filters and the legend (about 20rem), never under 16rem.
  */
 const REGISTER_FRAME = "sm:max-h-[max(16rem,calc(100dvh-20rem))]";
+
+/** How far along a status is, for showing a tower's least advanced span. */
+const STATUS_RANK: Partial<Record<TowerActivityStatus, number>> = {
+  Blocked: 0,
+  Hold: 1,
+  Rejected: 2,
+  "Not Started": 3,
+  "In Progress": 4,
+  "Under Verification": 5,
+  Completed: 6,
+  Approved: 7,
+};
+const statusRank = (status: TowerActivityStatus) => STATUS_RANK[status] ?? 3;
 
 /** Columns for the phone's activity tiles: an even grid for any number of activities. */
 function tileColumns(count: number): string {
@@ -141,6 +158,17 @@ function TowerRegister() {
   const filtered = useMemo(
     () => filterTowers(towers, { search, section, towerType, contractor, status }),
     [towers, search, section, towerType, contractor, status],
+  );
+
+  // Each tower's spans (2026-12-15: a tower may string to several; a bay ends the line).
+  const spansByTower = useMemo(() => {
+    const map = new Map<string, TowerSpan[]>();
+    buildTowerSpans(towers).forEach((span) => map.set(span.from.id, [...(map.get(span.from.id) ?? []), span]));
+    return map;
+  }, [towers]);
+  const branching = useMemo(
+    () => towers.some((tower) => isBay(tower)) || [...spansByTower.values()].some((spans) => spans.length > 1),
+    [towers, spansByTower],
   );
 
   const handleExport = async () => {
@@ -195,7 +223,26 @@ function TowerRegister() {
     definition: (typeof TOWER_ACTIVITY_LIST)[number],
     labelled = false,
   ) => {
-    const state = tower.activities[definition.key];
+    // A bay takes no work; a span activity has nothing to record on a tower stringing nowhere.
+    const spans = spansByTower.get(tower.id) ?? [];
+    if (isBay(tower) || (definition.measure === "span" && !spans.length)) {
+      return (
+        <span
+          key={definition.key}
+          className="block text-center text-[11px] text-muted-foreground"
+          title={isBay(tower) ? "A bay: strings finish here, no tower work" : "No span from this tower"}
+        >
+          {labelled ? `${definition.shortLabel} —` : "—"}
+        </span>
+      );
+    }
+    // A tower stringing to several shows its least advanced span; each is listed on hover.
+    const spanStates =
+      definition.measure === "span" ? spans.map((span) => ({ span, state: spanActivityState(span, definition.key) })) : [];
+    const state =
+      spanStates.length > 1
+        ? spanStates.reduce((least, entry) => (statusRank(entry.state.status) < statusRank(least.status) ? entry.state : least), spanStates[0].state)
+        : tower.activities[definition.key];
     if (!state) return null;
     const evidenceGap =
       isActivityComplete(state.status) && !hasCompleteEvidence(definition.key, state);
@@ -205,9 +252,13 @@ function TowerRegister() {
         type="button"
         onClick={() => openUpdate(tower, definition.key)}
         disabled={!permissions.updateProgress}
-        title={`${definition.label}: ${state.status}${
-          state.completedDate ? ` · ${formatTowerDate(state.completedDate)}` : ""
-        }${evidenceGap ? " · photographs missing" : ""}`}
+        title={
+          spanStates.length > 1
+            ? `${definition.label}: ${spanStates.map((entry) => `${tower.towerNo} → ${entry.span.to.towerNo} ${entry.state.status}`).join(" · ")}`
+            : `${definition.label}: ${state.status}${
+                state.completedDate ? ` · ${formatTowerDate(state.completedDate)}` : ""
+              }${evidenceGap ? " · photographs missing" : ""}`
+        }
         className={cn(
           "w-full rounded-lg px-1.5 py-1 text-[11px] font-semibold transition",
           labelled && "flex flex-col items-center justify-center gap-0.5 px-1 leading-tight",
@@ -298,6 +349,26 @@ function TowerRegister() {
     ...detailColumn(sectionField, (tower) => tower.section),
     ...detailColumn(locationField, (tower) => tower.location),
     ...detailColumn(contractorField, (tower) => tower.contractor),
+    // Where each tower's strings go, once the line branches or ends at bays (2026-12-15).
+    ...(branching
+      ? [
+          {
+            header: "Strings to",
+            mobile: "detail" as const,
+            className: "max-w-48",
+            cell: (tower: ProjectTower) => {
+              const text = isBay(tower)
+                ? "Bay"
+                : (spansByTower.get(tower.id) ?? []).map((span) => span.to.towerNo).join(" · ");
+              return (
+                <span className="block truncate" title={text || undefined}>
+                  {text || "—"}
+                </span>
+              );
+            },
+          },
+        ]
+      : []),
     // The span to the next tower, as imported or typed — what the line and stringing measure by.
     ...(spanField.visible
       ? [

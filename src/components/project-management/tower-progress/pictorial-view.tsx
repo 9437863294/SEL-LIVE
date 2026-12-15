@@ -34,6 +34,7 @@ import {
 import {
   buildPictorialLine,
   pictorialSnapshotRows,
+  replaySpanStatuses,
   replayStatuses,
   replayWeeks,
   type PictorialTower,
@@ -165,9 +166,14 @@ export function TowerPictorialView() {
     () => (isLive || !week ? undefined : replayStatuses(updates, activities, week.end)),
     [isLive, week, updates, activities],
   );
+  // Each span's own, branches included (2026-12-15).
+  const spanStatusesOf = useMemo(
+    () => (isLive || !week ? undefined : replaySpanStatuses(updates, activities, week.end)),
+    [isLive, week, updates, activities],
+  );
   const line = useMemo(
-    () => buildPictorialLine(towers, { activities, statusesOf }),
-    [towers, activities, statusesOf],
+    () => buildPictorialLine(towers, { activities, statusesOf, spanStatusesOf }),
+    [towers, activities, statusesOf, spanStatusesOf],
   );
   const items = line.items;
 

@@ -27,17 +27,36 @@ export interface AuditRequest {
   viewer: AuditViewerContext;
 }
 
+/** What the refusal names, per right. */
+const NEEDS: Partial<Record<keyof AuditRights, string>> = {
+  any: 'one of the Application Update Status screens',
+  dashboard: 'Application Update Status › Dashboard › View',
+  moduleList: 'Application Update Status › Modules › View',
+  users: 'Application Update Status › Users › View',
+  history: 'Application Update Status › History › View',
+  search: 'Application Update Status › Data Search › View',
+  viewDeleted: 'Application Update Status › Deleted Records › View',
+  failed: 'Application Update Status › Failed Activities › View',
+  coverage: 'Application Update Status › Coverage › View',
+  settingsView: 'Application Update Status › Settings › View',
+  settingsEdit: 'Application Update Status › Settings › Edit',
+  export: 'Application Update Status › History › Export',
+};
+
+/** Refuse unless the viewer holds `need`. */
+export function requireRight(viewer: AuditViewerContext, need: keyof AuditRights): void {
+  if (!viewer.rights[need]) throw new AccessDeniedError(`This needs ${NEEDS[need] ?? 'a permission you do not hold'}.`);
+}
+
 /**
  * Authenticate and resolve the viewer. Reads answer as the Switch User target; writes always as the
- * signed-in account. `need` names a right beyond "any reach" the route requires.
+ * signed-in account. Every route needs `need` — by default any one of the activity screens, which is
+ * what opens record and activity details.
  */
-export async function auditRequest(request: Request, need?: keyof AuditRights): Promise<AuditRequest> {
+export async function auditRequest(request: Request, need: keyof AuditRights = 'any'): Promise<AuditRequest> {
   const context = request.method === 'GET' ? await authenticateAccessViewingAs(request) : await authenticateAccess(request);
   const viewer = await auditViewerFor(context);
-  if (!viewer.rights.any && need !== 'settingsView' && need !== 'settingsEdit' && need !== 'coverage') {
-    throw new AccessDeniedError('You do not have access to Application Update Status.');
-  }
-  if (need && !viewer.rights[need]) throw new AccessDeniedError('You do not have permission for this part of Application Update Status.');
+  requireRight(viewer, need);
   return { context, viewer };
 }
 

@@ -35,6 +35,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import {
+  looksLikeBay,
   sequencesForNewTowers,
   towerProgressHref,
   type ProjectTowerDraft,
@@ -296,7 +297,12 @@ export function AddTowersView() {
       );
       const written = await importTowers(
         project,
-        ready.map((entry, index) => ({ ...entry.draft, sequence: places[index] })),
+        // "BAY-1", "Bay 2": a bay, as an import reads it (2026-12-15); Edit tower can change it.
+        ready.map((entry, index) => ({
+          ...entry.draft,
+          sequence: places[index],
+          ...(looksLikeBay(entry.draft.towerNo) ? { kind: "bay" as const } : {}),
+        })),
         actor,
         { action: "Add Towers" },
       );

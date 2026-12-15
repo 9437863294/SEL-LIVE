@@ -71,7 +71,8 @@ export function ModuleExplore({ moduleId, view }: { moduleId: string; view: Expl
     );
   }
 
-  const tabs = EXPLORE_VIEWS.filter((tab) => tab.id !== 'deleted-records' || rights.viewDeleted);
+  // Deleted records and failed activities are permissions of their own, here as everywhere.
+  const tabs = EXPLORE_VIEWS.filter((tab) => (tab.id !== 'deleted-records' || rights.viewDeleted) && (tab.id !== 'failed' || rights.failed));
   const current = tabs.find((tab) => tab.id === view) ?? tabs[0];
 
   return (

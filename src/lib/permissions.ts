@@ -1097,20 +1097,28 @@ export const permissionModules = {
     "Monitoring Policy": ["View", "Edit"],
   },
   // The home page's "Application Update Status" tab and /application-update-status: who changed
-  // what across every module, read from the central audit trail (src/lib/audit). The five
-  // Activity reaches add up. Settings › Audit Logs › View, which has always opened the whole trail
-  // in Settings, counts as "View All" with export, deleted records and coverage
-  // (`auditRightsFrom` in src/lib/audit/audit-permissions.ts); everything else here is nobody's
-  // until it is ticked.
+  // what across every module, read from the central audit trail (src/lib/audit). Every screen
+  // answers only to its own View; "Activity" decides whose activity those screens show, and its
+  // reaches add up (`auditRightsFrom` in src/lib/audit/audit-permissions.ts). Nobody holds any of
+  // these until they are ticked — no other permission opens this module.
   "Application Update Status": {
     "View Module": [],
-    Activity: ["View Own", "View Department", "View Project", "View Module", "View All", "Export"],
-    // Personal fields on the Settings page's list (PAN, salary, bank account…) show as dots
-    // without this. Secrets (passwords, tokens) are never stored at all.
-    "Change Details": ["View Sensitive"],
+    // Also the home page tab.
+    Dashboard: ["View"],
+    Modules: ["View"],
+    Users: ["View"],
+    History: ["View", "Export"],
+    // Finding a record by its id or reference, or any value recorded in a change.
+    "Data Search": ["View"],
     "Deleted Records": ["View"],
+    "Failed Activities": ["View"],
     Coverage: ["View"],
     Settings: ["View", "Edit"],
+    // Whose activity the screens above show. Without one of these they open empty.
+    Activity: ["View Own", "View Department", "View Project", "View Module", "View All"],
+    // Personal fields on the Settings page's list (PAN, salary, bank account…) show as dots
+    // without this, and cannot be searched for. Secrets (passwords, tokens) are never stored.
+    "Change Details": ["View Sensitive"],
   },
   Settings: {
     "View Module": [],

@@ -53,6 +53,8 @@ import {
   activityFormUse,
   activityDefinition,
   activityStatusNeedsReason,
+  buildTowerSpans,
+  spanActivityState,
   cleanCustomFieldValues,
   defaultTowerActivity,
   documentAcceptAttribute,
@@ -135,6 +137,7 @@ export function ProgressUpdateDialog({
   onOpenChange,
   onSaved,
   initialStatus,
+  initialSpanTo,
 }: {
   tower: ProjectTower | null;
   activity: TowerActivity;
@@ -143,8 +146,10 @@ export function ProgressUpdateDialog({
   onSaved?: () => void;
   /** The status to start on, when it is a step the activity allows from where it stands. */
   initialStatus?: TowerActivityStatus;
+  /** A span activity: the span to start on (the structure it runs to); left out, the main span. */
+  initialSpanTo?: string;
 }) {
-  const { project, settings, actor, reload } = useTowerProgress();
+  const { project, towers, settings, actor, reload } = useTowerProgress();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
@@ -169,9 +174,20 @@ export function ProgressUpdateDialog({
   /** The tower fields this activity's update asks for (Settings › Tower fields), as typed. */
   const [towerValues, setTowerValues] = useState<TowerCustomFieldValues>({});
 
-  const state = tower?.activities[selectedActivity];
-  const fromStatus = state?.status ?? "Not Started";
   const definition = activityDefinition(selectedActivity);
+  // A span activity is recorded on one of the tower's spans (2026-12-15: a tower may string to
+  // several) — its main span unless another is picked; each has its own state.
+  const towerSpans = useMemo(
+    () => (tower ? buildTowerSpans(towers).filter((span) => span.from.id === tower.id) : []),
+    [towers, tower],
+  );
+  const [pickedSpanTo, setPickedSpanTo] = useState("");
+  const span =
+    definition.measure === "span"
+      ? towerSpans.find((entry) => entry.to.id === pickedSpanTo) ?? towerSpans[0]
+      : undefined;
+  const state = span ? spanActivityState(span, selectedActivity) : tower?.activities[selectedActivity];
+  const fromStatus = state?.status ?? "Not Started";
 
   // The form's built-in fields as the project labels, shows and requires them (Settings › Field control).
   const dateField = towerFieldSetting(settings.fieldControl, "update", "progressDate");
@@ -205,7 +221,8 @@ export function ProgressUpdateDialog({
     clearPhotos();
     setDocuments([]);
     setOtherName("");
-  }, [open, activity, clearPhotos]);
+    setPickedSpanTo(initialSpanTo ?? "");
+  }, [open, activity, clearPhotos, initialSpanTo]);
 
   // The default next status is the most likely one: the first allowed transition, which for an
   // activity in progress is Completed and for a fresh one In Progress — or Completed, for an
@@ -229,12 +246,12 @@ export function ProgressUpdateDialog({
   // changes the values that moved. Re-seeded when the dialog opens or the activity changes — keyed
   // on the tower's id rather than the object, which a reload replaces, so a refresh never wipes what
   // is being typed. Done while rendering rather than in an effect, so there is no second render.
-  const seedKey = open ? `${tower?.id ?? ""}:${selectedActivity}` : "";
+  const seedKey = open ? `${tower?.id ?? ""}:${selectedActivity}:${span?.id ?? ""}` : "";
   const [seededKey, setSeededKey] = useState("");
   if (seedKey !== seededKey) {
     setSeededKey(seedKey);
     if (seedKey) {
-      setCustomValues({ ...(tower?.activities[selectedActivity]?.customFields ?? {}) });
+      setCustomValues({ ...(state?.customFields ?? {}) });
       // Tower fields start from what the tower holds now.
       setTowerValues({ ...(tower?.customFields ?? {}) });
     }
@@ -315,6 +332,7 @@ export function ProgressUpdateDialog({
         customFields: customValues,
         towerFields: towerValues,
         documentSlots: stagedDocumentSlots,
+        spanToId: span?.to.id,
       },
       { tower, settings },
     );
@@ -332,6 +350,7 @@ export function ProgressUpdateDialog({
     customValues,
     towerValues,
     stagedDocumentSlots,
+    span,
     settings,
   ]);
 
@@ -563,6 +582,8 @@ export function ProgressUpdateDialog({
             customValues,
             state?.customFields ?? {},
           ),
+          // Which of the tower's spans, for a span activity.
+          spanToId: span?.to.id,
           towerFields: towerFieldDefs.length
             ? {
                 ids: towerFieldDefs.map((field) => field.id),
@@ -654,6 +675,28 @@ export function ProgressUpdateDialog({
               </Select>
             </div>
 
+            {/* Which span, when the tower strings to more than one (15 → 16 and 15 → 17). */}
+            {definition.measure === "span" && towerSpans.length > 1 && span ? (
+              <div className="space-y-2">
+                <Label htmlFor="progress-span">Span</Label>
+                <Select value={span.to.id} onValueChange={setPickedSpanTo}>
+                  <SelectTrigger id="progress-span" className="text-left">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {towerSpans.map((entry) => (
+                      <SelectItem key={entry.id} value={entry.to.id}>
+                        <span className="block truncate">
+                          {tower.towerNo} → {entry.to.towerNo}
+                          {entry.lengthM ? ` · ${entry.lengthM} m` : ""} — {spanActivityState(entry, selectedActivity).status}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+
             <div className="space-y-2">
               <Label>{statusField.label}</Label>
               <div className="flex flex-wrap items-center gap-2">
@@ -704,7 +747,7 @@ export function ProgressUpdateDialog({
                   value={quantity}
                   onChange={(event) => setQuantity(event.target.value)}
                   placeholder={
-                    tower.spanToNextM ? `Span to next tower: ${tower.spanToNextM}` : "e.g. 320"
+                    span?.lengthM ? `Span to ${span.to.towerNo}: ${span.lengthM}` : "e.g. 320"
                   }
                 />
               </div>

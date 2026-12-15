@@ -57,6 +57,7 @@ import {
   TOWER_ACTIVITY_LIST,
   activityDefinition,
   daysInCurrentStatus,
+  buildTowerSpans,
   defaultTowerActivity,
   formatCustomFieldValue,
   formatFileSize,
@@ -65,11 +66,14 @@ import {
   formatTowerDate,
   hasCompleteEvidence,
   isActivityComplete,
+  isBay,
   missingRequiredPhotoKinds,
   photoKindLabel,
+  spanActivityState,
   towerFieldSetting,
   towerLabel,
   towerProgressHref,
+  type ProjectTower,
   type TowerActivity,
   type TowerProgressUpdate,
 } from "@/lib/project-management-tower-progress";
@@ -128,6 +132,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
     mappingId,
     project,
     updates,
+    towers,
     settings,
     permissions,
     actor,
@@ -138,6 +143,8 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
 
   const tower = towerById(towerId);
   const [updateActivity, setUpdateActivity] = useState<TowerActivity | null>(null);
+  /** A span activity on a tower stringing to several: which span the update is for. */
+  const [updateSpanTo, setUpdateSpanTo] = useState<string | undefined>(undefined);
   const [deleteTarget, setDeleteTarget] = useState<TowerProgressUpdate | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [planned, setPlanned] = useState<Record<string, string>>({});
@@ -249,13 +256,21 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
     }
   };
 
-  const activityRows = TOWER_ACTIVITY_LIST.filter((definition) => tower.activities[definition.key]).map(
-    (definition) => ({
-      id: definition.key,
-      definition,
-      state: tower.activities[definition.key],
-    }),
-  );
+  // One row per activity; a span activity on a tower stringing to several, one per span — "→ 16",
+  // "→ 17" — each with its own state (2026-12-15). A bay takes no work, so it has none.
+  const ownSpans = buildTowerSpans(towers).filter((span) => span.from.id === tower.id);
+  const activityRows = isBay(tower)
+    ? []
+    : TOWER_ACTIVITY_LIST.filter((definition) => tower.activities[definition.key]).flatMap((definition) =>
+        definition.measure === "span" && ownSpans.length > 1
+          ? ownSpans.map((span) => ({
+              id: `${definition.key}>${span.to.id}`,
+              definition,
+              spanTo: span.to as ProjectTower | undefined,
+              state: spanActivityState(span, definition.key),
+            }))
+          : [{ id: definition.key, definition, spanTo: undefined as ProjectTower | undefined, state: tower.activities[definition.key] }],
+      );
 
   const completedActivities = activityRows.filter(({ state }) => isActivityComplete(state.status)).length;
   const evidenceGaps = activityRows.filter(
@@ -287,7 +302,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       header: "Activity",
       mobile: "title",
       className: "whitespace-nowrap font-medium",
-      cell: ({ definition }) => definition.label,
+      cell: ({ definition, spanTo }) => (spanTo ? `${definition.label} → ${spanTo.towerNo}` : definition.label),
     },
     {
       header: "Status",
@@ -452,8 +467,15 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
             header: "",
             align: "right" as const,
             mobile: "footer" as const,
-            cell: ({ definition }: (typeof activityRows)[number]) => (
-              <Button variant="outline" size="sm" onClick={() => setUpdateActivity(definition.key)}>
+            cell: ({ definition, spanTo }: (typeof activityRows)[number]) => (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setUpdateSpanTo(spanTo?.id);
+                  setUpdateActivity(definition.key);
+                }}
+              >
                 <Camera className="mr-1.5 h-3.5 w-3.5" />
                 Update
               </Button>
@@ -931,6 +953,7 @@ function TowerDetail({ defaultTab }: { defaultTab: TowerDetailTab }) {
       <ProgressUpdateDialog
         tower={tower}
         activity={updateActivity ?? defaultTowerActivity()}
+        initialSpanTo={updateSpanTo}
         open={Boolean(updateActivity)}
         onOpenChange={(open) => !open && setUpdateActivity(null)}
       />

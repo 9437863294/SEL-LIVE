@@ -101,6 +101,13 @@
    "collections": []
   },
   {
+   "route": "/application-update-status/search",
+   "file": "app/(protected)/application-update-status/search/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
    "route": "/application-update-status/settings",
    "file": "app/(protected)/application-update-status/settings/page.tsx",
    "writes": false,

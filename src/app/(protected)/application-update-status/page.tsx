@@ -8,6 +8,7 @@
 import { Workflow } from 'lucide-react';
 
 import { ActionMixChart, DailyActivityChart, ModuleActivityChart, PeopleChart } from '@/components/application-update-status/charts';
+import { FindDataBox } from '@/components/application-update-status/find-data-box';
 import { useSummary } from '@/components/application-update-status/hooks';
 import { AusHeader, AusSuspense, usePeriod } from '@/components/application-update-status/page-frame';
 import { ActivityFigures, ErrorNotice, PendingDays, personName } from '@/components/application-update-status/ui';
@@ -20,7 +21,7 @@ function Dashboard() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <AusHeader title="Dashboard" icon={Workflow} period={period} backFallback="/" />
+      <AusHeader title="Dashboard" icon={Workflow} period={period} backFallback="/" actions={<FindDataBox periodQuery={period.periodQuery} />} />
       {summary.error ? <ErrorNotice message={summary.error} onRetry={summary.reload} /> : null}
       {data ? <PendingDays pending={data.pending} /> : null}
       <ActivityFigures stats={stats} loading={summary.loading} periodQuery={period.periodQuery} />

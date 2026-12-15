@@ -5,7 +5,7 @@ import { pageLabel } from '@/lib/audit/audit-route';
 import { formatIstDateTime } from '@/lib/audit/audit-time';
 import type { AuditEvent } from '@/lib/audit/audit-types';
 import { logServerActivity, requestProvenance } from '@/lib/activity-logger-server';
-import { auditError, auditRequest, json, NO_STORE } from '@/lib/audit/server/audit-api';
+import { auditError, auditRequest, NO_STORE, requireRight } from '@/lib/audit/server/audit-api';
 import { queryEvents, readAuditSettings } from '@/lib/audit/server/audit-store';
 import { auditModuleFor } from '@/lib/audit/audit-registry';
 import { auditModules, departmentMembers, loadDirectory, presentEvent } from '@/lib/audit/server/audit-viewer';
@@ -33,19 +33,19 @@ export async function GET(request: Request) {
     const { context, viewer } = await auditRequest(request, 'export');
     const params = new URL(request.url).searchParams;
     const filters = parseAuditFilters(params);
-    if ((filters.actionType === 'DELETE' || filters.actionTypes?.includes('DELETE')) && !viewer.rights.viewDeleted) {
-      return json({ error: 'Exporting deleted records needs Deleted Records › View.' }, 403);
-    }
+    if (filters.actionType === 'DELETE' || filters.actionTypes?.includes('DELETE')) requireRight(viewer, 'viewDeleted');
+    if (filters.status === 'failed') requireRight(viewer, 'failed');
     const format = params.get('format') === 'csv' ? 'csv' : 'xlsx';
 
     const [settings, directory] = await Promise.all([readAuditSettings(), loadDirectory().catch(() => null)]);
     const departmentUsers = filters.department && directory ? departmentMembers(directory, filters.department) : null;
+    const hiddenFields = viewer.rights.viewSensitive ? [] : settings.sensitiveFields;
 
     const events: AuditEvent[] = [];
     let cursor = decodeAuditCursor(null);
     let truncated = false;
     for (;;) {
-      const page = await queryEvents(filters, viewer, { pageSize: 200, cursor, departmentUserIds: departmentUsers });
+      const page = await queryEvents(filters, viewer, { pageSize: 200, cursor, departmentUserIds: departmentUsers, hiddenFields });
       events.push(...page.rows.map((event) => presentEvent(event, viewer, settings.sensitiveFields)));
       if (!page.nextCursor) break;
       if (events.length >= EXPORT_CAP) {
@@ -54,7 +54,7 @@ export async function GET(request: Request) {
       }
       cursor = decodeAuditCursor(page.nextCursor);
     }
-    const kept = viewer.rights.viewDeleted ? events : events.filter((event) => event.actionType !== 'DELETE');
+    const kept = events;
 
     const modules = auditModules();
     const rows = kept.slice(0, EXPORT_CAP).map((event) => {

@@ -113,9 +113,9 @@ const GUTTER: Record<HomeDesign, string> = {
 function HomeTabs({ work, design }: { work: WorkDashboardState; design: HomeDesign }) {
   const { effective, ready } = useAppearance();
   const dashboardView = effective.dashboardView;
-  // The third tab is shown only to people who may see some activity (see audit-permissions.ts).
+  // The third tab is shown only to people given Application Update Status › Dashboard › View.
   const { rights: auditRights, loading: auditRightsLoading } = useAuditRights();
-  const canSeeActivity = auditRights.any;
+  const canSeeActivity = auditRights.dashboard;
 
   // The remembered tab. `useSyncExternalStore` hands the server render and the hydrating client
   // render the server snapshot (`undefined`, "not read yet"), so both draw "Your work" and the

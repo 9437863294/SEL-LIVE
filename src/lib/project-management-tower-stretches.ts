@@ -17,13 +17,16 @@ import {
   TOWER_ACTIVITY_LIST,
   activityAllowsHold,
   activityDefinition,
+  buildTowerSpans,
   canTransitionActivity,
   compareTowers,
   isActivityComplete,
+  spanActivityState,
   statusesForMode,
   towerLabel,
   validateTowerProgressUpdate,
   type ProjectTower,
+  type TowerSpan,
   type TowerActivity,
   type TowerActivityDefinition,
   type TowerActivityStatus,
@@ -79,8 +82,10 @@ export function stretchTargetStatuses(
 export interface StretchSpanPlan {
   /** The tower at the span's near end — where the span is recorded. */
   tower: ProjectTower;
-  /** The next tower in line, at the span's far end. */
+  /** The structure at the span's far end — the one it strings to. */
   nextTower: ProjectTower;
+  /** The tower's main span (its own state), or one of its branches. */
+  main: boolean;
   fromStatus: TowerActivityStatus;
   /** The span's length from the register, when known. */
   spanM?: number;
@@ -110,6 +115,41 @@ export interface StretchPlan {
 const roundM = (metres: number) => Math.round(metres * 100) / 100;
 
 /**
+ * The spans from one structure to another along the strings (2026-12-15: the line may branch —
+ * 15 → 16 → Bay-1 and 15 → 17 → Bay-2), or null when no strings lead from the first to the second.
+ * On a branching line the way between two structures is one: there is no choosing.
+ */
+export function spanPath(towers: readonly ProjectTower[], fromTowerId: string, toTowerId: string): TowerSpan[] | null {
+  if (fromTowerId === toTowerId) return null;
+  const outward = new Map<string, TowerSpan[]>();
+  for (const span of buildTowerSpans(towers)) {
+    const list = outward.get(span.from.id);
+    if (list) list.push(span);
+    else outward.set(span.from.id, [span]);
+  }
+  const reachedBy = new Map<string, TowerSpan>();
+  const queue = [fromTowerId];
+  const seen = new Set(queue);
+  while (queue.length && !reachedBy.has(toTowerId)) {
+    const at = queue.shift() as string;
+    for (const span of outward.get(at) ?? []) {
+      if (seen.has(span.to.id)) continue;
+      seen.add(span.to.id);
+      reachedBy.set(span.to.id, span);
+      queue.push(span.to.id);
+    }
+  }
+  if (!reachedBy.has(toTowerId)) return null;
+  const path: TowerSpan[] = [];
+  for (let at = toTowerId; at !== fromTowerId; ) {
+    const span = reachedBy.get(at) as TowerSpan;
+    path.unshift(span);
+    at = span.from.id;
+  }
+  return path;
+}
+
+/**
  * Works out what recording a stretch would do, span by span.
  *
  * A stretch records where the work stands now, so a span can go straight from Not Started to
@@ -129,9 +169,7 @@ export function planTowerStretch(input: {
   enteredLengthM?: number;
 }): StretchPlan {
   const definition = activityDefinition(input.activity);
-  const line = lineTowers(input.towers);
-  const fromIndex = line.findIndex((tower) => tower.id === input.fromTowerId);
-  const toIndex = line.findIndex((tower) => tower.id === input.toTowerId);
+  const exists = (id: string) => input.towers.some((tower) => tower.id === id);
   const empty: StretchPlan = {
     activity: input.activity,
     toStatus: input.toStatus,
@@ -142,19 +180,21 @@ export function planTowerStretch(input: {
     totalLengthM: 0,
     errors: [],
   };
-  if (fromIndex < 0 || toIndex < 0) {
+  if (!exists(input.fromTowerId) || !exists(input.toTowerId)) {
     return { ...empty, errors: ["Choose where the stretch starts and ends."] };
   }
-  if (toIndex <= fromIndex) {
+  // Along the strings, branches included (spanPath), rather than down the register's order.
+  const path = spanPath(input.towers, input.fromTowerId, input.toTowerId);
+  if (!path) {
     return { ...empty, errors: ["The stretch must end further along the line than it starts."] };
   }
 
   const completing = isActivityComplete(input.toStatus);
   const spans: StretchSpanPlan[] = [];
-  for (let index = fromIndex; index < toIndex; index += 1) {
-    const tower = line[index];
-    const fromStatus = tower.activities[input.activity]?.status ?? "Not Started";
-    const spanM = tower.spanToNextM && tower.spanToNextM > 0 ? tower.spanToNextM : undefined;
+  for (const span of path) {
+    const tower = span.from;
+    const fromStatus = spanActivityState(span, input.activity).status ?? "Not Started";
+    const spanM = span.lengthM && span.lengthM > 0 ? span.lengthM : undefined;
     let skip: string | undefined;
     if (fromStatus === input.toStatus) {
       skip = `Already ${fromStatus}`;
@@ -166,7 +206,7 @@ export function planTowerStretch(input: {
     ) {
       skip = `${fromStatus} cannot move to ${input.toStatus}`;
     }
-    spans.push({ tower, nextTower: line[index + 1], fromStatus, spanM, skip });
+    spans.push({ tower, nextTower: span.to, main: span.main, fromStatus, spanM, skip });
   }
 
   const writes = spans.filter((span) => !span.skip);
@@ -257,6 +297,7 @@ export function validateTowerStretch(
         gps: details.gps ?? null,
         photoKinds: details.photoKinds,
         customFields: details.customFields,
+        spanToId: span.nextTower.id,
       },
       { tower: span.tower, settings, today },
       { anyTransition: true },
@@ -390,17 +431,36 @@ export function spanStatusGroup(status: TowerActivityStatus): "done" | "active" 
  * Loc 15 under way, Loc 15 → Loc 40 still to do" — which is how a stringing gang reads its line.
  */
 export function spanStatusRuns(towers: readonly ProjectTower[], activity: TowerActivity): SpanStatusRun[] {
-  const line = lineTowers(towers);
+  // The line's own spans, walked chain by chain — 12 → … → 16 → Bay-1, then the branch 15 → 17 →
+  // Bay-2 — so a run carries on only where the next span starts at the structure the last one ended on.
+  const all = buildTowerSpans(towers);
+  const outward = new Map<string, TowerSpan[]>();
+  all.forEach((span) => outward.set(span.from.id, [...(outward.get(span.from.id) ?? []), span]));
+  const visited = new Set<string>();
+  const spans: TowerSpan[] = [];
+  for (const start of all) {
+    let span: TowerSpan | undefined = start;
+    while (span && !visited.has(span.id)) {
+      visited.add(span.id);
+      spans.push(span);
+      span = (outward.get(span.to.id) ?? []).find((next) => !visited.has(next.id));
+    }
+  }
   const runs: SpanStatusRun[] = [];
-  for (let index = 0; index < line.length - 1; index += 1) {
-    const tower = line[index];
-    const state = tower.activities[activity];
+  spans.forEach((span, index) => {
+    const tower = span.from;
+    const state = spanActivityState(span, activity);
     const status = state?.status ?? "Not Started";
-    const metres = isActivityComplete(status) && state?.quantityM ? state.quantityM : tower.spanToNextM;
+    const metres = isActivityComplete(status) && state?.quantityM ? state.quantityM : span.lengthM;
     const last = runs[runs.length - 1];
-    if (last && spanStatusGroup(last.status) === spanStatusGroup(status) && last.lastSpan === index - 1) {
+    if (
+      last &&
+      spanStatusGroup(last.status) === spanStatusGroup(status) &&
+      last.lastSpan === index - 1 &&
+      last.toTower.id === span.from.id
+    ) {
       last.lastSpan = index;
-      last.toTower = line[index + 1];
+      last.toTower = span.to;
       last.spans += 1;
       last.lengthM = roundM(last.lengthM + (metres ?? 0));
       if (!metres) last.unknownLengthSpans += 1;
@@ -412,22 +472,21 @@ export function spanStatusRuns(towers: readonly ProjectTower[], activity: TowerA
         firstSpan: index,
         lastSpan: index,
         fromTower: tower,
-        toTower: line[index + 1],
+        toTower: span.to,
         spans: 1,
         lengthM: roundM(metres ?? 0),
         unknownLengthSpans: metres ? 0 : 1,
       });
     }
-  }
+  });
   return runs;
 }
 
 /** The first span of the line that is not finished — where a gang's next stretch most likely starts. */
 export function firstOpenSpan(towers: readonly ProjectTower[], activity: TowerActivity): ProjectTower | undefined {
-  const line = lineTowers(towers);
-  return line
-    .slice(0, -1)
-    .find((tower) => !isActivityComplete(tower.activities[activity]?.status ?? "Not Started"));
+  return buildTowerSpans(towers).find(
+    (span) => !isActivityComplete(spanActivityState(span, activity).status ?? "Not Started"),
+  )?.from;
 }
 
 /** A stretch's reference, from its two end towers and the number of spans it covers. */

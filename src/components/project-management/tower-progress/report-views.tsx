@@ -381,7 +381,7 @@ function statusCell(status: TowerActivityStatus): ReactNode {
 /** Activity-wise register (§10). */
 function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): GenericTable {
   const definition = activityDefinition(activity);
-  const rows = buildActivityRegisterRows(ctx.towers, ctx.updates, activity, ctx.settings);
+  const rows = buildActivityRegisterRows(ctx.towers, ctx.updates, activity, ctx.settings, undefined, ctx.allTowers);
   // The project's own fields: the tower's marked "Show in register" or put on this activity's page
   // ("Column on page of"), then this activity's marked "Show in register".
   const towerFields = activityReportTowerFieldDefs(ctx.settings.towerFields, activity);
@@ -409,11 +409,12 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
       { key: "remarks", label: "Remarks / reason" },
     ],
     rows: rows.map((row) => ({
-      id: row.towerId,
+      // A span activity lists its spans: "15 → 17" (2026-12-15).
+      id: row.rowId,
       tone: row.status === "Blocked" ? "danger" : !row.evidenceComplete && row.completedDate ? "warn" : undefined,
       cells: {
         ...locCell(ctx, row.towerId, row.towerNo),
-        tower: towerLink(ctx, row.towerId, row.towerNo),
+        tower: towerLink(ctx, row.towerId, row.spanToNo ? `${row.towerNo} → ${row.spanToNo}` : row.towerNo),
         location: dash(row.location),
         type: dash(row.towerType),
         ...fieldCells(towerFields, "tower-field", row.towerFields),
@@ -444,6 +445,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
       excel: (() => {
         const base: Record<string, unknown> = {
           Tower: row.towerNo,
+          ...(definition.measure === "span" ? { "Span to": row.spanToNo ?? "" } : {}),
           Location: row.location,
           Type: row.towerType,
           Contractor: row.contractor,
@@ -462,6 +464,7 @@ function activityRegisterTable(ctx: ReportContext, activity: TowerActivity): Gen
         return {
           ...locExcel(ctx, row.towerId, row.towerNo),
           Tower: base.Tower,
+          ...(definition.measure === "span" ? { "Span to": base["Span to"] } : {}),
           Location: base.Location,
           Type: base.Type,
           ...towerExcel,

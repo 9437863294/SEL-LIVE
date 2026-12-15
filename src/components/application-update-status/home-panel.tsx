@@ -15,8 +15,9 @@ import { ArrowRight } from 'lucide-react';
 
 import { clampPeriod, formatPeriod, periodRange, type PeriodPreset } from '@/lib/audit/audit-time';
 
-import { useSummary } from './hooks';
-import { ActivityFigures, AUS_ROOT, ErrorNotice, ModuleTiles, PendingDays, PeriodPicker, SectionTitle } from './ui';
+import { FindDataBox } from './find-data-box';
+import { useAuditRights, useSummary } from './hooks';
+import { ActivityFigures, AUS_ROOT, ErrorNotice, ModuleTiles, PendingDays, PeriodPicker, ReachNotice, SectionTitle } from './ui';
 
 export default function ApplicationUpdateStatusHome() {
   const [preset, setPreset] = useState<PeriodPreset>('today');
@@ -24,6 +25,7 @@ export default function ApplicationUpdateStatusHome() {
   const period = useMemo(() => (preset === 'custom' ? clampPeriod(custom.from, custom.to) : periodRange(preset)), [preset, custom]);
   const periodQuery = preset === 'custom' ? `from=${period.from}&to=${period.to}` : `preset=${preset}`;
   const summary = useSummary(period);
+  const { rights } = useAuditRights();
   const data = summary.data;
 
   return (
@@ -32,6 +34,7 @@ export default function ApplicationUpdateStatusHome() {
         <h2 className="min-w-0 text-base font-extrabold text-foreground">
           Application activity overview <span className="font-medium text-muted-foreground">· {formatPeriod(period)}</span>
         </h2>
+        <FindDataBox periodQuery={periodQuery} className="ml-auto" />
         <PeriodPicker
           preset={preset}
           period={period}
@@ -40,9 +43,10 @@ export default function ApplicationUpdateStatusHome() {
             setPreset(value);
           }}
           onCustom={(from, to) => setCustom({ from, to })}
-          className="ml-auto"
         />
       </div>
+
+      <ReachNotice />
 
       {summary.error ? <ErrorNotice message={summary.error} onRetry={summary.reload} /> : null}
       {data ? <PendingDays pending={data.pending} /> : null}
@@ -52,10 +56,12 @@ export default function ApplicationUpdateStatusHome() {
       <SectionTitle
         info={data ? `Showing ${data.reach}.` : undefined}
         actions={
-          <Link href={`${AUS_ROOT}/modules?${periodQuery}`} className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
-            All modules
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Link>
+          rights.moduleList ? (
+            <Link href={`${AUS_ROOT}/modules?${periodQuery}`} className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
+              All modules
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          ) : null
         }
       >
         Module-wise update status

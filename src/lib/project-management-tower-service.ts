@@ -44,14 +44,18 @@ import { logUserActivity } from "@/lib/activity-logger";
 import { PM_PROJECT_COLLECTION } from "@/lib/project-management-projects";
 import {
   TOWER_ACTIVITIES,
+  TOWER_ACTIVITY_LIST,
   TOWER_COLLECTION,
   TOWER_SETTINGS_COLLECTION,
   TOWER_SETTINGS_DOC_ID,
   TOWER_UPDATE_COLLECTION,
   applyTowerActivityConfig,
+  branchTargetIds,
   compareTowers,
   computeTowerProgressPct,
+  emptyActivityState,
   emptyTowerActivities,
+  isMainSpanUpdate,
   isTowerActivity,
   isTowerPhotoKind,
   parseTowerSequence,
@@ -73,6 +77,7 @@ import {
   type TowerPhotoKind,
   type TowerProgressSettings,
   type TowerProgressUpdate,
+  type TowerSpanLink,
   type TowerStretchRef,
   type TowerVerificationState,
 } from "@/lib/project-management-tower-progress";
@@ -233,6 +238,7 @@ export function readTowerProgressUpdate(id: string, raw: unknown): TowerProgress
     towerNo: String(stored.towerNo ?? ""),
     locationNo: stored.locationNo ? String(stored.locationNo) : undefined,
     stretch: readStretchRef(stored.stretch),
+    ...(typeof stored.spanToId === "string" && stored.spanToId ? { spanToId: stored.spanToId } : {}),
     towerType: stored.towerType ? String(stored.towerType) : undefined,
     location: stored.location ? String(stored.location) : undefined,
     contractor: stored.contractor ? String(stored.contractor) : undefined,
@@ -410,7 +416,14 @@ const towerPayload = (draft: ProjectTowerDraft) => ({
   latitude: draft.latitude ?? null,
   longitude: draft.longitude ?? null,
   contractor: draft.contractor?.trim() ?? "",
-  spanToNextM: draft.spanToNextM ?? null,
+  // With its own list of spans, the main span's length is the first one's (readers of the single
+  // span keep reading it here); without, as entered.
+  spanToNextM: draft.spansTo ? draft.spansTo[0]?.lengthM ?? null : draft.spanToNextM ?? null,
+  // A bay, or a tower (2026-12-15); and its own list of spans, or null for the next on the line.
+  kind: draft.kind === "bay" ? "bay" : "tower",
+  spansTo: draft.spansTo
+    ? draft.spansTo.map((link) => ({ towerId: link.towerId, ...(link.lengthM ? { lengthM: link.lengthM } : {}) }))
+    : null,
   // Its place on the line: given by an import or Add towers, else the number in its tower number.
   sequence:
     draft.sequence !== undefined && Number.isFinite(draft.sequence)
@@ -432,6 +445,8 @@ const TOWER_EDIT_FIELDS = [
   "longitude",
   "contractor",
   "spanToNextM",
+  "kind",
+  "spansTo",
   "sequence",
   "customFields",
   "updatedAt",
@@ -458,6 +473,9 @@ export async function saveTower(
     const placed: ProjectTowerDraft = {
       ...draft,
       sequence: draft.sequence ?? (followsNumber ? parseTowerSequence(draft.towerNo) : existing.sequence),
+      // A draft that does not say keeps what the tower is and where its strings go.
+      kind: "kind" in draft ? draft.kind : existing.kind,
+      spansTo: "spansTo" in draft ? draft.spansTo : existing.spansTo,
     };
     await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(reference);
@@ -578,26 +596,52 @@ export async function deleteTower(
 /** Firestore's batch ceiling. Import chunks below it so a 500-tower schedule still lands in one go. */
 const BATCH_LIMIT = 450;
 
+/** Ids for towers about to be created, so an import's strings can name them (planTowerImportTopology). */
+export function newTowerIds(context: TowerProjectContext, count: number): string[] {
+  return Array.from({ length: count }, () => doc(towersRef(context.globalProjectId)).id);
+}
+
+/** A change to where a tower stands on the line: its place, whether it is a bay, where it strings to. */
+export interface TowerPlacementChange {
+  id: string;
+  sequence?: number;
+  kind?: "bay";
+  /** Its own span list; null goes back to the next structure on the line. */
+  spansTo?: TowerSpanLink[] | null;
+}
+
 /**
- * Moves towers to new places on the line — a whole schedule re-imported in its own order
- * (planTowerImportOrder). Writes `sequence` and nothing else, so progress and photographs are untouched.
+ * Moves towers to new places on the line, makes them bays or changes where they string to — a whole
+ * schedule re-imported in its own order (planTowerImportOrder, planTowerImportTopology). Writes those
+ * fields and nothing else, so progress and photographs are untouched.
  */
-export async function setTowerSequences(
+export async function updateTowerPlacement(
   context: TowerProjectContext,
-  moves: readonly { id: string; sequence: number }[],
+  changes: readonly TowerPlacementChange[],
   actor: TowerActor,
 ): Promise<number> {
   let written = 0;
-  for (let index = 0; index < moves.length; index += BATCH_LIMIT) {
-    const chunk = moves.slice(index, index + BATCH_LIMIT);
+  for (let index = 0; index < changes.length; index += BATCH_LIMIT) {
+    const chunk = changes.slice(index, index + BATCH_LIMIT);
     const batch = writeBatch(db);
-    chunk.forEach((move) => {
-      batch.update(towerRef(context.globalProjectId, move.id), {
-        sequence: move.sequence,
+    chunk.forEach((change) => {
+      const fields: Record<string, unknown> = {
         updatedAt: serverTimestamp(),
         updatedBy: actor.id,
         updatedByName: actor.name,
-      });
+      };
+      if (change.sequence !== undefined) fields.sequence = change.sequence;
+      if (change.kind === "bay") fields.kind = "bay";
+      if (change.spansTo === null) fields.spansTo = null;
+      else if (change.spansTo) {
+        fields.spansTo = change.spansTo.map((link) => ({
+          towerId: link.towerId,
+          ...(link.lengthM ? { lengthM: link.lengthM } : {}),
+        }));
+        // The main span's length stays where every reader of a single span looks.
+        fields.spanToNextM = change.spansTo[0]?.lengthM ?? null;
+      }
+      batch.update(towerRef(context.globalProjectId, change.id), fields);
     });
     await batch.commit();
     written += chunk.length;
@@ -608,7 +652,7 @@ export async function setTowerSequences(
       userName: actor.name,
       userEmail: actor.email,
       module: "Project Management",
-      action: "Reorder Towers",
+      action: "Place Towers",
       details: { project: context.projectName, towerCount: written },
       recordRef: context.projectName,
     });
@@ -621,15 +665,18 @@ export async function importTowers(
   context: TowerProjectContext,
   drafts: readonly ProjectTowerDraft[],
   actor: TowerActor,
-  /** "Add Towers" when they come from the Add towers page rather than a file. */
-  options: { action?: string } = {},
+  /** "Add Towers" when they come from the Add towers page rather than a file; `ids` made beforehand
+   *  (newTowerIds), one per draft, when the drafts' strings name each other. */
+  options: { action?: string; ids?: readonly string[] } = {},
 ): Promise<number> {
   let written = 0;
   for (let index = 0; index < drafts.length; index += BATCH_LIMIT) {
     const chunk = drafts.slice(index, index + BATCH_LIMIT);
     const batch = writeBatch(db);
-    chunk.forEach((draft) => {
-      batch.set(doc(towersRef(context.globalProjectId)), {
+    chunk.forEach((draft, offset) => {
+      const id = options.ids?.[index + offset];
+      const reference = id ? towerRef(context.globalProjectId, id) : doc(towersRef(context.globalProjectId));
+      batch.set(reference, {
         ...towerPayload(draft),
         activities: emptyTowerActivities(),
         overallProgressPct: 0,
@@ -853,18 +900,38 @@ async function recomputeTower(
     const snapshot = await transaction.get(reference);
     if (!snapshot.exists()) throw new Error(TOWER_CONCURRENT_UPDATE);
     const current = readTower(snapshot.id, snapshot.data());
+    // A tower stringing to several (2026-12-15): its main span from the updates that name no branch,
+    // each branch span from its own.
+    const branchIds = branchTargetIds(current);
+    const mainHistory = history.filter((update) => isMainSpanUpdate(update, branchIds));
     const activities = TOWER_ACTIVITIES.reduce(
       (map, activity) => {
-        map[activity] = recomputeActivityState(activity, history, current.activities[activity]);
+        map[activity] = recomputeActivityState(activity, mainHistory, current.activities[activity]);
         return map;
       },
       {} as Record<TowerActivity, TowerActivityState>,
     );
+    const spanKeys = TOWER_ACTIVITY_LIST.filter((definition) => definition.measure === "span").map(
+      (definition) => definition.key,
+    );
+    const branchActivities: Record<string, Record<string, unknown>> = {};
+    for (const targetId of branchIds) {
+      const own = history.filter((update) => update.spanToId === targetId);
+      branchActivities[targetId] = Object.fromEntries(
+        spanKeys.map((key) => [
+          key,
+          serialiseActivityState(
+            recomputeActivityState(key, own, current.branchActivities?.[targetId]?.[key] ?? emptyActivityState()),
+          ),
+        ]),
+      );
+    }
     transaction.set(
       reference,
       {
         activities: serialiseActivities(activities),
-        overallProgressPct: computeTowerProgressPct({ activities }),
+        branchActivities,
+        overallProgressPct: computeTowerProgressPct({ activities, kind: current.kind }),
         updatedAt: serverTimestamp(),
         updatedBy: actor.id,
         updatedByName: actor.name,
@@ -872,6 +939,7 @@ async function recomputeTower(
       {
         mergeFields: [
           ...activityFieldMask(),
+          "branchActivities",
           "overallProgressPct",
           "updatedAt",
           "updatedBy",
@@ -907,6 +975,8 @@ export interface RecordProgressInput {
    * clears it on the tower. Kept on the update too, as what was entered with it.
    */
   towerFields?: { ids: string[]; values: TowerCustomFieldValues };
+  /** Span activities: the structure the span runs to (a tower stringing to several, 2026-12-15). */
+  spanToId?: string;
 }
 
 /** The tower's own fields, as entered with a progress update: only those that changed are written. */
@@ -1007,6 +1077,7 @@ export async function recordTowerProgressUpdate(
     payload.quantityM = input.quantityM;
   }
   if (documents.length) payload.documents = documents;
+  if (input.spanToId) payload.spanToId = input.spanToId;
   const customFields = readCustomFieldValues(input.customFields ?? {});
   if (Object.keys(customFields).length) payload.customFields = customFields;
   // The tower fields entered with this update, as a record of what the site set at the time.
@@ -1271,7 +1342,8 @@ export interface RecordStretchInput {
   toTower: ProjectTower;
   /** Every span between the ends, written or not — its count goes on the stretch reference. */
   spanCount: number;
-  spans: ReadonlyArray<{ tower: ProjectTower; fromStatus: TowerActivityStatus; quantityM?: number }>;
+  /** `nextTower`: the structure the span runs to — which of the tower's spans it is. */
+  spans: ReadonlyArray<{ tower: ProjectTower; nextTower: ProjectTower; fromStatus: TowerActivityStatus; quantityM?: number }>;
   toStatus: TowerActivityStatus;
   progressDate: string;
   remarks: string;
@@ -1327,6 +1399,8 @@ export async function recordTowerStretch(
           towerType: span.tower.towerType ?? "",
           location: span.tower.location ?? "",
           contractor: span.tower.contractor ?? "",
+          // Which of the tower's spans (2026-12-15: a tower may string to several).
+          spanToId: span.nextTower.id,
           activity: input.activity,
           fromStatus: span.fromStatus,
           toStatus: input.toStatus,
@@ -1366,7 +1440,9 @@ export async function recordTowerStretch(
     throw error;
   }
 
-  await runLimited(input.spans, 6, (span) => recomputeTower(context.globalProjectId, span.tower.id, actor));
+  // Once per tower: a tower whose two spans are both in the stretch is rebuilt once.
+  const towerIds = Array.from(new Set(input.spans.map((span) => span.tower.id)));
+  await runLimited(towerIds, 6, (towerId) => recomputeTower(context.globalProjectId, towerId, actor));
 
   void logUserActivity({
     userId: actor.id,

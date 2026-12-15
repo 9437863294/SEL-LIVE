@@ -1,5 +1,5 @@
 import { authenticateAccess } from '@/lib/access-control-server';
-import { auditError, auditRequest, json } from '@/lib/audit/server/audit-api';
+import { auditError, auditRequest, json, requireRight } from '@/lib/audit/server/audit-api';
 import { peopleFor } from '@/lib/audit/server/audit-summary-api';
 import { queryEvents, readAuditSettings, recordsTouched, storeRelayedEvent } from '@/lib/audit/server/audit-store';
 import { departmentMembers, listRow, loadDirectory, presentEvent } from '@/lib/audit/server/audit-viewer';
@@ -24,15 +24,17 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams;
     const filters = parseAuditFilters(params);
 
-    // Deleted records are their own right, whichever view asks for them.
-    const wantsDeleted = filters.actionType === 'DELETE' || (filters.actionTypes?.length === 1 && filters.actionTypes[0] === 'DELETE');
-    if (wantsDeleted && !viewer.rights.viewDeleted) return json({ error: 'Viewing deleted records needs Deleted Records › View.' }, 403);
+    // Deleted records and failed activities are rights of their own, whichever screen asks.
+    if (filters.actionType === 'DELETE' || filters.actionTypes?.includes('DELETE')) requireRight(viewer, 'viewDeleted');
+    if (filters.status === 'failed') requireRight(viewer, 'failed');
 
-    const directory = await loadDirectory().catch(() => null);
+    const [directory, settings] = await Promise.all([loadDirectory().catch(() => null), readAuditSettings()]);
+    // A value search never looks into fields this viewer sees masked.
+    const hiddenFields = viewer.rights.viewSensitive ? [] : settings.sensitiveFields;
     const departmentUsers = filters.department && directory ? departmentMembers(directory, filters.department) : null;
 
     if (params.get('view') === 'records') {
-      const result = await recordsTouched(filters, viewer);
+      const result = await recordsTouched(filters, viewer, hiddenFields);
       return json(result);
     }
 
@@ -42,10 +44,7 @@ export async function GET(request: Request) {
     const size = Number(params.get('size'));
     const pageSize = PAGE_SIZES.has(size) ? size : 50;
 
-    const [page, settings] = await Promise.all([
-      queryEvents(filters, viewer, { pageSize, cursor, departmentUserIds: departmentUsers }),
-      readAuditSettings(),
-    ]);
+    const page = await queryEvents(filters, viewer, { pageSize, cursor, departmentUserIds: departmentUsers, hiddenFields });
     const rows = page.rows.map((event) => listRow(presentEvent(event, viewer, settings.sensitiveFields)));
     return json({
       ...page,

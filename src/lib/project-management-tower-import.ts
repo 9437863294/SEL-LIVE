@@ -28,6 +28,9 @@
  */
 
 import {
+  compareTowers,
+  isBay,
+  looksLikeBay,
   parseCustomFieldInput,
   sequencesForNewTowers,
   towerFieldsAtEntry,
@@ -35,6 +38,7 @@ import {
   validateTowerDraft,
   type ProjectTower,
   type ProjectTowerDraft,
+  type TowerSpanLink,
   type TowerCustomFieldDef,
   type TowerCustomFieldValues,
   type TowerProgressSettings,
@@ -187,6 +191,10 @@ export interface TowerImportResult {
   issues: TowerImportIssue[];
   /** Rows skipped because the tower already exists in the project. */
   duplicates: TowerImportIssue[];
+  /** Rows naming a tower again: the line goes on from it — a branch (2026-12-15). */
+  continues: TowerImportIssue[];
+  /** The strings the file draws, by tower number, in row order (planTowerImportTopology). */
+  links: Array<{ from: string; to: string; lengthM?: number }>;
   /** Which sheet column each recognised field was read from, for the preview's header mapping. */
   columnMap: Partial<Record<keyof ProjectTowerDraft, string>>;
   /** Which sheet column each of the project's own tower fields was read from, by field id. */
@@ -242,6 +250,8 @@ export function parseTowerImportRows(
     towerRows: [],
     issues: [],
     duplicates: [],
+    continues: [],
+    links: [],
     columnMap: {},
     customColumnMap: {},
     unmappedHeadings: [],
@@ -332,6 +342,18 @@ export function parseTowerImportRows(
   /** Location Nos taken by earlier rows of this file, with the row that took each. */
   const fileLocations = new Map<string, number>();
 
+  // The strings the file draws (2026-12-15): each row strings on to the next, a bay ends a branch,
+  // and a tower named again on a later row means "the line goes on from here" — 15 … 16, BAY-1, 15,
+  // 17, BAY-2 is 15 stringing to 16 and to 17. `at` is where the line stands, `pending` the span
+  // length that row gave.
+  let at: { towerNo: string; bay: boolean } | null = null;
+  let pending: number | undefined;
+  const reach = (towerNo: string, bay: boolean, span: number | undefined) => {
+    if (at && !at.bay) result.links.push({ from: at.towerNo, to: towerNo, ...(pending ? { lengthM: pending } : {}) });
+    at = { towerNo, bay };
+    pending = span;
+  };
+
   rows.slice(headerIndex + 1).forEach((row, offset) => {
     const rowNumber = headerIndex + 2 + offset;
     if (!row.some((value) => String(value ?? "").trim())) return; // blank spacer row
@@ -339,13 +361,22 @@ export function parseTowerImportRows(
     const towerNo = cell(row, "towerNo");
     if (!towerNo) {
       result.issues.push({ row: rowNumber, towerNo: "", message: "Tower number is blank." });
+      at = null;
       return;
     }
-    // A number an earlier row of this file already used is a mistake to fix, not a tower to skip —
-    // two towers cannot share a number ("15" twice: is the second "15A"?).
+    const span = parseNumber(cell(row, "spanToNextM"));
+    if (span === null) {
+      result.issues.push({ row: rowNumber, towerNo, message: `Span "${cell(row, "spanToNextM")}" is not a number.` });
+      at = null;
+      return;
+    }
+    // A number an earlier row of this file already used: the line goes on from that tower, its span
+    // to the next row on this one.
     const earlierRow = fileTowers.get(towerNo.toLowerCase());
     if (earlierRow !== undefined) {
-      result.issues.push({ row: rowNumber, towerNo, message: `Tower ${towerNo} is also on row ${earlierRow} of this file.` });
+      result.continues.push({ row: rowNumber, towerNo, message: `The line goes on from ${towerNo} (row ${earlierRow}).` });
+      at = { towerNo, bay: looksLikeBay(towerNo) };
+      pending = span;
       return;
     }
     if (seen.has(towerNo.toLowerCase())) {
@@ -355,23 +386,22 @@ export function parseTowerImportRows(
         towerNo,
         message: "Already in this project — skipped so recorded progress is not overwritten.",
       });
+      reach(towerNo, looksLikeBay(towerNo), span);
       return;
     }
 
     const latitude = parseCoordinate(cell(row, "latitude"));
     const longitude = parseCoordinate(cell(row, "longitude"));
-    const span = parseNumber(cell(row, "spanToNextM"));
 
+    // A rejected row breaks the strings there, rather than tying its neighbours together.
     if (latitude === null) {
       result.issues.push({ row: rowNumber, towerNo, message: `Latitude "${cell(row, "latitude")}" is not a coordinate.` });
+      at = null;
       return;
     }
     if (longitude === null) {
       result.issues.push({ row: rowNumber, towerNo, message: `Longitude "${cell(row, "longitude")}" is not a coordinate.` });
-      return;
-    }
-    if (span === null) {
-      result.issues.push({ row: rowNumber, towerNo, message: `Span "${cell(row, "spanToNextM")}" is not a number.` });
+      at = null;
       return;
     }
 
@@ -390,6 +420,7 @@ export function parseTowerImportRows(
     }
     if (customError) {
       result.issues.push({ row: rowNumber, towerNo, message: customError });
+      at = null;
       return;
     }
 
@@ -398,16 +429,21 @@ export function parseTowerImportRows(
       const key = foldKey(locationNo);
       if (projectLocations.has(key)) {
         result.issues.push({ row: rowNumber, towerNo, message: `Location No ${locationNo} is already used by another tower.` });
+        at = null;
         return;
       }
       const earlier = fileLocations.get(key);
       if (earlier !== undefined) {
         result.issues.push({ row: rowNumber, towerNo, message: `Location No ${locationNo} is also on row ${earlier} of this file.` });
+        at = null;
         return;
       }
     }
 
+    // "BAY-1", "Bay 2": a bay — the end of a line, with no tower work (2026-12-15).
+    const bay = looksLikeBay(towerNo);
     const draft: ProjectTowerDraft = {
+      ...(bay ? { kind: "bay" as const } : {}),
       ...(locationNo ? { locationNo } : {}),
       towerNo,
       towerType: cell(row, "towerType") || undefined,
@@ -423,6 +459,7 @@ export function parseTowerImportRows(
     const errors = validateTowerDraft(draft, [], config);
     if (errors.length) {
       result.issues.push({ row: rowNumber, towerNo, message: errors[0].message });
+      at = null;
       return;
     }
 
@@ -431,11 +468,118 @@ export function parseTowerImportRows(
     if (locationNo) fileLocations.set(foldKey(locationNo), rowNumber);
     result.towers.push(draft);
     result.towerRows.push(rowNumber);
+    reach(towerNo, bay, span);
   });
 
   // Kept in the file's order — the line's order once imported (the user, 2026-12-14: "it should be
   // as i upload"); sorting by the number in each name put "BAY-1" beside "Prop.1/0").
   return result;
+}
+
+/** What an import makes of the line's strings: each new tower's, and changes to towers already there. */
+export interface TowerImportTopology {
+  /** For each of `result.towers`, its own span list — left out where the next on the line is right. */
+  spansTo: Array<TowerSpanLink[] | undefined>;
+  /** Towers already on the project the file makes a bay, or strings on to somewhere new. */
+  updates: Array<{ id: string; towerNo: string; kind?: "bay"; spansTo?: TowerSpanLink[] | null }>;
+}
+
+const sameLinks = (a: readonly TowerSpanLink[], b: readonly TowerSpanLink[]) =>
+  a.length === b.length &&
+  a.every((link, index) => link.towerId === b[index].towerId && (link.lengthM ?? 0) === (b[index].lengthM ?? 0));
+
+/** The same structures, in the same order, whatever lengths they carry. */
+const sameTargets = (a: readonly TowerSpanLink[], b: readonly TowerSpanLink[]) =>
+  a.length === b.length && a.every((link, index) => link.towerId === b[index].towerId);
+
+/**
+ * The strings an import leaves (2026-12-15: "from a single tower we can take to multiple tower like
+ * fro the 15 to 16 and 17 the they both will connected with the bay"). The file's links (each row to
+ * the next, a repeated tower branching from itself, a bay ending a branch) become each tower's own
+ * span list wherever they differ from what the line would give anyway — the next structure on it —
+ * so a straight schedule stores nothing new. A whole schedule's links replace a tower's; a file of
+ * extra towers adds to an existing tower's. Ids of the new towers are made before they are written,
+ * so links can name them.
+ */
+export function planTowerImportTopology(
+  result: Pick<TowerImportResult, "towers" | "links" | "duplicates">,
+  existing: readonly ProjectTower[],
+  placement: { ids: readonly string[]; order: TowerImportOrder },
+): TowerImportTopology {
+  const { ids, order } = placement;
+  const idByNumber = new Map<string, string>();
+  existing.forEach((tower) => idByNumber.set(foldKey(tower.towerNo), tower.id));
+  result.towers.forEach((tower, index) => idByNumber.set(foldKey(tower.towerNo), ids[index]));
+
+  // The line as it will stand: moved places and new towers included.
+  const moved = new Map(order.moves.map((move) => [move.id, move.sequence]));
+  const placed = [
+    ...existing.map((tower) => ({
+      id: tower.id,
+      towerNo: tower.towerNo,
+      locationNo: tower.locationNo,
+      sequence: moved.get(tower.id) ?? tower.sequence,
+    })),
+    ...result.towers.map((tower, index) => ({
+      id: ids[index],
+      towerNo: tower.towerNo,
+      locationNo: tower.locationNo,
+      sequence: order.sequences[index] ?? 0,
+    })),
+  ].sort(compareTowers);
+  const nextOf = new Map(placed.map((tower, index) => [tower.id, placed[index + 1]?.id]));
+
+  const fileLinks = new Map<string, TowerSpanLink[]>();
+  for (const link of result.links) {
+    const from = idByNumber.get(foldKey(link.from));
+    const to = idByNumber.get(foldKey(link.to));
+    if (!from || !to || from === to) continue;
+    const list = fileLinks.get(from) ?? [];
+    if (!list.some((entry) => entry.towerId === to)) {
+      list.push({ towerId: to, ...(link.lengthM ? { lengthM: link.lengthM } : {}) });
+    }
+    fileLinks.set(from, list);
+  }
+  const lastNewIndex = result.towers.length - 1;
+
+  const spansTo = result.towers.map((tower, index): TowerSpanLink[] | undefined => {
+    if (isBay(tower)) return undefined;
+    const id = ids[index];
+    const links = fileLinks.get(id) ?? [];
+    const next = nextOf.get(id);
+    const fallback: TowerSpanLink[] = next ? [{ towerId: next, ...(tower.spanToNextM ? { lengthM: tower.spanToNextM } : {}) }] : [];
+    // The file's last tower of a file of extra towers strings to whatever the line puts after it.
+    if (!links.length && index === lastNewIndex && !order.wholeSchedule) return undefined;
+    return sameLinks(links, fallback) ? undefined : links;
+  });
+
+  const updates: TowerImportTopology["updates"] = [];
+  const named = new Set(result.duplicates.map((duplicate) => foldKey(duplicate.towerNo)));
+  for (const tower of existing) {
+    if (!named.has(foldKey(tower.towerNo))) continue;
+    const change: TowerImportTopology["updates"][number] = { id: tower.id, towerNo: tower.towerNo };
+    if (!isBay(tower) && looksLikeBay(tower.towerNo)) change.kind = "bay";
+    const bay = change.kind === "bay" || isBay(tower);
+    const links = fileLinks.get(tower.id) ?? [];
+    if (!bay && links.length) {
+      const next = nextOf.get(tower.id);
+      const fallback: TowerSpanLink[] = next ? [{ towerId: next, ...(tower.spanToNextM ? { lengthM: tower.spanToNextM } : {}) }] : [];
+      const current = tower.spansTo ?? fallback;
+      // A whole schedule says where every string goes; extra towers only add strings.
+      const wanted = order.wholeSchedule
+        ? links
+        : [...current, ...links.filter((link) => !current.some((entry) => entry.towerId === link.towerId))];
+      // A tower already stringing where the file says keeps its own lengths: an import leaves an
+      // existing tower's details as they are, and only adds or changes where its strings go.
+      const target = sameTargets(wanted, fallback) ? undefined : wanted;
+      const stored = tower.spansTo;
+      if (!(target === undefined ? stored === undefined : stored !== undefined && sameLinks(stored, target))) {
+        change.spansTo = target ?? null;
+      }
+    }
+    if (change.kind || change.spansTo !== undefined) updates.push(change);
+  }
+  return { spansTo, updates };
 }
 
 /** Where an import puts towers on the line: places for the new ones, and existing ones it moves. */

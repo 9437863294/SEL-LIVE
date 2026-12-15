@@ -105,8 +105,11 @@ const hovered = <T,>(active: boolean | undefined, payload: unknown): T | undefin
   active && Array.isArray(payload) ? ((payload[0] as { payload?: T } | undefined)?.payload ?? undefined) : undefined;
 
 function SrTable({ caption, headers, rows }: { caption: string; headers: string[]; rows: Array<Array<string | number>> }) {
+  // `sr-only` goes on a wrapper, not the table: a table ignores the 1px height and grows to its
+  // rows, so a financial year's 260 hidden rows stretched the page far below its content.
   return (
-    <table className="sr-only">
+    <div className="sr-only">
+    <table>
       <caption>{caption}</caption>
       <thead>
         <tr>
@@ -125,6 +128,7 @@ function SrTable({ caption, headers, rows }: { caption: string; headers: string[
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

@@ -17,7 +17,7 @@
 import { useEffect, useRef } from "react";
 import { Check } from "lucide-react";
 import { towerLabel, type ProjectTower, type TowerActivityDefinition } from "@/lib/project-management-tower-progress";
-import { formatChainage, type PictorialTower } from "@/lib/project-management-tower-pictorial";
+import { formatChainage, type PictorialSpanView, type PictorialTower } from "@/lib/project-management-tower-pictorial";
 import { cn } from "@/lib/utils";
 import { ActivitySwatches, PictorialSpan, PictorialTowerSvg, lookChipStyle } from "./pictorial-drawings";
 import {
@@ -122,13 +122,40 @@ export function PictorialSchematic({
       ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }, [selectedId]);
 
+  // The spans reaching each tower, by the tower they reach (2026-12-15: a tower may string to several).
+  const reaching = new Map<string, Array<{ from: PictorialTower; view: PictorialSpanView }>>();
+  allItems.forEach((from) =>
+    from.spans.forEach((view) =>
+      reaching.set(view.span.to.id, [...(reaching.get(view.span.to.id) ?? []), { from, view }]),
+    ),
+  );
+
   return (
     <div ref={rowsRef} className="flex min-w-0 flex-wrap items-start gap-y-5">
-      {items.map((item) => {
-        const next = allItems[item.index + 1];
-        const spanFollows = !item.last && next !== undefined && shownIds.has(next.tower.id);
+      {items.map((item, position) => {
+        const previous = items[position - 1];
+        const following = items[position + 1];
+        // A span to the tower drawn next sits after this one; any other span reaching this tower — a
+        // branch, 15 → 17 drawn after Bay-1 — sits in front of it, marked with where it comes from.
+        // A tower the filters hide carries no span (a gap).
+        const onward = following ? item.spans.filter((view) => view.span.to.id === following.tower.id) : [];
+        const arriving = (reaching.get(item.tower.id) ?? []).filter(
+          (entry) => shownIds.has(entry.from.tower.id) && entry.from.tower.id !== previous?.tower.id,
+        );
         return (
           <div key={item.tower.id} className="contents">
+            {arriving.map((entry) => (
+              <PictorialSpan
+                key={entry.view.span.id}
+                item={entry.from}
+                view={entry.view}
+                fromLabel={shortName(entry.from.tower)}
+                activities={activities}
+                colours={colours}
+                onClick={() => onTowerClick(entry.from.tower.id)}
+                className="self-stretch pb-[11px]"
+              />
+            ))}
             <TowerCard
               item={item}
               activities={activities}
@@ -138,9 +165,11 @@ export function PictorialSchematic({
               bulkMode={bulkMode}
               onClick={() => onTowerClick(item.tower.id)}
             />
-            {spanFollows ? (
+            {onward.map((view) => (
               <PictorialSpan
+                key={view.span.id}
                 item={item}
+                view={view}
                 activities={activities}
                 colours={colours}
                 onClick={() => onTowerClick(item.tower.id)}
@@ -148,7 +177,7 @@ export function PictorialSchematic({
                 // border and padding: 11px).
                 className="self-stretch pb-[11px]"
               />
-            ) : null}
+            ))}
           </div>
         );
       })}

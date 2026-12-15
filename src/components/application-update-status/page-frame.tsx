@@ -16,7 +16,7 @@ import { permissionModules } from '@/lib/permissions';
 
 import type { ModuleInfo } from './api';
 import { usePeriod, type PeriodState } from './hooks';
-import { AUS_ROOT, PeriodPicker } from './ui';
+import { AUS_ROOT, PeriodPicker, ReachNotice } from './ui';
 
 /** The registry, as the browser builds it from the same lists the server uses. */
 export const AUDIT_MODULE_LIST: ModuleInfo[] = buildAuditModules(Object.keys(permissionModules));
@@ -47,6 +47,7 @@ export function AusHeader({
 }) {
   const back = useBackNavigation(backFallback);
   return (
+    <>
     <PageHeader
       icon={icon}
       title={title}
@@ -63,6 +64,8 @@ export function AusHeader({
         ) : undefined
       }
     />
+    <ReachNotice />
+    </>
   );
 }
 

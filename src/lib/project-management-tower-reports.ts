@@ -19,11 +19,16 @@ import {
   activityDefinition,
   activityStatusToken,
   addDaysToKey,
+  branchTargetIds,
+  buildTowerSpans,
   compareTowers,
   computeTowerProgressPct,
   daysInCurrentStatus,
   hasCompleteEvidence,
   isActivityComplete,
+  isBay,
+  isMainSpanUpdate,
+  spanActivityState,
   isEvidenceClientReady,
   missingRequiredPhotoKinds,
   parseIsoDate,
@@ -583,6 +588,10 @@ export function buildTowerStatusRows(
 /* ── Activity-wise register ─────────────────────────────────────────────────────────────────── */
 
 export interface ActivityRegisterRow {
+  /** Unique per row: the tower, or for a span activity the span. */
+  rowId: string;
+  /** A span activity's row: the structure the span runs to. */
+  spanToNo?: string;
   towerId: string;
   towerNo: string;
   location: string;
@@ -611,10 +620,32 @@ export function buildActivityRegisterRows(
   activity: TowerActivity,
   settings: TowerProgressSettings,
   today: Date = new Date(),
+  /** Every tower, so a span runs where the line says even when a filter hides its far end. */
+  allTowers: readonly ProjectTower[] = towers,
 ): ActivityRegisterRow[] {
-  return towers.map((tower) => {
-    const state = tower.activities[activity];
+  // A tower activity: one row per tower, bays left out. A span activity: one row per span —
+  // "15 → 16" and "15 → 17" each their own (2026-12-15).
+  const shown = new Set(towers.map((tower) => tower.id));
+  const entries =
+    activityDefinition(activity).measure === "span"
+      ? buildTowerSpans(allTowers)
+          .filter((span) => shown.has(span.from.id))
+          .map((span) => ({ tower: span.from, to: span.to as ProjectTower | undefined, main: span.main, state: spanActivityState(span, activity) }))
+      : towers
+          .filter((tower) => !isBay(tower))
+          .map((tower) => ({ tower, to: undefined as ProjectTower | undefined, main: true, state: tower.activities[activity] }));
+  return entries.map(({ tower, to, main, state }) => {
+    // A span's photograph comes from its own updates.
+    const branches = branchTargetIds(tower);
+    const own = to
+      ? updates.filter(
+          (update) =>
+            update.towerId !== tower.id || (main ? isMainSpanUpdate(update, branches) : update.spanToId === to.id),
+        )
+      : updates;
     return {
+      rowId: to ? `${tower.id}>${to.id}` : tower.id,
+      ...(to ? { spanToNo: to.towerNo } : {}),
       towerId: tower.id,
       towerNo: tower.towerNo,
       location: tower.location ?? "",
@@ -629,7 +660,7 @@ export function buildActivityRegisterRows(
       photoCount: state.photoCount,
       evidenceComplete: hasCompleteEvidence(activity, state),
       clientReady: isEvidenceClientReady(activity, state, settings),
-      photo: selectReportPhoto(updates, tower.id, activity, {
+      photo: selectReportPhoto(own, tower.id, activity, {
         requireApproved: settings.clientReportsRequireApprovedPhotos,
       }),
       daysInStatus: daysInCurrentStatus(state, today),
@@ -762,8 +793,11 @@ export function buildPeriodProgressReport(
   range: { fromDate: string; toDate: string; label: string },
   settings: TowerProgressSettings,
 ): PeriodProgressReport {
-  const totalTowers = towers.length;
-  const totalSpans = totalTowers > 0 ? totalTowers - 1 : 0;
+  // Bays take no tower work, and the spans are the line's own — branches included (2026-12-15).
+  const workTowers = towers.filter((tower) => !isBay(tower));
+  const spans = buildTowerSpans(towers);
+  const totalTowers = workTowers.length;
+  const totalSpans = spans.length;
   const towerIds = new Set(towers.map((tower) => tower.id));
   const inRange = (dateKey: string) => dateKey >= range.fromDate && dateKey <= range.toDate;
 
@@ -773,10 +807,11 @@ export function buildPeriodProgressReport(
 
   const lines = TOWER_ACTIVITY_LIST.map((definition) => {
     const total = definition.measure === "span" ? totalSpans : totalTowers;
-    const cumulative = Math.min(
-      total,
-      towers.filter((tower) => isActivityComplete(tower.activities[definition.key].status)).length,
-    );
+    const done =
+      definition.measure === "span"
+        ? spans.filter((span) => isActivityComplete(spanActivityState(span, definition.key).status)).length
+        : workTowers.filter((tower) => isActivityComplete(tower.activities[definition.key].status)).length;
+    const cumulative = Math.min(total, done);
     const completedThisPeriod = periodUpdates.filter(
       (update) => update.activity === definition.key && isFreshCompletion(update),
     );

@@ -37,7 +37,8 @@ import type { ActionType, AuditStatus, ModuleStat, RangeStats } from '@/lib/audi
 import { cn } from '@/lib/utils';
 
 import type { ModuleInfo, PersonInfo } from './api';
-import { withQuery } from './hooks';
+import { useAuditRights, withQuery } from './hooks';
+import type { AuditRights } from '@/lib/audit/audit-permissions';
 
 export const AUS_ROOT = '/application-update-status';
 
@@ -143,6 +144,7 @@ export function ActivityFigures({
   /** A query appended to the tiles' links — a module or person the page is narrowed to. */
   extra?: string;
 }) {
+  const { rights } = useAuditRights();
   if (!stats) {
     return (
       <KpiGrid>
@@ -153,19 +155,21 @@ export function ActivityFigures({
     );
   }
   const h = headlineOf(stats.totals);
-  const link = (path: string, query?: string) => (links ? withQuery(`${AUS_ROOT}${path}`, periodQuery, extra, query) : undefined);
+  // A figure links to its page only for someone who may open that page.
+  const link = (path: string, right: keyof AuditRights, query?: string) =>
+    links && rights[right] ? withQuery(`${AUS_ROOT}${path}`, periodQuery, extra, query) : undefined;
   const last = stats.last;
   return (
     <KpiGrid className={cn(loading && 'opacity-70 transition-opacity')}>
-      <KpiCard label="Total activities" value={n(h.total)} icon={Activity} tone="indigo" href={link('/history')} info="Every recorded action in the period, of every kind — including exports, logins and system jobs." />
-      <KpiCard label="Records created" value={n(h.added)} icon={FilePlus2} tone="emerald" href={link('/history', 'types=CREATE,IMPORT')} info="New records, including rows brought in by an import." />
-      <KpiCard label="Records updated" value={n(h.updated)} icon={PencilLine} tone="blue" href={link('/history', 'types=UPDATE,ATTACHMENT,SUBMIT,RETURN,APPROVE,REJECT,VERIFY,PERMISSION,SYSTEM')} info="Edits, and the workflow moves that change a record: submissions, approvals, rejections, returns, attachments, permission and system updates." />
-      <KpiCard label="Records deleted" value={n(h.deleted)} icon={FileX2} tone="rose" href={link('/deleted-records')} info="Records removed. Each row of the Deleted Records page says who removed what, when, and why where a reason was given." />
-      <KpiCard label="Records restored" value={n(h.restored)} icon={RotateCcw} tone="teal" href={link('/history', 'type=RESTORE')} info="Deleted records brought back." />
-      <KpiCard label="Approval activities" value={n(h.approvals)} icon={CheckCheck} tone="violet" href={link('/history', 'types=APPROVE,VERIFY')} info="Approvals and verifications. These are also counted under Records updated." />
-      <KpiCard label="Active users" value={n(stats.activeUsers)} icon={Users} tone="cyan" href={link('/users')} info="People with at least one recorded action in the period." />
-      <KpiCard label="Active modules" value={n(stats.activeModules)} icon={Boxes} tone="orange" href={link('/modules')} info="Modules with at least one recorded action in the period." />
-      <KpiCard label="Failed operations" value={n(h.failed)} icon={AlertTriangle} tone={h.failed ? 'rose' : 'slate'} href={link('/failed')} info="Actions recorded as failed or refused. Only modules that report their failures to the audit trail appear here; see Coverage." />
+      <KpiCard label="Total activities" value={n(h.total)} icon={Activity} tone="indigo" href={link('/history', 'history')} info="Every recorded action in the period, of every kind — including exports, logins and system jobs." />
+      <KpiCard label="Records created" value={n(h.added)} icon={FilePlus2} tone="emerald" href={link('/history', 'history', 'types=CREATE,IMPORT')} info="New records, including rows brought in by an import." />
+      <KpiCard label="Records updated" value={n(h.updated)} icon={PencilLine} tone="blue" href={link('/history', 'history', 'types=UPDATE,ATTACHMENT,SUBMIT,RETURN,APPROVE,REJECT,VERIFY,PERMISSION,SYSTEM')} info="Edits, and the workflow moves that change a record: submissions, approvals, rejections, returns, attachments, permission and system updates." />
+      <KpiCard label="Records deleted" value={n(h.deleted)} icon={FileX2} tone="rose" href={link('/deleted-records', 'viewDeleted')} info="Records removed. Each row of the Deleted Records page says who removed what, when, and why where a reason was given." />
+      <KpiCard label="Records restored" value={n(h.restored)} icon={RotateCcw} tone="teal" href={link('/history', 'history', 'type=RESTORE')} info="Deleted records brought back." />
+      <KpiCard label="Approval activities" value={n(h.approvals)} icon={CheckCheck} tone="violet" href={link('/history', 'history', 'types=APPROVE,VERIFY')} info="Approvals and verifications. These are also counted under Records updated." />
+      <KpiCard label="Active users" value={n(stats.activeUsers)} icon={Users} tone="cyan" href={link('/users', 'users')} info="People with at least one recorded action in the period." />
+      <KpiCard label="Active modules" value={n(stats.activeModules)} icon={Boxes} tone="orange" href={link('/modules', 'moduleList')} info="Modules with at least one recorded action in the period." />
+      <KpiCard label="Failed operations" value={n(h.failed)} icon={AlertTriangle} tone={h.failed ? 'rose' : 'slate'} href={link('/failed', 'failed')} info="Actions recorded as failed or refused. Only modules that report their failures to the audit trail appear here; see Coverage." />
       <KpiCard
         label="Last activity"
         value={last ? formatRelative(last.at) : '—'}
@@ -200,20 +204,12 @@ function Figure({ label, value, tone }: { label: string; value: string; tone: 'e
   );
 }
 
-export function ModuleTile({ module, stat, periodQuery }: { module: ModuleInfo; stat: ModuleStat | null; periodQuery: string }) {
+export function ModuleTile({ module, stat, periodQuery, linkable = true }: { module: ModuleInfo; stat: ModuleStat | null; periodQuery: string; linkable?: boolean }) {
   const counts = stat?.counts;
   const h = counts ? headlineOf(counts) : null;
   // A name only the log knows has no registry entry to find it by: it travels with the link.
   const href = withQuery(`${AUS_ROOT}/modules/${module.id}`, periodQuery, module.registered ? null : `name=${encodeURIComponent(module.name)}`);
-  return (
-    <Link
-      href={href}
-      className={cn(
-        'group block min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        !stat && 'opacity-75',
-      )}
-      aria-label={`Explore ${module.name}`}
-    >
+  const card = (
       <Card className="flex h-full min-w-0 flex-col gap-3 border-border/70 p-4 shadow-sm transition-shadow group-hover:shadow-md">
         <div className="flex min-w-0 items-start gap-3">
           <ModuleIcon permissionModule={module.permissionModule} />
@@ -225,10 +221,12 @@ export function ModuleTile({ module, stat, periodQuery }: { module: ModuleInfo; 
               {stat?.last ? `Last activity: ${formatRelative(stat.last.at)}` : 'No activity in this period'}
             </p>
           </div>
-          <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-primary">
-            Explore
-            <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-          </span>
+          {linkable ? (
+            <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-primary">
+              Explore
+              <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+            </span>
+          ) : null}
         </div>
         <div className="grid grid-cols-3 gap-2">
           <Figure label="Added" value={h ? `+${n(h.added)}` : '0'} tone="emerald" />
@@ -253,6 +251,19 @@ export function ModuleTile({ module, stat, periodQuery }: { module: ModuleInfo; 
           </p>
         ) : null}
       </Card>
+  );
+  // Without Modules › View there is no module page to explore: the tile is figures only.
+  if (!linkable) return <div className={cn('min-w-0', !stat && 'opacity-75')}>{card}</div>;
+  return (
+    <Link
+      href={href}
+      className={cn(
+        'group block min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        !stat && 'opacity-75',
+      )}
+      aria-label={`Explore ${module.name}`}
+    >
+      {card}
     </Link>
   );
 }
@@ -271,6 +282,7 @@ export function ModuleTiles({
   showQuiet?: boolean;
   loading?: boolean;
 }) {
+  const { rights } = useAuditRights();
   if (!stats) {
     return (
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -294,9 +306,24 @@ export function ModuleTiles({
   return (
     <div className={cn('grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3', loading && 'opacity-70 transition-opacity')}>
       {[...active, ...quiet].map((module) => (
-        <ModuleTile key={module.name} module={module} stat={byName.get(module.name) ?? null} periodQuery={periodQuery} />
+        <ModuleTile key={module.name} module={module} stat={byName.get(module.name) ?? null} periodQuery={periodQuery} linkable={rights.moduleList} />
       ))}
     </div>
+  );
+}
+
+/**
+ * For someone who may open these screens but holds no Activity reach: everything reads zero, and
+ * this says why rather than letting it look like a quiet day.
+ */
+export function ReachNotice() {
+  const { rights, loading } = useAuditRights();
+  if (loading || !rights.any || rights.hasReach) return null;
+  return (
+    <p className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800" role="status">
+      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      You can open these screens, but no activity is shown: whose activity you may see is granted separately, under Application Update Status › Activity (View Own, View Department, View Project, View Module or View All).
+    </p>
   );
 }
 

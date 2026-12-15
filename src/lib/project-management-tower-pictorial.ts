@@ -16,12 +16,17 @@
  */
 
 import {
+  branchTargetIds,
+  buildTowerSpans,
   emptyActivityState,
   isActivityComplete,
+  isBay,
+  isMainSpanUpdate,
   missingRequiredDocumentSlots,
   missingRequiredPhotoKinds,
   photoKindLabel,
   readActivityStatus,
+  spanActivityState,
   towerFieldsForActivity,
   validateCustomFieldValues,
   validateTowerProgressUpdate,
@@ -31,6 +36,7 @@ import {
   type TowerActivityStatus,
   type TowerProgressSettings,
   type TowerProgressUpdate,
+  type TowerSpan,
 } from "./project-management-tower-progress.ts";
 import { recomputeActivityState } from "./project-management-tower-reports.ts";
 import { lineTowers } from "./project-management-tower-stretches.ts";
@@ -39,13 +45,27 @@ import { lineTowers } from "./project-management-tower-stretches.ts";
 export type TowerCategory = "suspension" | "tension";
 
 /** One tower on the line, as the pictorial views draw it at the snapshot. */
+/** One of a tower's spans as the pictorial views draw it at the snapshot. */
+export interface PictorialSpanView {
+  span: TowerSpan;
+  /** The span activities' statuses on this span at the snapshot. */
+  statuses: Record<TowerActivity, TowerActivityStatus>;
+  /** Both ends erected (when the project runs erection), some span activity not done, nothing held. */
+  ready: boolean;
+}
+
 export interface PictorialTower {
   tower: ProjectTower;
   /** Position on the line (lineTowers order: Location No first). */
   index: number;
+  /** It carries no span of its own: a bay, the line's last tower, or the end of a branch. */
   last: boolean;
-  /** The tower the span runs to; undefined for the last. */
+  /** The structure its main span runs to; undefined when it has none. */
   next?: ProjectTower;
+  /** A bay: an end of the line, with no tower work (2026-12-15). */
+  bay: boolean;
+  /** Every span it strings to, its main span first (one on a straight line; 15 → 16 and 17: two). */
+  spans: PictorialSpanView[];
   /** From the tower type (towerCategoryOf); null when the type does not say. */
   category: TowerCategory | null;
   /** How it is drawn and where sections break: the category, with the line's two ends always tension. */
@@ -168,23 +188,45 @@ export function buildPictorialLine(
     activities: readonly TowerActivityDefinition[];
     /** The snapshot: a replayed week's statuses; the live register when left out. */
     statusesOf?: (tower: ProjectTower) => Record<TowerActivity, TowerActivityStatus>;
+    /** The snapshot of each span's span activities (replaySpanStatuses); the live register when left out. */
+    spanStatusesOf?: (span: TowerSpan) => Record<TowerActivity, TowerActivityStatus>;
   },
 ): PictorialLine {
   const { activities } = options;
   const statusesOf = options.statusesOf ?? liveStatuses(activities);
   const runs = new Set(activities.map((definition) => definition.key));
   const spanKeys = activities.filter((definition) => definition.measure === "span").map((definition) => definition.key);
+  const spanStatusesOf =
+    options.spanStatusesOf ??
+    ((span: TowerSpan) =>
+      Object.fromEntries(
+        spanKeys.map((key) => [key, readActivityStatus(spanActivityState(span, key).status)]),
+      ) as Record<TowerActivity, TowerActivityStatus>);
   const line = lineTowers(towers);
   const lastIndex = line.length - 1;
+  // The line's spans (2026-12-15: a tower may string to several, a bay ends the line).
+  const allSpans = buildTowerSpans(towers);
+  const spansFrom = new Map<string, TowerSpan[]>();
+  allSpans.forEach((span) => spansFrom.set(span.from.id, [...(spansFrom.get(span.from.id) ?? []), span]));
+
+  // Chainage along the strings, from the line's first structure: a branch's towers measure from the
+  // tower it leaves; a structure no known span reaches has none.
+  const chainageOf = new Map<string, number | null>();
+  if (line.length) chainageOf.set(line[0].id, 0);
+  for (const tower of line) {
+    const here = chainageOf.get(tower.id);
+    for (const span of spansFrom.get(tower.id) ?? []) {
+      if (chainageOf.has(span.to.id)) continue;
+      const length = span.lengthM && span.lengthM > 0 ? span.lengthM : undefined;
+      chainageOf.set(span.to.id, here === undefined || here === null || length === undefined ? null : here + length);
+    }
+  }
 
   // First pass: what each tower is, where it stands, and what is held on it.
-  let chainage: number | null = 0;
   const base = line.map((tower, index) => {
     const category = towerCategoryOf(tower.towerType);
     const drawAs: TowerCategory = index === 0 || index === lastIndex ? "tension" : category ?? "suspension";
-    const chainageM = chainage;
-    const length = spanLength(tower);
-    chainage = chainage === null || length === undefined ? null : chainage + length;
+    const chainageM = chainageOf.get(tower.id) ?? null;
     const statuses = statusesOf(tower);
     const holds = activities
       .filter((definition) => isHeld(statuses[definition.key] ?? "Not Started"))
@@ -249,28 +291,44 @@ export function buildPictorialLine(
     return found?.index ?? 1;
   };
 
+  const baseById = new Map(base.map((entry) => [entry.tower.id, entry]));
+  // A bay needs no erection: a span into one is ready once its tower is up.
+  const upAt = (entry: (typeof base)[number]) => isBay(entry.tower) || erected(entry);
+
   const items: PictorialTower[] = base.map((entry) => {
-    const last = entry.index === lastIndex;
-    const nextEntry = last ? undefined : base[entry.index + 1];
+    const spans: PictorialSpanView[] = (spansFrom.get(entry.tower.id) ?? []).map((span) => {
+      const statuses = spanStatusesOf(span);
+      const far = baseById.get(span.to.id);
+      return {
+        span,
+        statuses,
+        ready:
+          far !== undefined &&
+          spanKeys.length > 0 &&
+          upAt(entry) &&
+          upAt(far) &&
+          spanKeys.some((key) => !complete(statuses, key)) &&
+          entry.holds.length === 0 &&
+          far.holds.length === 0,
+      };
+    });
+    const main = spans[0];
+    const last = main === undefined;
+    const nextEntry = main ? baseById.get(main.span.to.id) : undefined;
     const readyForErection =
+      !isBay(entry.tower) &&
       runs.has("erection") &&
       (!runs.has("foundation") || complete(entry.statuses, "foundation")) &&
       !complete(entry.statuses, "erection") &&
       entry.holds.length === 0;
-    const readyForStringing =
-      !last &&
-      nextEntry !== undefined &&
-      spanKeys.length > 0 &&
-      erected(entry) &&
-      erected(nextEntry) &&
-      spanKeys.some((key) => !complete(entry.statuses, key)) &&
-      entry.holds.length === 0 &&
-      nextEntry.holds.length === 0;
+    const readyForStringing = main?.ready ?? false;
     return {
       tower: entry.tower,
       index: entry.index,
       last,
       next: nextEntry?.tower,
+      bay: isBay(entry.tower),
+      spans,
       category: entry.category,
       drawAs: entry.drawAs,
       chainageM: entry.chainageM,
@@ -284,11 +342,9 @@ export function buildPictorialLine(
 
   let routeM = 0;
   let unknownSpans = 0;
-  line.forEach((tower, index) => {
-    if (index === lastIndex) return;
-    const length = spanLength(tower);
-    if (length === undefined) unknownSpans += 1;
-    else routeM += length;
+  allSpans.forEach((span) => {
+    if (span.lengthM && span.lengthM > 0) routeM += span.lengthM;
+    else unknownSpans += 1;
   });
   const contractors = new Set(
     line.map((tower) => (tower.contractor ?? "").trim().toLowerCase()).filter(Boolean),
@@ -363,13 +419,43 @@ export function replayStatuses(
     else byTower.set(update.towerId, [update]);
   }
   return (tower) => {
-    const history = byTower.get(tower.id) ?? [];
+    // The tower's own state: its branch spans' updates are theirs (replaySpanStatuses).
+    const branches = branchTargetIds(tower);
+    const history = (byTower.get(tower.id) ?? []).filter((update) => isMainSpanUpdate(update, branches));
     return Object.fromEntries(
       activities.map((definition) => [
         definition.key,
         history.length
           ? recomputeActivityState(definition.key, history, emptyActivityState()).status
           : "Not Started",
+      ]),
+    ) as Record<TowerActivity, TowerActivityStatus>;
+  };
+}
+
+/** Each span's span-activity statuses at the end of `asOf`, as replayStatuses does for towers. */
+export function replaySpanStatuses(
+  updates: readonly TowerProgressUpdate[],
+  activities: readonly TowerActivityDefinition[],
+  asOf: string,
+): (span: TowerSpan) => Record<TowerActivity, TowerActivityStatus> {
+  const spanKeys = activities.filter((definition) => definition.measure === "span");
+  const byTower = new Map<string, TowerProgressUpdate[]>();
+  for (const update of updates) {
+    if (!parseKey(update.progressDate) || update.progressDate > asOf) continue;
+    const list = byTower.get(update.towerId);
+    if (list) list.push(update);
+    else byTower.set(update.towerId, [update]);
+  }
+  return (span) => {
+    const branches = branchTargetIds(span.from);
+    const history = (byTower.get(span.from.id) ?? []).filter((update) =>
+      span.main ? isMainSpanUpdate(update, branches) : update.spanToId === span.to.id,
+    );
+    return Object.fromEntries(
+      spanKeys.map((definition) => [
+        definition.key,
+        history.length ? recomputeActivityState(definition.key, history, emptyActivityState()).status : "Not Started",
       ]),
     ) as Record<TowerActivity, TowerActivityStatus>;
   };
@@ -408,7 +494,8 @@ export function planBulkCompletion(input: {
   for (const item of items) {
     const tower = item.tower;
     if (!selectedIds.has(tower.id)) continue;
-    if (isSpan && item.last) {
+    // A bay takes no work at all; a span activity needs a span to record on.
+    if (item.bay || (isSpan && item.last)) {
       plan.notApplicable.push(tower);
       continue;
     }

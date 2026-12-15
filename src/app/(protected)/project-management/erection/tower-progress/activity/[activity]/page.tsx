@@ -41,6 +41,9 @@ import {
   ACTIVITY_ROUTE_SEGMENTS,
   TOWER_ACTIVITY_LIST,
   activityDefinition,
+  buildTowerSpans,
+  isBay,
+  spanActivityState,
   activityFromRouteSegment,
   calculateTowerProgressSummary,
   daysInCurrentStatus,
@@ -95,6 +98,8 @@ import { StatusBadge } from "@/components/shared/status-badge";
 interface ActivityRow {
   id: string;
   tower: ProjectTower;
+  /** Span activities: the structure the row's span runs to (one row per span, 2026-12-15). */
+  spanTo?: ProjectTower;
   state: TowerActivityState;
   missing: TowerPhotoKind[];
   evidenceGap: boolean;
@@ -120,6 +125,8 @@ function ActivityWorkspace() {
   const [contractor, setContractor] = useState("All");
   const [status, setStatus] = useState<TowerActivityStatus | "All">("All");
   const [updateTower, setUpdateTower] = useState<ProjectTower | null>(null);
+  /** For a span activity: which of the tower's spans the update is for. */
+  const [updateSpanTo, setUpdateSpanTo] = useState<string | undefined>(undefined);
 
   const sections = useMemo(() => distinctValues(towers, "section"), [towers]);
   const contractors = useMemo(() => distinctValues(towers, "contractor"), [towers]);
@@ -137,13 +144,16 @@ function ActivityWorkspace() {
     return byTower;
   }, [updates, activity]);
 
+  const isSpanActivity = activity ? activityDefinition(activity).measure === "span" : false;
+  // A span activity's status is each span's own, so its status filter is applied to the spans below.
   const filtered = useMemo(
     () =>
       activity
-        ? filterTowers(towers, { search, section, contractor, status }, activity)
+        ? filterTowers(towers, { search, section, contractor, status: isSpanActivity ? "All" : status }, activity)
         : [],
-    [towers, search, section, contractor, status, activity],
+    [towers, search, section, contractor, status, activity, isSpanActivity],
   );
+  const allSpans = useMemo(() => buildTowerSpans(towers), [towers]);
 
   const summary = useMemo(
     // Towers are reloaded with the settings, so they already reflect the activity list.
@@ -198,20 +208,30 @@ function ActivityWorkspace() {
   const towerColumnFields = towerFieldsOnActivityPage(settings.towerFields, activity);
 
   // This activity's state per tower, worked out once rather than in every cell.
-  const rows: ActivityRow[] = filtered
-    .filter((tower) => tower.activities[activity])
-    .map((tower) => {
-      const state = tower.activities[activity];
-      const missing = missingRequiredPhotoKinds(activity, state.presentPhotoKinds);
-      return {
-        id: tower.id,
-        tower,
-        state,
-        missing,
-        evidenceGap: isActivityComplete(state.status) && missing.length > 0,
-        days: daysInCurrentStatus(state),
-      };
-    });
+  const toRow = (id: string, tower: ProjectTower, state: TowerActivityState, spanTo?: ProjectTower): ActivityRow => {
+    const missing = missingRequiredPhotoKinds(activity, state.presentPhotoKinds);
+    return {
+      id,
+      tower,
+      ...(spanTo ? { spanTo } : {}),
+      state,
+      missing,
+      evidenceGap: isActivityComplete(state.status) && missing.length > 0,
+      days: daysInCurrentStatus(state),
+    };
+  };
+  // A tower activity: one row per tower, bays left out (they take no tower work). A span activity:
+  // one row per span — 15 → 16 and 15 → 17 each their own (2026-12-15).
+  const filteredIds = new Set(filtered.map((tower) => tower.id));
+  const rows: ActivityRow[] =
+    definition.measure === "span"
+      ? allSpans
+          .filter((span) => filteredIds.has(span.from.id))
+          .map((span) => toRow(span.id, span.from, spanActivityState(span, activity), span.to))
+          .filter((row) => status === "All" || row.state.status === status)
+      : filtered
+          .filter((tower) => !isBay(tower) && tower.activities[activity])
+          .map((tower) => toRow(tower.id, tower, tower.activities[activity]));
 
   const columns: PmListColumn<ActivityRow>[] = [
     // Location No — the tower's place on the line — first; on a phone it heads the card instead.
@@ -243,6 +263,17 @@ function ActivityWorkspace() {
         </Link>
       ),
     },
+    // A span activity's row is a span: where it runs to, beside the tower it leaves (2026-12-15).
+    ...(definition.measure === "span"
+      ? [
+          {
+            header: "Span to",
+            className: "whitespace-nowrap",
+            cell: ({ spanTo }: ActivityRow) =>
+              spanTo ? `${spanTo.towerNo}${isBay(spanTo) ? " (bay)" : ""}` : "—",
+          },
+        ]
+      : []),
     // One value per column — the type beside the tower number, not under it (the user,
     // 2026-12-05: "keep it complete column format", "overall remove this").
     ...(typeField.visible
@@ -407,8 +438,15 @@ function ActivityWorkspace() {
             header: "",
             align: "right" as const,
             mobile: "footer" as const,
-            cell: ({ tower }: ActivityRow) => (
-              <Button variant="outline" size="sm" onClick={() => setUpdateTower(tower)}>
+            cell: ({ tower, spanTo }: ActivityRow) => (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setUpdateSpanTo(spanTo?.id);
+                  setUpdateTower(tower);
+                }}
+              >
                 <Camera className="mr-1.5 h-3.5 w-3.5" />
                 Update
               </Button>
@@ -621,6 +659,7 @@ function ActivityWorkspace() {
       <ProgressUpdateDialog
         tower={updateTower}
         activity={activity}
+        initialSpanTo={updateSpanTo}
         open={Boolean(updateTower)}
         onOpenChange={(open) => !open && setUpdateTower(null)}
       />

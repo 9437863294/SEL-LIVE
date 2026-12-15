@@ -297,11 +297,20 @@ async function scanPage(
 export async function queryEvents(
   filters: AuditFilters,
   viewer: AuditViewerContext,
-  options: { pageSize: number; cursor: AuditCursor | null; departmentUserIds?: ReadonlySet<string> | null },
+  options: {
+    pageSize: number;
+    cursor: AuditCursor | null;
+    departmentUserIds?: ReadonlySet<string> | null;
+    /** Fields a value search must not look into: the sensitive list, for viewers who see them masked. */
+    hiddenFields?: readonly string[];
+  },
 ): Promise<EventPage> {
   const departmentUserIds = options.departmentUserIds ?? null;
+  // Deletions are their own right: without it they are left out of every list.
   const accept = (event: AuditEvent) =>
-    visibleToViewer(viewer, event) && eventMatchesFilters(event, filters, departmentUserIds ?? undefined);
+    visibleToViewer(viewer, event) &&
+    (viewer.rights.viewDeleted || event.actionType !== 'DELETE') &&
+    eventMatchesFilters(event, filters, { departmentUserIds: departmentUserIds ?? undefined, hiddenFields: options.hiddenFields });
 
   if (filters.record) {
     const events = (await recordEvents(filters.record)).filter(accept).sort((a, b) => b.at - a.at);
@@ -360,9 +369,10 @@ export interface RecordSummary {
 export async function recordsTouched(
   filters: AuditFilters,
   viewer: AuditViewerContext,
+  hiddenFields: readonly string[] = [],
 ): Promise<{ records: RecordSummary[]; scanned: number; partial: boolean }> {
   // One scan's worth of the period's events; those naming a record are grouped by it.
-  const page = await queryEvents({ ...filters, record: undefined }, viewer, { pageSize: MAX_SCAN, cursor: null });
+  const page = await queryEvents({ ...filters, record: undefined }, viewer, { pageSize: MAX_SCAN, cursor: null, hiddenFields });
   const byRecord = new Map<string, RecordSummary>();
   for (const event of page.rows) {
     if (!event.recordId && !event.recordRef) continue;
