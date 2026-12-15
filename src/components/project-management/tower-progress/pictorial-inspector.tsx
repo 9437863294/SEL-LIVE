@@ -268,7 +268,8 @@ export function PictorialInspector({
     const allowed = nextActivityStatuses(status, definition.recording, definition.allowHold);
     const busy = busyKey === definition.key;
     const colour = colours[definition.key] ?? "#475569";
-    const holds = item.holds.filter((hold) => hold.activity === definition.key);
+    // Its own and its main span's: a branch span's hold is that span's (the inspector records main spans).
+    const holds = item.holds.filter((hold) => hold.activity === definition.key && !hold.spanTo);
     const notes = prerequisiteNotes(definition);
     const checklist = definition.fields.filter((field) => field.enabled && field.type === "checkbox");
     const values = tower.activities[definition.key]?.customFields ?? {};

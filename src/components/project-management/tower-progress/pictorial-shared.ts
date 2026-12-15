@@ -18,7 +18,7 @@ import type {
   TowerActivityStatus,
   TowerProgressSettings,
 } from "@/lib/project-management-tower-progress";
-import { isActivityComplete } from "@/lib/project-management-tower-progress";
+import { isActivityComplete, leastAdvancedStatus } from "@/lib/project-management-tower-progress";
 import type { PictorialTower, ReplayWeek } from "@/lib/project-management-tower-pictorial";
 
 /* ── Colours ────────────────────────────────────────────────────────────────────────────────── */
@@ -62,6 +62,32 @@ export function lookOf(status: TowerActivityStatus | undefined): Look {
   if (status === "In Progress") return "active";
   if (status === "Hold" || status === "Blocked" || status === "Rejected") return "hold";
   return "todo";
+}
+
+/**
+ * A span activity's look on a tower: on its one span, or — a tower stringing to several (15 → 16 and
+ * 17) — on its least advanced span, as the register shows it.
+ */
+export function spanLookOf(item: Pick<PictorialTower, "spans" | "statuses">, activity: TowerActivity): Look {
+  if (item.spans.length <= 1) return lookOf(item.statuses[activity]);
+  return lookOf(leastAdvancedStatus(item.spans.map((view) => view.statuses[activity] ?? "Not Started")));
+}
+
+/**
+ * The structures a branch reaches, by the tower it leaves: those whose span in comes from somewhere
+ * other than the structure just before them on the line — 17, after Bay-1, reached from 15.
+ */
+export function branchSources(line: readonly PictorialTower[]): Map<string, PictorialTower> {
+  const before = new Map(line.map((item, position) => [item.tower.id, line[position - 1]?.tower.id]));
+  const sources = new Map<string, PictorialTower>();
+  for (const item of line) {
+    for (const view of item.spans) {
+      if (before.get(view.span.to.id) !== item.tower.id && !sources.has(view.span.to.id)) {
+        sources.set(view.span.to.id, item);
+      }
+    }
+  }
+  return sources;
 }
 
 /** The fill for a part in a look: the activity's own colour once done. */

@@ -54,6 +54,15 @@ export interface PictorialSpanView {
   ready: boolean;
 }
 
+/** Something held on a tower: one of its activities, or one on a branch span of it (`spanTo`). */
+export interface PictorialHold {
+  activity: TowerActivity;
+  status: TowerActivityStatus;
+  reason: string;
+  /** The structure a held branch span runs to; absent for the tower's own work and its main span. */
+  spanTo?: ProjectTower;
+}
+
 export interface PictorialTower {
   tower: ProjectTower;
   /** Position on the line (lineTowers order: Location No first). */
@@ -74,12 +83,13 @@ export interface PictorialTower {
   chainageM: number | null;
   /** Every activity's status at the snapshot (the live register, or the replayed week). */
   statuses: Record<TowerActivity, TowerActivityStatus>;
-  /** Activities on Hold or Blocked at the snapshot, with the reason recorded for them. */
-  holds: Array<{ activity: TowerActivity; status: TowerActivityStatus; reason: string }>;
+  /** Activities on Hold or Blocked at the snapshot, with the reason recorded for them — a branch
+   *  span's too, naming the structure it runs to (`spanTo`). */
+  holds: PictorialHold[];
   /** Foundation complete (when the project runs one), erection not complete, nothing on hold. */
   readyForErection: boolean;
-  /** Not the last tower; this tower and the next erected (when the project runs erection); some span
-   *  activity on the span not complete; neither tower on hold. */
+  /** Some span of it ready (PictorialSpanView.ready): both ends erected (when the project runs
+   *  erection), a span activity on it not complete, neither end on hold. */
   readyForStringing: boolean;
   /** 1-based stringing section the tower's onward span belongs to (the last tower: its own). */
   section: number;
@@ -308,6 +318,9 @@ export function buildPictorialLine(
           upAt(entry) &&
           upAt(far) &&
           spanKeys.some((key) => !complete(statuses, key)) &&
+          // Nothing held on the span itself (a branch's holds are not in its tower's statuses)…
+          !spanKeys.some((key) => isHeld(statuses[key] ?? "Not Started")) &&
+          // …nor on either end.
           entry.holds.length === 0 &&
           far.holds.length === 0,
       };
@@ -321,7 +334,21 @@ export function buildPictorialLine(
       (!runs.has("foundation") || complete(entry.statuses, "foundation")) &&
       !complete(entry.statuses, "erection") &&
       entry.holds.length === 0;
-    const readyForStringing = main?.ready ?? false;
+    const readyForStringing = spans.some((view) => view.ready);
+    // A branch span's holds are the tower's too (its card turns red, the On hold filter finds it),
+    // each naming where the span goes; the main span's are already in the tower's own statuses.
+    const branchHolds: PictorialHold[] = spans
+      .filter((view) => !view.span.main)
+      .flatMap((view) =>
+        spanKeys
+          .filter((key) => isHeld(view.statuses[key] ?? "Not Started"))
+          .map((key) => ({
+            activity: key,
+            status: view.statuses[key],
+            reason: entry.tower.branchActivities?.[view.span.to.id]?.[key]?.reason ?? "",
+            spanTo: view.span.to,
+          })),
+      );
     return {
       tower: entry.tower,
       index: entry.index,
@@ -333,7 +360,7 @@ export function buildPictorialLine(
       drawAs: entry.drawAs,
       chainageM: entry.chainageM,
       statuses: entry.statuses,
-      holds: entry.holds,
+      holds: [...entry.holds, ...branchHolds],
       readyForErection,
       readyForStringing,
       section: sectionOf(entry.index),
@@ -569,28 +596,59 @@ export function formatChainage(metres: number | null): string {
 
 const CATEGORY_WORD: Record<TowerCategory, string> = { suspension: "Suspension", tension: "Tension" };
 
-/** One row per tower at the snapshot, for exportRowsToExcel. */
+/**
+ * One row per tower at the snapshot, for exportRowsToExcel. On a line that forks (2026-12-15), a
+ * "Span to" column names the span each row's span activities are on, and a tower stringing to
+ * several has a row for each further span right after its own: 15 → 17 under 15. A bay, and a span
+ * activity with no span to be on, is left blank.
+ */
 export function pictorialSnapshotRows(
   items: readonly PictorialTower[],
   activities: readonly TowerActivityDefinition[],
 ): Array<Record<string, unknown>> {
   const labelOf = (key: TowerActivity) => activities.find((definition) => definition.key === key)?.label ?? key;
-  return items.map((item) => {
+  const branching = items.some((item) => item.bay || item.spans.length > 1);
+  const holdsText = (holds: readonly PictorialHold[]) =>
+    holds.map((hold) => `${labelOf(hold.activity)}: ${hold.reason || hold.status}`).join("; ");
+  const lengthOf = (view: PictorialSpanView | undefined) =>
+    view?.span.lengthM && view.span.lengthM > 0 ? view.span.lengthM : "";
+
+  return items.flatMap((item) => {
+    const main = item.spans[0];
     const row: Record<string, unknown> = {
       "Location No": item.tower.locationNo ?? "",
       "Tower No": item.tower.towerNo,
       Type: item.tower.towerType ?? "",
-      Category: item.category ? CATEGORY_WORD[item.category] : "—",
+      Category: item.bay ? "Bay" : item.category ? CATEGORY_WORD[item.category] : "—",
       Chainage: formatChainage(item.chainageM),
-      "Span to next (m)": item.last ? "" : spanLength(item.tower) ?? "",
+      ...(branching
+        ? { "Span to": main?.span.to.towerNo ?? "", "Span (m)": lengthOf(main) }
+        : { "Span to next (m)": lengthOf(main) }),
       Section: item.section,
     };
     for (const definition of activities) {
-      row[definition.label] = item.statuses[definition.key] ?? "Not Started";
+      row[definition.label] =
+        item.bay || (definition.measure === "span" && !main) ? "" : item.statuses[definition.key] ?? "Not Started";
     }
-    row.Holds = item.holds
-      .map((hold) => `${labelOf(hold.activity)}: ${hold.reason || hold.status}`)
-      .join("; ");
-    return row;
+    row.Holds = holdsText(item.holds.filter((hold) => !hold.spanTo));
+
+    const branches = item.spans.slice(1).map((view) => {
+      const branch: Record<string, unknown> = {
+        "Location No": item.tower.locationNo ?? "",
+        "Tower No": item.tower.towerNo,
+        Type: "",
+        Category: "",
+        Chainage: "",
+        "Span to": view.span.to.towerNo,
+        "Span (m)": lengthOf(view),
+        Section: item.section,
+      };
+      for (const definition of activities) {
+        branch[definition.label] = definition.measure === "span" ? view.statuses[definition.key] ?? "Not Started" : "";
+      }
+      branch.Holds = holdsText(item.holds.filter((hold) => hold.spanTo?.id === view.span.to.id));
+      return branch;
+    });
+    return [row, ...branches];
   });
 }

@@ -1935,6 +1935,27 @@ export function spanActivityState(
     : span.from.branchActivities?.[span.to.id]?.[activity] ?? emptyActivityState();
 }
 
+/** How far along a status is, for a forked tower's least advanced span: a block or hold first. */
+const STATUS_RANK: Partial<Record<TowerActivityStatus, number>> = {
+  Blocked: 0,
+  Hold: 1,
+  Rejected: 2,
+  "Not Started": 3,
+  "In Progress": 4,
+  "Under Verification": 5,
+  Completed: 6,
+  Approved: 7,
+};
+
+/** The least advanced of several statuses — a tower stringing to two shows its laggard; none: Not Started. */
+export function leastAdvancedStatus(statuses: readonly TowerActivityStatus[]): TowerActivityStatus {
+  const rank = (status: TowerActivityStatus) => STATUS_RANK[status] ?? 3;
+  return statuses.reduce<TowerActivityStatus | undefined>(
+    (least, status) => (least === undefined || rank(status) < rank(least) ? status : least),
+    undefined,
+  ) ?? "Not Started";
+}
+
 /** The structures a tower's branch spans run to: its own list after the first. */
 export function branchTargetIds(tower: Pick<ProjectTower, "kind" | "spansTo">): string[] {
   return isBay(tower) ? [] : (tower.spansTo ?? []).slice(1).map((link) => link.towerId);

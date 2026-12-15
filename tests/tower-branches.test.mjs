@@ -8,6 +8,7 @@ import {
   emptyActivityState,
   emptyTowerActivities,
   isMainSpanUpdate,
+  leastAdvancedStatus,
   branchTargetIds,
   looksLikeBay,
   readTower,
@@ -16,7 +17,7 @@ import {
 } from '../src/lib/project-management-tower-progress.ts';
 import { parseTowerImportRows, planTowerImportOrder, planTowerImportTopology } from '../src/lib/project-management-tower-import.ts';
 import { planTowerStretch, spanPath, spanStatusRuns } from '../src/lib/project-management-tower-stretches.ts';
-import { buildPictorialLine, replaySpanStatuses } from '../src/lib/project-management-tower-pictorial.ts';
+import { buildPictorialLine, pictorialSnapshotRows, replaySpanStatuses } from '../src/lib/project-management-tower-pictorial.ts';
 import { buildActivityRegisterRows } from '../src/lib/project-management-tower-reports.ts';
 import { TOWER_ACTIVITY_LIST } from '../src/lib/project-management-tower-progress.ts';
 
@@ -165,6 +166,65 @@ test('the pictorial line knows each tower’s spans and measures branches from w
   const [main, branch] = byNo['15'].spans.map((view) => view.span);
   assert.equal(replay(main).stringing, 'Not Started');
   assert.equal(replay(branch).stringing, 'Completed');
+});
+
+test('a branch span’s hold and readiness are its tower’s, and the snapshot has a row for it', () => {
+  const towers = LINE();
+  for (const index of [3, 4, 6]) {
+    towers[index].activities.foundation = { ...emptyActivityState(), status: 'Completed' };
+    towers[index].activities.erection = { ...emptyActivityState(), status: 'Completed' };
+  }
+  towers[3].activities.stringing = { ...emptyActivityState(), status: 'Completed' };
+  towers[3].activities.opgw = { ...emptyActivityState(), status: 'Completed' };
+  const activities = [...TOWER_ACTIVITY_LIST];
+  const at = (line) => Object.fromEntries(buildPictorialLine(line, { activities }).items.map((item) => [item.tower.towerNo, item]));
+
+  // 15 → 16 strung; 15 → 17 not started, 17 erected: the branch makes 15 ready for stringing.
+  assert.equal(at(towers)['15'].readyForStringing, true);
+  assert.equal(at(towers)['15'].spans[0].ready, false, 'its main span is done');
+
+  // 15 → 17 held: a hold of 15's, naming 17 — and no longer ready.
+  towers[3].branchActivities = {
+    'id-17': { stringing: { ...emptyActivityState(), status: 'Hold', reason: 'Landowner objection' } },
+  };
+  const byNo = at(towers);
+  assert.deepEqual(
+    byNo['15'].holds.map((hold) => [hold.activity, hold.status, hold.reason, hold.spanTo?.towerNo]),
+    [['stringing', 'Hold', 'Landowner objection', '17']],
+  );
+  assert.equal(byNo['15'].readyForStringing, false);
+
+  const label = (key) => activities.find((definition) => definition.key === key).label;
+  const rows = pictorialSnapshotRows(buildPictorialLine(towers, { activities }).items, activities);
+  assert.deepEqual(
+    rows.map((row) => `${row['Tower No']}>${row['Span to']}`),
+    ['12>13', '13>14', '14>15', '15>16', '15>17', '16>BAY-1', 'BAY-1>', '17>BAY-2', 'BAY-2>'],
+  );
+  const [own, branch, bay] = [rows[3], rows[4], rows[6]];
+  assert.deepEqual(Object.keys(branch), Object.keys(own), 'every row has the same columns');
+  assert.equal(own[label('stringing')], 'Completed');
+  assert.equal(own.Holds, '', 'the branch’s hold is on its own row');
+  assert.equal(branch[label('stringing')], 'Hold');
+  assert.equal(branch[label('erection')], '', 'tower work is on the tower’s row');
+  assert.equal(branch['Span (m)'], 90);
+  assert.match(branch.Holds, /Landowner objection/);
+  assert.equal(bay.Category, 'Bay');
+  assert.equal(bay[label('foundation')], '', 'a bay has no work');
+
+  const straight = pictorialSnapshotRows(
+    buildPictorialLine([tower('T-1', 1, { spanToNextM: 100 }), tower('T-2', 2)], { activities }).items,
+    activities,
+  );
+  assert.equal(straight[0]['Span to next (m)'], 100, 'a straight line keeps its columns');
+  assert.equal('Span to' in straight[0], false);
+  assert.equal(straight[1][label('stringing')], '', 'the last tower has no span to be on');
+});
+
+test('a forked tower shows its least advanced span', () => {
+  assert.equal(leastAdvancedStatus(['Completed', 'In Progress', 'Hold']), 'Hold');
+  assert.equal(leastAdvancedStatus(['Completed', 'Not Started']), 'Not Started');
+  assert.equal(leastAdvancedStatus(['Approved']), 'Approved');
+  assert.equal(leastAdvancedStatus([]), 'Not Started');
 });
 
 test('a span activity’s report lists each span; a tower activity’s leaves the bays out', () => {

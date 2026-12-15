@@ -51,6 +51,7 @@ import {
   statusesInUse,
   isActivityComplete,
   isBay,
+  leastAdvancedStatus,
   spanActivityState,
   towerFieldSetting,
   towerProgressHref,
@@ -95,19 +96,6 @@ export default function TowerRegisterPage() {
  * heading, the filters and the legend (about 20rem), never under 16rem.
  */
 const REGISTER_FRAME = "sm:max-h-[max(16rem,calc(100dvh-20rem))]";
-
-/** How far along a status is, for showing a tower's least advanced span. */
-const STATUS_RANK: Partial<Record<TowerActivityStatus, number>> = {
-  Blocked: 0,
-  Hold: 1,
-  Rejected: 2,
-  "Not Started": 3,
-  "In Progress": 4,
-  "Under Verification": 5,
-  Completed: 6,
-  Approved: 7,
-};
-const statusRank = (status: TowerActivityStatus) => STATUS_RANK[status] ?? 3;
 
 /** Columns for the phone's activity tiles: an even grid for any number of activities. */
 function tileColumns(count: number): string {
@@ -239,9 +227,10 @@ function TowerRegister() {
     // A tower stringing to several shows its least advanced span; each is listed on hover.
     const spanStates =
       definition.measure === "span" ? spans.map((span) => ({ span, state: spanActivityState(span, definition.key) })) : [];
+    const leastStatus = leastAdvancedStatus(spanStates.map((entry) => entry.state.status));
     const state =
       spanStates.length > 1
-        ? spanStates.reduce((least, entry) => (statusRank(entry.state.status) < statusRank(least.status) ? entry.state : least), spanStates[0].state)
+        ? spanStates.find((entry) => entry.state.status === leastStatus)?.state
         : tower.activities[definition.key];
     if (!state) return null;
     const evidenceGap =

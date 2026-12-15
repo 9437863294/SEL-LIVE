@@ -21,7 +21,7 @@
  * pictorial-shared.ts, and the line model in project-management-tower-pictorial.ts.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CheckCheck, LayoutGrid, MapPin, Maximize2, Minimize2, Rows3, Search, UtilityPole } from "lucide-react";
 import {
@@ -37,6 +37,7 @@ import {
   replaySpanStatuses,
   replayStatuses,
   replayWeeks,
+  type PictorialSpanView,
   type PictorialTower,
 } from "@/lib/project-management-tower-pictorial";
 import { buildTowerRouteMap } from "@/lib/project-management-tower-map";
@@ -386,7 +387,13 @@ export function TowerPictorialView() {
           {view === "map" ? (
             <RouteMapView items={items} lit={new Set(shown.map((item) => item.tower.id))} selectedId={selectedId} onOpen={onTowerClick} />
           ) : (
-            <Corridor items={shown} activities={activities} numberOf={numberOf} onOpen={onTowerClick} />
+            <Corridor
+              items={shown}
+              branching={items.some((item) => item.bay || item.spans.length > 1)}
+              activities={activities}
+              numberOf={numberOf}
+              onOpen={onTowerClick}
+            />
           )}
         </div>
       )}
@@ -557,23 +564,37 @@ function CorridorPill({ look, doneText }: { look: Look; doneText: string }) {
   );
 }
 
-/** Where a tower stands, in a few words: a hold first, else the furthest activity done. */
-function stageWord(item: PictorialTower, activities: TowerActivityDefinition[]): string {
-  if (item.holds.length) return "On hold";
-  const own = activities.filter((definition) => definition.measure === "tower" || !item.last);
-  if (own.length && own.every((definition) => isActivityComplete(item.statuses[definition.key]))) return "Complete";
-  const done = [...own].reverse().find((definition) => isActivityComplete(item.statuses[definition.key]));
+/**
+ * Where a row stands, in a few words: a hold first, else the furthest of `own` done. A tower's row
+ * reads its own work and its main span; a branch span's row (15 → 17), that span's.
+ */
+function stageWord(
+  statuses: PictorialTower["statuses"],
+  own: readonly TowerActivityDefinition[],
+  held: boolean,
+): string {
+  if (held) return "On hold";
+  const complete = (definition: TowerActivityDefinition) => isActivityComplete(statuses[definition.key] ?? "Not Started");
+  if (own.length && own.every(complete)) return "Complete";
+  const done = [...own].reverse().find(complete);
   if (done) return `${done.label} done`;
-  return own.some((definition) => lookOf(item.statuses[definition.key]) === "active") ? "Started" : "Pending";
+  return own.some((definition) => lookOf(statuses[definition.key]) === "active") ? "Started" : "Pending";
 }
+
+/** A span's length as a done span pill says it, else "Strung". */
+const strungText = (view: PictorialSpanView | undefined) =>
+  view?.span.lengthM && view.span.lengthM > 0 ? `${view.span.lengthM} m` : "Strung";
 
 function Corridor({
   items,
+  branching,
   activities,
   numberOf,
   onOpen,
 }: {
   items: PictorialTower[];
+  /** The line forks or ends on a bay: a "Span to" column, and a row for every further span. */
+  branching: boolean;
   activities: TowerActivityDefinition[];
   numberOf: (key: string) => number;
   onOpen: (towerId: string) => void;
@@ -599,6 +620,7 @@ function Corridor({
             </th>
             {typeField.visible ? <th className="whitespace-nowrap px-3 py-3">{typeField.label}</th> : null}
             {sectionField.visible ? <th className="whitespace-nowrap px-3 py-3">{sectionField.label}</th> : null}
+            {branching ? <th className="whitespace-nowrap px-3 py-3">Span to</th> : null}
             {activities.map((definition) => (
               <th key={definition.key} className="px-3 py-3 text-center">
                 {numberOf(definition.key)}. {definition.shortLabel}
@@ -609,9 +631,14 @@ function Corridor({
           </tr>
         </thead>
         <tbody>
-          {items.map((item) => (
+          {items.map((item) => {
+            const main = item.spans[0];
+            // The tower's row: its own work, and its main span (none for a bay or a line's end).
+            const towerOwn = item.bay ? [] : activities.filter((definition) => definition.measure === "tower" || main);
+            const spanActivities = activities.filter((definition) => definition.measure === "span");
+            return (
+            <Fragment key={item.tower.id}>
             <tr
-              key={item.tower.id}
               onClick={() => onOpen(item.tower.id)}
               className="cursor-pointer border-b border-border/60 transition last:border-none hover:bg-violet-50/40"
             >
@@ -649,27 +676,77 @@ function Corridor({
                   </span>
                 </td>
               ) : null}
+              {branching ? (
+                <td className="whitespace-nowrap px-3 py-3 text-xs">{main ? main.span.to.towerNo : "—"}</td>
+              ) : null}
               {activities.map((definition) => (
                 <td key={definition.key} className="px-3 py-3 text-center">
-                  {definition.measure === "span" && item.last ? (
-                    <span className="text-xs text-muted-foreground">—</span>
+                  {item.bay || (definition.measure === "span" && !main) ? (
+                    <span
+                      className="text-xs text-muted-foreground"
+                      title={item.bay ? "A bay: strings end here, no tower work" : "No span from this tower"}
+                    >
+                      —
+                    </span>
                   ) : (
                     <CorridorPill
                       look={lookOf(item.statuses[definition.key])}
-                      doneText={
-                        definition.measure === "span"
-                          ? item.tower.spanToNextM
-                            ? `${item.tower.spanToNextM} m`
-                            : "Strung"
-                          : DONE_WORD[definition.key] ?? "Done"
-                      }
+                      doneText={definition.measure === "span" ? strungText(main) : DONE_WORD[definition.key] ?? "Done"}
                     />
                   )}
                 </td>
               ))}
-              <td className="px-4 py-3 text-right text-xs font-semibold">{stageWord(item, activities)}</td>
+              <td className="px-4 py-3 text-right text-xs font-semibold">
+                {item.bay
+                  ? "Bay"
+                  : stageWord(item.statuses, towerOwn, item.holds.some((hold) => !hold.spanTo))}
+              </td>
             </tr>
-          ))}
+            {/* Each further span of a tower stringing to several, right under it: 15 → 17. */}
+            {item.spans.slice(1).map((view) => (
+              <tr
+                key={view.span.id}
+                onClick={() => onOpen(item.tower.id)}
+                className="cursor-pointer border-b border-border/60 bg-muted/20 transition last:border-none hover:bg-violet-50/40"
+              >
+                {showLocationNo ? (
+                  <td className="py-3 pl-4 pr-3 text-xs text-muted-foreground">{item.tower.locationNo || "—"}</td>
+                ) : null}
+                <td className={cn("whitespace-nowrap py-3 pr-3", showLocationNo ? "pl-3" : "pl-4")}>
+                  <button
+                    type="button"
+                    className="text-left text-xs font-semibold text-muted-foreground hover:underline"
+                    aria-label={`Span ${item.tower.towerNo} to ${view.span.to.towerNo}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpen(item.tower.id);
+                    }}
+                  >
+                    {item.tower.towerNo}
+                  </button>
+                </td>
+                {typeField.visible ? <td className="px-3 py-3" /> : null}
+                {sectionField.visible ? <td className="px-3 py-3" /> : null}
+                <td className="whitespace-nowrap px-3 py-3 text-xs font-semibold text-violet-700">{view.span.to.towerNo}</td>
+                {activities.map((definition) => (
+                  <td key={definition.key} className="px-3 py-3 text-center">
+                    {definition.measure === "span" ? (
+                      <CorridorPill look={lookOf(view.statuses[definition.key])} doneText={strungText(view)} />
+                    ) : null}
+                  </td>
+                ))}
+                <td className="px-4 py-3 text-right text-xs font-semibold">
+                  {stageWord(
+                    view.statuses,
+                    spanActivities,
+                    item.holds.some((hold) => hold.spanTo?.id === view.span.to.id),
+                  )}
+                </td>
+              </tr>
+            ))}
+            </Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>
