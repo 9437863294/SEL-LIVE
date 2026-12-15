@@ -39,6 +39,7 @@ import {
   isActivityComplete,
   nextActivityStatuses,
   photoKindLabel,
+  spanActivityState,
   towerLabel,
   towerProgressHref,
   validateTowerProgressUpdate,
@@ -51,6 +52,7 @@ import {
   formatChainage,
   planBulkCompletion,
   type BulkCompletionPlan,
+  type PictorialSpanView,
 } from "@/lib/project-management-tower-pictorial";
 import { recordTowerProgressUpdate, todayKey } from "@/lib/project-management-tower-service";
 import {
@@ -148,7 +150,12 @@ export function PictorialInspector({
   const { mappingId, project, settings, actor, permissions, reload } = useTowerProgress();
   const { toast } = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<{ activity: TowerActivity; status?: TowerActivityStatus } | null>(null);
+  // `spanToId`: the span the form opens on — one of a tower stringing to several.
+  const [dialog, setDialog] = useState<{
+    activity: TowerActivity;
+    status?: TowerActivityStatus;
+    spanToId?: string;
+  } | null>(null);
 
   const canRecord = !readOnly && permissions.updateProgress && Boolean(project && actor);
   const numberOf = (key: string) => settings.activities.findIndex((entry) => entry.key === key) + 1;
@@ -157,7 +164,6 @@ export function PictorialInspector({
   const index = item ? allItems.findIndex((entry) => entry.tower.id === item.tower.id) : -1;
   const previous = index > 0 ? allItems[index - 1] : undefined;
   const following = index >= 0 ? allItems[index + 1] : undefined;
-  const nextItem = item?.next ? allItems.find((entry) => entry.tower.id === item.next?.id) : undefined;
 
   const towerActivities = activities.filter((definition) => definition.measure === "tower");
   const spanActivities = activities.filter((definition) => definition.measure === "span");
