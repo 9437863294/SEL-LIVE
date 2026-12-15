@@ -1,0 +1,7868 @@
+{
+ "generatedBy": "tools/audit-coverage/scan.mjs",
+ "pages": [
+  {
+   "route": "/",
+   "file": "app/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/appearance-preview",
+   "file": "app/appearance-preview/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/appearance-preview/login",
+   "file": "app/appearance-preview/login/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status",
+   "file": "app/(protected)/application-update-status/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/activity/[id]",
+   "file": "app/(protected)/application-update-status/activity/[activityId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/coverage",
+   "file": "app/(protected)/application-update-status/coverage/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/deleted-records",
+   "file": "app/(protected)/application-update-status/deleted-records/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/failed",
+   "file": "app/(protected)/application-update-status/failed/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/history",
+   "file": "app/(protected)/application-update-status/history/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/modules",
+   "file": "app/(protected)/application-update-status/modules/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/modules/[id]/[id]",
+   "file": "app/(protected)/application-update-status/modules/[moduleId]/[[...view]]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/records/[id]",
+   "file": "app/(protected)/application-update-status/records/[recordId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/settings",
+   "file": "app/(protected)/application-update-status/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/users",
+   "file": "app/(protected)/application-update-status/users/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/application-update-status/users/[id]",
+   "file": "app/(protected)/application-update-status/users/[userId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/auth/action",
+   "file": "app/auth/action/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/auth/agent",
+   "file": "app/(public)/auth/agent/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance",
+   "file": "app/(protected)/bank-balance/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/accounts",
+   "file": "app/(protected)/bank-balance/accounts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts"
+   ]
+  },
+  {
+   "route": "/bank-balance/charges/new",
+   "file": "app/(protected)/bank-balance/charges/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses"
+   ]
+  },
+  {
+   "route": "/bank-balance/cheques",
+   "file": "app/(protected)/bank-balance/cheques/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses",
+    "bankInstrumentNos",
+    "bankPayments",
+    "dailyRequisitions"
+   ]
+  },
+  {
+   "route": "/bank-balance/cheques/[id]/print",
+   "file": "app/(protected)/bank-balance/cheques/[id]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bank-balance/daily-log",
+   "file": "app/(protected)/bank-balance/daily-log/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "userSettings"
+   ]
+  },
+  {
+   "route": "/bank-balance/dp-management",
+   "file": "app/(protected)/bank-balance/dp-management/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts"
+   ]
+  },
+  {
+   "route": "/bank-balance/expenses",
+   "file": "app/(protected)/bank-balance/expenses/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses"
+   ]
+  },
+  {
+   "route": "/bank-balance/expenses/new",
+   "file": "app/(protected)/bank-balance/expenses/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankBalanceCounters",
+    "bankBalanceSettings",
+    "bankExpenses",
+    "bankInstrumentNos",
+    "bankPayments",
+    "dailyRequisitions",
+    "paymentMethods",
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/bank-balance/interest-rate",
+   "file": "app/(protected)/bank-balance/interest-rate/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts"
+   ]
+  },
+  {
+   "route": "/bank-balance/internal-transaction",
+   "file": "app/(protected)/bank-balance/internal-transaction/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses"
+   ]
+  },
+  {
+   "route": "/bank-balance/internal-transaction/new",
+   "file": "app/(protected)/bank-balance/internal-transaction/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses",
+    "contraIds"
+   ]
+  },
+  {
+   "route": "/bank-balance/monthly-interest",
+   "file": "app/(protected)/bank-balance/monthly-interest/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "monthlyInterest"
+   ]
+  },
+  {
+   "route": "/bank-balance/opening-utilization",
+   "file": "app/(protected)/bank-balance/opening-utilization/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/receipts",
+   "file": "app/(protected)/bank-balance/receipts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses"
+   ]
+  },
+  {
+   "route": "/bank-balance/receipts/new",
+   "file": "app/(protected)/bank-balance/receipts/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "bankExpenses",
+    "clients"
+   ]
+  },
+  {
+   "route": "/bank-balance/reports",
+   "file": "app/(protected)/bank-balance/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/account-statement",
+   "file": "app/(protected)/bank-balance/reports/account-statement/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/bank-position",
+   "file": "app/(protected)/bank-balance/reports/bank-position/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/cashflow-statement",
+   "file": "app/(protected)/bank-balance/reports/cashflow-statement/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/daily-balance",
+   "file": "app/(protected)/bank-balance/reports/daily-balance/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/dp-utilization",
+   "file": "app/(protected)/bank-balance/reports/dp-utilization/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/interest-accrual",
+   "file": "app/(protected)/bank-balance/reports/interest-accrual/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/internal-transfers",
+   "file": "app/(protected)/bank-balance/reports/internal-transfers/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/reports/transaction-summary",
+   "file": "app/(protected)/bank-balance/reports/transaction-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/settings",
+   "file": "app/(protected)/bank-balance/settings/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/settings/appearance",
+   "file": "app/(protected)/bank-balance/settings/appearance/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/settings/date-control",
+   "file": "app/(protected)/bank-balance/settings/date-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-balance/settings/field-control",
+   "file": "app/(protected)/bank-balance/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankBalanceSettings",
+    "paymentMethods"
+   ]
+  },
+  {
+   "route": "/bank-balance/settings/month-closure",
+   "file": "app/(protected)/bank-balance/settings/month-closure/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankExpenses",
+    "bankPayments"
+   ]
+  },
+  {
+   "route": "/bank-balance/settings/payment-entry",
+   "file": "app/(protected)/bank-balance/settings/payment-entry/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee",
+   "file": "app/(protected)/bank-guarantee/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]",
+   "file": "app/(protected)/bank-guarantee/[bgId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]/amend",
+   "file": "app/(protected)/bank-guarantee/[bgId]/amend/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]/cancel",
+   "file": "app/(protected)/bank-guarantee/[bgId]/cancel/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]/edit",
+   "file": "app/(protected)/bank-guarantee/[bgId]/edit/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]/extend",
+   "file": "app/(protected)/bank-guarantee/[bgId]/extend/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]/invoke",
+   "file": "app/(protected)/bank-guarantee/[bgId]/invoke/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/[id]/issue",
+   "file": "app/(protected)/bank-guarantee/[bgId]/issue/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/acknowledgements",
+   "file": "app/(protected)/bank-guarantee/acknowledgements/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/approvals",
+   "file": "app/(protected)/bank-guarantee/approvals/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/calendar",
+   "file": "app/(protected)/bank-guarantee/calendar/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/cancellations",
+   "file": "app/(protected)/bank-guarantee/cancellations/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/commissions",
+   "file": "app/(protected)/bank-guarantee/commissions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/dashboard",
+   "file": "app/(protected)/bank-guarantee/dashboard/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/documents",
+   "file": "app/(protected)/bank-guarantee/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/extensions",
+   "file": "app/(protected)/bank-guarantee/extensions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/import",
+   "file": "app/(protected)/bank-guarantee/import/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/invocations",
+   "file": "app/(protected)/bank-guarantee/invocations/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/issuance",
+   "file": "app/(protected)/bank-guarantee/issuance/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/margins",
+   "file": "app/(protected)/bank-guarantee/margins/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/movement",
+   "file": "app/(protected)/bank-guarantee/movement/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/new",
+   "file": "app/(protected)/bank-guarantee/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/register",
+   "file": "app/(protected)/bank-guarantee/register/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/reports",
+   "file": "app/(protected)/bank-guarantee/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bank-guarantee/settings",
+   "file": "app/(protected)/bank-guarantee/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "projects"
+   ]
+  },
+  {
+   "route": "/bbc-probe",
+   "file": "app/(public)/bbc-probe/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/bill-tracking",
+   "file": "app/(protected)/bill-tracking/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "clients",
+    "expensesSettings",
+    "projects",
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/bill-tracking/ageing",
+   "file": "app/(protected)/bill-tracking/ageing/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/bills",
+   "file": "app/(protected)/bill-tracking/bills/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/bills/[id]",
+   "file": "app/(protected)/bill-tracking/bills/[billId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/bills/[id]/certify",
+   "file": "app/(protected)/bill-tracking/bills/[billId]/certify/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/bills/[id]/edit",
+   "file": "app/(protected)/bill-tracking/bills/[billId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/bills/new",
+   "file": "app/(protected)/bill-tracking/bills/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/collections",
+   "file": "app/(protected)/bill-tracking/collections/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/collections/new",
+   "file": "app/(protected)/bill-tracking/collections/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/dashboard",
+   "file": "app/(protected)/bill-tracking/dashboard/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/deductions",
+   "file": "app/(protected)/bill-tracking/deductions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/import",
+   "file": "app/(protected)/bill-tracking/import/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "clients",
+    "expensesSettings",
+    "projects",
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/bill-tracking/import/[id]",
+   "file": "app/(protected)/bill-tracking/import/[jobId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "clients",
+    "expensesSettings",
+    "projects",
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/bill-tracking/import/[id]/reconciliation",
+   "file": "app/(protected)/bill-tracking/import/[jobId]/reconciliation/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "clients",
+    "expensesSettings",
+    "projects",
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/bill-tracking/import/history",
+   "file": "app/(protected)/bill-tracking/import/history/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "clients",
+    "expensesSettings",
+    "projects",
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/bill-tracking/outstanding",
+   "file": "app/(protected)/bill-tracking/outstanding/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/reports",
+   "file": "app/(protected)/bill-tracking/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/reports/[id]",
+   "file": "app/(protected)/bill-tracking/reports/[kind]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/retention",
+   "file": "app/(protected)/bill-tracking/retention/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/settings",
+   "file": "app/(protected)/bill-tracking/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/bill-tracking/targets",
+   "file": "app/(protected)/bill-tracking/targets/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/billing-recon",
+   "file": "app/(protected)/billing-recon/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]",
+   "file": "app/(protected)/billing-recon/[project]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/bill/[id]/print",
+   "file": "app/(public)/billing-recon/[project]/bill/[billId]/print/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/billing",
+   "file": "app/(protected)/billing-recon/[project]/billing/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/billing/create",
+   "file": "app/(protected)/billing-recon/[project]/billing/create/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/billing/log",
+   "file": "app/(protected)/billing-recon/[project]/billing/log/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/boq",
+   "file": "app/(protected)/billing-recon/[project]/boq/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/boq/add",
+   "file": "app/(protected)/billing-recon/[project]/boq/add/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/boq/import",
+   "file": "app/(protected)/billing-recon/[project]/boq/import/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/boq/view",
+   "file": "app/(protected)/billing-recon/[project]/boq/view/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/combined-log",
+   "file": "app/(protected)/billing-recon/[project]/combined-log/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/jmc",
+   "file": "app/(protected)/billing-recon/[project]/jmc/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/[id]/print",
+   "file": "app/(public)/billing-recon/[project]/jmc/[jmcId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/entry",
+   "file": "app/(protected)/billing-recon/[project]/jmc/entry/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/log",
+   "file": "app/(protected)/billing-recon/[project]/jmc/log/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/reports",
+   "file": "app/(protected)/billing-recon/[project]/jmc/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/reports/jmc-summary",
+   "file": "app/(protected)/billing-recon/[project]/jmc/reports/jmc-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/settings",
+   "file": "app/(protected)/billing-recon/[project]/jmc/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/settings/workflow-configuration",
+   "file": "app/(protected)/billing-recon/[project]/jmc/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/jmc/stage/[id]",
+   "file": "app/(protected)/billing-recon/[project]/jmc/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/mvac",
+   "file": "app/(protected)/billing-recon/[project]/mvac/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/[id]/print",
+   "file": "app/(public)/billing-recon/[project]/mvac/[mvacId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/entry",
+   "file": "app/(protected)/billing-recon/[project]/mvac/entry/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/log",
+   "file": "app/(protected)/billing-recon/[project]/mvac/log/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/reports",
+   "file": "app/(protected)/billing-recon/[project]/mvac/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/reports/mvac-summary",
+   "file": "app/(protected)/billing-recon/[project]/mvac/reports/mvac-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/settings",
+   "file": "app/(protected)/billing-recon/[project]/mvac/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/settings/workflow-configuration",
+   "file": "app/(protected)/billing-recon/[project]/mvac/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/mvac/stage/[id]",
+   "file": "app/(protected)/billing-recon/[project]/mvac/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/proforma-bill/[id]/print",
+   "file": "app/(public)/billing-recon/[project]/proforma-bill/[proformaId]/print/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/ra-bill/[id]/print",
+   "file": "app/(public)/billing-recon/[project]/ra-bill/[billId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/reconciliation",
+   "file": "app/(protected)/billing-recon/[project]/reconciliation/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/audit-log",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/audit-log/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/create",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/create/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/edit/[id]",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/edit/[billId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/log",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/log/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/proforma",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/proforma/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/retention-bill",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/retention-bill/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/settings",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/settings/workflow-configuration",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/billing/stage/[id]",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/billing/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/manage",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/manage/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/manage/add",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/manage/add/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/manage/edit/[id]",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/manage/edit/[subcontractorId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/reports",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/reports/billing-summary",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/reports/billing-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/reports/work-order-progress",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/reports/work-order-progress/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/work-order",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/work-order/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/work-order/[id]",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/work-order/[workOrderId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/[id]/subcontractors/work-order/create",
+   "file": "app/(protected)/billing-recon/[project]/subcontractors/work-order/create/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "serialNumberConfigs",
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/billing-recon/settings",
+   "file": "app/(protected)/billing-recon/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/billing-recon/settings/billing-status",
+   "file": "app/(protected)/billing-recon/settings/billing-status/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/settings/data-separation",
+   "file": "app/(protected)/billing-recon/settings/data-separation/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/billing-recon/settings/serial-no",
+   "file": "app/(protected)/billing-recon/settings/serial-no/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/chat-system",
+   "file": "app/(protected)/chat-system/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition",
+   "file": "app/(protected)/daily-requisition/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "dailyRequisitions",
+    "departments",
+    "employeeSensitive",
+    "employees",
+    "expenseRequests",
+    "greythrCurrentRoster",
+    "projects",
+    "roles",
+    "settings",
+    "userLogs"
+   ]
+  },
+  {
+   "route": "/daily-requisition/[id]",
+   "file": "app/(protected)/daily-requisition/[step]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "dailyRequisitions",
+    "departments",
+    "employeeSensitive",
+    "employees",
+    "expenseRequests",
+    "greythrCurrentRoster",
+    "projects",
+    "roles",
+    "settings",
+    "userLogs",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/daily-requisition/audit-log",
+   "file": "app/(protected)/daily-requisition/audit-log/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/entry-sheet",
+   "file": "app/(protected)/daily-requisition/entry-sheet/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "dailyRequisitions",
+    "departments",
+    "employeeSensitive",
+    "employees",
+    "expenseRequests",
+    "greythrCurrentRoster",
+    "projects",
+    "roles",
+    "serialNumberConfigs",
+    "settings",
+    "userLogs"
+   ]
+  },
+  {
+   "route": "/daily-requisition/entry-sheet/[id]/print",
+   "file": "app/(public)/daily-requisition/entry-sheet/[id]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employeeSensitive",
+    "employees",
+    "greythrCurrentRoster",
+    "roles",
+    "settings"
+   ]
+  },
+  {
+   "route": "/daily-requisition/entry-sheet/print",
+   "file": "app/(protected)/daily-requisition/entry-sheet/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employeeSensitive",
+    "employees",
+    "greythrCurrentRoster",
+    "roles",
+    "settings"
+   ]
+  },
+  {
+   "route": "/daily-requisition/manage-documents",
+   "file": "app/(protected)/daily-requisition/manage-documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "dailyRequisitions",
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/daily-requisition/reports",
+   "file": "app/(protected)/daily-requisition/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/ageing",
+   "file": "app/(protected)/daily-requisition/reports/ageing/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/department-analysis",
+   "file": "app/(protected)/daily-requisition/reports/department-analysis/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/financial-breakdown",
+   "file": "app/(protected)/daily-requisition/reports/financial-breakdown/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/gst-by-registration",
+   "file": "app/(protected)/daily-requisition/reports/gst-by-registration/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/monthly-trend",
+   "file": "app/(protected)/daily-requisition/reports/monthly-trend/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/party-analysis",
+   "file": "app/(protected)/daily-requisition/reports/party-analysis/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/project-analysis",
+   "file": "app/(protected)/daily-requisition/reports/project-analysis/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/reports/status-overview",
+   "file": "app/(protected)/daily-requisition/reports/status-overview/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/settings",
+   "file": "app/(protected)/daily-requisition/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/settings/data-control",
+   "file": "app/(protected)/daily-requisition/settings/data-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/settings/field-control",
+   "file": "app/(protected)/daily-requisition/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/daily-requisition/settings/printing",
+   "file": "app/(protected)/daily-requisition/settings/printing/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employeeSensitive",
+    "employees",
+    "greythrCurrentRoster",
+    "roles",
+    "settings"
+   ]
+  },
+  {
+   "route": "/daily-requisition/settings/serial-numbers",
+   "file": "app/(protected)/daily-requisition/settings/serial-numbers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "dailyRequisitions",
+    "serialNumberConfigs",
+    "userLogs"
+   ]
+  },
+  {
+   "route": "/daily-requisition/settings/workflow-configuration",
+   "file": "app/(protected)/daily-requisition/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "dailyRequisitions",
+    "departments",
+    "projects",
+    "roles",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/driver-login",
+   "file": "app/(public)/driver-login/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management",
+   "file": "app/(protected)/driver-management/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/driver-management/all-trips",
+   "file": "app/(protected)/driver-management/all-trips/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/approvals",
+   "file": "app/(protected)/driver-management/approvals/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/driver-management/claims",
+   "file": "app/(protected)/driver-management/claims/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/claims/[id]",
+   "file": "app/(protected)/driver-management/claims/[claimId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/fleet",
+   "file": "app/(protected)/driver-management/fleet/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/driver-management/fleet/trips/[id]",
+   "file": "app/(protected)/driver-management/fleet/trips/[tripId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/driver-management/fuel",
+   "file": "app/(protected)/driver-management/fuel/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/driver-management/my-claims",
+   "file": "app/(protected)/driver-management/my-claims/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/my-trips",
+   "file": "app/(protected)/driver-management/my-trips/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/payments",
+   "file": "app/(protected)/driver-management/payments/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/settings",
+   "file": "app/(protected)/driver-management/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/settings/rates",
+   "file": "app/(protected)/driver-management/settings/rates/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/settings/rules",
+   "file": "app/(protected)/driver-management/settings/rules/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/driver-management/settings/workflow",
+   "file": "app/(protected)/driver-management/settings/workflow/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/trips/[id]",
+   "file": "app/(protected)/driver-management/trips/[tripId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/driver-management/vehicle-details",
+   "file": "app/(protected)/driver-management/vehicle-details/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/e-approval",
+   "file": "app/(protected)/e-approval/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/[id]",
+   "file": "app/(protected)/e-approval/[approvalId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/[id]/edit",
+   "file": "app/(protected)/e-approval/[approvalId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/[id]/print",
+   "file": "app/(protected)/e-approval/[approvalId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/all",
+   "file": "app/(protected)/e-approval/all/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/completed",
+   "file": "app/(protected)/e-approval/completed/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/copied-to-me",
+   "file": "app/(protected)/e-approval/copied-to-me/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/create",
+   "file": "app/(protected)/e-approval/create/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/created-by-me",
+   "file": "app/(protected)/e-approval/created-by-me/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/delegations",
+   "file": "app/(protected)/e-approval/delegations/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/department",
+   "file": "app/(protected)/e-approval/department/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/drafts",
+   "file": "app/(protected)/e-approval/drafts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/help",
+   "file": "app/(protected)/e-approval/help/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/e-approval/inbox",
+   "file": "app/(protected)/e-approval/inbox/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/my-activity",
+   "file": "app/(protected)/e-approval/my-activity/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/rejected",
+   "file": "app/(protected)/e-approval/rejected/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports",
+   "file": "app/(protected)/e-approval/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports/aging",
+   "file": "app/(protected)/e-approval/reports/aging/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports/approvers",
+   "file": "app/(protected)/e-approval/reports/approvers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports/bottlenecks",
+   "file": "app/(protected)/e-approval/reports/bottlenecks/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports/executive",
+   "file": "app/(protected)/e-approval/reports/executive/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports/sla",
+   "file": "app/(protected)/e-approval/reports/sla/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/reports/status",
+   "file": "app/(protected)/e-approval/reports/status/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings",
+   "file": "app/(protected)/e-approval/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings/departments",
+   "file": "app/(protected)/e-approval/settings/departments/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings/matrix",
+   "file": "app/(protected)/e-approval/settings/matrix/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings/policies",
+   "file": "app/(protected)/e-approval/settings/policies/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings/projects",
+   "file": "app/(protected)/e-approval/settings/projects/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings/types",
+   "file": "app/(protected)/e-approval/settings/types/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/e-approval/settings/workflows",
+   "file": "app/(protected)/e-approval/settings/workflows/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/employee",
+   "file": "app/(protected)/employee/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/[id]",
+   "file": "app/(protected)/employee/[employeeId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/attendance",
+   "file": "app/(protected)/employee/attendance/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/category",
+   "file": "app/(protected)/employee/category/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "projects",
+    "salarySyncLogs",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/employee/current",
+   "file": "app/(protected)/employee/current/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/leave",
+   "file": "app/(protected)/employee/leave/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/manage",
+   "file": "app/(protected)/employee/manage/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/position-details",
+   "file": "app/(protected)/employee/position-details/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "salarySyncLogs",
+    "settings"
+   ]
+  },
+  {
+   "route": "/employee/reporting",
+   "file": "app/(protected)/employee/reporting/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/reports",
+   "file": "app/(protected)/employee/reports/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/salary",
+   "file": "app/(protected)/employee/salary/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "salarySyncLogs",
+    "settings",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/employee/swipes",
+   "file": "app/(protected)/employee/swipes/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/employee/sync",
+   "file": "app/(protected)/employee/sync/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/expenses",
+   "file": "app/(protected)/expenses/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/expenses/[id]",
+   "file": "app/(protected)/expenses/[departmentId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "dailyRequisitions",
+    "departmentSerialConfigs",
+    "departments",
+    "expenseRequests",
+    "projects",
+    "subAccountHeads"
+   ]
+  },
+  {
+   "route": "/expenses/all",
+   "file": "app/(protected)/expenses/all/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/expenses/audit-log",
+   "file": "app/(protected)/expenses/audit-log/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/expenses/new-request",
+   "file": "app/(protected)/expenses/new-request/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "dailyRequisitions",
+    "departmentSerialConfigs",
+    "departments",
+    "employeeSensitive",
+    "employees",
+    "expenseRequests",
+    "greythrCurrentRoster",
+    "projects",
+    "roles",
+    "subAccountHeads"
+   ]
+  },
+  {
+   "route": "/expenses/reports",
+   "file": "app/(protected)/expenses/reports/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "userSettings"
+   ]
+  },
+  {
+   "route": "/expenses/settings",
+   "file": "app/(protected)/expenses/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/expenses/settings/accounts",
+   "file": "app/(protected)/expenses/settings/accounts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "subAccountHeads"
+   ]
+  },
+  {
+   "route": "/expenses/settings/data-control",
+   "file": "app/(protected)/expenses/settings/data-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/expenses/settings/department-serial-no",
+   "file": "app/(protected)/expenses/settings/department-serial-no/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departmentSerialConfigs",
+    "departments"
+   ]
+  },
+  {
+   "route": "/expenses/settings/field-control",
+   "file": "app/(protected)/expenses/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/expenses/settings/gst-registrations",
+   "file": "app/(protected)/expenses/settings/gst-registrations/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects"
+   ]
+  },
+  {
+   "route": "/expenses/settings/table-and-fields",
+   "file": "app/(protected)/expenses/settings/table-and-fields/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/expenses/settings/user-roles",
+   "file": "app/(protected)/expenses/settings/user-roles/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/fixed-deposit",
+   "file": "app/(protected)/fixed-deposit/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/[id]",
+   "file": "app/(protected)/fixed-deposit/[fdId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/[id]/assign",
+   "file": "app/(protected)/fixed-deposit/[fdId]/assign/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/[id]/close",
+   "file": "app/(protected)/fixed-deposit/[fdId]/close/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/[id]/edit",
+   "file": "app/(protected)/fixed-deposit/[fdId]/edit/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/[id]/renew",
+   "file": "app/(protected)/fixed-deposit/[fdId]/renew/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/[id]/replace",
+   "file": "app/(protected)/fixed-deposit/[fdId]/replace/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/approvals",
+   "file": "app/(protected)/fixed-deposit/approvals/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/assignments",
+   "file": "app/(protected)/fixed-deposit/assignments/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/available",
+   "file": "app/(protected)/fixed-deposit/available/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/calendar",
+   "file": "app/(protected)/fixed-deposit/calendar/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/closures",
+   "file": "app/(protected)/fixed-deposit/closures/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/dashboard",
+   "file": "app/(protected)/fixed-deposit/dashboard/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/export",
+   "file": "app/(protected)/fixed-deposit/export/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/import",
+   "file": "app/(protected)/fixed-deposit/import/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "bankAccounts",
+    "fdCounters",
+    "fdUniqueKeys",
+    "projects"
+   ]
+  },
+  {
+   "route": "/fixed-deposit/maturity-calendar",
+   "file": "app/(protected)/fixed-deposit/maturity-calendar/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/new",
+   "file": "app/(protected)/fixed-deposit/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "bankAccounts",
+    "fdCounters",
+    "fdUniqueKeys",
+    "projects"
+   ]
+  },
+  {
+   "route": "/fixed-deposit/register",
+   "file": "app/(protected)/fixed-deposit/register/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/releases",
+   "file": "app/(protected)/fixed-deposit/releases/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/renewals",
+   "file": "app/(protected)/fixed-deposit/renewals/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/reports",
+   "file": "app/(protected)/fixed-deposit/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/fixed-deposit/settings",
+   "file": "app/(protected)/fixed-deposit/settings/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hr",
+   "file": "app/(protected)/hr/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/agencies",
+   "file": "app/(protected)/hr/agencies/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/approvals",
+   "file": "app/(protected)/hr/approvals/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/candidates",
+   "file": "app/(protected)/hr/candidates/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/candidates/[id]",
+   "file": "app/(protected)/hr/candidates/[candidateId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/interviews",
+   "file": "app/(protected)/hr/interviews/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/interviews/my",
+   "file": "app/(protected)/hr/interviews/my/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/joining",
+   "file": "app/(protected)/hr/joining/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/manpower/planning",
+   "file": "app/(protected)/hr/manpower/planning/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/manpower/project",
+   "file": "app/(protected)/hr/manpower/project/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/offers",
+   "file": "app/(protected)/hr/offers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/pipeline",
+   "file": "app/(protected)/hr/pipeline/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/pre-joining",
+   "file": "app/(protected)/hr/pre-joining/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/referrals",
+   "file": "app/(protected)/hr/referrals/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/reports",
+   "file": "app/(protected)/hr/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/reports/[id]",
+   "file": "app/(protected)/hr/reports/[slug]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/requirements",
+   "file": "app/(protected)/hr/requirements/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/requirements/[id]",
+   "file": "app/(protected)/hr/requirements/[requirementId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/requirements/[id]/edit",
+   "file": "app/(protected)/hr/requirements/[requirementId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/requirements/new",
+   "file": "app/(protected)/hr/requirements/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/selection",
+   "file": "app/(protected)/hr/selection/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/settings",
+   "file": "app/(protected)/hr/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/talent-pool",
+   "file": "app/(protected)/hr/talent-pool/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/tasks",
+   "file": "app/(protected)/hr/tasks/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/insurance",
+   "file": "app/(protected)/insurance/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/all-policies",
+   "file": "app/(protected)/insurance/all-policies/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insurance_policies",
+    "policyHolders"
+   ]
+  },
+  {
+   "route": "/insurance/companies",
+   "file": "app/(protected)/insurance/companies/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/dashboard/personal",
+   "file": "app/(protected)/insurance/dashboard/personal/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/dashboard/project",
+   "file": "app/(protected)/insurance/dashboard/project/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/maturity-due",
+   "file": "app/(protected)/insurance/maturity-due/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/my-tasks",
+   "file": "app/(protected)/insurance/my-tasks/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceTasks",
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/personal",
+   "file": "app/(protected)/insurance/personal/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/personal/[id]",
+   "file": "app/(protected)/insurance/personal/[policyId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/personal/edit/[id]",
+   "file": "app/(protected)/insurance/personal/edit/[policyId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "policyCategories",
+    "policyHolders",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/personal/history",
+   "file": "app/(protected)/insurance/personal/history/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/personal/new",
+   "file": "app/(protected)/insurance/personal/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "policyCategories",
+    "policyHolders",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/policy-holders",
+   "file": "app/(protected)/insurance/policy-holders/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "policyHolders",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/premium-due",
+   "file": "app/(protected)/insurance/premium-due/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/project",
+   "file": "app/(protected)/insurance/project/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/project/[id]",
+   "file": "app/(protected)/insurance/project/[assetId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "projects",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/project/all-policies",
+   "file": "app/(protected)/insurance/project/all-policies/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/project/edit/[id]",
+   "file": "app/(protected)/insurance/project/edit/[policyId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "policyCategories",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/project/history",
+   "file": "app/(protected)/insurance/project/history/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/project/new",
+   "file": "app/(protected)/insurance/project/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "policyCategories",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/project/policy/[id]",
+   "file": "app/(protected)/insurance/project/policy/[policyId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/insurance/project/premium-due",
+   "file": "app/(protected)/insurance/project/premium-due/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuranceCompanies",
+    "insuredAssets",
+    "project_insurance_policies",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/reports",
+   "file": "app/(protected)/insurance/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/reports/my-tasks-summary",
+   "file": "app/(protected)/insurance/reports/my-tasks-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/reports/premium-forecast",
+   "file": "app/(protected)/insurance/reports/premium-forecast/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/settings",
+   "file": "app/(protected)/insurance/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/settings/assets",
+   "file": "app/(protected)/insurance/settings/assets/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/settings/help",
+   "file": "app/(protected)/insurance/settings/help/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/insurance/settings/policy-category",
+   "file": "app/(protected)/insurance/settings/policy-category/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "policyCategories",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/insurance/settings/workflow",
+   "file": "app/(protected)/insurance/settings/workflow/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/lc-management",
+   "file": "app/(protected)/lc-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/lc-module",
+   "file": "app/(protected)/lc-module/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit",
+   "file": "app/(protected)/letter-of-credit/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]",
+   "file": "app/(protected)/letter-of-credit/[lcId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/amend",
+   "file": "app/(protected)/letter-of-credit/[lcId]/amend/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/close",
+   "file": "app/(protected)/letter-of-credit/[lcId]/close/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/edit",
+   "file": "app/(protected)/letter-of-credit/[lcId]/edit/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/hundi",
+   "file": "app/(protected)/letter-of-credit/[lcId]/hundi/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/open",
+   "file": "app/(protected)/letter-of-credit/[lcId]/open/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/payment",
+   "file": "app/(protected)/letter-of-credit/[lcId]/payment/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/[id]/recovery",
+   "file": "app/(protected)/letter-of-credit/[lcId]/recovery/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/amendments",
+   "file": "app/(protected)/letter-of-credit/amendments/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/approvals",
+   "file": "app/(protected)/letter-of-credit/approvals/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/client-recovery",
+   "file": "app/(protected)/letter-of-credit/client-recovery/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/closures",
+   "file": "app/(protected)/letter-of-credit/closures/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/dashboard",
+   "file": "app/(protected)/letter-of-credit/dashboard/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/documents",
+   "file": "app/(protected)/letter-of-credit/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/due-calendar",
+   "file": "app/(protected)/letter-of-credit/due-calendar/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/hundis",
+   "file": "app/(protected)/letter-of-credit/hundis/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/import",
+   "file": "app/(protected)/letter-of-credit/import/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/margins",
+   "file": "app/(protected)/letter-of-credit/margins/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/new",
+   "file": "app/(protected)/letter-of-credit/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/opening",
+   "file": "app/(protected)/letter-of-credit/opening/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/payments",
+   "file": "app/(protected)/letter-of-credit/payments/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/register",
+   "file": "app/(protected)/letter-of-credit/register/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/reports",
+   "file": "app/(protected)/letter-of-credit/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/letter-of-credit/settings",
+   "file": "app/(protected)/letter-of-credit/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/letter-of-credit/vendor-settlement",
+   "file": "app/(protected)/letter-of-credit/vendor-settlement/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/loan",
+   "file": "app/(protected)/loan/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/loan/[id]",
+   "file": "app/(protected)/loan/[loanId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "loans",
+    "salarySyncLogs",
+    "settings",
+    "subAccountHeads"
+   ]
+  },
+  {
+   "route": "/loan/emi-summary",
+   "file": "app/(protected)/loan/emi-summary/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "loans",
+    "salarySyncLogs",
+    "settings",
+    "subAccountHeads"
+   ]
+  },
+  {
+   "route": "/loan/manage",
+   "file": "app/(protected)/loan/manage/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "loans"
+   ]
+  },
+  {
+   "route": "/loan/new",
+   "file": "app/(protected)/loan/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "bankAccounts",
+    "loans"
+   ]
+  },
+  {
+   "route": "/loan/reports",
+   "file": "app/(protected)/loan/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/loan/reports/amortization",
+   "file": "app/(protected)/loan/reports/amortization/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/loan/reports/lender-summary",
+   "file": "app/(protected)/loan/reports/lender-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/loan/reports/month-wise-status",
+   "file": "app/(protected)/loan/reports/month-wise-status/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/loan/reports/overdue-analysis",
+   "file": "app/(protected)/loan/reports/overdue-analysis/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/loan/reports/portfolio-overview",
+   "file": "app/(protected)/loan/reports/portfolio-overview/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/login",
+   "file": "app/(public)/login/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/mail",
+   "file": "app/(protected)/mail/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/archive",
+   "file": "app/(protected)/mail/archive/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/mail/drafts",
+   "file": "app/(protected)/mail/drafts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/mail/inbox",
+   "file": "app/(protected)/mail/inbox/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/mail/link",
+   "file": "app/(protected)/mail/link/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/reports",
+   "file": "app/(protected)/mail/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/scheduled",
+   "file": "app/(protected)/mail/scheduled/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/search",
+   "file": "app/(protected)/mail/search/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/mail/sent",
+   "file": "app/(protected)/mail/sent/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/mail/settings",
+   "file": "app/(protected)/mail/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/mail/settings/accounts",
+   "file": "app/(protected)/mail/settings/accounts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/settings/permissions",
+   "file": "app/(protected)/mail/settings/permissions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/settings/rules",
+   "file": "app/(protected)/mail/settings/rules/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/settings/signatures",
+   "file": "app/(protected)/mail/settings/signatures/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/shared",
+   "file": "app/(protected)/mail/shared/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/mail/tasks",
+   "file": "app/(protected)/mail/tasks/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/templates",
+   "file": "app/(protected)/mail/templates/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/mail/trash",
+   "file": "app/(protected)/mail/trash/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/master-drawing-list",
+   "file": "app/(protected)/master-drawing-list/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/calendar",
+   "file": "app/(protected)/master-drawing-list/calendar/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/gantt",
+   "file": "app/(protected)/master-drawing-list/gantt/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/import",
+   "file": "app/(protected)/master-drawing-list/import/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/new",
+   "file": "app/(protected)/master-drawing-list/new/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/master-drawing-list/pending",
+   "file": "app/(protected)/master-drawing-list/pending/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/register",
+   "file": "app/(protected)/master-drawing-list/register/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/register/[id]",
+   "file": "app/(protected)/master-drawing-list/register/[itemId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/settings",
+   "file": "app/(protected)/master-drawing-list/settings/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/settings/date-control",
+   "file": "app/(protected)/master-drawing-list/settings/date-control/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/settings/field-control",
+   "file": "app/(protected)/master-drawing-list/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/settings/import-mappings",
+   "file": "app/(protected)/master-drawing-list/settings/import-mappings/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/settings/master-data",
+   "file": "app/(protected)/master-drawing-list/settings/master-data/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/master-drawing-list/settings/projects",
+   "file": "app/(protected)/master-drawing-list/settings/projects/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/my-work",
+   "file": "app/(protected)/my-work/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/offer/[id]",
+   "file": "app/(public)/offer/[token]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/office-hub",
+   "file": "app/(protected)/office-hub/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/action-items",
+   "file": "app/(protected)/office-hub/action-items/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/calendar",
+   "file": "app/(protected)/office-hub/calendar/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/decisions",
+   "file": "app/(protected)/office-hub/decisions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/decisions/[id]",
+   "file": "app/(protected)/office-hub/decisions/[decisionId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/employees",
+   "file": "app/(protected)/office-hub/employees/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/employees/[id]",
+   "file": "app/(protected)/office-hub/employees/[employeeId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/help",
+   "file": "app/(protected)/office-hub/help/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/import",
+   "file": "app/(protected)/office-hub/import/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings",
+   "file": "app/(protected)/office-hub/meetings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/[id]",
+   "file": "app/(protected)/office-hub/meetings/[meetingId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/[id]/edit",
+   "file": "app/(protected)/office-hub/meetings/[meetingId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/[id]/live",
+   "file": "app/(protected)/office-hub/meetings/[meetingId]/live/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/[id]/mom",
+   "file": "app/(protected)/office-hub/meetings/[meetingId]/mom/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/[id]/mom/print",
+   "file": "app/(protected)/office-hub/meetings/[meetingId]/mom/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/[id]/prepare",
+   "file": "app/(protected)/office-hub/meetings/[meetingId]/prepare/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/meetings/new",
+   "file": "app/(protected)/office-hub/meetings/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/notifications",
+   "file": "app/(protected)/office-hub/notifications/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/overview",
+   "file": "app/(protected)/office-hub/overview/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/reports",
+   "file": "app/(protected)/office-hub/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/search",
+   "file": "app/(protected)/office-hub/search/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/settings",
+   "file": "app/(protected)/office-hub/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/tasks",
+   "file": "app/(protected)/office-hub/tasks/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/tasks/[id]",
+   "file": "app/(protected)/office-hub/tasks/[taskId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/tasks/new",
+   "file": "app/(protected)/office-hub/tasks/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/teams",
+   "file": "app/(protected)/office-hub/teams/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/teams/[id]",
+   "file": "app/(protected)/office-hub/teams/[teamId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/templates",
+   "file": "app/(protected)/office-hub/templates/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/office-hub/workload",
+   "file": "app/(protected)/office-hub/workload/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/oh-form-probe",
+   "file": "app/(public)/oh-form-probe/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management",
+   "file": "app/(protected)/project-management/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/boq",
+   "file": "app/(protected)/project-management/boq/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/boq/add",
+   "file": "app/(protected)/project-management/boq/add/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projectManagementProjects",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/boq/breakdown",
+   "file": "app/(protected)/project-management/boq/breakdown/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/boq/costing",
+   "file": "app/(protected)/project-management/boq/costing/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projectManagementProjects",
+    "projectManagementSettings",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/boq/import",
+   "file": "app/(protected)/project-management/boq/import/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/boq/item/[id]",
+   "file": "app/(protected)/project-management/boq/item/[boqItemId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/boq/operational",
+   "file": "app/(protected)/project-management/boq/operational/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/boq/operational/[id]",
+   "file": "app/(protected)/project-management/boq/operational/[project]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/boq/variation-orders",
+   "file": "app/(protected)/project-management/boq/variation-orders/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/civil",
+   "file": "app/(protected)/project-management/civil/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/civil/boq",
+   "file": "app/(protected)/project-management/civil/boq/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dispatch-instructions",
+   "file": "app/(protected)/project-management/dispatch-instructions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dispatch-instructions/documents",
+   "file": "app/(protected)/project-management/dispatch-instructions/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dispatch-instructions/new",
+   "file": "app/(protected)/project-management/dispatch-instructions/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/documents",
+   "file": "app/(protected)/project-management/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr",
+   "file": "app/(protected)/project-management/dpr/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/dpr/boq",
+   "file": "app/(protected)/project-management/dpr/boq/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/breakdown",
+   "file": "app/(protected)/project-management/dpr/breakdown/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/dpr/entry",
+   "file": "app/(protected)/project-management/dpr/entry/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/log",
+   "file": "app/(protected)/project-management/dpr/log/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/reports",
+   "file": "app/(protected)/project-management/dpr/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/dpr/settings",
+   "file": "app/(protected)/project-management/dpr/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/site",
+   "file": "app/(protected)/project-management/dpr/site/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/site/reports",
+   "file": "app/(protected)/project-management/dpr/site/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/dpr/site/review",
+   "file": "app/(protected)/project-management/dpr/site/review/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/dpr/site/targets",
+   "file": "app/(protected)/project-management/dpr/site/targets/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/site/targets/add",
+   "file": "app/(protected)/project-management/dpr/site/targets/add/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/site/targets/breakdown",
+   "file": "app/(protected)/project-management/dpr/site/targets/breakdown/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/site/targets/edit",
+   "file": "app/(protected)/project-management/dpr/site/targets/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dpr/targets",
+   "file": "app/(protected)/project-management/dpr/targets/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/drawing",
+   "file": "app/(protected)/project-management/drawing/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projectManagementProjects",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection",
+   "file": "app/(protected)/project-management/erection/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/boq",
+   "file": "app/(protected)/project-management/erection/boq/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress",
+   "file": "app/(protected)/project-management/erection/tower-progress/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/activity/[id]",
+   "file": "app/(protected)/project-management/erection/tower-progress/activity/[activity]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/reports",
+   "file": "app/(protected)/project-management/erection/tower-progress/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/reports/[id]",
+   "file": "app/(protected)/project-management/erection/tower-progress/reports/[reportId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/reports/[id]/print",
+   "file": "app/(protected)/project-management/erection/tower-progress/reports/[reportId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/settings",
+   "file": "app/(protected)/project-management/erection/tower-progress/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/settings/activities",
+   "file": "app/(protected)/project-management/erection/tower-progress/settings/activities/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/settings/activities/[id]",
+   "file": "app/(protected)/project-management/erection/tower-progress/settings/activities/[activityKey]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/settings/field-control",
+   "file": "app/(protected)/project-management/erection/tower-progress/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/settings/general",
+   "file": "app/(protected)/project-management/erection/tower-progress/settings/general/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/settings/tower-fields",
+   "file": "app/(protected)/project-management/erection/tower-progress/settings/tower-fields/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/stringing",
+   "file": "app/(protected)/project-management/erection/tower-progress/stringing/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/stringing/new",
+   "file": "app/(protected)/project-management/erection/tower-progress/stringing/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers/[id]",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/[towerId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers/[id]/edit",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/[towerId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers/[id]/photos",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/[towerId]/photos/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers/[id]/print",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/[towerId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers/[id]/timeline",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/[towerId]/timeline/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/towers/new",
+   "file": "app/(protected)/project-management/erection/tower-progress/towers/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/tower-progress/verify",
+   "file": "app/(protected)/project-management/erection/tower-progress/verify/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/erection/work-packages",
+   "file": "app/(protected)/project-management/erection/work-packages/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projectManagementSettings",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/grn",
+   "file": "app/(protected)/project-management/grn/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/grn/documents",
+   "file": "app/(protected)/project-management/grn/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/grn/new",
+   "file": "app/(protected)/project-management/grn/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/indent",
+   "file": "app/(protected)/project-management/indent/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/indent/new",
+   "file": "app/(protected)/project-management/indent/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projectManagementProjects",
+    "projectManagementSettings",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/indent/register",
+   "file": "app/(protected)/project-management/indent/register/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/indent/settings",
+   "file": "app/(protected)/project-management/indent/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/indent/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/indent/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/indent/stage/[id]",
+   "file": "app/(protected)/project-management/indent/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/inspections",
+   "file": "app/(protected)/project-management/inspections/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/inspections/calls",
+   "file": "app/(protected)/project-management/inspections/calls/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/inspections/new",
+   "file": "app/(protected)/project-management/inspections/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/inspections/settings",
+   "file": "app/(protected)/project-management/inspections/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/inspections/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/inspections/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/inspections/stage/[id]",
+   "file": "app/(protected)/project-management/inspections/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/jmc",
+   "file": "app/(protected)/project-management/jmc/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/jmc/entry",
+   "file": "app/(protected)/project-management/jmc/entry/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/jmc/log",
+   "file": "app/(protected)/project-management/jmc/log/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/jmc/reports",
+   "file": "app/(protected)/project-management/jmc/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/jmc/reports/jmc-summary",
+   "file": "app/(protected)/project-management/jmc/reports/jmc-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/jmc/settings",
+   "file": "app/(protected)/project-management/jmc/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/jmc/settings/serial-numbers",
+   "file": "app/(protected)/project-management/jmc/settings/serial-numbers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/jmc/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/jmc/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/jmc/stage/[id]",
+   "file": "app/(protected)/project-management/jmc/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/manufacturing-clearance",
+   "file": "app/(protected)/project-management/manufacturing-clearance/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/manufacturing-clearance/documents",
+   "file": "app/(protected)/project-management/manufacturing-clearance/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/manufacturing-clearance/new",
+   "file": "app/(protected)/project-management/manufacturing-clearance/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/manufacturing-clearance/settings",
+   "file": "app/(protected)/project-management/manufacturing-clearance/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/manufacturing-clearance/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/manufacturing-clearance/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/manufacturing-clearance/stage/[id]",
+   "file": "app/(protected)/project-management/manufacturing-clearance/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mdcc",
+   "file": "app/(protected)/project-management/mdcc/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mdcc/documents",
+   "file": "app/(protected)/project-management/mdcc/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mdcc/new",
+   "file": "app/(protected)/project-management/mdcc/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mdl",
+   "file": "app/(protected)/project-management/mdl/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projectManagementProjects",
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/project-management/mvac",
+   "file": "app/(protected)/project-management/mvac/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/mvac/documents",
+   "file": "app/(protected)/project-management/mvac/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/new",
+   "file": "app/(protected)/project-management/mvac/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/reports",
+   "file": "app/(protected)/project-management/mvac/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/reports/mvac-summary",
+   "file": "app/(protected)/project-management/mvac/reports/mvac-summary/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/settings",
+   "file": "app/(protected)/project-management/mvac/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/mvac/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/stage/[id]",
+   "file": "app/(protected)/project-management/mvac/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/projects",
+   "file": "app/(protected)/project-management/projects/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/purchase-orders",
+   "file": "app/(protected)/project-management/purchase-orders/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/purchase-orders/[id]",
+   "file": "app/(protected)/project-management/purchase-orders/[poId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "clients",
+    "projectManagementProjects",
+    "projectManagementSettings",
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/purchase-orders/[id]/print",
+   "file": "app/(public)/project-management/purchase-orders/[poId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/project-management/purchase-orders/new",
+   "file": "app/(protected)/project-management/purchase-orders/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "clients",
+    "projectManagementProjects",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/purchase-orders/register",
+   "file": "app/(protected)/project-management/purchase-orders/register/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/purchase-orders/settings",
+   "file": "app/(protected)/project-management/purchase-orders/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/purchase-orders/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/purchase-orders/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/purchase-orders/stage/[id]",
+   "file": "app/(protected)/project-management/purchase-orders/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/reports",
+   "file": "app/(protected)/project-management/reports/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/requirement-planner",
+   "file": "app/(protected)/project-management/requirement-planner/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projectManagementProjects",
+    "projectManagementSettings",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/rfq",
+   "file": "app/(protected)/project-management/rfq/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/rfq/[id]",
+   "file": "app/(protected)/project-management/rfq/[rfqId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects",
+    "settings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/rfq/new",
+   "file": "app/(protected)/project-management/rfq/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects",
+    "settings"
+   ]
+  },
+  {
+   "route": "/project-management/rfq/register",
+   "file": "app/(protected)/project-management/rfq/register/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/rfq/settings",
+   "file": "app/(protected)/project-management/rfq/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/rfq/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/rfq/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/rfq/stage/[id]",
+   "file": "app/(protected)/project-management/rfq/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/settings",
+   "file": "app/(protected)/project-management/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/settings/access",
+   "file": "app/(protected)/project-management/settings/access/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "accessAuditLogs",
+    "accessGrants",
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/project-management/settings/access/person",
+   "file": "app/(protected)/project-management/settings/access/person/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "accessAuditLogs",
+    "accessGrants",
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/project-management/settings/boq",
+   "file": "app/(protected)/project-management/settings/boq/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/settings/clients",
+   "file": "app/(protected)/project-management/settings/clients/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/settings/field-control",
+   "file": "app/(protected)/project-management/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/project-management/settings/general",
+   "file": "app/(protected)/project-management/settings/general/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/settings/projects",
+   "file": "app/(protected)/project-management/settings/projects/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/project-management/settings/variation-orders",
+   "file": "app/(protected)/project-management/settings/variation-orders/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/supply",
+   "file": "app/(protected)/project-management/supply/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/supply/reports",
+   "file": "app/(protected)/project-management/supply/reports/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/survey",
+   "file": "app/(protected)/project-management/survey/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/survey/log",
+   "file": "app/(protected)/project-management/survey/log/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/survey/record",
+   "file": "app/(protected)/project-management/survey/record/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementSettings",
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/survey/reports",
+   "file": "app/(protected)/project-management/survey/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/survey/settings",
+   "file": "app/(protected)/project-management/survey/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/project-management/survey/settings/workflow-configuration",
+   "file": "app/(protected)/project-management/survey/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/survey/stage/[id]",
+   "file": "app/(protected)/project-management/survey/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/recurring-payments",
+   "file": "app/(protected)/recurring-payments/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/approvals",
+   "file": "app/(protected)/recurring-payments/approvals/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/calendar",
+   "file": "app/(protected)/recurring-payments/calendar/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/categories",
+   "file": "app/(protected)/recurring-payments/categories/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/dashboard",
+   "file": "app/(protected)/recurring-payments/dashboard/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/handbook",
+   "file": "app/(protected)/recurring-payments/handbook/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/masters",
+   "file": "app/(protected)/recurring-payments/masters/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/masters/[id]",
+   "file": "app/(protected)/recurring-payments/masters/[masterId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/masters/[id]/edit",
+   "file": "app/(protected)/recurring-payments/masters/[masterId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/masters/new",
+   "file": "app/(protected)/recurring-payments/masters/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/overdue",
+   "file": "app/(protected)/recurring-payments/overdue/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/payments",
+   "file": "app/(protected)/recurring-payments/payments/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/payments/[id]",
+   "file": "app/(protected)/recurring-payments/payments/[paymentId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/payments/[id]/approve",
+   "file": "app/(protected)/recurring-payments/payments/[paymentId]/approve/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/payments/[id]/edit",
+   "file": "app/(protected)/recurring-payments/payments/[paymentId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/payments/[id]/record-payment",
+   "file": "app/(protected)/recurring-payments/payments/[paymentId]/record-payment/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/payments/new",
+   "file": "app/(protected)/recurring-payments/payments/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports",
+   "file": "app/(protected)/recurring-payments/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/automation-health",
+   "file": "app/(protected)/recurring-payments/reports/automation-health/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/cash-flow",
+   "file": "app/(protected)/recurring-payments/reports/cash-flow/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/expenses",
+   "file": "app/(protected)/recurring-payments/reports/expenses/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/overdue",
+   "file": "app/(protected)/recurring-payments/reports/overdue/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/payment-modes",
+   "file": "app/(protected)/recurring-payments/reports/payment-modes/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/pending-work",
+   "file": "app/(protected)/recurring-payments/reports/pending-work/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/upcoming",
+   "file": "app/(protected)/recurring-payments/reports/upcoming/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/vendor-spend",
+   "file": "app/(protected)/recurring-payments/reports/vendor-spend/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/reports/workflow-completion",
+   "file": "app/(protected)/recurring-payments/reports/workflow-completion/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/settings",
+   "file": "app/(protected)/recurring-payments/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/settings/approval-rules",
+   "file": "app/(protected)/recurring-payments/settings/approval-rules/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/settings/audit-log",
+   "file": "app/(protected)/recurring-payments/settings/audit-log/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/settings/automation",
+   "file": "app/(protected)/recurring-payments/settings/automation/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/settings/e-approval",
+   "file": "app/(protected)/recurring-payments/settings/e-approval/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "eApprovalTypes",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/settings/field-control",
+   "file": "app/(protected)/recurring-payments/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/settings/notification-rules",
+   "file": "app/(protected)/recurring-payments/settings/notification-rules/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/settings/organization",
+   "file": "app/(protected)/recurring-payments/settings/organization/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/settings/permissions",
+   "file": "app/(protected)/recurring-payments/settings/permissions/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/settings/workflow",
+   "file": "app/(protected)/recurring-payments/settings/workflow/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/stage/[id]",
+   "file": "app/(protected)/recurring-payments/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "auditLogs",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "salarySyncLogs",
+    "settings",
+    "subAccountHeads",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/recurring-payments/upcoming",
+   "file": "app/(protected)/recurring-payments/upcoming/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/recurring-payments/vendors",
+   "file": "app/(protected)/recurring-payments/vendors/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/vendors/[id]",
+   "file": "app/(protected)/recurring-payments/vendors/[vendorId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/vendors/[id]/edit",
+   "file": "app/(protected)/recurring-payments/vendors/[vendorId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/recurring-payments/vendors/new",
+   "file": "app/(protected)/recurring-payments/vendors/new/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/settings",
+   "file": "app/(protected)/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/settings/access-management",
+   "file": "app/(protected)/settings/access-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/access-management/greythr-linking",
+   "file": "app/(protected)/settings/access-management/greythr-linking/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/settings/access-management/roles/[id]",
+   "file": "app/(protected)/settings/access-management/roles/[roleId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/access-management/roles/new",
+   "file": "app/(protected)/settings/access-management/roles/new/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/access-management/templates/[id]",
+   "file": "app/(protected)/settings/access-management/templates/[templateId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/access-management/templates/new",
+   "file": "app/(protected)/settings/access-management/templates/new/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/access-management/users/[id]",
+   "file": "app/(protected)/settings/access-management/users/[userId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/settings/access-management/users/[id]/logs",
+   "file": "app/(protected)/settings/access-management/users/[userId]/logs/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/access-management/users/new",
+   "file": "app/(protected)/settings/access-management/users/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "employeeAttendance",
+    "employeeLeaveBalance",
+    "employees"
+   ]
+  },
+  {
+   "route": "/settings/appearance",
+   "file": "app/(protected)/settings/appearance/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/appearance/accessibility",
+   "file": "app/(protected)/settings/appearance/accessibility/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/appearance/branding",
+   "file": "app/(protected)/settings/appearance/branding/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/appearance/company-layout",
+   "file": "app/(protected)/settings/appearance/company-layout/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/settings/appearance/layout-navigation",
+   "file": "app/(protected)/settings/appearance/layout-navigation/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/appearance/themes",
+   "file": "app/(protected)/settings/appearance/themes/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "auditLogs",
+    "departments",
+    "holidays",
+    "paymentObligations",
+    "recurringPaymentApprovalRules",
+    "recurringPaymentAutomationLogs",
+    "recurringPaymentAutomationRuns",
+    "recurringPaymentMasters",
+    "recurringPaymentNotificationQueue",
+    "recurringPaymentSettings",
+    "settings",
+    "users",
+    "vehicles",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/settings/audit-logs",
+   "file": "app/(protected)/settings/audit-logs/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/settings/company-profile",
+   "file": "app/(protected)/settings/company-profile/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
+   "route": "/settings/department",
+   "file": "app/(protected)/settings/department/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "departments",
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/email-authorization",
+   "file": "app/(protected)/settings/email-authorization/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/location-tracking",
+   "file": "app/(protected)/settings/location-tracking/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "roles",
+    "settings",
+    "userLocations",
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/login-expiry",
+   "file": "app/(protected)/settings/login-expiry/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/profile",
+   "file": "app/(protected)/settings/profile/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/project",
+   "file": "app/(protected)/settings/project/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/reporting-database",
+   "file": "app/(protected)/settings/reporting-database/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/serial-no-configuration",
+   "file": "app/(protected)/settings/serial-no-configuration/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/settings/session-management",
+   "file": "app/(protected)/settings/session-management/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "employees",
+    "roles",
+    "userLocations",
+    "users"
+   ]
+  },
+  {
+   "route": "/settings/working-hours",
+   "file": "app/(protected)/settings/working-hours/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "holidays",
+    "settings"
+   ]
+  },
+  {
+   "route": "/site-account-statement",
+   "file": "app/(protected)/site-account-statement/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/site-account-statement/budget",
+   "file": "app/(protected)/site-account-statement/budget/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/site-account-statement/budget-alerts",
+   "file": "app/(protected)/site-account-statement/budget-alerts/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/site-account-statement/budget/category",
+   "file": "app/(protected)/site-account-statement/budget/category/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/expense-categories",
+   "file": "app/(protected)/site-account-statement/expense-categories/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/expenses",
+   "file": "app/(protected)/site-account-statement/expenses/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "roles",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/site-account-statement/payments",
+   "file": "app/(protected)/site-account-statement/payments/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports",
+   "file": "app/(protected)/site-account-statement/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/balance",
+   "file": "app/(protected)/site-account-statement/reports/balance/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/budget",
+   "file": "app/(protected)/site-account-statement/reports/budget/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/cashflow",
+   "file": "app/(protected)/site-account-statement/reports/cashflow/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/category",
+   "file": "app/(protected)/site-account-statement/reports/category/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/daywise",
+   "file": "app/(protected)/site-account-statement/reports/daywise/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/expenses",
+   "file": "app/(protected)/site-account-statement/reports/expenses/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/monthly-comparison",
+   "file": "app/(protected)/site-account-statement/reports/monthly-comparison/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/person",
+   "file": "app/(protected)/site-account-statement/reports/person/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/receipts",
+   "file": "app/(protected)/site-account-statement/reports/receipts/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/statement",
+   "file": "app/(protected)/site-account-statement/reports/statement/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/reports/summary",
+   "file": "app/(protected)/site-account-statement/reports/summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/settings",
+   "file": "app/(protected)/site-account-statement/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/settings/date-control",
+   "file": "app/(protected)/site-account-statement/settings/date-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/settings/field-control",
+   "file": "app/(protected)/site-account-statement/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/settings/month-closure",
+   "file": "app/(protected)/site-account-statement/settings/month-closure/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/settings/projects",
+   "file": "app/(protected)/site-account-statement/settings/projects/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/site-account-statement/tender-budget",
+   "file": "app/(protected)/site-account-statement/tender-budget/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/site-account-statement/tender-forecast",
+   "file": "app/(protected)/site-account-statement/tender-forecast/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request",
+   "file": "app/(protected)/site-fund-request/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports",
+   "file": "app/(protected)/site-fund-request/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/approval-history",
+   "file": "app/(protected)/site-fund-request/reports/approval-history/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/department-wise",
+   "file": "app/(protected)/site-fund-request/reports/department-wise/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/monthly",
+   "file": "app/(protected)/site-fund-request/reports/monthly/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/overdue",
+   "file": "app/(protected)/site-fund-request/reports/overdue/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/party-wise",
+   "file": "app/(protected)/site-fund-request/reports/party-wise/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/project-wise",
+   "file": "app/(protected)/site-fund-request/reports/project-wise/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/stage-wise",
+   "file": "app/(protected)/site-fund-request/reports/stage-wise/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/reports/summary",
+   "file": "app/(protected)/site-fund-request/reports/summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/requests",
+   "file": "app/(protected)/site-fund-request/requests/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "projects",
+    "salarySyncLogs",
+    "serialNumberConfigs",
+    "settings",
+    "siteFundRequests",
+    "subAccountHeads",
+    "userSettings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/site-fund-request/settings",
+   "file": "app/(protected)/site-fund-request/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-request/settings/project-access",
+   "file": "app/(protected)/site-fund-request/settings/project-access/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "users"
+   ]
+  },
+  {
+   "route": "/site-fund-request/settings/workflow-configuration",
+   "file": "app/(protected)/site-fund-request/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/site-fund-request/stage/[id]",
+   "file": "app/(protected)/site-fund-request/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "salarySyncLogs",
+    "settings",
+    "siteFundRequests",
+    "subAccountHeads",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/site-fund-requisition-2",
+   "file": "app/(protected)/site-fund-requisition-2/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-requisition-2/reports",
+   "file": "app/(protected)/site-fund-requisition-2/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-requisition-2/reports/site-fund-summary",
+   "file": "app/(protected)/site-fund-requisition-2/reports/site-fund-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-requisition-2/requests",
+   "file": "app/(protected)/site-fund-requisition-2/requests/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "projects",
+    "requisitions",
+    "salarySyncLogs",
+    "serialNumberConfigs",
+    "settings",
+    "subAccountHeads",
+    "userSettings",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/site-fund-requisition-2/settings",
+   "file": "app/(protected)/site-fund-requisition-2/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/site-fund-requisition-2/settings/serial-numbers",
+   "file": "app/(protected)/site-fund-requisition-2/settings/serial-numbers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "serialNumberConfigs"
+   ]
+  },
+  {
+   "route": "/site-fund-requisition-2/settings/workflow-configuration",
+   "file": "app/(protected)/site-fund-requisition-2/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/site-fund-requisition-2/stage/[id]",
+   "file": "app/(protected)/site-fund-requisition-2/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accountHeads",
+    "categories",
+    "departmentSerialConfigs",
+    "departments",
+    "employeePositions",
+    "employees",
+    "expenseRequests",
+    "requisitions",
+    "salarySyncLogs",
+    "settings",
+    "subAccountHeads",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/store-stock-management",
+   "file": "app/(protected)/store-stock-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/[id]",
+   "file": "app/(protected)/store-stock-management/[project]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/[id]/ai-forecast",
+   "file": "app/(protected)/store-stock-management/[project]/ai-forecast/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/[id]/assembly",
+   "file": "app/(protected)/store-stock-management/[project]/assembly/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/boq",
+   "file": "app/(protected)/store-stock-management/[project]/boq/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/[id]/boq/add",
+   "file": "app/(protected)/store-stock-management/[project]/boq/add/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/boq/import",
+   "file": "app/(protected)/store-stock-management/[project]/boq/import/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/boq/view",
+   "file": "app/(protected)/store-stock-management/[project]/boq/view/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/conversions",
+   "file": "app/(protected)/store-stock-management/[project]/conversions/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "units"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/inventory",
+   "file": "app/(protected)/store-stock-management/[project]/inventory/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "inventoryLogs",
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/reports",
+   "file": "app/(protected)/store-stock-management/[project]/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/[id]/reports/ageing-report",
+   "file": "app/(protected)/store-stock-management/[project]/reports/ageing-report/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/[id]/transactions",
+   "file": "app/(protected)/store-stock-management/[project]/transactions/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "inventoryLogs",
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/transactions/stock-in",
+   "file": "app/(protected)/store-stock-management/[project]/transactions/stock-in/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "inventoryLogs",
+    "projects",
+    "serialNumberConfigs",
+    "storeStockSettings",
+    "units"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/transactions/stock-in/[id]/edit",
+   "file": "app/(protected)/store-stock-management/[project]/transactions/stock-in/[grnId]/edit/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "inventoryLogs",
+    "projects",
+    "storeStockSettings"
+   ]
+  },
+  {
+   "route": "/store-stock-management/[id]/transactions/stock-out",
+   "file": "app/(protected)/store-stock-management/[project]/transactions/stock-out/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "inventoryLogs",
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/inventory",
+   "file": "app/(protected)/store-stock-management/inventory/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/inventory/assemblies",
+   "file": "app/(protected)/store-stock-management/inventory/assemblies/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/inventory/counts",
+   "file": "app/(protected)/store-stock-management/inventory/counts/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/inventory/item-wise",
+   "file": "app/(protected)/store-stock-management/inventory/item-wise/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/inventory/items",
+   "file": "app/(protected)/store-stock-management/inventory/items/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/inventory/ledger",
+   "file": "app/(protected)/store-stock-management/inventory/ledger/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/inventory/locations",
+   "file": "app/(protected)/store-stock-management/inventory/locations/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/inventory/movements",
+   "file": "app/(protected)/store-stock-management/inventory/movements/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/inventory/transfers",
+   "file": "app/(protected)/store-stock-management/inventory/transfers/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/projects",
+   "file": "app/(protected)/store-stock-management/projects/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/settings",
+   "file": "app/(protected)/store-stock-management/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/store-stock-management/settings/grn-entry",
+   "file": "app/(protected)/store-stock-management/settings/grn-entry/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "storeStockSettings"
+   ]
+  },
+  {
+   "route": "/store-stock-management/settings/projects",
+   "file": "app/(protected)/store-stock-management/settings/projects/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/settings/serial-numbers",
+   "file": "app/(protected)/store-stock-management/settings/serial-numbers/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "serialNumberConfigs"
+   ]
+  },
+  {
+   "route": "/store-stock-management/settings/sites",
+   "file": "app/(protected)/store-stock-management/settings/sites/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/store-stock-management/settings/stock-status",
+   "file": "app/(protected)/store-stock-management/settings/stock-status/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "insuredAssets",
+    "projects",
+    "roles",
+    "storeStockSettings",
+    "users"
+   ]
+  },
+  {
+   "route": "/store-stock-management/settings/units",
+   "file": "app/(protected)/store-stock-management/settings/units/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "units"
+   ]
+  },
+  {
+   "route": "/subcontractors-management",
+   "file": "app/(protected)/subcontractors-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]",
+   "file": "app/(protected)/subcontractors-management/[project]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/audit-log",
+   "file": "app/(protected)/subcontractors-management/[project]/audit-log/page.tsx",
+   "writes": false,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/bill/[id]/print",
+   "file": "app/(public)/subcontractors-management/[project]/bill/[billId]/print/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/create",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/create/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/edit/[id]",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/edit/[billId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/log",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/log/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/proforma",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/proforma/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/retention-bill",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/retention-bill/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/settings",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/settings/workflow-configuration",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/settings/workflow-configuration/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "projects",
+    "roles",
+    "users",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/billing/stage/[id]",
+   "file": "app/(protected)/subcontractors-management/[project]/billing/stage/[stageId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/jmc/entry",
+   "file": "app/(protected)/subcontractors-management/[project]/jmc/entry/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/manage",
+   "file": "app/(protected)/subcontractors-management/[project]/manage/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/manage/add",
+   "file": "app/(protected)/subcontractors-management/[project]/manage/add/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/manage/edit/[id]",
+   "file": "app/(protected)/subcontractors-management/[project]/manage/edit/[subcontractorId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/subcontractors-management/[id]/proforma-bill/[id]/print",
+   "file": "app/(public)/subcontractors-management/[project]/proforma-bill/[proformaId]/print/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/reports",
+   "file": "app/(protected)/subcontractors-management/[project]/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/reports/billing-summary",
+   "file": "app/(protected)/subcontractors-management/[project]/reports/billing-summary/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/reports/work-order-progress",
+   "file": "app/(protected)/subcontractors-management/[project]/reports/work-order-progress/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/work-order",
+   "file": "app/(protected)/subcontractors-management/[project]/work-order/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/work-order/[id]",
+   "file": "app/(protected)/subcontractors-management/[project]/work-order/[workOrderId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/subcontractors-management/[id]/work-order/create",
+   "file": "app/(protected)/subcontractors-management/[project]/work-order/create/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "serialNumberConfigs",
+    "subcontractors"
+   ]
+  },
+  {
+   "route": "/tour-travel",
+   "file": "app/(protected)/tour-travel/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/advances",
+   "file": "app/(protected)/tour-travel/advances/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/approvals",
+   "file": "app/(protected)/tour-travel/approvals/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/claims",
+   "file": "app/(protected)/tour-travel/claims/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/claims/[id]",
+   "file": "app/(protected)/tour-travel/claims/[claimId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/claims/[id]/verify",
+   "file": "app/(protected)/tour-travel/claims/[claimId]/verify/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/my-travel",
+   "file": "app/(protected)/tour-travel/my-travel/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/payments",
+   "file": "app/(protected)/tour-travel/payments/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/recoveries",
+   "file": "app/(protected)/tour-travel/recoveries/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/requests",
+   "file": "app/(protected)/tour-travel/requests/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/requests/[id]",
+   "file": "app/(protected)/tour-travel/requests/[requestId]/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/requests/new",
+   "file": "app/(protected)/tour-travel/requests/new/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/tour-travel/settings",
+   "file": "app/(protected)/tour-travel/settings/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/vehicle-management",
+   "file": "app/(protected)/vehicle-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/documents",
+   "file": "app/(protected)/vehicle-management/documents/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/driver",
+   "file": "app/(protected)/vehicle-management/driver/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/fitness",
+   "file": "app/(protected)/vehicle-management/fitness/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/fleet",
+   "file": "app/(protected)/vehicle-management/fleet/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/vehicle-management/fleet/exceptions",
+   "file": "app/(protected)/vehicle-management/fleet/exceptions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "categories",
+    "employees",
+    "projects",
+    "settings",
+    "users"
+   ]
+  },
+  {
+   "route": "/vehicle-management/fleet/geofences",
+   "file": "app/(protected)/vehicle-management/fleet/geofences/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/fleet/reports",
+   "file": "app/(protected)/vehicle-management/fleet/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/fleet/reports/[id]",
+   "file": "app/(protected)/vehicle-management/fleet/reports/[reportId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/fleet/trips",
+   "file": "app/(protected)/vehicle-management/fleet/trips/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/fuel",
+   "file": "app/(protected)/vehicle-management/fuel/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/insurance",
+   "file": "app/(protected)/vehicle-management/insurance/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/insurance/workflow",
+   "file": "app/(protected)/vehicle-management/insurance/workflow/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/maintenance",
+   "file": "app/(protected)/vehicle-management/maintenance/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/permit",
+   "file": "app/(protected)/vehicle-management/permit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/puc",
+   "file": "app/(protected)/vehicle-management/puc/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/renewals",
+   "file": "app/(protected)/vehicle-management/renewals/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/renewals/history",
+   "file": "app/(protected)/vehicle-management/renewals/history/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports",
+   "file": "app/(protected)/vehicle-management/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/expiry-alerts",
+   "file": "app/(protected)/vehicle-management/reports/expiry-alerts/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/fuel-per-vehicle",
+   "file": "app/(protected)/vehicle-management/reports/fuel-per-vehicle/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/maintenance-cost",
+   "file": "app/(protected)/vehicle-management/reports/maintenance-cost/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/monthly-trends",
+   "file": "app/(protected)/vehicle-management/reports/monthly-trends/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/project-fuel-cost",
+   "file": "app/(protected)/vehicle-management/reports/project-fuel-cost/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/project-vehicles",
+   "file": "app/(protected)/vehicle-management/reports/project-vehicles/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/reports/vehicle-age",
+   "file": "app/(protected)/vehicle-management/reports/vehicle-age/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/road-tax",
+   "file": "app/(protected)/vehicle-management/road-tax/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/settings",
+   "file": "app/(protected)/vehicle-management/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/settings/field-control",
+   "file": "app/(protected)/vehicle-management/settings/field-control/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/settings/fleet",
+   "file": "app/(protected)/vehicle-management/settings/fleet/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/settings/insurance-workflow",
+   "file": "app/(protected)/vehicle-management/settings/insurance-workflow/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/settings/vehicle-types",
+   "file": "app/(protected)/vehicle-management/settings/vehicle-types/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/vehicle-health",
+   "file": "app/(protected)/vehicle-management/vehicle-health/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vehicle-management/vehicle-master",
+   "file": "app/(protected)/vehicle-management/vehicle-master/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/vendor-management",
+   "file": "app/(protected)/vendor-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/vendor-management/vendors",
+   "file": "app/(protected)/vendor-management/vendors/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/windows-agent",
+   "file": "app/(protected)/windows-agent/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/access",
+   "file": "app/(protected)/windows-agent/access/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/applications",
+   "file": "app/(protected)/windows-agent/applications/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/attendance",
+   "file": "app/(protected)/windows-agent/attendance/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/audit",
+   "file": "app/(protected)/windows-agent/audit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/devices",
+   "file": "app/(protected)/windows-agent/devices/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/devices/[id]",
+   "file": "app/(protected)/windows-agent/devices/[deviceId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/live",
+   "file": "app/(protected)/windows-agent/live/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/monitoring-policy",
+   "file": "app/(protected)/windows-agent/monitoring-policy/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/my-activity",
+   "file": "app/(protected)/windows-agent/my-activity/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/notifications",
+   "file": "app/(protected)/windows-agent/notifications/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/policies",
+   "file": "app/(protected)/windows-agent/policies/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/reports",
+   "file": "app/(protected)/windows-agent/reports/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/reports/applications",
+   "file": "app/(protected)/windows-agent/reports/applications/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/reports/attendance",
+   "file": "app/(protected)/windows-agent/reports/attendance/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/reports/departments",
+   "file": "app/(protected)/windows-agent/reports/departments/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/sessions",
+   "file": "app/(protected)/windows-agent/sessions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/users",
+   "file": "app/(protected)/windows-agent/users/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/users/[id]",
+   "file": "app/(protected)/windows-agent/users/[userId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/windows-agent/versions",
+   "file": "app/(protected)/windows-agent/versions/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "accessGrants",
+    "accessScopeGrants",
+    "departments",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "route": "/work-calls",
+   "file": "app/(protected)/work-calls/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": []
+  }
+ ]
+}

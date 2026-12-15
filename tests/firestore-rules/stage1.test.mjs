@@ -116,7 +116,8 @@ test('every other collection is unchanged for signed-in users', async () => {
   await assertSucceeds(signedIn().doc('projects/p1').get());
   await assertSucceeds(signedIn().doc('projects/p1/jmcEntries/j1').update({ status: 'Approved' }));
   await assertSucceeds(signedIn().collection('userLogs').get());
-  await assertSucceeds(signedIn().doc('userLogs/x2').set({ userId: 'u1' }));
+  // userLogs itself is append-only now (stage2-audit.test.mjs); any catch-all collection shows the write.
+  await assertSucceeds(signedIn().doc('notifications/x2').set({ userId: 'u1' }));
   await assertSucceeds(signedIn().collection('users').get());
 });
 

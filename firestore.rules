@@ -88,7 +88,10 @@ service cloud.firestore {
         'reportingCopy',
         'userAppearance', 'userPermissions',
         'windowsApplicationUsage', 'windowsDeviceAssignments', 'windowsNotificationReceipts',
-        'workCalls', 'workContacts'
+        'workCalls', 'workContacts',
+        // Application Update Status (src/lib/audit): the daily activity counts, log writes that failed,
+        // and the module's settings. Read and written only through /api/application-update-status.
+        'auditDailySummaries', 'applicationAuditFailures', 'applicationAuditSettings'
       ];
     }
 
@@ -111,6 +114,7 @@ service cloud.firestore {
         'windowsEnrollmentCodes', 'windowsHeartbeats',
         'windowsActivityEvents', 'windowsAgentSettings', 'windowsDailyActivity', 'windowsDevices',
         'windowsNotifications', 'windowsSessions', 'windowsUserAccess',
+        'userLogs',
         'eApprovalAttachments', 'eApprovalComments', 'eApprovalCounters', 'eApprovalDelegations',
         'eApprovalDepartmentRouting', 'eApprovalHistory', 'eApprovalProjectRouting', 'eApprovalRequests',
         'eApprovalRules', 'eApprovalSettings', 'eApprovalSignatures', 'eApprovalSteps',
@@ -3746,6 +3750,26 @@ service cloud.firestore {
         && waChanged().hasOnly(['employeeSelfViewEnabled', 'monitoringPolicyText', 'minimumFullDaySeconds',
           'updatedAt', 'updatedBy', 'updatedByName'])
         && waSettingsValid(request.resource.data);
+    }
+
+    /* ── The application-wide audit trail (src/lib/activity-logger.ts, src/lib/audit) ────────────
+     *
+     * Append-only for every browser: an event can be added, never changed or removed. A new event
+     * must carry the server's time (no back-dating) and the writer's own Firebase uid as `authUid`
+     * (`buildAuditEventFields` adds it), so every browser-written row says whose session wrote it.
+     * The Admin SDK — server routes, scheduled jobs, the relay for a refused browser write — is not
+     * bound by these rules.
+     *
+     * Reads stay open to every signed-in user for now, as under the catch-all: Settings › Audit
+     * Logs, the module audit logs and record histories read it from the browser. Application Update
+     * Status reads through its API, which applies each viewer's reach.
+     */
+    match /userLogs/{eventId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.timestamp == request.time
+        && request.resource.data.get('authUid', null) == request.auth.uid;
+      allow update, delete: if false;
     }
 
     /* ── TRANSITIONAL CATCH-ALL ─────────────────────────────────────────────────────────────────

@@ -9,6 +9,7 @@ import 'server-only';
 import { FieldValue, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
 
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
+import { buildAuditEventFields, newAuditEventId } from '@/lib/audit/audit-event';
 import { resolveRegistrationsDoc } from '@/lib/gst-registrations';
 
 import { DEFAULT_CONFIG, withConfigDefaults } from '../defaults.ts';
@@ -324,8 +325,12 @@ export const auditActionLabel = (action: string): string => {
 export function auditLogDoc(context: BtContext, input: ActivityInput) {
   const fields = [...new Set([...Object.keys(input.previous ?? {}), ...Object.keys(input.next ?? {})])];
   const changes = fields.length ? Object.fromEntries(fields.map((field) => [field, { from: input.previous?.[field] ?? null, to: input.next?.[field] ?? null }])) : undefined;
+  // The version-2 event shape every logger shares (action type, changed fields, event id…), so
+  // Application Update Status counts and shows Bill Tracking's events like any other module's.
+  const eventId = newAuditEventId();
   return {
-    ...clean({
+    ...buildAuditEventFields({
+      eventId,
       userId: context.userId,
       userName: context.userName || null,
       userEmail: context.userEmail ?? null,
@@ -334,7 +339,7 @@ export function auditLogDoc(context: BtContext, input: ActivityInput) {
       details: { summary: input.summary, entityType: input.entityType, billId: input.billId, projectId: input.projectId, reason: input.reason, changes },
       recordId: input.entityId,
       recordRef: input.recordRef ?? null,
-      sessionId: null,
+      projectId: input.projectId ?? null,
       ipAddress: context.ipAddress ?? null,
       userAgent: context.userAgent ?? null,
       source: 'api',
@@ -349,14 +354,16 @@ export function auditLogDoc(context: BtContext, input: ActivityInput) {
  */
 export function logActivityTx(transaction: Transaction, context: BtContext, input: ActivityInput): void {
   transaction.set(db().collection(BT_COLLECTIONS.activity).doc(), activityDoc(context, input));
-  transaction.set(db().collection(AUDIT_LOG_COLLECTION).doc(), auditLogDoc(context, input));
+  const entry = auditLogDoc(context, input);
+  transaction.set(db().collection(AUDIT_LOG_COLLECTION).doc(entry.eventId), entry);
 }
 
 /** The same, for a change already committed: both entries in one batch. */
 export async function logActivity(context: BtContext, input: ActivityInput): Promise<void> {
   const batch = db().batch();
   batch.set(db().collection(BT_COLLECTIONS.activity).doc(), activityDoc(context, input));
-  batch.set(db().collection(AUDIT_LOG_COLLECTION).doc(), auditLogDoc(context, input));
+  const entry = auditLogDoc(context, input);
+  batch.set(db().collection(AUDIT_LOG_COLLECTION).doc(entry.eventId), entry);
   await batch.commit();
 }
 

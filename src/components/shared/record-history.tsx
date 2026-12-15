@@ -16,7 +16,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { format, formatDistanceToNow, isValid, parseISO } from 'date-fns';
 import { collection, getDocs, limit, query, where, type QueryDocumentSnapshot } from 'firebase/firestore';
-import { ChevronDown, ChevronRight, History } from 'lucide-react';
+import Link from 'next/link';
+import { ChevronDown, ChevronRight, GitCompareArrows, History } from 'lucide-react';
+import { ChangeTable } from '@/components/application-update-status/change-table';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { db } from '@/lib/firebase';
 import { canonicalModuleName } from '@/lib/activity-modules';
@@ -223,10 +226,15 @@ export interface RecordHistoryProps {
   className?: string;
 }
 
-/** Every logged action on one record, newest first. Fetches once, on mount. */
+/**
+ * Every logged action on one record, newest first. Fetches once, on mount. An entry with field
+ * changes has a Compare button: a drawer with the previous and new value of each field, and a link
+ * to the activity in Application Update Status.
+ */
 export function RecordHistory({ recordId, recordRef, module, className }: RecordHistoryProps) {
   const [logs, setLogs] = useState<AuditLogEntry[] | null>(null);
   const [error, setError] = useState(false);
+  const [comparing, setComparing] = useState<AuditLogEntry | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -286,6 +294,7 @@ export function RecordHistory({ recordId, recordRef, module, className }: Record
   }
 
   return (
+    <>
     <ol className={cn('relative space-y-4', className)}>
       {/* The rail behind the avatars. */}
       <span aria-hidden className="absolute bottom-2 left-[13px] top-2 w-px bg-slate-200" />
@@ -335,11 +344,41 @@ export function RecordHistory({ recordId, recordRef, module, className }: Record
                   ))}
                 </ul>
               )}
+              {changes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setComparing(log)}
+                  className="mt-1 inline-flex items-center gap-1 rounded text-[11px] font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <GitCompareArrows className="h-3 w-3" aria-hidden="true" />
+                  Compare
+                </button>
+              )}
             </div>
           </li>
         );
       })}
     </ol>
+    <Sheet open={comparing !== null} onOpenChange={(open) => !open && setComparing(null)}>
+      <SheetContent side="right" className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl">
+        {comparing && (
+          <>
+            <SheetHeader>
+              <SheetTitle className="break-words text-left">{comparing.action || 'Activity'}</SheetTitle>
+            </SheetHeader>
+            <p className="text-xs text-muted-foreground">
+              {userLabel(comparing)}
+              {logDate(comparing) ? ` · ${format(logDate(comparing)!, 'dd MMM yyyy, HH:mm:ss')}` : ''}
+            </p>
+            <ChangeTable changes={Object.fromEntries(changesOf(comparing.details))} />
+            <Link href={`/application-update-status/activity/${encodeURIComponent(comparing.id)}`} className="text-sm font-semibold text-primary hover:underline">
+              Open in Application Update Status
+            </Link>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+    </>
   );
 }
 

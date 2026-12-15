@@ -1,7 +1,8 @@
 'use client';
 
 /**
- * The home page: two tabs, "Your work" and "Modules", in every design. The design (Settings ›
+ * The home page: "Your work", "Modules" and — for anyone who may see activity — "Application Update
+ * Status" (src/components/application-update-status/home-panel.tsx), in every design. The design (Settings ›
  * Appearance › "Home page design"; the company sets the default, each person may choose their own)
  * decides only what the Modules tab looks like: the Classic launcher, or Command, Launchpad or Aurora Glass from
  * src/components/home.
@@ -32,6 +33,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import AppShell from '@/components/app/AppShell';
 import ModuleDashboard from '@/components/module-hub/ModuleDashboard';
 import { useAppearance } from '@/components/theme/ThemeProvider';
+import { useAuditRights } from '@/components/application-update-status/hooks';
 import dynamic from 'next/dynamic';
 import { useWorkDashboard, type WorkDashboardState } from '@/components/work-dashboard/hooks';
 import { WorkBoard } from '@/components/work-dashboard/work-dashboard';
@@ -51,12 +53,14 @@ const designLoading = () => (
 const CommandHome = dynamic(() => import('@/components/home/command-home'), { loading: designLoading });
 const LaunchpadHome = dynamic(() => import('@/components/home/launchpad-home'), { loading: designLoading });
 const AuroraHome = dynamic(() => import('@/components/home/launchpad-home').then((m) => m.AuroraHome), { loading: designLoading });
+// Downloaded only by the people who open the tab.
+const ActivityHome = dynamic(() => import('@/components/application-update-status/home-panel'), { loading: designLoading });
 
-type HomeTab = 'work' | 'modules';
+type HomeTab = 'work' | 'modules' | 'activity';
 
 const TAB_STORAGE_KEY = 'home_tab';
 
-const isHomeTab = (value: unknown): value is HomeTab => value === 'work' || value === 'modules';
+const isHomeTab = (value: unknown): value is HomeTab => value === 'work' || value === 'modules' || value === 'activity';
 
 function readStoredTab(): HomeTab | null {
   try {
@@ -109,6 +113,9 @@ const GUTTER: Record<HomeDesign, string> = {
 function HomeTabs({ work, design }: { work: WorkDashboardState; design: HomeDesign }) {
   const { effective, ready } = useAppearance();
   const dashboardView = effective.dashboardView;
+  // The third tab is shown only to people who may see some activity (see audit-permissions.ts).
+  const { rights: auditRights, loading: auditRightsLoading } = useAuditRights();
+  const canSeeActivity = auditRights.any;
 
   // The remembered tab. `useSyncExternalStore` hands the server render and the hydrating client
   // render the server snapshot (`undefined`, "not read yet"), so both draw "Your work" and the
@@ -118,15 +125,18 @@ function HomeTabs({ work, design }: { work: WorkDashboardState; design: HomeDesi
   const storedTab = useSyncExternalStore<HomeTab | null | undefined>(subscribeToNothing, readStoredTab, () => undefined);
   // What the preference asks for right now. Until `ready` that is this device's cached copy of the
   // preference, which is almost always the final answer too; the server's copy settles it.
+  const remembered: HomeTab | null | undefined = storedTab === 'activity' && !canSeeActivity ? 'work' : storedTab;
   const preferred: HomeTab =
-    storedTab === undefined ? 'work' : dashboardView === 'last' ? (storedTab ?? 'work') : dashboardView;
+    remembered === undefined ? 'work' : dashboardView === 'last' ? (remembered ?? 'work') : dashboardView;
   // The opening tab, frozen on the first render with final preferences so a late answer never yanks
   // the page sideways. Set during render (React's "adjust state when a prop changes"), not in an effect.
   const [settled, setSettled] = useState<HomeTab | null>(null);
-  if (settled === null && ready && storedTab !== undefined) setSettled(preferred);
+  // A remembered Activity tab waits for permissions, so it is not swapped for "Your work" a moment later.
+  if (settled === null && ready && storedTab !== undefined && !(storedTab === 'activity' && auditRightsLoading)) setSettled(preferred);
   // Once the person picks a tab, only their own clicks move it.
   const [picked, setPicked] = useState<HomeTab | null>(null);
-  const tab = picked ?? settled ?? preferred;
+  const chosen = picked ?? settled ?? preferred;
+  const tab: HomeTab = chosen === 'activity' && !canSeeActivity && !auditRightsLoading ? 'work' : chosen;
   // Until the remembered tab has been read — the server render and the hydrating one — no tab is
   // shown. Drawing "Your work" there and switching to "Modules" a moment later swapped one panel's
   // skeleton for the other's in front of the person, the biggest layout shift on the page.
@@ -184,6 +194,12 @@ function HomeTabs({ work, design }: { work: WorkDashboardState; design: HomeDesi
               ) : null}
             </TabsTrigger>
             <TabsTrigger value="modules">Modules</TabsTrigger>
+            {canSeeActivity ? (
+              <TabsTrigger value="activity">
+                <span className="hidden sm:inline">Application Update Status</span>
+                <span className="sm:hidden">Updates</span>
+              </TabsTrigger>
+            ) : null}
           </TabsList>
 
           {tabKnown ? null : <Skeleton className="mt-2 h-48 rounded-xl" />}
@@ -210,6 +226,12 @@ function HomeTabs({ work, design }: { work: WorkDashboardState; design: HomeDesi
               <ModuleDashboard className="flex flex-col gap-6" />
             )}
           </TabsContent>
+
+          {canSeeActivity ? (
+            <TabsContent value="activity" forceMount className={cn(gutter, 'pb-8 data-[state=inactive]:hidden')}>
+              {visited.has('activity') ? <ActivityHome /> : null}
+            </TabsContent>
+          ) : null}
         </Tabs>
       </main>
     </>

@@ -44,6 +44,7 @@ export const moduleIcons: Record<string, string> = {
   "Tour, Travel & Expense": "Plane",
   "Office Hub": "CalendarCheck",
   "Mail Hub": "MailOpen",
+  "Application Update Status": "Workflow",
 };
 
 /**
@@ -63,6 +64,8 @@ export const HIDDEN_FROM_DASHBOARD = new Set<string>([
 ]);
 
 export const moduleDescriptions: Record<string, string> = {
+  "Application Update Status":
+    "Who added, changed and deleted what, in every module: activity by module, page, person and record.",
   "Mail Hub":
     "Your mailboxes and shared team inboxes, linked to projects, vendors, POs and approvals.",
   "Office Hub":

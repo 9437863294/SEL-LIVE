@@ -1096,6 +1096,22 @@ export const permissionModules = {
     // §52's transparency page — what the agent collects, and what it deliberately does not.
     "Monitoring Policy": ["View", "Edit"],
   },
+  // The home page's "Application Update Status" tab and /application-update-status: who changed
+  // what across every module, read from the central audit trail (src/lib/audit). The five
+  // Activity reaches add up. Settings › Audit Logs › View, which has always opened the whole trail
+  // in Settings, counts as "View All" with export, deleted records and coverage
+  // (`auditRightsFrom` in src/lib/audit/audit-permissions.ts); everything else here is nobody's
+  // until it is ticked.
+  "Application Update Status": {
+    "View Module": [],
+    Activity: ["View Own", "View Department", "View Project", "View Module", "View All", "Export"],
+    // Personal fields on the Settings page's list (PAN, salary, bank account…) show as dots
+    // without this. Secrets (passwords, tokens) are never stored at all.
+    "Change Details": ["View Sensitive"],
+    "Deleted Records": ["View"],
+    Coverage: ["View"],
+    Settings: ["View", "Edit"],
+  },
   Settings: {
     "View Module": [],
     "Manage Department": ["View", "Add", "Edit", "Delete"],
