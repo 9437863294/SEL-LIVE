@@ -211,11 +211,25 @@ export function PictorialInspector({
   }
 
   const tower = item.tower;
+  const forked = item.spans.length > 1;
+  /** One activity block's identity: the activity, and for a span activity on a forked tower, its span. */
+  const blockKey = (definition: TowerActivityDefinition, view?: PictorialSpanView) =>
+    view && forked ? `${definition.key}>${view.span.to.id}` : definition.key;
 
-  const recordStep = async (definition: TowerActivityDefinition, toStatus: TowerActivityStatus) => {
+  /**
+   * One step, recorded at once when nothing more is needed. A span activity moves on the span its
+   * block is for — on a tower stringing to several, the update names it (15 → 17; 2026-12-15).
+   */
+  const recordStep = async (
+    definition: TowerActivityDefinition,
+    toStatus: TowerActivityStatus,
+    view?: PictorialSpanView,
+  ) => {
     if (!canRecord || !project || !actor) return;
-    const fromStatus = item.statuses[definition.key] ?? "Not Started";
+    const fromStatus = (view ? view.statuses[definition.key] : item.statuses[definition.key]) ?? "Not Started";
     const completing = isActivityComplete(toStatus);
+    const state = view ? spanActivityState(view.span, definition.key) : tower.activities[definition.key];
+    const spanTo = view && forked ? view.span.to : undefined;
     const input = {
       activity: definition.key,
       fromStatus,
@@ -223,19 +237,20 @@ export function PictorialInspector({
       progressDate: todayKey(),
       remarks: "",
       reason: "",
-      quantityM: definition.measure === "span" && completing ? tower.spanToNextM : undefined,
+      quantityM: view && completing ? view.span.lengthM : undefined,
       gps: null,
       photoKinds: [],
-      customFields: tower.activities[definition.key]?.customFields,
+      customFields: state?.customFields,
+      ...(spanTo ? { spanToId: spanTo.id } : {}),
     };
     // Anything more to give — photographs, GPS, remarks, a reason, a length, a field — goes through
-    // the progress dialog, on the status chosen here.
+    // the progress dialog, on the status (and span) chosen here.
     const check = validateTowerProgressUpdate(input, { tower, settings });
     if (check.errors.length || check.evidenceShortfall) {
-      setDialog({ activity: definition.key, status: toStatus });
+      setDialog({ activity: definition.key, status: toStatus, spanToId: spanTo?.id });
       return;
     }
-    setBusyKey(definition.key);
+    setBusyKey(blockKey(definition, view));
     try {
       const result = await recordTowerProgressUpdate(
         project,
@@ -244,7 +259,7 @@ export function PictorialInspector({
         actor,
       );
       toast({
-        title: `${towerLabel(tower)}: ${definition.label} → ${toStatus}`,
+        title: `${towerLabel(tower)}${spanTo ? ` → ${spanTo.towerNo}` : ""}: ${definition.label} → ${toStatus}`,
         description:
           [result.verificationState === "Pending" ? "Waiting for verification." : "", ...check.warnings]
             .filter(Boolean)
@@ -259,41 +274,54 @@ export function PictorialInspector({
     }
   };
 
-  /** Out-of-sequence notes for the activity's next completion: shown, never blocking. */
-  const prerequisiteNotes = (definition: TowerActivityDefinition): string[] => {
-    if (isActivityComplete(item.statuses[definition.key])) return [];
+  /** Out-of-sequence notes for the activity's next completion (on `view`'s span): shown, never blocking. */
+  const prerequisiteNotes = (definition: TowerActivityDefinition, view?: PictorialSpanView): string[] => {
+    const statusOf = (key: TowerActivity) => {
+      const onSpan = view && activities.find((entry) => entry.key === key)?.measure === "span";
+      return onSpan ? view.statuses[key] : item.statuses[key];
+    };
+    if (isActivityComplete(statusOf(definition.key) ?? "Not Started")) return [];
     const notes: string[] = [];
     if (definition.prerequisite) {
-      const before = item.statuses[definition.prerequisite];
+      const before = statusOf(definition.prerequisite);
       if (before && !isActivityComplete(before)) {
         notes.push(`Prerequisite: ${labelOf(definition.prerequisite)} is ${before.toLowerCase()} here.`);
       }
     }
-    if (definition.measure === "span" && runsErection && nextItem && !isActivityComplete(nextItem.statuses.erection)) {
-      notes.push(`${shortName(nextItem.tower)} at the far end is not erected yet.`);
+    // The far end must stand — a bay always does.
+    const far = view ? allItems.find((entry) => entry.tower.id === view.span.to.id) : undefined;
+    if (far && !far.bay && runsErection && !isActivityComplete(far.statuses.erection)) {
+      notes.push(`${shortName(far.tower)} at the far end is not erected yet.`);
     }
     return notes;
   };
 
   // A render function, not a component: a component made inside this one would remount every render.
-  const activityBlock = (definition: TowerActivityDefinition) => {
-    const status = item.statuses[definition.key] ?? "Not Started";
+  // `view`: the span a span activity's block records on.
+  const activityBlock = (definition: TowerActivityDefinition, view?: PictorialSpanView) => {
+    const status = (view ? view.statuses[definition.key] : item.statuses[definition.key]) ?? "Not Started";
     const look = lookOf(status);
     const allowed = nextActivityStatuses(status, definition.recording, definition.allowHold);
-    const busy = busyKey === definition.key;
+    const key = blockKey(definition, view);
+    const busy = busyKey === key;
     const colour = colours[definition.key] ?? "#475569";
-    // Its own and its main span's: a branch span's hold is that span's (the inspector records main spans).
-    const holds = item.holds.filter((hold) => hold.activity === definition.key && !hold.spanTo);
-    const notes = prerequisiteNotes(definition);
+    // The tower's own, or this span's: a branch's holds name it, the main span's are the tower's.
+    const holds = item.holds.filter(
+      (hold) =>
+        hold.activity === definition.key &&
+        (view && !view.span.main ? hold.spanTo?.id === view.span.to.id : !hold.spanTo),
+    );
+    const notes = prerequisiteNotes(definition, view);
     const checklist = definition.fields.filter((field) => field.enabled && field.type === "checkbox");
-    const values = tower.activities[definition.key]?.customFields ?? {};
+    const values = (view ? spanActivityState(view.span, definition.key) : tower.activities[definition.key])?.customFields ?? {};
+    const spanToId = view && forked ? view.span.to.id : undefined;
 
     const stepButton = (target: TowerActivityStatus, label: string, active: boolean, activeStyle?: CSSProperties) => (
       <button
         key={target}
         type="button"
         disabled={!canRecord || busy || active || !allowed.includes(target)}
-        onClick={() => void recordStep(definition, target)}
+        onClick={() => void recordStep(definition, target, view)}
         style={active ? activeStyle : undefined}
         className={cn(
           "min-w-0 truncate rounded-lg border px-2 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed",
@@ -307,7 +335,7 @@ export function PictorialInspector({
     );
 
     return (
-      <div key={definition.key} className="rounded-xl border border-border/60 bg-card p-3">
+      <div key={key} className="rounded-xl border border-border/60 bg-card p-3">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
@@ -420,7 +448,7 @@ export function PictorialInspector({
             <button
               type="button"
               className="text-[11px] font-semibold text-violet-700 underline-offset-2 hover:underline"
-              onClick={() => setDialog({ activity: definition.key })}
+              onClick={() => setDialog({ activity: definition.key, spanToId })}
             >
               With photos, remarks or another date…
             </button>
@@ -431,9 +459,16 @@ export function PictorialInspector({
   };
 
   const chainage = formatChainage(item.chainageM);
-  const spanText = item.last
-    ? "End of the line"
-    : `Span ${tower.spanToNextM ? `${tower.spanToNextM.toLocaleString("en-IN")} m` : "— m"}`;
+  /** A span's length as the panel writes it: "78 m", or "— m" when none is recorded. */
+  const metres = (view: PictorialSpanView) =>
+    view.span.lengthM && view.span.lengthM > 0 ? `${view.span.lengthM.toLocaleString("en-IN")} m` : "— m";
+  const spanText = item.bay
+    ? "Bay"
+    : item.last
+      ? "End of the line"
+      : forked
+        ? `Strings to ${item.spans.map((view) => shortName(view.span.to)).join(", ")}`
+        : `Span ${metres(item.spans[0])}`;
 
   /** On record — read-only, as the mock-up's form-preview metadata. In a dialog it sits under the
    *  picture, in the narrow column; otherwise after the activities. */
@@ -579,23 +614,33 @@ export function PictorialInspector({
         </div>
 
         <div className="min-w-0 space-y-3">
-          <div className={cn(inDialog ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : "space-y-3")}>
-            {towerActivities.map((definition) => activityBlock(definition))}
-          </div>
-
-          {!item.last && item.next && spanActivities.length ? (
-            <div className="space-y-2 rounded-xl border border-border/60 bg-muted/30 p-2.5">
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <span className="min-w-0 truncate text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-                  Span {shortName(tower)} → {shortName(item.next)}
-                  {tower.spanToNextM ? ` (${tower.spanToNextM.toLocaleString("en-IN")} m)` : ""}
-                </span>
-              </div>
-              <div className={cn(inDialog ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2" : "space-y-2")}>
-                {spanActivities.map((definition) => activityBlock(definition))}
-              </div>
+          {item.bay ? (
+            // A bay takes no work: nothing to step through.
+            <p className="rounded-xl border border-border/60 bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
+              A bay: the strings end here, and nothing is recorded on it. Record the span into it on the tower it
+              comes from.
+            </p>
+          ) : (
+            <div className={cn(inDialog ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : "space-y-3")}>
+              {towerActivities.map((definition) => activityBlock(definition))}
             </div>
-          ) : null}
+          )}
+
+          {/* Each span it strings to, its main span first — 15 → 16, then 15 → 17 — with its own steps. */}
+          {!item.bay && spanActivities.length
+            ? item.spans.map((view) => (
+                <div key={view.span.id} className="space-y-2 rounded-xl border border-border/60 bg-muted/30 p-2.5">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span className="min-w-0 truncate text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                      Span {shortName(tower)} → {shortName(view.span.to)} ({metres(view)})
+                    </span>
+                  </div>
+                  <div className={cn(inDialog ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2" : "space-y-2")}>
+                    {spanActivities.map((definition) => activityBlock(definition, view))}
+                  </div>
+                </div>
+              ))
+            : null}
 
           {inDialog ? null : onRecord}
         </div>
@@ -605,6 +650,7 @@ export function PictorialInspector({
         tower={dialog ? tower : null}
         activity={dialog?.activity ?? activities[0]?.key ?? "survey"}
         initialStatus={dialog?.status}
+        initialSpanTo={dialog?.spanToId}
         open={Boolean(dialog)}
         onOpenChange={(open) => !open && setDialog(null)}
       />
