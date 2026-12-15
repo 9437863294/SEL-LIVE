@@ -118,6 +118,59 @@ export function DprFigureTile({
 }
 
 /** The row of figure tiles: four across on a wide screen, two on a tablet and on a phone. */
+/**
+ * Figures in one slim strip — a dot and a label, the figure, a line under it — in place of a row of
+ * large tiles (the user, 2026-12-15, of those tiles: "this taking so much space design accordingly").
+ * Two to a row on a phone, four from sm (two figures stay two), and eight in one row from 2xl.
+ */
+export function DprStatStrip({ label, columns = 4, children }: { label: string; columns?: 2 | 4 | 8; children: ReactNode }) {
+  return (
+    <section
+      aria-label={label}
+      className={cn(
+        "grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm",
+        columns !== 2 && "sm:grid-cols-4",
+        columns === 8 && "2xl:grid-cols-8",
+      )}
+    >
+      {children}
+    </section>
+  );
+}
+
+/** One figure of a `DprStatStrip`. A detail given as text is shown whole on hover. */
+export function DprStat({
+  label,
+  value,
+  detail,
+  accent,
+  valueClassName,
+}: {
+  label: string;
+  value: ReactNode;
+  detail?: ReactNode;
+  /** The dot's colour — decorative; the label says what the figure is. */
+  accent: string;
+  valueClassName?: string;
+}) {
+  return (
+    <div className="min-w-0 bg-card px-3 py-2 sm:px-3.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground">
+        <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: accent }} aria-hidden="true" />
+        <span className="truncate" title={label}>
+          {label}
+        </span>
+      </div>
+      <div className={cn("mt-0.5 truncate text-lg font-extrabold leading-tight tabular-nums", valueClassName)}>{value}</div>
+      {detail !== undefined ? (
+        <div className="truncate text-[11px] text-muted-foreground" title={typeof detail === "string" ? detail : undefined}>
+          {detail}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function DprFigureRow({ children, columns = 4 }: { children: ReactNode; columns?: 2 | 4 }) {
   return (
     <section
@@ -180,6 +233,82 @@ const CALLOUT = {
 } as const;
 
 export type DprCalloutTone = keyof typeof CALLOUT;
+
+/** A finding of a "Worth checking" list. */
+export interface DprFinding {
+  key: string;
+  tone: DprCalloutTone;
+  title: string;
+  detail: string;
+  /** Short text before the title — the SL No a finding is about ("5", "R1"). */
+  mark?: string;
+  /** A small button at the end of the line ("Show these 3 lines"). */
+  action?: ReactNode;
+}
+
+const FINDING_TEXT: Record<DprCalloutTone, string> = {
+  danger: "text-rose-600",
+  warning: "text-amber-600",
+  success: "text-emerald-600",
+  info: "text-slate-500",
+};
+
+/**
+ * "Worth checking" as a slim list — one line per finding: its icon, its title, what it means (whole
+ * on hover) and an optional action — in place of a grid of large callouts (the user, 2026-12-15:
+ * "this taking so much space design accordingly"). With nothing to report, one line says so.
+ */
+export function DprFindingsList({
+  findings,
+  empty,
+  title = "Worth checking",
+}: {
+  findings: readonly DprFinding[];
+  /** What a clean result means, said on one line. */
+  empty: string;
+  title?: string;
+}) {
+  return (
+    <section aria-label={title} className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
+      <div className="flex items-center gap-2 border-b border-border/60 bg-gradient-to-r from-amber-50 to-transparent px-4 py-2">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+        <span className="text-sm font-bold">{title}</span>
+        <span className="text-xs text-muted-foreground">
+          {findings.length === 0 ? "nothing stands out" : `${findings.length} finding${findings.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      {findings.length === 0 ? (
+        <p className="flex items-center gap-2 px-4 py-2.5 text-[12.5px] text-muted-foreground">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+          {empty}
+        </p>
+      ) : (
+        <ul className="divide-y divide-border/60">
+          {findings.map((finding) => {
+            const Icon = CALLOUT[finding.tone].icon;
+            return (
+              <li key={finding.key} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[12.5px] md:flex-nowrap">
+                <Icon className={cn("h-4 w-4 shrink-0", FINDING_TEXT[finding.tone])} aria-hidden="true" />
+                {finding.mark ? (
+                  <span className="max-w-[5rem] shrink-0 truncate rounded-md bg-muted px-1.5 py-px text-[11px] font-extrabold tabular-nums">
+                    {finding.mark}
+                  </span>
+                ) : null}
+                <span className="min-w-0 font-semibold md:max-w-[45%] md:shrink-0 md:truncate" title={finding.title}>
+                  {finding.title}
+                </span>
+                <span className="min-w-0 basis-full truncate text-muted-foreground md:basis-auto md:flex-1" title={finding.detail}>
+                  {finding.detail}
+                </span>
+                {finding.action ?? null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 /** A finding worth reading: a toned icon chip, a bold line, what it means, and an optional action. */
 export function DprReportCallout({

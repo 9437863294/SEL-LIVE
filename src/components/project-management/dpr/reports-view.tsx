@@ -4,8 +4,11 @@
  * Daily Progress reports — the screen, with its data as props (the page at
  * `app/(protected)/project-management/dpr/reports` checks access and loads the register).
  *
- * Five views over the same register, each scoped to Civil, Erection, Supply or all of them and read
- * at whatever period the picker is set to. Projections come from the planning engine (working
+ * Ten views over the same register, each scoped to Civil, Erection, Supply or all of them and read
+ * at whatever period the picker is set to (the Forecast is always from today). Five were added on
+ * 2026-12-15 (the user, of the projections and the daily sheets: "i want all the possible reports
+ * for this module"): Day by day, Projection records, Revisions, Forecast and Recording
+ * (`reports-registers.tsx`, `reports-projections.tsx`, `reports-forecast.tsx`). Projections come from the planning engine (working
  * calendar, spread, shorter period owning overlapped days), so a monthly plan and a weekly question
  * still line up.
  *
@@ -22,10 +25,14 @@
 import { useMemo, useState } from "react";
 import {
   Activity,
+  CalendarClock,
+  CalendarDays,
+  ClipboardCheck,
   CloudSun,
-  CornerDownRight,
   Download,
+  History,
   LineChart as LineChartIcon,
+  Target,
   Truck,
   Users,
 } from "lucide-react";
@@ -36,14 +43,13 @@ import {
   buildDprLostTime,
   buildDprPeriodReport,
   dprToCsv,
-  type DprPeriodRow,
   type DprScope,
 } from "@/lib/project-management-dpr";
 import {
   buildDprShareToDate,
   buildDprShareTrend,
   dprCalendar,
-  dprShortDate,
+  indexDprActuals,
   isValidRange,
 } from "@/lib/project-management-dpr-plan";
 import {
@@ -52,10 +58,19 @@ import {
   dprScopeScheduleOf,
 } from "@/lib/project-management-dpr-schedule";
 import {
+  buildDprDailyRegister,
+  buildDprForecast,
   buildDprManpowerReport,
+  buildDprProjectionRecordReport,
+  buildDprRecordingStatus,
+  buildDprRevisionLog,
+  dprLastWorkedDates,
   dprProgressDates,
   dprTradeOrder,
 } from "@/lib/project-management-dpr-reports";
+import { DprDailyView, DprRecordingView } from "@/components/project-management/dpr/reports-registers";
+import { DprProjectionRecordsView, DprRevisionsView } from "@/components/project-management/dpr/reports-projections";
+import { DprForecastView } from "@/components/project-management/dpr/reports-forecast";
 import {
   DPR_HERO_PRIMARY,
   DprReportsHero,
@@ -63,18 +78,16 @@ import {
 } from "@/components/project-management/dpr/reports-hero";
 import { DprManpowerView } from "@/components/project-management/dpr/reports-manpower";
 import { DprBoqProgressView } from "@/components/project-management/dpr/reports-boq-progress";
+import type { DprBoqProgressTableRow } from "@/components/project-management/dpr/reports-boq-table";
 import { DprTrendView } from "@/components/project-management/dpr/reports-trend";
 import { DprDelaysView, DprPlantView } from "@/components/project-management/dpr/reports-plant-delays";
-import {
-  arrangeByBreakdown,
-  type DprBreakdownNode,
-} from "@/lib/project-management-dpr-breakdown";
+import { arrangeByBreakdown } from "@/lib/project-management-dpr-breakdown";
 import {
   buildDprRateLookup,
   buildDprValueToDate,
   buildDprValueTrend,
   dprPeriodRowValue,
-  formatDprRate,
+  dprRateOf,
   formatDprValue,
 } from "@/lib/project-management-dpr-values";
 import { cn } from "@/lib/utils";
@@ -87,33 +100,37 @@ import {
   DprPeriodPicker,
   DprScopeTabs,
   defaultPeriodSelection,
-  formatDisplayDate,
-  formatPct,
-  formatQtyAt,
   formatRangeCompact,
   resolvePeriodRange,
   resolveTrendGranularity,
   todayIso,
   type DprPeriodSelection,
 } from "@/components/project-management/dpr/dpr-shell";
-import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
-type ViewId = "progress" | "trend" | "manpower" | "equipment" | "delays";
+export type DprReportViewId =
+  | "progress"
+  | "trend"
+  | "daily"
+  | "projections"
+  | "revisions"
+  | "forecast"
+  | "recording"
+  | "manpower"
+  | "equipment"
+  | "delays";
+type ViewId = DprReportViewId;
 
-/** The five reports, as tabs in the headline band, each with the mock-up's chip colours. */
+/** The reports, as tabs in the headline band, each with its chip colours. */
 const VIEWS: readonly DprReportTab<ViewId>[] = [
   { id: "progress", label: "BOQ progress", icon: Activity, colours: ["#6ee7b7", "#059669"] },
   { id: "trend", label: "Plan vs actual", icon: LineChartIcon, colours: ["#93c5fd", "#2563eb"] },
+  { id: "daily", label: "Day by day", icon: CalendarDays, colours: ["#67e8f9", "#0891b2"] },
+  { id: "projections", label: "Projection records", icon: Target, colours: ["#a5b4fc", "#4f46e5"] },
+  { id: "revisions", label: "Revisions", icon: History, colours: ["#fdba74", "#ea580c"] },
+  { id: "forecast", label: "Forecast", icon: CalendarClock, colours: ["#5eead4", "#0d9488"] },
+  { id: "recording", label: "Recording", icon: ClipboardCheck, colours: ["#93c5fd", "#1d4ed8"] },
   { id: "manpower", label: "Manpower", icon: Users, colours: ["#c4b5fd", "#7c3aed"] },
   { id: "equipment", label: "Plant", icon: Truck, colours: ["#fcd34d", "#d97706"] },
   { id: "delays", label: "Delays", icon: CloudSun, colours: ["#fda4af", "#e11d48"] },
@@ -128,56 +145,31 @@ const PERIOD_WORDS = {
   Custom: { choice: "custom range", noun: "period" },
 } as const;
 
-/** The table furniture every view shares: bounded height, pinned header, fixed columns. */
-const TABLE_PROPS = { stickyHeader: true, containerClassName: "max-h-[65vh]" } as const;
-
-/** A single-line text cell: cut short with an ellipsis, the whole value on hover. */
-const lineCell = "truncate text-sm";
-const numberCell = "truncate text-right text-sm tabular-nums";
-
 /** A BOQ progress row: a leaf line (`row`), or a group (`row` null) with its rolled-up figures. */
-interface ProgressRow {
-  node: DprBreakdownNode | null;
-  row: DprPeriodRow | null;
-  rolled: Record<string, number>;
-}
+type ProgressRow = DprBoqProgressTableRow;
 
-/** "7 Earthing system › 7.2 GI strip › Welding" — a breakdown row's tooltip. */
-const describeNode = (node: DprBreakdownNode | null): string =>
-  node
-    ? [...node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()), node.description].join(
-        " › ",
-      )
-    : "";
-
-/** A description indented by its depth in the work breakdown, on one line. */
-function BreakdownDescription({ depth, text, strong = false }: { depth: number; text: string; strong?: boolean }) {
-  return (
-    <div
-      className={cn("flex min-w-0 items-center gap-1", strong && "font-semibold")}
-      style={depth > 0 ? { paddingLeft: depth * 16 } : undefined}
-    >
-      {depth > 0 ? (
-        <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-      ) : null}
-      <span className="min-w-0 truncate">{text || "BOQ line"}</span>
-    </div>
-  );
-}
+/** A report named in the address (`?view=`), or null. */
+export const isDprReportViewId = (value: unknown): value is DprReportViewId =>
+  VIEWS.some((tab) => tab.id === value);
 
 export function DprReportsView({
   data,
   mappingId,
   canExport,
+  initialView = "progress",
 }: {
   data: DprDataState;
   mappingId: string;
   /** DPR › Export: taking the figures away as a file, not merely reading them. */
   canExport: boolean;
+  /** The report open first, from `?view=`. */
+  initialView?: DprReportViewId;
 }) {
   const { projectName, boqItems, breakdown, entries, targets, plan, settings, decimalsFor, isLoading } = data;
 
-  const [view, setView] = useState<ViewId>("progress");
+  const [view, setView] = useState<ViewId>(initialView);
+  /** The Forecast's look-back for the recent rate, in calendar days. */
+  const [forecastWindow, setForecastWindow] = useState(30);
   const [scope, setScope] = useState<DprScope | "All">("All");
   const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Month"));
 
@@ -334,6 +326,56 @@ export function DprReportsView({
     [entries, scopeFilter, range],
   );
 
+  /* ── Day by day, projection records, revisions, forecast, recording ─────────────────────── */
+
+  const actuals = useMemo(() => indexDprActuals(entries), [entries]);
+  const rateOf = useMemo(() => (id: string) => dprRateOf(rates, id), [rates]);
+  const itemById = useMemo(() => new Map(boqItems.map((item) => [item.id, item])), [boqItems]);
+  const scopesShown = useMemo(
+    () => (scopeFilter ? [scopeFilter] : DPR_SCOPES.filter((candidate) => boqItems.some((item) => item.scope === candidate))),
+    [scopeFilter, boqItems],
+  );
+  const daily = useMemo(
+    () => buildDprDailyRegister(entries, { scope: scopeFilter, range, rateOf }),
+    [entries, scopeFilter, range, rateOf],
+  );
+  /** Each scope's recording days (Settings › Recording schedule) up to today, and every sheet filed. */
+  const recording = useMemo(() => {
+    const calendar = dprCalendar(settings);
+    return buildDprRecordingStatus({
+      entries,
+      scopes: scopesShown,
+      range,
+      expectedDates: (candidate) => dprExpectedDaysIn(settings.recordingSchedule, [candidate], calendar, range),
+      today,
+    });
+  }, [entries, scopesShown, range, settings, today]);
+  const projectionRecords = useMemo(
+    () => buildDprProjectionRecordReport({ targets, actuals, rateOf, range, scope: scopeFilter, today }),
+    [targets, actuals, rateOf, range, scopeFilter, today],
+  );
+  const revisions = useMemo(
+    () => buildDprRevisionLog({ targets, range, scope: scopeFilter, rateOf }),
+    [targets, range, scopeFilter, rateOf],
+  );
+  const lastWorked = useMemo(() => dprLastWorkedDates(entries), [entries]);
+  /** From today, whatever the period: the scope's lines at their recent pace. */
+  const forecast = useMemo(
+    () =>
+      buildDprForecast({
+        items: boqItems,
+        actuals,
+        lastWorkedOf: (id) => lastWorked.get(id) ?? "",
+        plan,
+        calendar: dprCalendar(settings),
+        today,
+        windowDays: forecastWindow,
+        completionDate: data.projectDates.endDate,
+        scope: scopeFilter,
+      }),
+    [boqItems, actuals, lastWorked, plan, settings, today, forecastWindow, data.projectDates.endDate, scopeFilter],
+  );
+
   const lostTime = useMemo(
     () => buildDprLostTime(entries, { scope: scopeFilter, range }),
     [entries, scopeFilter, range],
@@ -413,6 +455,114 @@ export function DprReportsView({
         ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
       };
     }
+    if (view === "daily") {
+      const lines = boqItems.filter((item) => daily.rows.has(item.id));
+      return {
+        headers: ["BOQ SL No", "Description", "Scope", "Unit", "Total", "Rate", "Value", ...daily.dates],
+        rows: [
+          ...lines.map((item) => {
+            const row = daily.rows.get(item.id)!;
+            const rate = rateOf(item.id);
+            return [
+              item.boqSlNo,
+              item.description,
+              item.scope,
+              item.unit,
+              round2(row.total),
+              rate === null ? "" : round2(rate),
+              row.value === null ? "" : round2(row.value),
+              ...daily.dates.map((date) => (row.byDate.has(date) ? round2(row.byDate.get(date) ?? 0) : "")),
+            ];
+          }),
+          ["", "Value by day", "", "", "", "", round2(daily.totalValue), ...daily.dates.map((date) => round2(daily.valueByDate.get(date) ?? 0))],
+        ],
+      };
+    }
+    if (view === "recording") {
+      return {
+        headers: ["Date", "Scope", "Sheet", "Due", "Lines", "Manpower", "Lost time hrs", "Prepared by", "Submitted by"],
+        rows: recording.rows.map((row) => [
+          row.date,
+          row.scope,
+          row.state,
+          row.expected ? "Yes" : "No",
+          row.entry ? row.lines : "",
+          row.entry ? row.manpower : "",
+          row.entry ? round2(row.lostTimeHours) : "",
+          row.entry?.preparedByName || row.entry?.createdByName || "",
+          row.state === "Submitted" ? row.entry?.submittedByName ?? "" : "",
+        ]),
+      };
+    }
+    if (view === "projections") {
+      return {
+        headers: ["Scope", "Start", "End", "Type", "Status", "Lines", "Worked", "Met", "Planned Value", "Value Done", "Achievement %", "Lines Revised", "Lines Without Rate"],
+        rows: projectionRecords.rows.map((row) => [
+          row.record.scope,
+          row.record.startDate,
+          row.record.endDate,
+          row.record.periodType,
+          row.record.status,
+          row.lines,
+          row.worked,
+          row.met,
+          row.priced > 0 ? round2(row.plannedValue) : "",
+          row.priced > 0 ? round2(row.doneValue) : "",
+          row.achievementPct === null ? "" : round2(row.achievementPct),
+          row.revised,
+          row.unpriced,
+        ]),
+      };
+    }
+    if (view === "revisions") {
+      return {
+        headers: ["Date", "Scope", "BOQ SL No", "Description", "Unit", "Revision", "From Qty", "To Qty", "Change Qty", "Value Change", "Period Start", "Period End", "Moved From", "Reason", "By"],
+        rows: revisions.rows.map((row) => [
+          row.date,
+          row.scope,
+          row.boqSlNo,
+          row.description,
+          row.unit,
+          row.revisionNo,
+          round2(row.fromQty),
+          round2(row.toQty),
+          round2(row.deltaQty),
+          row.deltaValue === null ? "" : round2(row.deltaValue),
+          row.startDate,
+          row.endDate,
+          row.fromPeriod ? `${row.fromPeriod.startDate} to ${row.fromPeriod.endDate}` : "",
+          row.reason,
+          row.changedByName,
+        ]),
+      };
+    }
+    if (view === "forecast") {
+      return {
+        headers: ["BOQ SL No", "Description", "Scope", "Unit", "BOQ Qty", "Done Qty", "Balance Qty", `Rate per Day (last ${forecastWindow} days)`, "Working Days Needed", "Plan to Come", "Not Planned", "Planned Finish", "Forecast Finish", "Vs Plan Days", "Vs Completion Days", "Last Worked", "Status"],
+        rows: forecast.rows.map((row) => {
+          const item = itemById.get(row.boqItemId);
+          return [
+            item?.boqSlNo ?? "",
+            item?.description ?? "",
+            item?.scope ?? "",
+            item?.unit ?? "",
+            round2(row.boqQty),
+            round2(row.doneQty),
+            round2(row.balanceQty),
+            Math.round(row.ratePerDay * 1000) / 1000,
+            row.daysNeeded ?? "",
+            round2(row.openPlanQty),
+            round2(row.unplannedQty),
+            row.plannedFinish ?? "",
+            row.forecastFinish ?? "",
+            row.vsPlanDays ?? "",
+            row.vsCompletionDays ?? "",
+            row.lastWorked,
+            row.status,
+          ];
+        }),
+      };
+    }
     // BOQ progress: leaf lines only (groups are roll-ups of them), each with the lines above it as "Parent".
     return {
       headers: [
@@ -470,6 +620,11 @@ export function DprReportsView({
   const viewSlug: Record<ViewId, string> = {
     progress: "boq-progress",
     trend: "plan-vs-actual",
+    daily: "day-by-day",
+    projections: "projection-records",
+    revisions: "revisions",
+    forecast: "forecast",
+    recording: "recording",
     manpower: "manpower",
     equipment: "plant",
     delays: "delays",
@@ -547,7 +702,8 @@ export function DprReportsView({
       ) : view === "progress" ? (
         <DprBoqProgressView
           rows={report.rows}
-          pathOf={(id) => pathById.get(id) ?? ""}
+          tableRows={progressRows}
+          groupValues={groupValues}
           decimalsFor={decimalsFor}
           scopeLabel={scopeLabel}
           periodLabel={periodLabel}
@@ -560,236 +716,6 @@ export function DprReportsView({
           rates={rates}
           scopeOf={(id) => scopeById.get(id)}
           showScopes={scope === "All"}
-          fullDetail={
-              // Fixed columns sum to 1528px; the BOQ line keeps at least 280px of the minimum width.
-              <Table {...TABLE_PROPS} className="min-w-[1808px] table-fixed">
-                <colgroup>
-                  <col className="w-[72px]" />
-                  <col />
-                  <col className="w-[68px]" />
-                  <col className="w-[100px]" />
-                  <col className="w-[96px]" />
-                  <col className="w-[96px]" />
-                  <col className="w-[100px]" />
-                  <col className="w-[84px]" />
-                  <col className="w-[100px]" />
-                  <col className="w-[84px]" />
-                  <col className="w-[100px]" />
-                  <col className="w-[96px]" />
-                  <col className="w-[124px]" />
-                  <col className="w-[124px]" />
-                  <col className="w-[124px]" />
-                  <col className="w-[64px]" />
-                  <col className="w-[96px]" />
-                </colgroup>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="truncate">SL No</TableHead>
-                    <TableHead className="truncate">BOQ line</TableHead>
-                    <TableHead className="truncate">Unit</TableHead>
-                    <TableHead className="truncate text-right">BOQ qty</TableHead>
-                    <TableHead className="truncate text-right" title="Projected for the period">
-                      Planned
-                    </TableHead>
-                    <TableHead className="truncate text-right">Actual</TableHead>
-                    <TableHead className="truncate text-right" title="Actual less planned">
-                      Variance
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Achievement: actual ÷ planned">
-                      Ach.
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Cumulative actual up to the period end">
-                      To date
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Cumulative as a share of the BOQ quantity">
-                      % BOQ
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="BOQ quantity less cumulative">
-                      Balance
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="The BOQ line's rate">
-                      Rate
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Planned quantity × rate">
-                      Planned value
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Actual quantity in the period × rate">
-                      Value done
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Cumulative quantity up to the period end × rate">
-                      Value to date
-                    </TableHead>
-                    <TableHead className="truncate text-right" title="Days the line was worked in the period">
-                      Days
-                    </TableHead>
-                    <TableHead className="truncate" title="The last day the line was worked in the period">
-                      Last day
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {progressRows.map(({ node, row, rolled }) => {
-                    if (!row) {
-                      // A group: its leaves' figures rolled up, in its own unit.
-                      const unit = node?.unit ?? "";
-                      const qty = (value: number) => formatQtyAt(value, decimalsFor(unit));
-                      const planned = rolled.plannedQty ?? 0;
-                      const actual = rolled.actualQty ?? 0;
-                      const cumulative = rolled.cumulativeQty ?? 0;
-                      const boqQty = node?.qty ?? 0;
-                      const varianceQty = actual - planned;
-                      const achievementPct = planned > 0 ? (actual / planned) * 100 : null;
-                      const variance = `${varianceQty > 0 ? "+" : ""}${qty(varianceQty)}`;
-                      return (
-                        <TableRow key={node?.id} className="bg-muted/40">
-                          <TableCell className="truncate text-sm font-semibold tabular-nums" title={node?.slNo}>
-                            {node?.slNo || "—"}
-                          </TableCell>
-                          <TableCell className="text-sm" title={`${describeNode(node)} — rolled up from its sub-items`}>
-                            <BreakdownDescription depth={node?.depth ?? 0} text={node?.description ?? ""} strong />
-                          </TableCell>
-                          <TableCell className={`${lineCell} font-medium`} title={unit}>
-                            {unit || "—"}
-                          </TableCell>
-                          <TableCell className={`${numberCell} font-medium`}>{qty(boqQty)}</TableCell>
-                          <TableCell className={`${numberCell} font-medium`}>{qty(planned)}</TableCell>
-                          <TableCell className={`${numberCell} font-semibold`}>{qty(actual)}</TableCell>
-                          <TableCell
-                            className={`${numberCell} ${
-                              varianceQty < 0 ? "text-destructive" : varianceQty > 0 ? "text-emerald-600" : ""
-                            }`}
-                            title={variance}
-                          >
-                            {variance}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-right">
-                            {achievementPct === null ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : (
-                              <StatusBadge
-                                status="Achievement"
-                                tone={achievementPct >= 100 ? "success" : achievementPct >= 75 ? "warning" : "danger"}
-                              >
-                                {formatPct(achievementPct)}
-                              </StatusBadge>
-                            )}
-                          </TableCell>
-                          <TableCell className={`${numberCell} font-medium`}>{qty(cumulative)}</TableCell>
-                          <TableCell className={numberCell}>
-                            {formatPct(boqQty > 0 ? (cumulative / boqQty) * 100 : null)}
-                          </TableCell>
-                          <TableCell className={numberCell}>{qty(Math.max(boqQty - cumulative, 0))}</TableCell>
-                          {/* A group has no rate of its own: its values are its lines' values added up. */}
-                          <TableCell className={`${numberCell} text-muted-foreground`}>—</TableCell>
-                          {(() => {
-                            const value = node ? groupValues.get(node.id) : undefined;
-                            const money = (amount: number | undefined) =>
-                              value && value.priced > 0 ? formatDprValue(amount ?? 0) : "—";
-                            return (
-                              <>
-                                <TableCell className={`${numberCell} font-medium`}>{money(value?.planned)}</TableCell>
-                                <TableCell className={`${numberCell} font-semibold`}>{money(value?.actual)}</TableCell>
-                                <TableCell className={`${numberCell} font-medium`}>{money(value?.toDate)}</TableCell>
-                              </>
-                            );
-                          })()}
-                          <TableCell className={`${numberCell} text-muted-foreground`}>—</TableCell>
-                          <TableCell className={`${lineCell} text-muted-foreground`}>—</TableCell>
-                        </TableRow>
-                      );
-                    }
-                    const qty = (value: number) => formatQtyAt(value, decimalsFor(row.unit));
-                    const variance = `${row.varianceQty > 0 ? "+" : ""}${qty(row.varianceQty)}`;
-                    return (
-                      <TableRow key={row.id}>
-                        <TableCell className="truncate text-sm font-semibold tabular-nums" title={row.boqSlNo}>
-                          {row.boqSlNo || "—"}
-                        </TableCell>
-                        <TableCell className="text-sm" title={node ? describeNode(node) : row.description}>
-                          <BreakdownDescription depth={node?.depth ?? 0} text={row.description} />
-                        </TableCell>
-                        <TableCell className={lineCell} title={row.unit}>
-                          {row.unit || "—"}
-                        </TableCell>
-                        <TableCell className={numberCell} title={qty(row.boqQty)}>
-                          {qty(row.boqQty)}
-                        </TableCell>
-                        <TableCell className={numberCell} title={qty(row.plannedQty)}>
-                          {qty(row.plannedQty)}
-                        </TableCell>
-                        <TableCell className={`${numberCell} font-medium`} title={qty(row.actualQty)}>
-                          {qty(row.actualQty)}
-                        </TableCell>
-                        <TableCell
-                          className={`${numberCell} ${
-                            row.varianceQty < 0
-                              ? "text-destructive"
-                              : row.varianceQty > 0
-                                ? "text-emerald-600"
-                                : ""
-                          }`}
-                          title={variance}
-                        >
-                          {variance}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-right">
-                          {row.achievementPct === null ? (
-                            <span className="text-muted-foreground">—</span>
-                          ) : (
-                            <StatusBadge
-                              status="Achievement"
-                              tone={
-                                row.achievementPct >= 100
-                                  ? "success"
-                                  : row.achievementPct >= 75
-                                    ? "warning"
-                                    : "danger"
-                              }
-                            >
-                              {formatPct(row.achievementPct)}
-                            </StatusBadge>
-                          )}
-                        </TableCell>
-                        <TableCell className={numberCell} title={qty(row.cumulativeQty)}>
-                          {qty(row.cumulativeQty)}
-                        </TableCell>
-                        <TableCell className={numberCell}>{formatPct(row.progressPct)}</TableCell>
-                        <TableCell className={numberCell} title={qty(row.balanceQty)}>
-                          {qty(row.balanceQty)}
-                        </TableCell>
-                        {(() => {
-                          const value = dprPeriodRowValue(row, rates);
-                          const noRate = value.rate === null ? "This BOQ line has no rate" : undefined;
-                          return (
-                            <>
-                              <TableCell className={`${numberCell} text-muted-foreground`} title={noRate}>
-                                {formatDprRate(value.rate)}
-                              </TableCell>
-                              <TableCell className={numberCell} title={noRate}>
-                                {formatDprValue(value.planned)}
-                              </TableCell>
-                              <TableCell className={`${numberCell} font-medium`} title={noRate}>
-                                {formatDprValue(value.actual)}
-                              </TableCell>
-                              <TableCell className={numberCell} title={noRate}>
-                                {formatDprValue(value.toDate)}
-                              </TableCell>
-                            </>
-                          );
-                        })()}
-                        <TableCell className={numberCell}>{row.workedDays || "—"}</TableCell>
-                        <TableCell
-                          className={`${lineCell} tabular-nums`}
-                          title={row.lastWorkedDate ? formatDisplayDate(row.lastWorkedDate) : undefined}
-                        >
-                          {row.lastWorkedDate ? dprShortDate(row.lastWorkedDate) : "—"}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-          }
         />
       ) : view === "trend" ? (
         <DprTrendView
@@ -804,6 +730,55 @@ export function DprReportsView({
           range={range}
           today={today}
           periodNoun={periodWords.noun}
+        />
+      ) : view === "daily" ? (
+        <DprDailyView
+          register={daily}
+          items={boqItems}
+          decimalsFor={decimalsFor}
+          showScopes={scope === "All"}
+          subtitle={`${scopeLabel} · ${periodLabel} · submitted sheets`}
+          periodNoun={periodWords.noun}
+        />
+      ) : view === "projections" ? (
+        <DprProjectionRecordsView
+          rows={projectionRecords.rows}
+          summary={projectionRecords.summary}
+          mappingId={mappingId}
+          showScopes={scope === "All"}
+          subtitle={`${scopeLabel} · records touching ${periodLabel}`}
+          periodNoun={periodWords.noun}
+        />
+      ) : view === "revisions" ? (
+        <DprRevisionsView
+          rows={revisions.rows}
+          summary={revisions.summary}
+          decimalsFor={decimalsFor}
+          showScopes={scope === "All"}
+          subtitle={`${scopeLabel} · changes made ${periodLabel}`}
+          periodNoun={periodWords.noun}
+        />
+      ) : view === "forecast" ? (
+        <DprForecastView
+          rows={forecast.rows}
+          summary={forecast.summary}
+          items={itemById}
+          decimalsFor={decimalsFor}
+          showScopes={scope === "All"}
+          scopeLabel={scopeLabel}
+          windowDays={forecastWindow}
+          onWindowDays={setForecastWindow}
+          completionDate={data.projectDates.endDate}
+          today={today}
+        />
+      ) : view === "recording" ? (
+        <DprRecordingView
+          rows={recording.rows}
+          summary={recording.summary}
+          mappingId={mappingId}
+          showScopes={scope === "All"}
+          subtitle={`${scopeLabel} · ${periodLabel} · up to today`}
+          dayNoun={calendarDays.dayNoun}
         />
       ) : view === "manpower" ? (
         <DprManpowerView

@@ -20,14 +20,12 @@ import {
   ArrowDown,
   ArrowUp,
   BrickWall,
-  CalendarDays,
   Construction,
   Flame,
   Hammer,
   HardHat,
   PaintRoller,
   PieChart,
-  Star,
   Tractor,
   User,
   Users,
@@ -40,8 +38,8 @@ import { dprShortDate } from "@/lib/project-management-dpr-plan";
 import type { DprManpowerReport, DprManpowerTradeRow } from "@/lib/project-management-dpr-reports";
 import { dprHref, formatQty } from "@/components/project-management/dpr/dpr-shell";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCallout,
   DprReportCard,
   DprReportZero,
@@ -147,33 +145,29 @@ export function DprManpowerView({
 
   return (
     <div className="space-y-4">
-      <DprFigureRow>
-        <DprFigureTile
-          icon={Users}
-          colours={["#c4b5fd", "#7c3aed"]}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent="#7c3aed"
           label="Total man-days"
           value={fmt(totalManDays)}
           detail={periodLabel}
         />
-        <DprFigureTile
-          icon={Wrench}
-          colours={["#5eead4", "#0d9488"]}
+        <DprStat
+          accent="#0d9488"
           label="Trades deployed"
           value={String(rows.length)}
           detail={rows.length > 0 ? rows.map((row) => row.trade).join(" · ") : "None recorded"}
         />
-        <DprFigureTile
-          icon={Star}
-          colours={["#93c5fd", "#2563eb"]}
+        <DprStat
+          accent="#2563eb"
           label="Largest trade"
           value={largest ? largest.trade : "—"}
           detail={largest ? `${fmt(largest.manDays)} man-days · ${pct(largest.sharePct)}` : "No manpower recorded"}
         />
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={["#fcd34d", "#d97706"]}
+        <DprStat
+          accent="#d97706"
           label="Days recorded"
-          alert={missingDates.length > 0 ? "warning" : undefined}
+          valueClassName={missingDates.length > 0 ? "text-amber-600" : undefined}
           value={
             workingDaysToDate > 0 ? (
               <>
@@ -192,7 +186,7 @@ export function DprManpowerView({
                 : `${dayNoun}s`
           }
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
         <DprReportCard

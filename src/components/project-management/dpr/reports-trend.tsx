@@ -21,12 +21,8 @@
 
 import { useMemo, useState } from "react";
 import {
-  CalendarDays,
-  CheckCircle2,
   IndianRupee,
   LineChart as LineChartIcon,
-  Target,
-  TrendingDown,
 } from "lucide-react";
 import {
   Bar,
@@ -57,8 +53,8 @@ import {
 } from "@/lib/project-management-dpr-values";
 import { formatPct } from "@/components/project-management/dpr/dpr-shell";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCallout,
   DprReportCard,
   DprReportZero,
@@ -244,39 +240,34 @@ function ShareTrend({ points, daily, basis, granularity, range, today, periodNou
 
   return (
     <div className="space-y-4">
-      <DprFigureRow>
-        <DprFigureTile
-          icon={LineChartIcon}
-          colours={["#a5b4fc", "#4f46e5"]}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent="#4f46e5"
           label={`Planned for the ${periodNoun}`}
           value={formatPct(figures.plannedTotal)}
           detail={`spread over ${figures.plannedDays} working day${figures.plannedDays === 1 ? "" : "s"}`}
         />
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={["#93c5fd", "#2563eb"]}
+        <DprStat
+          accent="#2563eb"
           label={figures.started ? `Planned up to ${cutoffLabel}` : "Planned so far"}
           value={formatPct(figures.started ? figures.plannedToDate : 0)}
           detail={figures.started ? "of the period plan" : "this period has not started"}
         />
-        <DprFigureTile
-          icon={CheckCircle2}
-          colours={["#6ee7b7", "#059669"]}
+        <DprStat
+          accent="#059669"
           label="Actual so far"
           value={formatPct(figures.actualToDate)}
           valueClassName="text-emerald-600"
           detail={daysText(figures.actualDates)}
         />
-        <DprFigureTile
-          icon={behind ? TrendingDown : Target}
-          colours={["#fda4af", "#e11d48"]}
+        <DprStat
+          accent="#e11d48"
           label={behind ? `Gap to plan at ${cutoffLabel}` : `Against plan at ${cutoffLabel}`}
-          alert={behind ? "danger" : undefined}
           value={behind ? pts(figures.gap) : figures.gap < -0.05 ? `+${pts(figures.gap)}` : "On plan"}
-          valueClassName={behind ? undefined : "text-emerald-600"}
+          valueClassName={behind ? "text-rose-600" : "text-emerald-600"}
           detail={`${formatPct(figures.actualToDate)} done vs ${formatPct(figures.plannedToDate)} planned`}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={LineChartIcon}
@@ -454,17 +445,15 @@ function ValueTrend({
 
   return (
     <div className="space-y-4">
-      <DprFigureRow>
-        <DprFigureTile
-          icon={IndianRupee}
-          colours={["#a5b4fc", "#4f46e5"]}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent="#4f46e5"
           label={`Planned value for the ${periodNoun}`}
           value={<span title={formatDprValue(figures.plannedTotal)}>{formatDprValueCompact(figures.plannedTotal)}</span>}
           detail={unpricedNote ? `${unpricedNote} — left out` : pricedNote}
         />
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={["#93c5fd", "#2563eb"]}
+        <DprStat
+          accent="#2563eb"
           label={figures.started ? `Planned up to ${cutoffLabel}` : "Planned so far"}
           value={
             <span title={formatDprValue(figures.started ? figures.plannedToDate : 0)}>
@@ -473,28 +462,25 @@ function ValueTrend({
           }
           detail={figures.started ? "of the planned value" : "this period has not started"}
         />
-        <DprFigureTile
-          icon={CheckCircle2}
-          colours={["#6ee7b7", "#059669"]}
+        <DprStat
+          accent="#059669"
           label="Value done so far"
           value={<span title={formatDprValue(figures.actualToDate)}>{formatDprValueCompact(figures.actualToDate)}</span>}
           valueClassName="text-emerald-600"
           detail={daysText(figures.actualDates)}
         />
-        <DprFigureTile
-          icon={behind ? TrendingDown : Target}
-          colours={["#fda4af", "#e11d48"]}
+        <DprStat
+          accent="#e11d48"
           label={`Achieved at ${cutoffLabel}`}
-          alert={behind ? "danger" : undefined}
           value={figures.achievedPct === null ? "—" : formatPct(figures.achievedPct)}
-          valueClassName={behind || figures.achievedPct === null ? undefined : "text-emerald-600"}
+          valueClassName={behind ? "text-rose-600" : figures.achievedPct === null ? undefined : "text-emerald-600"}
           detail={
             figures.achievedPct === null
               ? "nothing priced planned up to today"
               : `${formatDprValueCompact(figures.actualToDate)} done vs ${formatDprValueCompact(figures.plannedToDate)} planned`
           }
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={IndianRupee}

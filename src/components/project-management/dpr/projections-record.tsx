@@ -23,10 +23,8 @@
 import { useMemo, useState } from "react";
 import {
   ArrowLeft,
-  CalendarDays,
   CircleAlert,
   History,
-  IndianRupee,
   ListChecks,
   ListEnd,
   ListPlus,
@@ -82,13 +80,13 @@ import {
 } from "@/components/project-management/dpr/dpr-shell";
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import {
-  DprFigureRow,
-  DprFigureTile,
   DprGradientChip,
   DprReportCard,
   DprReportPill,
   DprReportZero,
   DprSlNoPill,
+  DprStat,
+  DprStatStrip,
   dprSlNoColumnWidth,
 } from "@/components/project-management/dpr/reports-parts";
 import {
@@ -516,13 +514,11 @@ function RecordBody({
         </span>
       </div>
 
-      <DprFigureRow>
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={["#93c5fd", "#2563eb"]}
+      <DprStatStrip label="The record at a glance">
+        <DprStat
           label="Period"
+          accent="#2563eb"
           value={formatRangeCompact(record.startDate, record.endDate)}
-          valueClassName="text-xl"
           detail={
             <span
               title={
@@ -531,48 +527,45 @@ function RecordBody({
                   : `${spreadLabel} spread across working days`
               }
             >
-              {periodLabel} · {daysInRange(record.startDate, record.endDate)} days, {workingDays} working ·{" "}
-              {spreadLabel} spread
+              {periodLabel} · {daysInRange(record.startDate, record.endDate)} days, {workingDays} working · {spreadLabel} spread
             </span>
           }
         />
-        <DprFigureTile
-          icon={ListChecks}
-          colours={RECORD_COLOURS}
+        <DprStat
           label={terms.Lines}
+          accent="#7c3aed"
           value={String(lineCount)}
           detail={`${record.revisedCount} revised · ${lineCount - record.revisedCount} on baseline`}
         />
         {terms.values ? (
-        <DprFigureTile
-          icon={IndianRupee}
-          colours={["#6ee7b7", "#059669"]}
-          label="Planned value"
-          value={
-            <span title={`${formatDprValue(storedValue.value)} planned`}>
-              {storedValue.priced > 0 ? formatDprValueCompact(storedValue.value) : "—"}
-            </span>
-          }
-          valueClassName="text-xl"
-          detail={dprUnpricedText(storedValue.unpriced) || "planned quantity × BOQ rate"}
-        />
+          <DprStat
+            label="Planned value"
+            accent="#059669"
+            value={
+              <span title={`${formatDprValue(storedValue.value)} planned`}>
+                {storedValue.priced > 0 ? formatDprValueCompact(storedValue.value) : "—"}
+              </span>
+            }
+            detail={dprUnpricedText(storedValue.unpriced) || "planned quantity × BOQ rate"}
+          />
         ) : (
           // The site's items carry no money: how many lines have work done in the period instead.
-          <DprFigureTile
-            icon={ListChecks}
-            colours={["#6ee7b7", "#059669"]}
+          <DprStat
             label="Worked on"
+            accent="#059669"
             value={`${workedCount} of ${lineCount}`}
-            valueClassName="text-xl"
             detail={`${terms.lines} with work done in the period`}
           />
         )}
-        <DprFigureTile
-          icon={locked ? Lock : History}
-          colours={locked ? ["#cbd5e1", "#64748b"] : ["#fcd34d", "#d97706"]}
+        <DprStat
           label="Status"
-          value={STATUS_TEXT[record.status]}
-          valueClassName="text-xl"
+          accent={locked ? "#64748b" : "#d97706"}
+          value={
+            <span className="inline-flex items-center gap-1">
+              {locked ? <Lock className="h-4 w-4" aria-hidden="true" /> : null}
+              {STATUS_TEXT[record.status]}
+            </span>
+          }
           detail={
             record.status === "upcoming"
               ? daysToStart <= 1
@@ -585,7 +578,7 @@ function RecordBody({
                   : "changes now are made after the fact"
           }
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={ListChecks}

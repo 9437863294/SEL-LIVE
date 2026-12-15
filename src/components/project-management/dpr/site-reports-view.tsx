@@ -28,7 +28,6 @@ import Link from "next/link";
 import {
   Activity,
   CalendarDays,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -37,10 +36,8 @@ import {
   CloudSun,
   CornerDownRight,
   Download,
-  FileClock,
   LineChart as LineChartIcon,
   ListChecks,
-  TrendingDown,
   Truck,
   Users,
 } from "lucide-react";
@@ -79,8 +76,8 @@ import { DprManpowerView } from "@/components/project-management/dpr/reports-man
 import { DprShareTrendView } from "@/components/project-management/dpr/reports-trend";
 import { DprDelaysView, DprPlantView } from "@/components/project-management/dpr/reports-plant-delays";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCard,
   DprReportPill,
   DprReportZero,
@@ -693,38 +690,34 @@ function ProgressReport({
 
   return (
     <div className="space-y-4">
-      <DprFigureRow>
-        <DprFigureTile
-          icon={Activity}
-          colours={["#6ee7b7", "#059669"]}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent="#059669"
           label="Items worked"
           value={`${summary.worked} / ${summary.items}`}
           detail={`${summary.planned} planned · ${summary.completed} complete`}
         />
-        <DprFigureTile
-          icon={CheckCircle2}
-          colours={["#86efac", "#16a34a"]}
+        <DprStat
+          accent="#16a34a"
           label="On plan"
           value={summary.onPlan}
           valueClassName="text-emerald-600"
           detail={summary.planned > 0 ? `of ${plural(summary.planned, "planned item")}` : "nothing planned"}
         />
-        <DprFigureTile
-          icon={TrendingDown}
-          colours={["#fda4af", "#e11d48"]}
+        <DprStat
+          accent="#e11d48"
           label="Behind plan"
           value={summary.behind}
-          alert={summary.behind > 0 ? "danger" : undefined}
+          valueClassName={summary.behind > 0 ? "text-rose-600" : undefined}
           detail={summary.unplanned > 0 ? `${plural(summary.unplanned, "item")} worked without a plan` : "planned items short of it"}
         />
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={["#67e8f9", "#0891b2"]}
+        <DprStat
+          accent="#0891b2"
           label="Days worked"
           value={summary.daysWorked}
           detail={`of ${plural(daysExpected, dayNoun)} so far this ${periodNoun}`}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={Activity}
@@ -1066,39 +1059,35 @@ function RecordingReport({
 }) {
   return (
     <div className="space-y-4">
-      <DprFigureRow>
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={["#a5b4fc", "#4f46e5"]}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent="#4f46e5"
           label="Entries due"
           value={summary.expected}
           detail={scopeCount > 1 ? `one per scope per ${dayNoun}, to today` : `one per ${dayNoun}, up to today`}
         />
-        <DprFigureTile
-          icon={CheckCircle2}
-          colours={["#6ee7b7", "#059669"]}
+        <DprStat
+          accent="#059669"
           label="Submitted"
           value={summary.submitted}
           valueClassName="text-emerald-600"
           detail={summary.extra > 0 ? `${plural(summary.extra, "day")} beyond the ${dayNoun}s` : "counted in every report"}
         />
-        <DprFigureTile
-          icon={FileClock}
-          colours={["#fcd34d", "#d97706"]}
+        <DprStat
+          accent="#d97706"
           label="Drafts"
           value={summary.drafts}
-          alert={summary.drafts > 0 ? "warning" : undefined}
+          valueClassName={summary.drafts > 0 ? "text-amber-600" : undefined}
           detail="entered, not submitted: not counted yet"
         />
-        <DprFigureTile
-          icon={TrendingDown}
-          colours={["#fda4af", "#e11d48"]}
+        <DprStat
+          accent="#e11d48"
           label="Missing"
           value={summary.missing}
-          alert={summary.missing > 0 ? "danger" : undefined}
+          valueClassName={summary.missing > 0 ? "text-rose-600" : undefined}
           detail={`entries due with none made`}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={ClipboardCheck}

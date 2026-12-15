@@ -8,19 +8,15 @@
  * lines or takes lines off. Ended records are locked while Settings › Limits › Past periods says so.
  *
  * Laid out after the user's mock-up (`sel-projections-colour`): four figures over what is shown,
- * the records in a card with the scope switch in its header, and a "Worth checking" grid of real
+ * the records in a card with the scope switch in its header, and a "Worth checking" list of real
  * findings (`buildDprProjectionChecks`, over the lines of the records shown) under it.
  */
 
 import { useMemo, useState } from "react";
 import {
-  AlertTriangle,
-  CalendarDays,
   Eye,
-  IndianRupee,
   ListChecks,
   Pencil,
-  RotateCcw,
   Target,
   Trash2,
 } from "lucide-react";
@@ -59,13 +55,13 @@ import {
   type ProjectionsContext,
 } from "@/components/project-management/dpr/projections-shared";
 import {
-  DprFigureRow,
-  DprFigureTile,
-  DprReportCallout,
   DprReportCard,
   DprReportPill,
   DprReportZero,
   DprSlNoPill,
+  DprFindingsList,
+  DprStat,
+  DprStatStrip,
 } from "@/components/project-management/dpr/reports-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
@@ -205,61 +201,43 @@ export function ProjectionList({
   return (
     <div className="space-y-4">
       {!data.isLoading ? (
-        <DprFigureRow>
-          <DprFigureTile
-            icon={ListChecks}
-            colours={LIST_COLOURS}
+        <DprStatStrip label="The records at a glance">
+          <DprStat
             label="Records"
+            accent="#7c3aed"
             value={String(records.length)}
             detail={`${countLines(terms, figures.lines)} planned`}
           />
-          <DprFigureTile
-            icon={CalendarDays}
-            colours={["#93c5fd", "#2563eb"]}
-            label="Period"
-            value={figures.period.value}
-            valueClassName="text-xl"
-            detail={figures.period.detail}
-          />
-          <DprFigureTile
-            icon={RotateCcw}
-            colours={["#fcd34d", "#d97706"]}
+          <DprStat label="Period" accent="#2563eb" value={figures.period.value} detail={figures.period.detail} />
+          <DprStat
             label="Revised"
+            accent="#d97706"
             value={String(figures.revised)}
             detail={`${rows.length - figures.revised} still on baseline`}
           />
           {terms.values ? (
-          <DprFigureTile
-            icon={IndianRupee}
-            colours={["#6ee7b7", "#059669"]}
-            label="Planned value"
-            value={
-              rows.length > 0 ? (
-                <span title={`${formatDprValue(shownValue.value)} planned`}>
-                  {formatDprValueCompact(shownValue.value)}
-                </span>
-              ) : (
-                "—"
-              )
-            }
-            valueClassName="text-xl"
-            detail={
-              rows.length === 0
-                ? "No projections"
-                : dprUnpricedText(shownValue.unpriced) || "planned quantity × BOQ rate"
-            }
-          />
+            <DprStat
+              label="Planned value"
+              accent="#059669"
+              value={
+                rows.length > 0 ? (
+                  <span title={`${formatDprValue(shownValue.value)} planned`}>{formatDprValueCompact(shownValue.value)}</span>
+                ) : (
+                  "—"
+                )
+              }
+              detail={rows.length === 0 ? "No projections" : dprUnpricedText(shownValue.unpriced) || "planned quantity × BOQ rate"}
+            />
           ) : (
             // The site's items carry no money: how many still have nothing planned instead.
-            <DprFigureTile
-              icon={Target}
-              colours={["#6ee7b7", "#059669"]}
+            <DprStat
               label="Not planned"
+              accent="#059669"
               value={String(unplannedCount)}
               detail={`of ${countLines(terms, scopeItemCount)}${scope === "All" ? "" : ` in ${scope}`}`}
             />
           )}
-        </DprFigureRow>
+        </DprStatStrip>
       ) : null}
 
       <DprReportCard
@@ -490,26 +468,10 @@ export function ProjectionList({
       </DprReportCard>
 
       {!data.isLoading && rows.length > 0 ? (
-        <DprReportCard
-          icon={AlertTriangle}
-          colours={["#fda4af", "#e11d48"]}
-          title="Worth checking"
-          subtitle="From the figures on this page"
-        >
-          <div className="grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-3">
-            {checks.length === 0 ? (
-              <DprReportCallout tone="success" title="Nothing stands out">
-                Every projection is within its {terms.quantity} and on its first figure.
-              </DprReportCallout>
-            ) : (
-              checks.map((check) => (
-                <DprReportCallout key={check.key} tone={check.tone} title={check.title} mark={check.mark}>
-                  {check.detail}
-                </DprReportCallout>
-              ))
-            )}
-          </div>
-        </DprReportCard>
+        <DprFindingsList
+          empty={`Every projection is within its ${terms.quantity} and on its first figure.`}
+          findings={checks.map((check) => ({ key: check.key, tone: check.tone, title: check.title, detail: check.detail, mark: check.mark }))}
+        />
       ) : null}
 
       <ConfirmDialog

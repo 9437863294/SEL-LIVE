@@ -20,8 +20,8 @@ import type {
 } from "@/lib/project-management-dpr";
 import { dprScopeTone, formatDisplayDate, formatPct, formatQty } from "@/components/project-management/dpr/dpr-shell";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCard,
   DprReportPill,
   DprReportZero,
@@ -156,12 +156,11 @@ export function DprDelaysView({
   const days = hindrances.length;
   return (
     <div className="space-y-4">
-      <DprFigureRow columns={2}>
-        <DprFigureTile
-          icon={Clock}
-          colours={LOST}
+      <DprStatStrip label="Figures at a glance" columns={2}>
+        <DprStat
+          accent={LOST[1]}
           label="Lost time"
-          alert={hours > 0 ? "warning" : undefined}
+          valueClassName={hours > 0 ? "text-amber-600" : undefined}
           value={
             <>
               {formatQty(hours)} <span className="text-sm">hrs</span>
@@ -169,11 +168,10 @@ export function DprDelaysView({
           }
           detail={hours > 0 ? `on ${lostTime.length} day${lostTime.length === 1 ? "" : "s"} this ${periodNoun}` : `in this ${periodNoun}`}
         />
-        <DprFigureTile
-          icon={AlertTriangle}
-          colours={HINDRANCE}
+        <DprStat
+          accent={HINDRANCE[1]}
           label="Hindrances"
-          alert={days > 0 ? "warning" : undefined}
+          valueClassName={days > 0 ? "text-amber-600" : undefined}
           value={
             <>
               {days} <span className="text-sm">day{days === 1 ? "" : "s"}</span>
@@ -181,7 +179,7 @@ export function DprDelaysView({
           }
           detail={`in this ${periodNoun}`}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <DprReportCard

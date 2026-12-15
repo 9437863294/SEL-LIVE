@@ -15,11 +15,13 @@ import {
   DprLoadingState,
   DprProjectNotFound,
 } from "@/components/project-management/dpr/dpr-shell";
-import { DprReportsView } from "@/components/project-management/dpr/reports-view";
+import { DprReportsView, isDprReportViewId } from "@/components/project-management/dpr/reports-view";
 
 export default function DprReportsPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
+  // A link can open a report straight away: `?view=forecast`.
+  const requestedView = searchParams?.get("view");
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const canView = !isAuthLoading && can("View", DPR_PERMISSION_RESOURCE);
   // Taking the figures away as a file is DPR › Export, not merely being able to read them.
@@ -38,5 +40,12 @@ export default function DprReportsPage() {
       />
     );
   }
-  return <DprReportsView data={data} mappingId={mappingId} canExport={canExport} />;
+  return (
+    <DprReportsView
+      data={data}
+      mappingId={mappingId}
+      canExport={canExport}
+      initialView={isDprReportViewId(requestedView) ? requestedView : undefined}
+    />
+  );
 }
