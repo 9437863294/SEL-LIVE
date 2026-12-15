@@ -192,6 +192,65 @@ test('projection records: each record against the work done in its own period, b
   assert.deepEqual(summary, { records: 2, plannedValue: 58000, doneValue: 34000, met: 0, open: 0, revised: 1, unpriced: 1 });
 });
 
+test('projection vs progress: each projection given against the work in its own period, in quantity and money, with the BOQ line', () => {
+  const target = (id, boqItemId, startDate, endDate, plannedQty, extra = {}) => ({
+    id, scope: 'Civil', boqItemId, boqSlNo: id, description: `Line ${id}`, unit: 'Cum', periodType: 'Week', startDate, endDate,
+    plannedQty, baselineQty: plannedQty, revisionNo: 0, revisions: [], distribution: 'even', ...extra,
+  });
+  const revision = { revisionNo: 1, fromQty: 12, toQty: 10, reason: 'Rain', changedAt: '2026-12-03T10:00:00Z', changedBy: 'u', changedByName: 'U' };
+  const targets = [
+    target('a', 'exc', '2026-11-30', '2026-12-06', 40),
+    target('b', 'pcc', '2026-11-30', '2026-12-06', 10, { baselineQty: 12, revisionNo: 1, revisions: [revision] }),
+    target('c', 'strip', '2026-12-07', '2026-12-13', 100),
+    target('d', 'exc', '2026-12-14', '2026-12-20', 30),
+    target('e', 'pcc', '2026-12-21', '2026-12-27', 6),
+    target('f', 'exc', '2026-10-01', '2026-10-31', 5),
+    target('g', 'strip', '2026-12-07', '2026-12-13', 20, { scope: 'Erection' }),
+  ];
+  const actuals = plan.indexDprActuals([
+    work('2026-11-20', 'Civil', [['exc', 15]]),
+    work('2026-12-01', 'Civil', [['exc', 25], ['pcc', 2]]),
+    work('2026-12-02', 'Civil', [['exc', 20], ['pcc', 3]]),
+    work('2026-12-15', 'Civil', [['exc', 12]]),
+  ]);
+  const BOQ = { exc: 500, pcc: 40, strip: 0 };
+  const { groups, summary } = reports.buildDprProjectionVsProgress({
+    targets, actuals, rateOf, boqQtyOf: (id) => BOQ[id] ?? 0, range: DEC, scope: 'Civil', today: '2026-12-15',
+  });
+  // October's projection and the Erection one are out; oldest period first.
+  assert.deepEqual(groups.map((group) => group.record.key), [
+    'Civil~2026-11-30~2026-12-06', 'Civil~2026-12-07~2026-12-13', 'Civil~2026-12-14~2026-12-20', 'Civil~2026-12-21~2026-12-27',
+  ]);
+  const [exc, pcc] = groups[0].rows;
+  // 45 done of 40 in its own week (20 Nov is before it): met, 5 over, nothing left.
+  assert.deepEqual(
+    [exc.projectedQty, exc.doneQty, exc.varianceQty, exc.balanceQty, exc.result, exc.workedDays, exc.lastWorkedDate],
+    [40, 45, 5, 0, 'Met', 2, '2026-12-02'],
+  );
+  assert.deepEqual([exc.projectedValue, exc.doneValue, exc.varianceValue, exc.balanceValue], [10000, 11250, 1250, 0]);
+  // The BOQ line: all 72 counted so far of 500.
+  assert.deepEqual([exc.boqQty, exc.toDateQty, Math.round(exc.progressPct * 100) / 100, exc.boqBalanceQty, exc.boqValue, exc.toDateValue], [500, 72, 14.4, 428, 125000, 18000]);
+  // Given 12, revised to 10; 5 done: short by 5, worth 24,000.
+  assert.deepEqual([pcc.givenQty, pcc.projectedQty, pcc.revisions, pcc.doneQty, pcc.result, pcc.balanceValue], [12, 10, 1, 5, 'Short', 24000]);
+  // Group: 10,000 + 48,000 planned; 11,250 + 24,000 done.
+  assert.deepEqual([groups[0].projectedValue, groups[0].doneValue, groups[0].met, groups[0].unpriced], [58000, 35250, 1, 0]);
+  // An unpriced line ended with nothing done: no values, Not worked.
+  const strip = groups[1].rows[0];
+  assert.deepEqual([strip.result, strip.rate, strip.projectedValue, strip.progressPct], ['Not worked', null, null, null]);
+  // This week is running, next week upcoming.
+  assert.deepEqual([groups[2].rows[0].result, groups[2].rows[0].doneQty, groups[3].rows[0].result], ['Running', 12, 'Upcoming']);
+  assert.deepEqual(
+    [summary.records, summary.lines, summary.met, summary.short, summary.notWorked, summary.running, summary.upcoming, summary.unpriced],
+    [4, 5, 1, 1, 1, 1, 1, 1],
+  );
+  // 58,000 + 7,500 + 28,800 projected; 35,250 + 3,000 done.
+  assert.deepEqual([summary.projectedValue, summary.doneValue], [94300, 38250]);
+  // Over / short counts only the ended projections: +1,250 and −24,000 (the unpriced one has no value).
+  assert.equal(summary.varianceValue, -22750);
+  // One line unpriced: the mean of the line percentages (112.5, 50, 0, 40, 0).
+  assert.equal(Math.round(summary.achievementPct * 100) / 100, 40.5);
+});
+
 test('revisions: every change made in the period, newest first, raised, cut and moved, in money', () => {
   const revision = (revisionNo, fromQty, toQty, changedAt, extra = {}) => ({ revisionNo, fromQty, toQty, reason: 'r', changedAt, changedBy: 'u', changedByName: 'Asha', ...extra });
   const targets = [
@@ -277,4 +336,19 @@ test('forecast: late is past the completion date', () => {
   // 2 in the last 2 days → 1 a day; 98 left → 22 Mar 2027.
   assert.deepEqual([rows[0].ratePerDay, rows[0].daysNeeded, rows[0].forecastFinish, rows[0].status, rows[0].plannedFinish, rows[0].vsPlanDays], [1, 98, '2027-03-23', 'Late', null, null]);
   assert.equal(summary.late, 1);
+});
+
+test('long spans: the financial year a date falls in, and all time from the first record to the last or today', () => {
+  assert.deepEqual(reports.dprFinancialYear('2026-12-15'), { startDate: '2026-04-01', endDate: '2027-03-31' });
+  assert.deepEqual(reports.dprFinancialYear('2027-03-31'), { startDate: '2026-04-01', endDate: '2027-03-31' });
+  assert.deepEqual(reports.dprFinancialYear('2026-04-01'), { startDate: '2026-04-01', endDate: '2027-03-31' });
+  assert.deepEqual(reports.dprFinancialYear('2026-03-31'), { startDate: '2025-04-01', endDate: '2026-03-31' });
+  // Stepping a year: the day before the start is in the year before.
+  assert.deepEqual(reports.dprFinancialYear(reports.neighbourAnchor(reports.dprFinancialYear('2026-12-15'), -1)).startDate, '2025-04-01');
+  assert.deepEqual(reports.dprAllTimeRange(['2026-11-03', '', null, 'not a date', '2026-10-20', '2026-12-01'], '2026-12-15'), {
+    startDate: '2026-10-20', endDate: '2026-12-15',
+  });
+  // A projection running past today stretches it.
+  assert.deepEqual(reports.dprAllTimeRange(['2026-12-01', '2027-01-31'], '2026-12-15'), { startDate: '2026-12-01', endDate: '2027-01-31' });
+  assert.equal(reports.dprAllTimeRange([], '2026-12-15'), null);
 });

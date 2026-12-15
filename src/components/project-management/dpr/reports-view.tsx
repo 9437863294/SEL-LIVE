@@ -4,10 +4,12 @@
  * Daily Progress reports — the screen, with its data as props (the page at
  * `app/(protected)/project-management/dpr/reports` checks access and loads the register).
  *
- * Ten views over the same register, each scoped to Civil, Erection, Supply or all of them and read
+ * Eleven views over the same register, each scoped to Civil, Erection, Supply or all of them and read
  * at whatever period the picker is set to (the Forecast is always from today). Five were added on
  * 2026-12-15 (the user, of the projections and the daily sheets: "i want all the possible reports
- * for this module"): Day by day, Projection records, Revisions, Forecast and Recording
+ * for this module"): Day by day, Projection records, Revisions, Forecast and Recording; then
+ * Projection vs progress ("what the projection is given and what the progress", `reports-projection-progress.tsx`),
+ * with the long periods the picker offers here — this month, this FY or any FY, all time
  * (`reports-registers.tsx`, `reports-projections.tsx`, `reports-forecast.tsx`). Projections come from the planning engine (working
  * calendar, spread, shorter period owning overlapped days), so a monthly plan and a weekly question
  * still line up.
@@ -30,6 +32,7 @@ import {
   ClipboardCheck,
   CloudSun,
   Download,
+  GitCompareArrows,
   History,
   LineChart as LineChartIcon,
   Target,
@@ -62,8 +65,10 @@ import {
   buildDprForecast,
   buildDprManpowerReport,
   buildDprProjectionRecordReport,
+  buildDprProjectionVsProgress,
   buildDprRecordingStatus,
   buildDprRevisionLog,
+  dprAllTimeRange,
   dprLastWorkedDates,
   dprProgressDates,
   dprTradeOrder,
@@ -71,6 +76,7 @@ import {
 import { DprDailyView, DprRecordingView } from "@/components/project-management/dpr/reports-registers";
 import { DprProjectionRecordsView, DprRevisionsView } from "@/components/project-management/dpr/reports-projections";
 import { DprForecastView } from "@/components/project-management/dpr/reports-forecast";
+import { DprProjectionProgressView } from "@/components/project-management/dpr/reports-projection-progress";
 import {
   DPR_HERO_PRIMARY,
   DprReportsHero,
@@ -111,6 +117,7 @@ import { Card, CardContent } from "@/components/ui/card";
 
 export type DprReportViewId =
   | "progress"
+  | "versus"
   | "trend"
   | "daily"
   | "projections"
@@ -125,6 +132,7 @@ type ViewId = DprReportViewId;
 /** The reports, as tabs in the headline band, each with its chip colours. */
 const VIEWS: readonly DprReportTab<ViewId>[] = [
   { id: "progress", label: "BOQ progress", icon: Activity, colours: ["#6ee7b7", "#059669"] },
+  { id: "versus", label: "Projection vs progress", icon: GitCompareArrows, colours: ["#a5b4fc", "#4f46e5"] },
   { id: "trend", label: "Plan vs actual", icon: LineChartIcon, colours: ["#93c5fd", "#2563eb"] },
   { id: "daily", label: "Day by day", icon: CalendarDays, colours: ["#67e8f9", "#0891b2"] },
   { id: "projections", label: "Projection records", icon: Target, colours: ["#a5b4fc", "#4f46e5"] },
@@ -143,6 +151,8 @@ const PERIOD_WORDS = {
   Week: { choice: "weekly", noun: "week" },
   Month: { choice: "monthly", noun: "month" },
   Custom: { choice: "custom range", noun: "period" },
+  FY: { choice: "financial year", noun: "financial year" },
+  All: { choice: "all time", noun: "period" },
 } as const;
 
 /** A BOQ progress row: a leaf line (`row`), or a group (`row` null) with its rolled-up figures. */
@@ -173,7 +183,12 @@ export function DprReportsView({
   const [scope, setScope] = useState<DprScope | "All">("All");
   const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Month"));
 
-  const range = useMemo(() => resolvePeriodRange(period), [period]);
+  /** All time on the picker: the register's first projection or sheet to its last, or today if later. */
+  const allTime = useMemo(
+    () => dprAllTimeRange([...targets.flatMap((target) => [target.startDate, target.endDate]), ...entries.map((entry) => entry.date)], todayIso()),
+    [targets, entries],
+  );
+  const range = useMemo(() => resolvePeriodRange(period, allTime), [period, allTime]);
   const scopeFilter = scope === "All" ? undefined : scope;
 
   const report = useMemo(
@@ -354,6 +369,20 @@ export function DprReportsView({
     () => buildDprProjectionRecordReport({ targets, actuals, rateOf, range, scope: scopeFilter, today }),
     [targets, actuals, rateOf, range, scopeFilter, today],
   );
+  /** Each projection given in the period against the work done in its own period. */
+  const versus = useMemo(
+    () =>
+      buildDprProjectionVsProgress({
+        targets,
+        actuals,
+        boqQtyOf: (id) => itemById.get(id)?.boqQty ?? 0,
+        rateOf,
+        range,
+        scope: scopeFilter,
+        today,
+      }),
+    [targets, actuals, itemById, rateOf, range, scopeFilter, today],
+  );
   const revisions = useMemo(
     () => buildDprRevisionLog({ targets, range, scope: scopeFilter, rateOf }),
     [targets, range, scopeFilter, rateOf],
@@ -494,6 +523,49 @@ export function DprReportsView({
         ]),
       };
     }
+    if (view === "versus") {
+      return {
+        headers: [
+          "Scope", "Period Start", "Period End", "Type", "Period Status", "BOQ SL No", "Description", "Unit",
+          "Given Qty", "Projected Qty", "Revisions", "Done Qty", "Over / Short Qty", "Still To Do Qty", "Achievement %", "Result",
+          "Days Worked", "Last Worked", "Rate", "Projected Value", "Value Done", "Over / Short Value", "Still To Do Value",
+          "BOQ Qty", "Done To Date", "% of BOQ", "BOQ Balance", "BOQ Value", "Value To Date",
+        ],
+        rows: versus.groups.flatMap((group) =>
+          group.rows.map((row) => [
+            row.scope,
+            row.startDate,
+            row.endDate,
+            row.periodType,
+            row.status,
+            row.boqSlNo,
+            row.description,
+            row.unit,
+            round2(row.givenQty),
+            round2(row.projectedQty),
+            row.revisions,
+            round2(row.doneQty),
+            round2(row.varianceQty),
+            round2(row.balanceQty),
+            row.achievementPct === null ? "" : round2(row.achievementPct),
+            row.result,
+            row.workedDays,
+            row.lastWorkedDate,
+            row.rate === null ? "" : round2(row.rate),
+            row.projectedValue === null ? "" : round2(row.projectedValue),
+            row.doneValue === null ? "" : round2(row.doneValue),
+            row.varianceValue === null ? "" : round2(row.varianceValue),
+            row.balanceValue === null ? "" : round2(row.balanceValue),
+            round2(row.boqQty),
+            round2(row.toDateQty),
+            row.progressPct === null ? "" : round2(row.progressPct),
+            round2(row.boqBalanceQty),
+            row.boqValue === null ? "" : round2(row.boqValue),
+            row.toDateValue === null ? "" : round2(row.toDateValue),
+          ]),
+        ),
+      };
+    }
     if (view === "projections") {
       return {
         headers: ["Scope", "Start", "End", "Type", "Status", "Lines", "Worked", "Met", "Planned Value", "Value Done", "Achievement %", "Lines Revised", "Lines Without Rate"],
@@ -619,6 +691,7 @@ export function DprReportsView({
   const exportRows = csvFor();
   const viewSlug: Record<ViewId, string> = {
     progress: "boq-progress",
+    versus: "projection-vs-progress",
     trend: "plan-vs-actual",
     daily: "day-by-day",
     projections: "projection-records",
@@ -686,7 +759,17 @@ export function DprReportsView({
               </DprFieldLabel>
               <DprScopeTabs value={scope} onChange={setScope} includeAll asField fill />
             </div>
-            <DprPeriodPicker value={period} onChange={setPeriod} settings={settings} inline decorated stepper />
+            <DprPeriodPicker
+              value={period}
+              onChange={setPeriod}
+              settings={settings}
+              inline
+              decorated
+              stepper
+              spans
+              allTime={allTime}
+              projectSpan={data.projectDates}
+            />
           </div>
         </CardContent>
       </Card>
@@ -716,6 +799,16 @@ export function DprReportsView({
           rates={rates}
           scopeOf={(id) => scopeById.get(id)}
           showScopes={scope === "All"}
+        />
+      ) : view === "versus" ? (
+        <DprProjectionProgressView
+          groups={versus.groups}
+          summary={versus.summary}
+          mappingId={mappingId}
+          decimalsFor={decimalsFor}
+          showScopes={scope === "All"}
+          subtitle={`${scopeLabel} · projections touching ${periodLabel} · each judged over its own period`}
+          periodNoun={periodWords.noun}
         />
       ) : view === "trend" ? (
         <DprTrendView

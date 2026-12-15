@@ -334,7 +334,7 @@ export function DprSiteItemsView({
       </div>
 
       {!loading ? (
-        <section className="grid grid-cols-3 gap-2 sm:gap-3">
+        <section className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm">
           <DprKpiCard label="Items" value={String(roots.length)} detail={scope === "All" ? "In every scope" : `In ${scope}`} />
           <DprKpiCard
             label="Sub-items"

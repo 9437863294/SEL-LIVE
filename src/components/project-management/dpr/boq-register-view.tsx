@@ -20,17 +20,10 @@
 
 import { useMemo, useState } from "react";
 import {
-  CheckCircle2,
   ChevronsDownUp,
   ChevronsUpDown,
-  GitFork,
-  Hourglass,
-  IndianRupee,
-  Indent,
   ListTree,
   Search,
-  Target,
-  Wallet,
 } from "lucide-react";
 import { doc, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -70,8 +63,8 @@ import {
 } from "@/components/project-management/dpr/dpr-shell";
 import { DprReportsHero } from "@/components/project-management/dpr/reports-hero";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCallout,
   DprReportCard,
   DprReportZero,
@@ -366,31 +359,27 @@ export function DprBoqRegisterView({
         </DprReportCallout>
       ) : null}
 
-      <DprFigureRow>
-        <DprFigureTile
-          icon={ListTree}
-          colours={["#67e8f9", "#0891b2"]}
+      <DprStatStrip label="Figures at a glance" columns={8}>
+        <DprStat
+          accent="#0891b2"
           label="BOQ lines"
           value={String(counts.lines)}
           detail={`${scope} lines in the register`}
         />
-        <DprFigureTile
-          icon={GitFork}
-          colours={["#c4b5fd", "#7c3aed"]}
+        <DprStat
+          accent="#7c3aed"
           label="Broken down"
           value={String(counts.groups)}
           detail={`line${counts.groups === 1 ? "" : "s"} split into sub-items`}
         />
-        <DprFigureTile
-          icon={Indent}
-          colours={["#f9a8d4", "#db2777"]}
+        <DprStat
+          accent="#db2777"
           label="Sub-items"
           value={String(counts.subItems)}
           detail="created so far"
         />
-        <DprFigureTile
-          icon={CheckCircle2}
-          colours={["#6ee7b7", "#059669"]}
+        <DprStat
+          accent="#059669"
           label="Furthest along"
           value={furthest ? formatPct(furthest.pct) : "—"}
           valueClassName={furthest ? "text-emerald-600" : undefined}
@@ -403,41 +392,34 @@ export function DprBoqRegisterView({
               : "nothing recorded yet"
           }
         />
-      </DprFigureRow>
-
-      {/* The scope in money: quantity × the BOQ rate. */}
-      <DprFigureRow>
-        <DprFigureTile
-          icon={IndianRupee}
-          colours={["#93c5fd", "#2563eb"]}
+        {/* The scope in money: quantity × the BOQ rate. */}
+        <DprStat
+          accent="#2563eb"
           label="BOQ value"
           value={<span title={formatDprValue(scopeValues.boq)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.boq) : "—"}</span>}
           detail={valueDetail(`${scope} quantity × ${rateName}`)}
         />
-        <DprFigureTile
-          icon={Target}
-          colours={["#c4b5fd", "#7c3aed"]}
+        <DprStat
+          accent="#7c3aed"
           label="Projected value"
           value={<span title={formatDprValue(scopeValues.projected)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.projected) : "—"}</span>}
           valueClassName={scopeValues.projected > 0 ? "text-violet-700" : undefined}
           detail={valueDetail("projections × rate")}
         />
-        <DprFigureTile
-          icon={Wallet}
-          colours={["#6ee7b7", "#059669"]}
+        <DprStat
+          accent="#059669"
           label="Value done"
           value={<span title={formatDprValue(scopeValues.done)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.done) : "—"}</span>}
           valueClassName={scopeValues.done > 0 ? "text-emerald-600" : undefined}
           detail={valueDetail("work done × rate")}
         />
-        <DprFigureTile
-          icon={Hourglass}
-          colours={["#fcd34d", "#d97706"]}
+        <DprStat
+          accent="#d97706"
           label="Balance value"
           value={<span title={formatDprValue(scopeValues.balance)}>{scopeValues.priced > 0 ? formatDprValueCompact(scopeValues.balance) : "—"}</span>}
           detail={valueDetail("BOQ value less done")}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={ListTree}

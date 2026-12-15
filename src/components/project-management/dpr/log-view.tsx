@@ -68,13 +68,12 @@ import {
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
 import { ScopeBadge } from "@/components/project-management/dpr/projections-shared";
-import { DprReportCallout, DprReportPill, DprSlNoPill } from "@/components/project-management/dpr/reports-parts";
+import { DprFindingsList, DprReportPill, DprSlNoPill } from "@/components/project-management/dpr/reports-parts";
 import {
   DPR_SHEET_DAY_DOT,
   DPR_SMALL_BUTTON,
   DPR_TABLE_HEAD,
   DprCommandHeader,
-  DprCompactCard,
   DprDayStrip,
   DprKpiCard,
   DprPhoneCard,
@@ -348,7 +347,7 @@ export function DprLogView({
 
       {/* ── The sheets shown, at a glance ──────────────────────────────────────────────────── */}
       {!isLoading ? (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm lg:grid-cols-4">
           <DprKpiCard
             label="Sheets filed"
             value={String(summary.sheets)}
@@ -548,24 +547,11 @@ export function DprLogView({
 
       {/* ── Worth checking ─────────────────────────────────────────────────────────────────── */}
       {!isLoading && shown.length > 0 ? (
-        <DprCompactCard
-          title="Worth checking"
+        <DprFindingsList
           info="Hints from the sheets shown: drafts left unsubmitted, work recorded with no manpower, and recording days between them with no sheet. Nothing here blocks anything."
-        >
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {checks.length === 0 ? (
-              <DprReportCallout tone="success" title="Nothing stands out">
-                Every sheet shown has its manpower, and no recording day between them is missing a sheet.
-              </DprReportCallout>
-            ) : (
-              checks.map((check) => (
-                <DprReportCallout key={check.key} tone={check.tone} title={check.title} mark={check.mark}>
-                  {check.detail}
-                </DprReportCallout>
-              ))
-            )}
-          </div>
-        </DprCompactCard>
+          empty="Every sheet shown has its manpower, and no recording day between them is missing a sheet."
+          findings={checks.map((check) => ({ key: check.key, tone: check.tone, title: check.title, detail: check.detail, mark: check.mark }))}
+        />
       ) : null}
 
       <ConfirmDialog

@@ -43,7 +43,7 @@ import {
   type DprScope,
 } from "@/lib/project-management-dpr";
 import { dprCalendar, isValidRange, type DprSettings } from "@/lib/project-management-dpr-plan";
-import { neighbourAnchor, shiftDprRange } from "@/lib/project-management-dpr-reports";
+import { dprFinancialYear, neighbourAnchor, shiftDprRange } from "@/lib/project-management-dpr-reports";
 import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
 import { PageHeader } from "@/components/shared/page-header";
 import type { ModuleNavTone } from "@/components/shared/module-shell";
@@ -73,6 +73,7 @@ import {
   Select,
   SelectContent,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -171,8 +172,25 @@ export const todayIso = (): string => {
   return `${now.getFullYear()}-${month}-${day}`;
 };
 
-/** "Custom" is a picker state, not a stored period type, so it lives only in the UI. */
-export type DprPeriodChoice = DprPeriodType | "Custom";
+/**
+ * "Custom" is a picker state, not a stored period type, so it lives only in the UI. So are the long
+ * spans the reports offer (`DprPeriodPicker` with `spans`): a financial year (April to March) and
+ * all time — from the register's first record to its last, or today if later.
+ */
+export type DprPeriodChoice = DprPeriodType | "Custom" | "FY" | "All";
+
+/** The choices a projection can be set at: the picker without `spans` offers only these. */
+export type DprPlanPeriodChoice = DprPeriodType | "Custom";
+
+/** A selection's choice as a projection period. A long span never reaches the planner; as a guard it reads as custom dates. */
+export const dprPlanChoice = (choice: DprPeriodChoice): DprPlanPeriodChoice =>
+  choice === "FY" || choice === "All" ? "Custom" : choice;
+
+/** "FY 2026-27" for any date in it. */
+export const formatFinancialYear = (isoDate: string): string => {
+  const start = Number(dprFinancialYear(isoDate).startDate.slice(0, 4));
+  return `FY ${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+};
 
 export interface DprPeriodSelection {
   choice: DprPeriodChoice;
@@ -183,15 +201,21 @@ export interface DprPeriodSelection {
 
 export const defaultPeriodSelection = (choice: DprPeriodChoice = "Week"): DprPeriodSelection => {
   const today = todayIso();
-  const range = periodRangeFor(choice === "Custom" ? "Week" : choice, today);
+  const range = choice === "FY" ? dprFinancialYear(today) : periodRangeFor(choice === "Custom" || choice === "All" ? "Week" : choice, today);
   return { choice, anchorDate: today, customStart: range.startDate, customEnd: range.endDate };
 };
 
-/** The inclusive range a selection resolves to. */
-export const resolvePeriodRange = (selection: DprPeriodSelection): DprDateRange =>
-  selection.choice === "Custom"
-    ? { startDate: selection.customStart, endDate: selection.customEnd }
-    : periodRangeFor(selection.choice, selection.anchorDate);
+/**
+ * The inclusive range a selection resolves to. All time is `allTime` (the register's span, from
+ * `dprAllTimeRange`) where the caller knows it, else the dates it was chosen with.
+ */
+export const resolvePeriodRange = (selection: DprPeriodSelection, allTime?: DprDateRange | null): DprDateRange => {
+  const { choice } = selection;
+  if (choice === "All" && allTime) return allTime;
+  if (choice === "Custom" || choice === "All") return { startDate: selection.customStart, endDate: selection.customEnd };
+  if (choice === "FY") return dprFinancialYear(selection.anchorDate);
+  return periodRangeFor(choice, selection.anchorDate);
+};
 
 /**
  * The granularity to bucket a trend at. A custom range is read by day when it is short enough to
@@ -204,6 +228,7 @@ export const resolveTrendGranularity = (
   if (selection.choice === "Day") return "Day";
   if (selection.choice === "Week") return "Day";
   if (selection.choice === "Month") return "Day";
+  if (selection.choice === "FY") return "Month";
   const days =
     (new Date(`${range.endDate}T00:00:00`).getTime() -
       new Date(`${range.startDate}T00:00:00`).getTime()) /
@@ -276,6 +301,9 @@ export function DprPeriodPicker({
   inline = false,
   decorated = false,
   stepper = false,
+  spans = false,
+  allTime = null,
+  projectSpan = null,
 }: {
   value: DprPeriodSelection;
   onChange: (next: DprPeriodSelection) => void;
@@ -291,14 +319,29 @@ export function DprPeriodPicker({
   decorated?: boolean;
   /** Previous / next period buttons inside the readout. */
   stepper?: boolean;
+  /**
+   * The reports' long spans besides daily / weekly / monthly / custom: This month, This FY, a
+   * financial year to step through, and All time (`allTime`, else the dates last shown).
+   */
+  spans?: boolean;
+  /** The register's whole span, for All time (`dprAllTimeRange`). */
+  allTime?: DprDateRange | null;
+  /** The project's start to its completion date, for Whole project (custom dates, named). */
+  projectSpan?: DprDateRange | null;
 }) {
-  const range = useMemo(() => resolvePeriodRange(value), [value]);
+  const range = useMemo(() => resolvePeriodRange(value, allTime), [value, allTime]);
   const valid = isValidRange(range);
   const readout = useMemo(() => {
     if (!valid) return { span: "Pick a valid from and to date", detail: "" };
     const span = formatRangeCompact(range.startDate, range.endDate);
     if (!settings) {
-      return { span: value.choice === "Custom" ? span : formatPeriodLabel(value.choice, range.startDate), detail: "" };
+      const named =
+        value.choice === "Custom" || value.choice === "All"
+          ? span
+          : value.choice === "FY"
+            ? formatFinancialYear(range.startDate)
+            : formatPeriodLabel(value.choice, range.startDate);
+      return { span: named, detail: "" };
     }
     const days = daysInRange(range.startDate, range.endDate);
     const working = dprCalendar(settings).workingDays(range.startDate, range.endDate).length;
@@ -306,15 +349,52 @@ export function DprPeriodPicker({
   }, [valid, range, settings, value.choice]);
   const label = readout.detail ? `${readout.span} (${readout.detail})` : readout.span;
 
-  const noun = value.choice === "Day" ? "day" : value.choice === "Week" ? "week" : value.choice === "Month" ? "month" : "period";
+  const noun =
+    value.choice === "Day"
+      ? "day"
+      : value.choice === "Week"
+        ? "week"
+        : value.choice === "Month"
+          ? "month"
+          : value.choice === "FY"
+            ? "financial year"
+            : "period";
+  // All time is the whole register: there is nothing before or after it to step to.
+  const canStep = valid && value.choice !== "All";
   const step = (direction: -1 | 1) => {
-    if (!valid) return;
+    if (!canStep) return;
     if (value.choice === "Custom") {
       const next = shiftDprRange(range, direction);
       onChange({ ...value, customStart: next.startDate, customEnd: next.endDate });
     } else {
       onChange({ ...value, anchorDate: neighbourAnchor(range, direction) });
     }
+  };
+
+  const today = todayIso();
+  const project = spans && projectSpan?.startDate && projectSpan.endDate && isValidRange(projectSpan) ? projectSpan : null;
+  /** What the Period box shows: the named spans where the selection is one of them. */
+  const choiceKey = (() => {
+    if (project && value.choice === "Custom" && value.customStart === project.startDate && value.customEnd === project.endDate) {
+      return "Project";
+    }
+    if (spans && value.choice === "Month" && value.anchorDate.slice(0, 7) === today.slice(0, 7)) return "ThisMonth";
+    if (spans && value.choice === "FY" && dprFinancialYear(value.anchorDate).startDate === dprFinancialYear(today).startDate) {
+      return "ThisFY";
+    }
+    return value.choice;
+  })();
+  const choose = (next: string) => {
+    if (next === "ThisMonth") onChange({ ...value, choice: "Month", anchorDate: today });
+    else if (next === "ThisFY") onChange({ ...value, choice: "FY", anchorDate: today });
+    else if (next === "Project" && project) onChange({ ...value, choice: "Custom", customStart: project.startDate, customEnd: project.endDate });
+    else if (next === "All") {
+      const span = allTime ?? (valid ? range : null);
+      onChange({ ...value, choice: "All", ...(span ? { customStart: span.startDate, customEnd: span.endDate } : {}) });
+    } else if (next === "Custom") {
+      // Custom dates start from the period on screen.
+      onChange({ ...value, choice: "Custom", ...(valid ? { customStart: range.startDate, customEnd: range.endDate } : {}) });
+    } else onChange({ ...value, choice: next as DprPeriodChoice });
   };
 
   // In a row, each field takes its share of the line; the readout gets the widest, so its dates
@@ -326,7 +406,7 @@ export function DprPeriodPicker({
   const field = inline ? cn("min-w-[8rem] flex-1 space-y-1.5", phoneBare && "max-sm:space-y-0") : "space-y-1.5";
   const coversField = inline
     ? cn("min-w-[12.5rem] flex-[2.2] space-y-1.5", phoneBare && "max-sm:space-y-0")
-    : cn("min-w-0 space-y-1.5", value.choice !== "Custom" && "sm:col-span-2");
+    : cn("min-w-0 space-y-1.5", value.choice === "All" ? "sm:col-span-3" : value.choice !== "Custom" && "sm:col-span-2");
   const edge = (accent: { colour: string }) =>
     decorated ? { borderLeftWidth: 3, borderLeftColor: accent.colour } : undefined;
   // Plain labels unless decorated: the other screens' rows are aligned against plain labels.
@@ -343,19 +423,26 @@ export function DprPeriodPicker({
     <>
         <div className={field}>
           {labelFor("dpr-period-type", DPR_FIELD_ACCENTS.period, "Period")}
-          <Select
-            value={value.choice}
-            onValueChange={(next) => onChange({ ...value, choice: next as DprPeriodChoice })}
-          >
+          <Select value={choiceKey} onValueChange={choose}>
             <SelectTrigger id="dpr-period-type" className="text-left" style={edge(DPR_FIELD_ACCENTS.period)}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              {spans ? (
+                <>
+                  <SelectItem value="ThisMonth">This month</SelectItem>
+                  <SelectItem value="ThisFY">This FY</SelectItem>
+                  <SelectItem value="All">All time</SelectItem>
+                  {project ? <SelectItem value="Project">Whole project</SelectItem> : null}
+                  <SelectSeparator />
+                </>
+              ) : null}
               {DPR_PERIOD_TYPES.map((periodType) => (
                 <SelectItem key={periodType} value={periodType}>
                   {periodType === "Day" ? "Daily" : periodType === "Week" ? "Weekly" : "Monthly"}
                 </SelectItem>
               ))}
+              {spans ? <SelectItem value="FY">Financial year</SelectItem> : null}
               <SelectItem value="Custom">Custom range</SelectItem>
             </SelectContent>
           </Select>
@@ -384,16 +471,20 @@ export function DprPeriodPicker({
               />
             </div>
           </>
-        ) : (
+        ) : value.choice === "All" ? null : (
           <div className={field}>
             {labelFor(
               "dpr-period-anchor",
               DPR_FIELD_ACCENTS.date,
               value.choice === "Day"
                 ? "Date"
-                : inline
-                  ? `Date in ${value.choice.toLowerCase()}`
-                  : `Any date in the ${value.choice.toLowerCase()}`,
+                : value.choice === "FY"
+                  ? inline
+                    ? "Date in FY"
+                    : "Any date in the financial year"
+                  : inline
+                    ? `Date in ${value.choice.toLowerCase()}`
+                    : `Any date in the ${value.choice.toLowerCase()}`,
             )}
             <Input
               id="dpr-period-anchor"
@@ -438,7 +529,7 @@ export function DprPeriodPicker({
                   variant="outline"
                   size="icon"
                   className="h-7 w-7 rounded-lg"
-                  disabled={!valid}
+                  disabled={!canStep}
                   aria-label={`Previous ${noun}`}
                   title={`Previous ${noun}`}
                   onClick={() => step(-1)}
@@ -450,7 +541,7 @@ export function DprPeriodPicker({
                   variant="outline"
                   size="icon"
                   className="h-7 w-7 rounded-lg"
-                  disabled={!valid}
+                  disabled={!canStep}
                   aria-label={`Next ${noun}`}
                   title={`Next ${noun}`}
                   onClick={() => step(1)}

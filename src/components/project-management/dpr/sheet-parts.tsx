@@ -654,16 +654,16 @@ export function DprKpiCard({
   children?: ReactNode;
 }) {
   return (
-    // Lighter on a phone, two to a row: a smaller figure, and the line under it on two lines
-    // rather than cut short.
-    <div className="min-w-0 rounded-xl border border-border/60 bg-card p-2.5 shadow-sm sm:p-3">
+    // A cell of a slim strip (the user, 2026-12-15: "do the same for all the other dpr pages"): its
+    // grid draws the frame and the hairlines between cells. Lighter on a phone, two to a row.
+    <div className="min-w-0 bg-card px-3 py-2 sm:px-3.5">
       <div className="flex min-w-0 items-center gap-1">
-        <span className="truncate text-[10.5px] font-medium text-muted-foreground sm:text-[11px]" title={label}>
+        <span className="truncate text-[10.5px] font-bold uppercase tracking-wide text-muted-foreground" title={label}>
           {label}
         </span>
         {info ? <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip> : null}
       </div>
-      <div className={cn("mt-0.5 truncate text-base font-bold tabular-nums sm:text-lg", valueClassName)}>{value}</div>
+      <div className={cn("mt-0.5 truncate text-base font-extrabold leading-tight tabular-nums sm:text-lg", valueClassName)}>{value}</div>
       {detail ? (
         <div
           className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground sm:line-clamp-none sm:truncate sm:text-[11px]"

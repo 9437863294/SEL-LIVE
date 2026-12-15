@@ -20,10 +20,7 @@
 import { useMemo, useState } from "react";
 import {
   ArrowLeft,
-  CheckCircle2,
   HardHat,
-  History,
-  IndianRupee,
   ListChecks,
   Lock,
   NotebookPen,
@@ -64,8 +61,8 @@ import {
 } from "@/components/project-management/dpr/dpr-shell";
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCard,
   DprReportZero,
   DprSlNoPill,
@@ -320,10 +317,9 @@ function RecordBody({
         </span>
       </div>
 
-      <DprFigureRow>
-        <DprFigureTile
-          icon={IndianRupee}
-          colours={["#6ee7b7", "#059669"]}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent="#059669"
           label="Value done"
           value={
             value.priced > 0 ? (
@@ -345,29 +341,26 @@ function RecordBody({
                 }${value.unpriced > 0 ? ` · ${dprUnpricedText(value.unpriced)}` : ""}`
           }
         />
-        <DprFigureTile
-          icon={ListChecks}
-          colours={RECORD_COLOURS}
+        <DprStat
+          accent={RECORD_COLOURS[1]}
           label="BOQ lines"
           value={String(stats.lines)}
           detail={`${stats.worked} worked · ${stats.behind} behind plan`}
         />
-        <DprFigureTile
-          icon={Users}
-          colours={MANPOWER_COLOURS}
+        <DprStat
+          accent={MANPOWER_COLOURS[1]}
           label="Manpower"
           value={formatQty(stats.manpower)}
           detail={manpower.length === 0 ? "None recorded" : `${plural(trades, "trade")} on site`}
         />
-        <DprFigureTile
-          icon={locked ? Lock : state === "reopened" ? History : CheckCircle2}
-          colours={locked ? ["#6ee7b7", "#059669"] : ["#fcd34d", "#d97706"]}
+        <DprStat
+          accent={locked ? "#059669" : "#d97706"}
           label="Status"
           value={STATE_TEXT[state].split(" · ")[0]}
           valueClassName="text-xl"
           detail={stateDetail}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={ListChecks}

@@ -57,7 +57,7 @@ import {
   isValidRange,
 } from "@/lib/project-management-dpr-plan";
 import { dprExpectedDaysIn, dprScheduleIsDaily, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
-import { buildDprManpowerReport, dprTradeOrder } from "@/lib/project-management-dpr-reports";
+import { buildDprManpowerReport, dprAllTimeRange, dprTradeOrder } from "@/lib/project-management-dpr-reports";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
 import {
   buildDprSiteDailyRegister,
@@ -139,6 +139,8 @@ const PERIOD_WORDS = {
   Week: { choice: "weekly", noun: "week" },
   Month: { choice: "monthly", noun: "month" },
   Custom: { choice: "custom range", noun: "period" },
+  FY: { choice: "financial year", noun: "financial year" },
+  All: { choice: "all time", noun: "period" },
 } as const;
 
 /** Every table: bounded height under a pinned header; a narrow screen scrolls it sideways in its own box. */
@@ -163,7 +165,7 @@ export interface DprSiteReportsViewProps {
   /** The site register (`useDprSiteRegister`): the site's items as lines, its plan, its days as sheets, its tree. */
   register: Pick<
     DprSiteRegister,
-    "projectName" | "settings" | "plan" | "boqItems" | "entries" | "siteTree" | "decimalsFor" | "isLoading"
+    "projectName" | "settings" | "plan" | "boqItems" | "entries" | "siteTree" | "decimalsFor" | "isLoading" | "targets" | "projectDates"
   >;
   /** Site progress's own records (`useDprSiteData`). */
   site: Pick<DprSiteDataState, "items" | "entries" | "isLoading" | "loadError">;
@@ -183,7 +185,16 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
   const [scope, setScope] = useState<DprScope | "All">("All");
   const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Month"));
 
-  const range = useMemo(() => resolvePeriodRange(period), [period]);
+  /** All time on the picker: the site's first projection or day to its last, or today if later. */
+  const allTime = useMemo(
+    () =>
+      dprAllTimeRange(
+        [...register.targets.flatMap((target) => [target.startDate, target.endDate]), ...site.entries.map((entry) => entry.date)],
+        today,
+      ),
+    [register.targets, site.entries, today],
+  );
+  const range = useMemo(() => resolvePeriodRange(period, allTime), [period, allTime]);
   const scopeFilter = scope === "All" ? undefined : scope;
   const validRange = isValidRange(range);
   const calendar = useMemo(() => dprCalendar(settings), [settings]);
@@ -416,7 +427,17 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
               </DprFieldLabel>
               <DprScopeTabs value={scope} onChange={setScope} includeAll asField fill />
             </div>
-            <DprPeriodPicker value={period} onChange={setPeriod} settings={settings} inline decorated stepper />
+            <DprPeriodPicker
+              value={period}
+              onChange={setPeriod}
+              settings={settings}
+              inline
+              decorated
+              stepper
+              spans
+              allTime={allTime}
+              projectSpan={register.projectDates}
+            />
           </div>
         </CardContent>
       </Card>

@@ -1005,7 +1005,7 @@ function SiteEntryForm({
       {callout}
 
       {/* ── The month, the day and the sheet's pool, at a glance ─────────────────────────────── */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm lg:grid-cols-4">
         <DprKpiCard
           label={`${dprMonthShort(month)} projection`}
           value={`${allTargets.length} item${allTargets.length === 1 ? "" : "s"}`}

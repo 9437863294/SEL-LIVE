@@ -71,6 +71,7 @@ import {
   formatDisplayDate,
   formatQtyAt,
   formatRangeCompact,
+  dprPlanChoice,
   resolvePeriodRange,
   type DprPeriodSelection,
 } from "@/components/project-management/dpr/dpr-shell";
@@ -206,7 +207,7 @@ export function ProjectionPlanner({
 
   const range = useMemo(() => resolvePeriodRange(period), [period]);
   const rangeOk = isValidRange(range);
-  const periodType: DprProjectionPeriod = period.choice;
+  const periodType: DprProjectionPeriod = dprPlanChoice(period.choice);
   const workingDays = useMemo(
     () => (rangeOk ? dprCalendar(data.settings).workingDays(range.startDate, range.endDate).length : 0),
     [data.settings, range, rangeOk],

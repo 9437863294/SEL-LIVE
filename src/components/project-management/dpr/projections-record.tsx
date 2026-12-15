@@ -75,6 +75,7 @@ import {
   formatDisplayDate,
   formatQtyAt,
   formatRangeCompact,
+  dprPlanChoice,
   resolvePeriodRange,
   type DprPeriodSelection,
 } from "@/components/project-management/dpr/dpr-shell";
@@ -336,7 +337,7 @@ function RecordBody({
     const sameDates = nextRange.startDate === record.startDate && nextRange.endDate === record.endDate;
     // The same dates under another name are no move.
     return {
-      periodType: sameDates ? record.periodType : period.choice,
+      periodType: sameDates ? record.periodType : dprPlanChoice(period.choice),
       startDate: nextRange.startDate,
       endDate: nextRange.endDate,
     };

@@ -61,8 +61,8 @@ import {
 } from "@/components/project-management/dpr/dpr-shell";
 import { ScopeBadge } from "@/components/project-management/dpr/projections-shared";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCard,
   DprReportZero,
   DprSlNoPill,
@@ -315,7 +315,7 @@ export function SiteEntryRecordList({
 
       {/* ── The days shown, at a glance ────────────────────────────────────────────────────── */}
       {!isLoading ? (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm lg:grid-cols-4">
           <DprKpiCard
             label="Entries"
             value={String(records.length)}
@@ -880,37 +880,33 @@ function RecordBody({
         </span>
       </div>
 
-      <DprFigureRow>
-        <DprFigureTile
-          icon={ListChecks}
-          colours={LIST_COLOURS}
+      <DprStatStrip label="Figures at a glance">
+        <DprStat
+          accent={LIST_COLOURS[1]}
           label="Items"
           value={String(stats.items)}
           detail={stats.lines === 0 ? "No work entered" : `${stats.worked} of ${plural(stats.lines, "line")} worked`}
         />
-        <DprFigureTile
-          icon={Users}
-          colours={MANPOWER_COLOURS}
+        <DprStat
+          accent={MANPOWER_COLOURS[1]}
           label="Manpower"
           value={formatQty(stats.headcount)}
           detail={manpower.length === 0 ? "None entered" : `${plural(stats.trades, "trade")} on site`}
         />
-        <DprFigureTile
-          icon={Truck}
-          colours={PLANT_COLOURS}
+        <DprStat
+          accent={PLANT_COLOURS[1]}
           label="Plant"
           value={String(stats.machines)}
           detail={stats.machines === 0 ? "None entered" : `${formatQty(stats.runningHours)} h running`}
         />
-        <DprFigureTile
-          icon={entry.status === "Draft" ? Pencil : Lock}
-          colours={entry.status === "Submitted" ? ["#6ee7b7", "#059669"] : ["#c4b5fd", "#7c3aed"]}
+        <DprStat
+          accent={entry.status === "Submitted" ? "#059669" : "#7c3aed"}
           label="Status"
           value={DPR_SITE_STATUS_TEXT[entry.status]}
           valueClassName="text-xl"
           detail={statusDetail}
         />
-      </DprFigureRow>
+      </DprStatStrip>
 
       <DprReportCard
         icon={ListChecks}

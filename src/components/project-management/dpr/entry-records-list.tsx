@@ -18,17 +18,14 @@
 
 import { useMemo, useState } from "react";
 import {
-  CalendarDays,
   ClipboardList,
   Eye,
-  IndianRupee,
   Lock,
   Pencil,
   Plus,
   Search,
   Trash2,
   Unlock,
-  Users,
 } from "lucide-react";
 import { DPR_STATUSES, type DprEntry, type DprScope, type DprStatus } from "@/lib/project-management-dpr";
 import { dprLogSheetStats, summariseDprLog } from "@/lib/project-management-dpr-log";
@@ -60,8 +57,8 @@ import {
 } from "@/components/project-management/dpr/dpr-shell";
 import { ScopeBadge } from "@/components/project-management/dpr/projections-shared";
 import {
-  DprFigureRow,
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprReportCard,
   DprReportPill,
   DprReportZero,
@@ -233,10 +230,9 @@ export function ProgressRecordList({
   return (
     <div className="space-y-4">
       {!isLoading ? (
-        <DprFigureRow>
-          <DprFigureTile
-            icon={ClipboardList}
-            colours={LIST_COLOURS}
+        <DprStatStrip label="Figures at a glance">
+          <DprStat
+            accent={LIST_COLOURS[1]}
             label="Records"
             value={String(summary.sheets)}
             detail={
@@ -247,17 +243,15 @@ export function ProgressRecordList({
                   : `${plural(summary.drafts, "draft")} not submitted`
             }
           />
-          <DprFigureTile
-            icon={CalendarDays}
-            colours={["#93c5fd", "#2563eb"]}
+          <DprStat
+            accent="#2563eb"
             label="Period"
             value={figures.period}
             valueClassName="text-xl"
             detail={figures.days > 0 ? `${plural(figures.days, "day")} with a sheet` : "No sheets"}
           />
-          <DprFigureTile
-            icon={IndianRupee}
-            colours={["#6ee7b7", "#059669"]}
+          <DprStat
+            accent="#059669"
             label="Value done"
             value={
               figures.value.priced > 0 ? (
@@ -279,14 +273,13 @@ export function ProgressRecordList({
                   : `${summary.worked} lines worked`
             }
           />
-          <DprFigureTile
-            icon={Users}
-            colours={["#fcd34d", "#d97706"]}
+          <DprStat
+            accent="#d97706"
             label="Manpower"
             value={formatQty(summary.manpower)}
             detail={summary.lostHours > 0 ? `man-days · ${formatQty(summary.lostHours)} h lost` : "man-days"}
           />
-        </DprFigureRow>
+        </DprStatStrip>
       ) : null}
 
       <DprReportCard

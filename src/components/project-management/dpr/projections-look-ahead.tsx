@@ -13,7 +13,7 @@
  */
 
 import { useMemo, useState, type CSSProperties } from "react";
-import { AlertTriangle, CalendarDays, CalendarRange, CheckCircle2, Plus, Target, TrendingDown } from "lucide-react";
+import { CalendarRange, Plus } from "lucide-react";
 import type { DprScope, DprTarget } from "@/lib/project-management-dpr";
 import { buildDprLookAhead, dprPastPeriodsLocked, dprShortDate, type DprLookAheadWeek } from "@/lib/project-management-dpr-plan";
 import {
@@ -31,11 +31,12 @@ import {
 import { DprIndentedText, breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
 import { projectionTerms, type ProjectionsContext } from "@/components/project-management/dpr/projections-shared";
 import {
-  DprFigureTile,
-  DprReportCallout,
+  DprFindingsList,
   DprReportCard,
   DprReportZero,
   DprSlNoPill,
+  DprStat,
+  DprStatStrip,
   dprSlNoColumnWidth,
 } from "@/components/project-management/dpr/reports-parts";
 import { InfoTip } from "@/components/shared/info-tip";
@@ -133,43 +134,37 @@ export function ProjectionLookAhead({
 
   return (
     <div className="space-y-4">
-      {/* Three figures, three across on a wide screen. */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <DprFigureTile
-          icon={CalendarDays}
-          colours={CARD}
+      <DprStatStrip label="Figures at a glance" columns={3}>
+        <DprStat
+          accent={CARD[1]}
           label="Window"
           value={frame.startDate ? `${dprShortDate(frame.startDate)} – ${dprShortDate(frame.endDate)}` : "—"}
-          valueClassName="text-xl"
           detail={`six weeks${currentLabel ? ` · current week ${currentLabel}` : ""}`}
         />
-        <DprFigureTile
-          icon={Target}
-          colours={["#c4b5fd", "#7c3aed"]}
+        <DprStat
+          accent="#7c3aed"
           label="Lines in look-ahead"
           value={String(rows.length)}
           detail={canEdit && pickable.length > 0 ? "add more below" : "planned or worked in these weeks"}
         />
         {shortfall ? (
-          <DprFigureTile
-            icon={TrendingDown}
-            colours={CHECKS}
+          <DprStat
+            accent={CHECKS[1]}
             label={`Week ${currentLabel}`}
-            alert="danger"
+            valueClassName="text-rose-600"
             value={`${formatQtyAt(shortfall.done, shortDecimals)}${shortfall.unit ? ` ${shortfall.unit}` : ""}`}
             detail={`done on ${shortfall.slNo ? `item ${shortfall.slNo}` : "this line"} vs ${formatQtyAt(shortfall.planned, shortDecimals)} planned`}
           />
         ) : (
-          <DprFigureTile
-            icon={CheckCircle2}
-            colours={["#6ee7b7", "#059669"]}
+          <DprStat
+            accent="#059669"
             label={currentLabel ? `Week ${currentLabel}` : "This week"}
             value={plannedThisWeek ? "On plan" : "—"}
             valueClassName={plannedThisWeek ? "text-emerald-600" : undefined}
             detail={plannedThisWeek ? "every line at or above this week’s plan" : "nothing planned this week"}
           />
         )}
-      </section>
+      </DprStatStrip>
 
       <DprReportCard
         icon={CalendarRange}
@@ -355,23 +350,14 @@ export function ProjectionLookAhead({
       </DprReportCard>
 
       {!data.isLoading && rows.length > 0 ? (
-        <DprReportCard icon={AlertTriangle} colours={CHECKS} title="Worth checking" subtitle="From the figures above">
-          <div className="grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-3">
-            {checks.length > 0 ? (
-              checks.map((check) => (
-                <DprReportCallout key={check.key} tone={check.tone} title={check.title} mark={check.mark}>
-                  {check.detail}
-                </DprReportCallout>
-              ))
-            ) : (
-              <DprReportCallout tone="success" title="Nothing stands out">
-                {frame.current
-                  ? `No line is behind or ahead of its plan for week ${currentLabel}, and nothing was done without a plan.`
-                  : "None of these weeks is the current one."}
-              </DprReportCallout>
-            )}
-          </div>
-        </DprReportCard>
+        <DprFindingsList
+          empty={
+            frame.current
+              ? `No line is behind or ahead of its plan for week ${currentLabel}, and nothing was done without a plan.`
+              : "None of these weeks is the current one."
+          }
+          findings={checks.map((check) => ({ key: check.key, tone: check.tone, title: check.title, detail: check.detail, mark: check.mark }))}
+        />
       ) : null}
     </div>
   );

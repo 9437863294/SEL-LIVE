@@ -17,6 +17,8 @@
  *    done in its own period, in money where the lines are priced;
  *  - **Revisions** (`buildDprRevisionLog`): every change made to a projection — quantity raised or
  *    cut, period moved — with its reason;
+ *  - **Projection vs progress** (`buildDprProjectionVsProgress`): each projection given, as given and
+ *    revised, against the work done in its own period — quantities, values and the BOQ line beside;
  *  - **Forecast** (`buildDprForecast`): for each line still open, the recent daily rate, the working
  *    days it needs at that rate, and when it would finish against its plan and the completion date.
  *
@@ -35,7 +37,11 @@ import {
   type DprTarget,
 } from "./project-management-dpr.ts";
 import type { DprActualIndex, DprCalendar, DprPlan } from "./project-management-dpr-plan.ts";
-import { buildDprProjectionRecords, type DprProjectionRecord } from "./project-management-dpr-records.ts";
+import {
+  buildDprProjectionRecords,
+  type DprProjectionRecord,
+  type DprRecordStatus,
+} from "./project-management-dpr-records.ts";
 
 /* ── Manpower ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -175,6 +181,31 @@ export function shiftDprRange(range: DprDateRange, direction: -1 | 1): DprDateRa
 /** A date inside the neighbouring day, week or month: the day before this one starts, or after it ends. */
 export const neighbourAnchor = (range: DprDateRange, direction: -1 | 1): string =>
   direction < 0 ? addDays(range.startDate, -1) : addDays(range.endDate, 1);
+
+/** The Indian financial year (1 April – 31 March) a date falls in. */
+export const dprFinancialYear = (isoDate: string): DprDateRange => {
+  const year = Number(isoDate.slice(0, 4));
+  const month = Number(isoDate.slice(5, 7));
+  const start = month >= 4 ? year : year - 1;
+  return { startDate: `${start}-04-01`, endDate: `${start + 1}-03-31` };
+};
+
+/**
+ * The reports' All time: from the first date the register carries (a projection's start, a sheet's
+ * date) to its last, or to today when that is later, so the days since the last sheet are read too.
+ * null with nothing recorded. Blank and malformed dates are skipped.
+ */
+export function dprAllTimeRange(dates: Iterable<string | null | undefined>, today: string): DprDateRange | null {
+  let first = "";
+  let last = "";
+  for (const date of dates) {
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    if (!first || date < first) first = date;
+    if (date > last) last = date;
+  }
+  if (!first) return null;
+  return { startDate: first, endDate: last > today ? last : today };
+}
 
 /* ── Shared ─────────────────────────────────────────────────────────────────────────────────── */
 
@@ -424,6 +455,254 @@ export function buildDprProjectionRecordReport(input: {
     return { record, lines: record.targets.length, worked, met, plannedValue, doneValue, priced, unpriced, achievementPct, revised };
   });
   return { rows, summary };
+}
+
+/* ── Projection vs progress ─────────────────────────────────────────────────────────────────── */
+
+/**
+ * What a projection came to, judged over its own period: reached its quantity (`Met`), ended short
+ * of it with some work (`Short`) or none (`Not worked`), or not over yet (`Running`, `Upcoming`).
+ */
+export type DprProjectionResult = "Met" | "Short" | "Not worked" | "Running" | "Upcoming";
+
+export interface DprProjectionVsProgressRow {
+  targetId: string;
+  /** Its projection record (`dprRecordKey`), to open it. */
+  recordKey: string;
+  scope: DprScope;
+  periodType: DprProjectionPeriod;
+  startDate: string;
+  endDate: string;
+  status: DprRecordStatus;
+  boqItemId: string;
+  boqSlNo: string;
+  description: string;
+  unit: string;
+  /** The quantity as first given, and as it stands after any revisions. */
+  givenQty: number;
+  projectedQty: number;
+  revisions: number;
+  /** Counted in the projection's own period. */
+  doneQty: number;
+  /** done − projected: negative is a shortfall. */
+  varianceQty: number;
+  /** What is still to do of the projection: projected − done, never below 0. */
+  balanceQty: number;
+  /** done ÷ projected, as a percentage; null with nothing projected. */
+  achievementPct: number | null;
+  /** Days with work in the projection's period (up to today), and the last of them. */
+  workedDays: number;
+  lastWorkedDate: string;
+  result: DprProjectionResult;
+  /** The BOQ rate; null when the line has none, and then every value below is null too. */
+  rate: number | null;
+  projectedValue: number | null;
+  doneValue: number | null;
+  varianceValue: number | null;
+  balanceValue: number | null;
+  /** The BOQ line against its own quantity: everything counted so far. */
+  boqQty: number;
+  toDateQty: number;
+  progressPct: number | null;
+  boqBalanceQty: number;
+  boqValue: number | null;
+  toDateValue: number | null;
+}
+
+export interface DprProjectionVsProgressGroup {
+  record: DprProjectionRecord;
+  rows: DprProjectionVsProgressRow[];
+  /** Σ over the priced lines. */
+  projectedValue: number;
+  doneValue: number;
+  unpriced: number;
+  met: number;
+  /** As the Projection records report: by value when every line is priced, else the mean of each line's %. */
+  achievementPct: number | null;
+}
+
+export interface DprProjectionVsProgressSummary {
+  records: number;
+  lines: number;
+  met: number;
+  short: number;
+  notWorked: number;
+  running: number;
+  upcoming: number;
+  projectedValue: number;
+  doneValue: number;
+  /**
+   * done − projected, in money, over the priced lines of projections whose period has ended: one
+   * still running or to come is not short yet.
+   */
+  varianceValue: number;
+  /** What is left of the projections, in money. */
+  balanceValue: number;
+  unpriced: number;
+  achievementPct: number | null;
+}
+
+/** Done against planned across lines: by value when every line is priced, else the mean line %. */
+const achievementOf = (rows: readonly DprProjectionVsProgressRow[]): number | null => {
+  const projected = rows.filter((row) => row.projectedQty > 0);
+  if (projected.length === 0) return null;
+  if (projected.every((row) => row.rate !== null)) {
+    const planned = projected.reduce((sum, row) => sum + (row.projectedValue ?? 0), 0);
+    const done = projected.reduce((sum, row) => sum + (row.doneValue ?? 0), 0);
+    if (planned > 0) return (done / planned) * 100;
+  }
+  return projected.reduce((sum, row) => sum + (row.achievementPct ?? 0), 0) / projected.length;
+};
+
+/**
+ * Every projection given whose period touches the report's period (or of one scope): the quantity
+ * given and as revised, against the work counted in the projection's own period, each in money
+ * where the line has a rate, with the BOQ line's progress beside it. A projection is judged over
+ * its whole period even where that runs past the report's, so the figures read the same whatever
+ * period it is seen from. Grouped by projection record, oldest period first.
+ */
+export function buildDprProjectionVsProgress(input: {
+  targets: readonly DprTarget[];
+  actuals: Pick<DprActualIndex, "total" | "onDate">;
+  /** The BOQ lines, for each line's own quantity. */
+  boqQtyOf: (boqItemId: string) => number;
+  rateOf: DprRateOf;
+  range: DprDateRange;
+  scope?: DprScope;
+  today: string;
+}): { groups: DprProjectionVsProgressGroup[]; summary: DprProjectionVsProgressSummary } {
+  const { range, today } = input;
+  const records = buildDprProjectionRecords(input.targets, today)
+    .filter(
+      (record) =>
+        (!input.scope || record.scope === input.scope) &&
+        (!range.startDate || record.endDate >= range.startDate) &&
+        (!range.endDate || record.startDate <= range.endDate),
+    )
+    .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate) || a.scope.localeCompare(b.scope));
+  const money = (qty: number, rate: number | null): number | null => (rate === null ? null : tidy(qty * rate));
+  const summary: DprProjectionVsProgressSummary = {
+    records: 0,
+    lines: 0,
+    met: 0,
+    short: 0,
+    notWorked: 0,
+    running: 0,
+    upcoming: 0,
+    projectedValue: 0,
+    doneValue: 0,
+    varianceValue: 0,
+    balanceValue: 0,
+    unpriced: 0,
+    achievementPct: null,
+  };
+  const everyRow: DprProjectionVsProgressRow[] = [];
+
+  const groups = records.map((record): DprProjectionVsProgressGroup => {
+    const own = { startDate: record.startDate, endDate: record.endDate };
+    // Worked days are read day by day, up to today: nothing is counted on a day still to come.
+    const lastDay = record.endDate < today ? record.endDate : today;
+    const rows = record.targets.map((target): DprProjectionVsProgressRow => {
+      const projectedQty = dprNumber(target.plannedQty);
+      const givenQty = target.baselineQty === undefined ? projectedQty : dprNumber(target.baselineQty);
+      const doneQty = dprNumber(input.actuals.total(target.boqItemId, own));
+      let workedDays = 0;
+      let lastWorkedDate = "";
+      for (let day = record.startDate; day && day <= lastDay; day = addDays(day, 1)) {
+        if (input.actuals.onDate(target.boqItemId, day) > 0) {
+          workedDays += 1;
+          lastWorkedDate = day;
+        }
+      }
+      const met = projectedQty <= 0 ? doneQty > 0 || record.status !== "upcoming" : doneQty >= projectedQty - 1e-9;
+      const result: DprProjectionResult = met
+        ? "Met"
+        : record.status === "upcoming"
+          ? "Upcoming"
+          : record.status === "running"
+            ? "Running"
+            : doneQty > 0
+              ? "Short"
+              : "Not worked";
+      const rate = input.rateOf(target.boqItemId);
+      const boqQty = dprNumber(input.boqQtyOf(target.boqItemId));
+      const toDateQty = dprNumber(input.actuals.total(target.boqItemId));
+      const varianceQty = tidy(doneQty - projectedQty);
+      const balanceQty = tidy(Math.max(projectedQty - doneQty, 0));
+      return {
+        targetId: target.id,
+        recordKey: record.key,
+        scope: record.scope,
+        periodType: target.periodType,
+        startDate: record.startDate,
+        endDate: record.endDate,
+        status: record.status,
+        boqItemId: target.boqItemId,
+        boqSlNo: target.boqSlNo,
+        description: target.description,
+        unit: target.unit,
+        givenQty,
+        projectedQty,
+        revisions: target.revisions?.length ?? 0,
+        doneQty,
+        varianceQty,
+        balanceQty,
+        achievementPct: projectedQty > 0 ? (doneQty / projectedQty) * 100 : null,
+        workedDays,
+        lastWorkedDate,
+        result,
+        rate,
+        projectedValue: money(projectedQty, rate),
+        doneValue: money(doneQty, rate),
+        varianceValue: money(varianceQty, rate),
+        balanceValue: money(balanceQty, rate),
+        boqQty,
+        toDateQty,
+        progressPct: boqQty > 0 ? (toDateQty / boqQty) * 100 : null,
+        boqBalanceQty: tidy(Math.max(boqQty - toDateQty, 0)),
+        boqValue: money(boqQty, rate),
+        toDateValue: money(toDateQty, rate),
+      };
+    });
+
+    let projectedValue = 0;
+    let doneValue = 0;
+    let unpriced = 0;
+    for (const row of rows) {
+      if (row.rate === null) unpriced += 1;
+      projectedValue += row.projectedValue ?? 0;
+      doneValue += row.doneValue ?? 0;
+      if (row.status === "ended") summary.varianceValue += row.varianceValue ?? 0;
+      summary.balanceValue += row.balanceValue ?? 0;
+      if (row.result === "Met") summary.met += 1;
+      else if (row.result === "Short") summary.short += 1;
+      else if (row.result === "Not worked") summary.notWorked += 1;
+      else if (row.result === "Running") summary.running += 1;
+      else summary.upcoming += 1;
+    }
+    summary.records += 1;
+    summary.lines += rows.length;
+    summary.projectedValue += projectedValue;
+    summary.doneValue += doneValue;
+    summary.unpriced += unpriced;
+    everyRow.push(...rows);
+    return {
+      record,
+      rows,
+      projectedValue: tidy(projectedValue),
+      doneValue: tidy(doneValue),
+      unpriced,
+      met: rows.filter((row) => row.result === "Met").length,
+      achievementPct: achievementOf(rows),
+    };
+  });
+
+  summary.projectedValue = tidy(summary.projectedValue);
+  summary.doneValue = tidy(summary.doneValue);
+  summary.varianceValue = tidy(summary.varianceValue);
+  summary.balanceValue = tidy(summary.balanceValue);
+  summary.achievementPct = achievementOf(everyRow);
+  return { groups, summary };
 }
 
 /* ── Revisions ──────────────────────────────────────────────────────────────────────────────── */

@@ -123,7 +123,7 @@ import {
   todayIso,
 } from "@/components/project-management/dpr/dpr-shell";
 import { breakdownTitle } from "@/components/project-management/dpr/dpr-indent";
-import { DprReportCallout, DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
+import { DprFindingsList, DprReportCallout, DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
 import {
   DPR_PIN_CELL,
   DPR_PIN_COL,
@@ -136,7 +136,6 @@ import {
   DPR_TODAY_CELL,
   DPR_TODAY_HEAD,
   DprBoqTag,
-  DprCompactCard,
   DprCompactDiaryCard,
   DprCompactManpowerCard,
   DprCompactPlantCard,
@@ -980,7 +979,7 @@ export function DprEntryView({
       ) : null}
 
       {/* ── The plan, the sheet and its crew, at a glance ────────────────────────────────────── */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm lg:grid-cols-4">
         <DprKpiCard
           label={`Planned ${coverLabel}`}
           value={`${plannedItems.length} BOQ line${plannedItems.length === 1 ? "" : "s"}`}
@@ -1172,18 +1171,12 @@ export function DprEntryView({
       </div>
 
       {/* ── Worth checking ─────────────────────────────────────────────────────────────────── */}
-      <DprCompactCard
+      <DprFindingsList
         title="Worth checking on this sheet"
         info="From the entries above. Hints only: what stops a submit is listed when you submit."
-      >
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {findings.map((finding) => (
-            <DprReportCallout key={finding.key} tone={finding.tone} title={finding.title} mark={finding.mark}>
-              {finding.detail}
-            </DprReportCallout>
-          ))}
-        </div>
-      </DprCompactCard>
+        empty="Nothing on this sheet needs a second look."
+        findings={findings.map((finding) => ({ key: finding.key, tone: finding.tone, title: finding.title, detail: finding.detail, mark: finding.mark }))}
+      />
 
       {/* What blocks a submit, then what needs a second look — just above the bar that submits. */}
       <div ref={messagesRef}>

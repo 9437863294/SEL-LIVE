@@ -35,7 +35,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   CircleDashed,
-  HardHat,
   ListTree,
   Loader2,
   Lock,
@@ -79,7 +78,8 @@ import {
   type NodeDraft,
 } from "@/components/project-management/dpr/site-sub-item-rows";
 import {
-  DprFigureTile,
+  DprStat,
+  DprStatStrip,
   DprGradientChip,
   DprReportCard,
   DprReportZero,
@@ -141,11 +141,7 @@ export function DprSiteBreakdownEditor({ data, site, month, itemId, canBreakDown
       <div className="min-w-0 space-y-4" aria-busy="true">
         <BackButton onBack={onBack} />
         <Skeleton className="h-16 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, index) => (
-            <Skeleton key={index} className="h-20 w-full rounded-2xl" />
-          ))}
-        </div>
+        <Skeleton className="h-[72px] w-full rounded-2xl" />
         <Skeleton className="h-72 w-full rounded-2xl" />
       </div>
     );
@@ -406,17 +402,15 @@ function BreakdownForm({
             </span>
           </span>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <DprFigureTile
-            icon={Target}
-            colours={["#8b5cf6", "#6d28d9"]}
+        <DprStatStrip label="Figures at a glance" columns={3}>
+          <DprStat
+            accent="#6d28d9"
             label="Target"
             value={<QtyValue value={fmt(target)} unit={unit} />}
             detail={target > 0 ? `From Projections for ${monthText}` : `Nothing projected for ${monthText} yet`}
           />
-          <DprFigureTile
-            icon={Split}
-            colours={["#10b981", "#047857"]}
+          <DprStat
+            accent="#047857"
             label="Sub-items"
             value={tree.ordered.length}
             detail={
@@ -425,14 +419,13 @@ function BreakdownForm({
                 : `The site records against ${tree.leaves.length}`
             }
           />
-          <DprFigureTile
-            icon={HardHat}
-            colours={["#22d3ee", "#0891b2"]}
+          <DprStat
+            accent="#0891b2"
             label="Done this month"
             value={<QtyValue value={fmt(itemDone)} unit={unit} />}
             detail="Submitted site entries, followed up from the sub-items"
           />
-        </div>
+        </DprStatStrip>
       </section>
 
       {/* The sub-items: one row per sub-item, indented under its parent. */}

@@ -12,6 +12,7 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, Check, Info, type LucideIcon } from "lucide-react";
+import { InfoTip } from "@/components/shared/info-tip";
 import { cn } from "@/lib/utils";
 
 export type DprGradient = readonly [string, string];
@@ -121,15 +122,19 @@ export function DprFigureTile({
 /**
  * Figures in one slim strip — a dot and a label, the figure, a line under it — in place of a row of
  * large tiles (the user, 2026-12-15, of those tiles: "this taking so much space design accordingly").
- * Two to a row on a phone, four from sm (two figures stay two), and eight in one row from 2xl.
+ * Two to a row on a phone, four from sm (two figures stay two; three stack on a phone, three across
+ * from sm), and eight in one row from 2xl.
  */
-export function DprStatStrip({ label, columns = 4, children }: { label: string; columns?: 2 | 4 | 8; children: ReactNode }) {
+export function DprStatStrip({ label, columns = 4, children }: { label: string; columns?: 2 | 3 | 4 | 6 | 8; children: ReactNode }) {
   return (
     <section
       aria-label={label}
       className={cn(
-        "grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm",
-        columns !== 2 && "sm:grid-cols-4",
+        "grid gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm",
+        // Three stack on a phone, rather than leave a hole beside the third.
+        columns === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2",
+        (columns === 4 || columns === 8) && "sm:grid-cols-4",
+        columns === 6 && "sm:grid-cols-3 2xl:grid-cols-6",
         columns === 8 && "2xl:grid-cols-8",
       )}
     >
@@ -262,17 +267,21 @@ export function DprFindingsList({
   findings,
   empty,
   title = "Worth checking",
+  info,
 }: {
   findings: readonly DprFinding[];
   /** What a clean result means, said on one line. */
   empty: string;
   title?: string;
+  /** What the findings are drawn from, behind an (i) beside the title. */
+  info?: ReactNode;
 }) {
   return (
     <section aria-label={title} className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-sm">
       <div className="flex items-center gap-2 border-b border-border/60 bg-gradient-to-r from-amber-50 to-transparent px-4 py-2">
         <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
         <span className="text-sm font-bold">{title}</span>
+        {info ? <InfoTip label={`About ${title.toLowerCase()}`}>{info}</InfoTip> : null}
         <span className="text-xs text-muted-foreground">
           {findings.length === 0 ? "nothing stands out" : `${findings.length} finding${findings.length === 1 ? "" : "s"}`}
         </span>

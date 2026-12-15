@@ -10,6 +10,11 @@
  * are never added: anything read across lines is each line's share of its own plan —
  * value-weighted when every line has a BOQ rate, the average of line percentages otherwise.
  *
+ * The period picker offers the reports' long spans too (the user, 2026-12-15: "add the same periods to
+ * the dashboard too"): This month, This FY, All time, Whole project, a financial year to step through.
+ * The charts read any length: the plan bars go by week beyond a month and by month beyond half a
+ * year, the site diary stays by day, and the filing calendar shows the last 13 weeks of a longer period.
+ *
  * Only real register data is shown. Drafts are not counted anywhere; the filing calendar and the
  * recording status are the places a draft appears, as a draft.
  *
@@ -27,9 +32,7 @@ import {
   Activity,
   BarChart3,
   CalendarClock,
-  CalendarDays,
   CalendarRange,
-  ClipboardList,
   HardHat,
   LineChart as LineChartIcon,
   ListChecks,
@@ -69,6 +72,7 @@ import {
   furthestBehind,
   lineAchievementBars,
 } from "@/lib/project-management-dpr-dashboard";
+import { dprAllTimeRange } from "@/lib/project-management-dpr-reports";
 import { buildDprRecordingStatus } from "@/lib/project-management-dpr-due";
 import { useDprData } from "@/components/project-management/dpr/use-dpr-data";
 import { DprRecordingStatusTable } from "@/components/project-management/dpr/dashboard-recording-status";
@@ -80,7 +84,6 @@ import {
   DprPeriodPicker,
   DprProjectNotFound,
   DprScopeTabs,
-  DprStatTile,
   defaultPeriodSelection,
   dprHref,
   formatDisplayDate,
@@ -98,6 +101,7 @@ import {
   DprShareBarsChart,
   type DprShareBar,
 } from "@/components/project-management/dpr/dashboard-charts";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
 import { DprFilingCalendarView } from "@/components/project-management/dpr/dashboard-calendar";
 import {
   DprComingUpTable,
@@ -154,7 +158,12 @@ export default function DailyProgressDashboardPage() {
   const [period, setPeriod] = useState<DprPeriodSelection>(() => defaultPeriodSelection("Week"));
 
   const today = todayIso();
-  const range = useMemo(() => resolvePeriodRange(period), [period]);
+  /** All time on the picker: the register's first projection or sheet to its last, or today if later. */
+  const allTime = useMemo(
+    () => dprAllTimeRange([...targets.flatMap((target) => [target.startDate, target.endDate]), ...entries.map((entry) => entry.date)], today),
+    [targets, entries, today],
+  );
+  const range = useMemo(() => resolvePeriodRange(period, allTime), [period, allTime]);
   const rangeIsValid = isValidRange(range);
   const scopeFilter = scope === "All" ? undefined : scope;
 
@@ -298,7 +307,15 @@ export default function DailyProgressDashboardPage() {
               <Label>Scope</Label>
               <DprScopeTabs value={scope} onChange={setScope} includeAll asField fill />
             </div>
-            <DprPeriodPicker value={period} onChange={setPeriod} settings={settings} inline />
+            <DprPeriodPicker
+              value={period}
+              onChange={setPeriod}
+              settings={settings}
+              inline
+              spans
+              allTime={allTime}
+              projectSpan={projectDates}
+            />
           </div>
         </CardContent>
       </Card>
@@ -316,11 +333,7 @@ export default function DailyProgressDashboardPage() {
       ) : isLoading ? (
         <div className="space-y-4">
           <Skeleton className="h-44 w-full rounded-2xl" />
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-6">
-            {Array.from({ length: 6 }).map((_, index) => (
-              <Skeleton key={index} className="h-20 w-full" />
-            ))}
-          </div>
+          <Skeleton className="h-[72px] w-full rounded-2xl" />
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <Skeleton className="h-80 w-full" />
             <Skeleton className="h-80 w-full" />
@@ -358,50 +371,45 @@ export default function DailyProgressDashboardPage() {
             <DprRecordingStatusTable rows={recording} mappingId={mappingId} />
           </DprDashboardCard>
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-6">
-            <DprStatTile
+          <DprStatStrip label="Figures at a glance" columns={6}>
+            <DprStat
+              accent="#0284c7"
               value={formatPct(stats.achievementFullPct)}
               label="Against the full period"
               detail={basisText}
-              icon={Target}
-              tone="bg-sky-500/10 text-sky-600"
             />
-            <DprStatTile
+            <DprStat
+              accent="#e11d48"
               value={stats.linesBehind}
               label="Lines behind plan"
               detail={`${stats.linesDue} line${stats.linesDue === 1 ? "" : "s"} due so far`}
-              icon={TriangleAlert}
-              tone="bg-rose-500/10 text-rose-600"
+              valueClassName={stats.linesBehind > 0 ? "text-rose-600" : undefined}
             />
-            <DprStatTile
+            <DprStat
+              accent="#0d9488"
               value={stats.linesWorked}
               label="Lines worked"
               detail={`${stats.linesInPeriod} in this period`}
-              icon={ClipboardList}
-              tone="bg-teal-500/10 text-teal-600"
             />
-            <DprStatTile
+            <DprStat
+              accent="#4f46e5"
               value={`${stats.daysReported} / ${stats.workingDaysElapsed}`}
               label={dayNoun === "working day" ? "Working days reported" : "Recording days reported"}
               detail={`${stats.workingDaysInPeriod} ${dayNoun}${stats.workingDaysInPeriod === 1 ? "" : "s"} in period`}
-              icon={CalendarDays}
-              tone="bg-indigo-500/10 text-indigo-600"
             />
-            <DprStatTile
+            <DprStat
+              accent="#d97706"
               value={formatQtyAt(stats.manDays, 1)}
               label="Man-days"
               detail="From submitted sheets"
-              icon={Users}
-              tone="bg-amber-500/10 text-amber-600"
             />
-            <DprStatTile
+            <DprStat
+              accent="#ea580c"
               value={formatQtyAt(stats.lostTimeHours, 1)}
               label="Lost time (hrs)"
               detail="From submitted sheets"
-              icon={TriangleAlert}
-              tone="bg-orange-500/10 text-orange-600"
             />
-          </div>
+          </DprStatStrip>
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <DprDashboardCard
