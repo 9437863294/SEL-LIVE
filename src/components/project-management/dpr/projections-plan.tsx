@@ -279,6 +279,11 @@ export function ProjectionPlanner({
         .filter((item): item is DprBoqItem => Boolean(item)),
     [data.breakdown, scope, pickedSet, itemById],
   );
+  /** The scope's BOQ rows with no quantity, read as headings — offered behind the picker's switch. */
+  const pickableHeadings = useMemo(
+    () => (data.boqHeadings ?? []).filter((item) => item.scope === scope),
+    [data.boqHeadings, scope],
+  );
 
   /**
    * The rows in breakdown order: the picked lines, each under the lines above it as read-only
@@ -1289,6 +1294,8 @@ export function ProjectionPlanner({
         emptyText={`Every ${scope} ${terms.line} is already in the planner.`}
         lineLabel={terms.Line}
         candidates={pickable}
+        headings={pickableHeadings}
+        onUseHeadings={data.pickBoqRows}
         decimalsFor={data.decimalsFor}
         balanceOf={(item) => (item.boqQty > 0 ? item.boqQty - actuals.total(item.id) : null)}
         planned={

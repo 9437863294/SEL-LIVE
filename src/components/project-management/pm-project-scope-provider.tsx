@@ -20,8 +20,13 @@ import { db } from "@/lib/firebase";
 import { PM_PROJECT_COLLECTION } from "@/lib/project-management-projects";
 import { PmProjectScopeContext, type PmProjectScope } from "@/hooks/pm-project-scope-context";
 
-/** mapping id → globalProjectId (`""` when the mapping is missing or unmapped). Mappings don't move. */
-const resolved = new Map<string, string>();
+/**
+ * mapping id → its `globalProjectId` (`""` when the mapping is missing or unmapped) and name.
+ * Mappings don't move, so one read per mapping per session.
+ */
+const resolved = new Map<string, { globalProjectId: string; projectName: string }>();
+/** No project open. One shared object, so the context value stays stable from render to render. */
+const NONE = { globalProjectId: "", projectName: "" };
 
 function ProjectParamReader({ onChange }: { onChange: (mappingId: string) => void }) {
   const mappingId = useSearchParams()?.get("project") ?? "";
@@ -41,13 +46,15 @@ export function PmProjectScopeProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     void (async () => {
       let globalProjectId = "";
+      let projectName = "";
       try {
         const snapshot = await getDoc(doc(db, PM_PROJECT_COLLECTION, mappingId));
         globalProjectId = String(snapshot.data()?.globalProjectId ?? "");
+        projectName = String(snapshot.data()?.projectName ?? snapshot.data()?.globalProjectName ?? "");
       } catch (error) {
         console.error("Could not resolve the open project for permission checks:", error);
       }
-      resolved.set(mappingId, globalProjectId);
+      resolved.set(mappingId, { globalProjectId, projectName });
       if (!cancelled) setResolvedCount((count) => count + 1);
     })();
     return () => {
@@ -55,12 +62,14 @@ export function PmProjectScopeProvider({ children }: { children: ReactNode }) {
     };
   }, [mappingId]);
 
-  const known = mappingId === null ? undefined : mappingId ? resolved.get(mappingId) : "";
+  const known =
+    mappingId === null ? undefined : mappingId ? resolved.get(mappingId) : NONE;
   const value = useMemo<PmProjectScope>(
     () => ({
       mappingId,
-      globalProjectId: known || null,
+      globalProjectId: known?.globalProjectId || null,
       isResolving: known === undefined,
+      projectName: known?.projectName ?? "",
     }),
     [mappingId, known],
   );

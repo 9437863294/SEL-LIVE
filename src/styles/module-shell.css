@@ -416,3 +416,11 @@
 .dark [data-tone='fuchsia'] { --module-tone: #e879f9; --module-tone-bg: rgb(217 70 239 / 0.16); }
 .dark [data-tone='pink'] { --module-tone: #f472b6; --module-tone-bg: rgb(236 72 153 / 0.16); }
 .dark [data-tone='rose'] { --module-tone: #fb7185; --module-tone-bg: rgb(244 63 94 / 0.16); }
+
+/* Project Management screens bring their own page <main> (full height, page padding) from before
+   the module had a sidebar. Inside the shell's content column the padding and height are already
+   there, so theirs is dropped rather than doubled. Scoped to the PM shell (`data-pm-shell`). */
+[data-pm-shell] [data-slot='module-content'] main {
+  padding: 0;
+  min-height: 0;
+}

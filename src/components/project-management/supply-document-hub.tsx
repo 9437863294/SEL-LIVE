@@ -21,16 +21,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
-  AlertTriangle,
-  ArrowRight,
-  FileStack,
-  Hourglass,
   Loader2,
   Package,
-  PackageCheck,
-  Plus,
   ShieldAlert,
-  type LucideIcon,
 } from "lucide-react";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { Button } from "@/components/ui/button";
@@ -43,6 +36,7 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/shared/page-header";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
 import { formatQuantity } from "@/lib/quantity-format";
 import {
   buildSupplyRegisterRows,
@@ -56,51 +50,6 @@ import {
   hrefWith,
   useSupplyProject,
 } from "@/components/project-management/supply-document-screens";
-import { cn } from "@/lib/utils";
-
-function Figure({
-  icon: Icon,
-  label,
-  value,
-  detail,
-  gradient,
-  flag,
-}: {
-  icon: LucideIcon;
-  label: string;
-  value: string;
-  detail: string;
-  gradient: string;
-  flag?: boolean;
-}) {
-  return (
-    <Card className="overflow-hidden border-border/60">
-      <CardContent className="flex items-center gap-3 p-4">
-        <span
-          className={cn(
-            "grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br text-white shadow-md",
-            gradient,
-          )}
-          aria-hidden="true"
-        >
-          <Icon className="h-5 w-5" />
-        </span>
-        <div className="min-w-0">
-          <p className="truncate text-xs font-semibold text-muted-foreground">{label}</p>
-          <p
-            className={cn(
-              "truncate text-xl font-extrabold leading-tight",
-              flag && "text-destructive",
-            )}
-          >
-            {value}
-          </p>
-          <p className="truncate text-[11.5px] text-muted-foreground">{detail}</p>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
 
 export function SupplyDocumentHub({ stage }: { stage: SupplyLedgerStage }) {
   const definition = supplyStage(stage);
@@ -226,32 +175,9 @@ export function SupplyDocumentHub({ stage }: { stage: SupplyLedgerStage }) {
     <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
       <PageHeader
         title={definition.label}
-        description={
-          projectName
-            ? `${definition.docNoun[0]!.toUpperCase()}${definition.docNoun.slice(1)}s for ${projectName}`
-            : `${definition.docNoun[0]!.toUpperCase()}${definition.docNoun.slice(1)}s on this project`
-        }
         icon={Package}
         backHref={hrefWith("/project-management/supply", mappingId)}
         backLabel="Back to Supply"
-        actions={
-          <>
-            <Button variant="outline" asChild>
-              <Link href={hrefWith(`${chrome.basePath}/documents`, mappingId)}>
-                <FileStack className="mr-2 h-4 w-4" />
-                Open register
-              </Link>
-            </Button>
-            {canRaise ? (
-              <Button asChild>
-                <Link href={hrefWith(`${chrome.basePath}/new`, mappingId)}>
-                  <Plus className="mr-2 h-4 w-4" />
-                  New {definition.label}
-                </Link>
-              </Button>
-            ) : null}
-          </>
-        }
       />
 
       {loadError ? (
@@ -262,24 +188,22 @@ export function SupplyDocumentHub({ stage }: { stage: SupplyLedgerStage }) {
         </Card>
       ) : null}
 
+      {/* A dashboard: figures only. Its pages (New, documents) are in the sub-module's sidebar. */}
       {isLoading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {[0, 1, 2, 3].map((tile) => (
-            <Skeleton key={tile} className="h-[86px] rounded-xl" />
-          ))}
+        <div className="space-y-3">
+          <Skeleton className="h-[68px] rounded-2xl" />
+          <Skeleton className="h-[68px] rounded-2xl" />
         </div>
       ) : (
-        <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Figure
-              icon={PackageCheck}
+        <div className="space-y-3">
+          <DprStatStrip label={`${definition.label} at a glance`} columns={4}>
+            <DprStat
               label="Ready to present"
               value={formatQuantity(reading.readyQty)}
               detail={`${reading.readyLines} line${reading.readyLines === 1 ? "" : "s"} the stage above has passed down`}
-              gradient="from-emerald-400 to-emerald-700"
+              accent="#059669"
             />
-            <Figure
-              icon={Hourglass}
+            <DprStat
               label="Awaiting decision"
               value={String(reading.open)}
               detail={
@@ -287,91 +211,53 @@ export function SupplyDocumentHub({ stage }: { stage: SupplyLedgerStage }) {
                   ? `${formatQuantity(reading.openQty)} ${definition.presentedLabel.toLowerCase()} and undecided`
                   : "Nothing is in flight"
               }
-              gradient="from-amber-300 to-amber-600"
+              accent="#d97706"
             />
-            <Figure
-              icon={FileStack}
+            <DprStat
               label={`${definition.label} documents`}
               value={String(reading.documents)}
               detail={
                 reading.drafts > 0
                   ? `${reading.drafts} draft${reading.drafts === 1 ? "" : "s"} holding no quantity`
-                  : `${formatQuantity(reading.acceptedQty)} ${definition.acceptedLabel.toLowerCase()} so far`
+                  : "No drafts"
               }
-              gradient={chrome.gradient}
+              accent="#7c3aed"
             />
-            <Figure
-              icon={AlertTriangle}
+            <DprStat
               label="Needs attention"
               value={String(reading.blocking)}
-              detail={
-                reading.blocking > 0
-                  ? "Open Critical or Major observations block release"
-                  : reading.rejectedQty > 0
-                    ? `${formatQuantity(reading.rejectedQty)} not accepted, back in the pool`
-                    : "Nothing blocked"
-              }
-              gradient="from-rose-400 to-rose-700"
-              flag={reading.blocking > 0}
+              detail={reading.blocking > 0 ? "Open Critical or Major observations block release" : "Nothing blocked"}
+              accent="#e11d48"
+              valueClassName={reading.blocking > 0 ? "text-destructive" : undefined}
             />
-          </div>
-
-          <Card className="border-border/60">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">What can go on a {definition.docNoun}</CardTitle>
-              <CardDescription>
-                Lines with quantity the stage above has passed down and nothing has taken yet.
-                {reading.waitingLines > 0
-                  ? ` ${reading.waitingLines} further line${reading.waitingLines === 1 ? " is" : "s are"} still waiting upstream.`
-                  : ""}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-0">
-              {reading.top.length === 0 ? (
-                <div className="px-6 py-10 text-center">
-                  <Package className="mx-auto mb-3 h-9 w-9 text-muted-foreground/40" />
-                  <p className="text-sm font-medium">
-                    Nothing is available for a {definition.docNoun} yet
-                  </p>
-                  <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-                    A line appears here once the stage above has passed quantity down to{" "}
-                    {definition.label}.
-                  </p>
-                </div>
-              ) : (
-                <ul className="divide-y">
-                  {reading.top.map((ledger) => (
-                    <li
-                      key={`${ledger.poId}-${ledger.poLineId}`}
-                      className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold" title={ledger.itemDescription}>
-                          {ledger.itemDescription}
-                        </p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {ledger.poNumber} · {ledger.acceptedPct}% through this gate
-                        </p>
-                      </div>
-                      <span className="whitespace-nowrap text-sm font-extrabold tabular-nums">
-                        {formatQuantity(ledger.availableQty)} {ledger.unit}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="border-t px-4 py-2.5 text-right">
-                <Link
-                  href={hrefWith(`${chrome.basePath}/documents`, mappingId)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline"
-                >
-                  Open the {definition.label} register
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Link>
-              </div>
-            </CardContent>
-          </Card>
-        </>
+          </DprStatStrip>
+          <DprStatStrip label="Quantities through this gate" columns={4}>
+            <DprStat
+              label={definition.acceptedLabel}
+              value={formatQuantity(reading.acceptedQty)}
+              detail="So far, on every document"
+              accent="#0d9488"
+            />
+            <DprStat
+              label="Not accepted"
+              value={formatQuantity(reading.rejectedQty)}
+              detail={reading.rejectedQty > 0 ? "Back in the pool" : "None"}
+              accent="#f43f5e"
+            />
+            <DprStat
+              label="Lines ready"
+              value={String(reading.readyLines)}
+              detail={`Can go on a ${definition.docNoun} now`}
+              accent="#2563eb"
+            />
+            <DprStat
+              label="Waiting upstream"
+              value={String(reading.waitingLines)}
+              detail="Not yet passed down by the stage above"
+              accent="#64748b"
+            />
+          </DprStatStrip>
+        </div>
       )}
 
       {isLoading ? (

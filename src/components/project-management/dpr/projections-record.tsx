@@ -401,6 +401,11 @@ function RecordBody({
       .filter((item) => item.scope === record.scope && !taken.has(item.id))
       .sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9));
   }, [data.boqItems, data.breakdown, record, added]);
+  /** The scope's BOQ rows with no quantity, read as headings — offered behind the picker's switch. */
+  const headingRows = useMemo(
+    () => (data.boqHeadings ?? []).filter((item) => item.scope === record.scope),
+    [data.boqHeadings, record.scope],
+  );
 
   const slOf = (rowKey: string): string => {
     if (rowKey.startsWith("add:")) {
@@ -1071,6 +1076,8 @@ function RecordBody({
         emptyText={`Every ${record.scope} ${terms.line} is already in this record.`}
         lineLabel={terms.Line}
         candidates={candidates}
+        headings={headingRows}
+        onUseHeadings={data.pickBoqRows}
         decimalsFor={data.decimalsFor}
         balanceOf={(item) => {
           if (!(item.boqQty > 0)) return null;

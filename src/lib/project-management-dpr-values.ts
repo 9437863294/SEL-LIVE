@@ -111,6 +111,29 @@ export function dprPlannedValue(
   return total;
 }
 
+/**
+ * Σ work done × rate over the same projections — what `dprPlannedValue` prices, so the two sit
+ * side by side (the user, 2026-12-16: "in this table add a row actual value"). `doneOf` says what
+ * was done on a line: on a projection record, inside the record's own dates. A line with no rate
+ * is counted, never priced, exactly as on the planned side.
+ */
+export function dprDoneValue(
+  targets: ReadonlyArray<Pick<DprTarget, "boqItemId">>,
+  rates: DprRateLookup,
+  doneOf: (boqItemId: string) => number,
+): DprValueTotal {
+  const total: DprValueTotal = { value: 0, priced: 0, unpriced: 0 };
+  for (const target of targets) {
+    const value = dprLineValue(rates, target.boqItemId, doneOf(target.boqItemId));
+    if (value === null) total.unpriced += 1;
+    else {
+      total.value += value;
+      total.priced += 1;
+    }
+  }
+  return total;
+}
+
 /* ── The BOQ register ───────────────────────────────────────────────────────────────────────── */
 
 /** A register row in money: its price, and its quantities priced. null where nothing under it has a rate. */

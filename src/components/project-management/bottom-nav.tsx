@@ -72,6 +72,14 @@ const CIVIL_ROOTS = [`${BASE}/civil`, PM_JMC_BASE_PATH];
 // across the tower screens is untouched.
 const ERECTION_ROOTS = [`${BASE}/erection`];
 
+const OWN_SHELL_ROOTS = [
+  `${BASE}/dpr`,
+  TOWER_PROGRESS_BASE_PATH,
+  PM_JMC_BASE_PATH,
+  ...["mvac", "indent", "rfq", "purchase-orders", "manufacturing-clearance", "inspections", "survey", "mdcc",
+    "dispatch-instructions", "grn"].map((segment) => `${BASE}/${segment}`),
+];
+
 const under = (pathname: string, roots: string[]) =>
   roots.some((root) => pathname === root || pathname.startsWith(`${root}/`));
 
@@ -101,9 +109,10 @@ function ProjectManagementBottomNavInner() {
     can("View", `${MODULE_NAME}.Clients`);
   const canViewTowerProgress = can("View", TOWER_PROGRESS_PERMISSION_RESOURCE);
 
-  // Daily Progress and Tower Progress have their own module shells, whose phone bars would otherwise
-  // stack on this one.
-  if (under(pathname, [`${BASE}/dpr`, TOWER_PROGRESS_BASE_PATH])) return null;
+  // Sub-modules with their own sidebar bring their own phone bar, which would otherwise stack on
+  // this one: Daily Progress, Tower Progress, JMC, MVAC, and the procurement sub-modules
+  // (pm-module-layout-shell.tsx).
+  if (under(pathname, OWN_SHELL_ROOTS)) return null;
 
   // The hub is Access Denied without View Module, and so is everything it links to.
   if (!canViewModule) return null;

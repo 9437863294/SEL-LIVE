@@ -14,6 +14,8 @@ export interface PmProjectScope {
   globalProjectId: string | null;
   /** True until the open project is known. */
   isResolving: boolean;
+  /** The mapping's name, for the module sidebar; `""` while unknown or when none is open. */
+  projectName: string;
 }
 
 export const PmProjectScopeContext = createContext<PmProjectScope | null>(null);

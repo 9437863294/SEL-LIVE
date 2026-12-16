@@ -22,7 +22,6 @@ import {
 import { collection, doc, getDoc, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { PM_PROJECT_COLLECTION } from "@/lib/project-management-projects";
-import { isBoqSectionHeader } from "@/lib/project-management-boq-columns";
 import { readBoqSlNo, readErpSlNo, compareByErpSlNo } from "@/lib/civil-execution";
 import {
   DPR_ENTRY_COLLECTION,
@@ -38,9 +37,11 @@ import {
   DPR_SETTINGS_DOC_ID,
   buildDprPlan,
   defaultDprSettings,
+  dprBoqRowsInUse,
   dprCalendar,
   dprProjectDates,
   dprUnitDecimals,
+  isDprBoqHeading,
   readDprBoqRate,
   sanitizeDprSettings,
   type DprPlan,
@@ -100,6 +101,15 @@ export interface DprDataState {
   boqItems: DprBoqItem[];
   /** Every Civil/Erection/Supply BOQ line, groups included — the roots of the work breakdown. */
   boqLines: DprBoqItem[];
+  /**
+   * BOQ rows that read as headings — no unit, quantity or price (`isDprBoqHeading`) — and that
+   * nothing hangs from yet. The pickers offer them under "No quantity in the BOQ"; `pickBoqRows`
+   * makes one a line at once, and saving a projection or a sheet against it keeps it one. The main
+   * register only; Site progress's items have none.
+   */
+  boqHeadings?: DprBoqItem[];
+  /** Make heading rows lines, for this visit — what picking one from "No quantity in the BOQ" does. */
+  pickBoqRows?: (ids: readonly string[]) => void;
   subItems: DprSubItem[];
   /** The work breakdown: the tree, each node's share, and the roll-up of leaf figures to groups. */
   breakdown: DprBreakdown;
@@ -182,7 +192,12 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
    */
   const [resolvedFor, setResolvedFor] = useState("");
 
-  const [boqLines, setBoqLines] = useState<DprBoqItem[]>([]);
+  /** Every BOQ row read, lines and headings alike, in the register's order. */
+  const [boqRows, setBoqRows] = useState<DprBoqItem[]>([]);
+  /** The rows of `boqRows` that read as headings and that nothing hangs from yet. */
+  const [headingIds, setHeadingIds] = useState<ReadonlySet<string>>(() => new Set());
+  /** Heading rows picked as lines this visit, before anything is saved against them. */
+  const [pickedRowIds, setPickedRowIds] = useState<ReadonlySet<string>>(() => new Set());
   const [subItems, setSubItems] = useState<DprSubItem[]>([]);
   const [entries, setEntries] = useState<DprEntry[]>([]);
   const [targets, setTargets] = useState<DprTarget[]>([]);
@@ -266,12 +281,26 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
       setSettings(loadedSettings);
       setSettingsSaved(Boolean(settingsSnapshot?.exists()));
 
+      const loadedEntries = entrySnapshot.docs.map((entryDoc) => ({ id: entryDoc.id, ...entryDoc.data() }) as DprEntry);
+      const loadedTargets = targetSnapshot.docs.map((targetDoc) => ({ id: targetDoc.id, ...targetDoc.data() }) as DprTarget);
+      // A row anything hangs from is a line, whatever it looks like — nothing recorded drops out.
+      const inUse = dprBoqRowsInUse({
+        targets: loadedTargets,
+        entries: loadedEntries,
+        subItems: (subItemSnapshot?.docs ?? []).map((subDoc) => subDoc.data() as { boqItemId?: string }),
+      });
       const items: DprBoqItem[] = [];
+      const headings = new Set<string>();
       for (const boqDoc of boqSnapshot.docs) {
         const raw = { id: boqDoc.id, ...boqDoc.data() } as Record<string, unknown> & { id: string };
         const scope = readScope(raw);
-        // A section header is a caption with no quantity behind it.
-        if (isBoqSectionHeader(raw as { Unit?: unknown; QTY?: unknown })) continue;
+        // A heading is a caption with no unit, quantity or price behind it. A line with a 0
+        // quantity but a unit or a rate is a line, and can be planned and recorded.
+        if (isDprBoqHeading(raw) && !inUse.has(raw.id)) {
+          // A blank row is not even a heading: nothing to offer.
+          if (!readBoqSlNo(raw) && !readText(raw, ["Description", "DESCRIPTION OF ITEMS"])) continue;
+          headings.add(raw.id);
+        }
         items.push({
           id: raw.id,
           scope,
@@ -288,17 +317,10 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
       }
       items.sort(compareByErpSlNo);
 
-      setBoqLines(items);
-      setEntries(
-        entrySnapshot.docs
-          .map((entryDoc) => ({ id: entryDoc.id, ...entryDoc.data() }) as DprEntry)
-          .sort((a, b) => b.date.localeCompare(a.date)),
-      );
-      setTargets(
-        targetSnapshot.docs.map(
-          (targetDoc) => ({ id: targetDoc.id, ...targetDoc.data() }) as DprTarget,
-        ),
-      );
+      setBoqRows(items);
+      setHeadingIds(headings);
+      setEntries(loadedEntries.sort((a, b) => b.date.localeCompare(a.date)));
+      setTargets(loadedTargets);
     } catch (error) {
       console.error("Failed to load the daily progress register:", error);
       setLoadError("The daily progress register could not be loaded.");
@@ -310,6 +332,20 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
   const isResolving = Boolean(mappingId) && mappingId !== resolvedFor;
 
   const decimalsFor = useCallback((unit: string) => dprUnitDecimals(unit, settings), [settings]);
+
+  /** The register's lines: every row but the headings not picked as lines. */
+  const boqLines = useMemo(
+    () => boqRows.filter((row) => !headingIds.has(row.id) || pickedRowIds.has(row.id)),
+    [boqRows, headingIds, pickedRowIds],
+  );
+  const boqHeadings = useMemo(
+    () => boqRows.filter((row) => headingIds.has(row.id) && !pickedRowIds.has(row.id)),
+    [boqRows, headingIds, pickedRowIds],
+  );
+  const pickBoqRows = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    setPickedRowIds((previous) => new Set([...previous, ...ids]));
+  }, []);
 
   const breakdown = useMemo(() => buildDprBreakdown(boqLines, subItems), [boqLines, subItems]);
 
@@ -384,6 +420,8 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
       notFound: !mappingId || (!isResolving && !globalProjectId),
       boqItems,
       boqLines,
+      boqHeadings,
+      pickBoqRows,
       subItems,
       breakdown,
       entries,
@@ -408,6 +446,8 @@ function useDprDataSource(mappingId: string, canRead: boolean): DprDataState {
       isResolving,
       boqItems,
       boqLines,
+      boqHeadings,
+      pickBoqRows,
       subItems,
       breakdown,
       entries,

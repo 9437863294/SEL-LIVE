@@ -106,6 +106,8 @@ type BoqItem = {
 
 type IndentLineItem = {
   boqItemId: string;
+  /** An item the BOQ does not list (no `boqItemId`). */
+  nonBoq?: boolean;
   boqSlNo: string;
   description: string;
   unit: string;
@@ -497,7 +499,7 @@ export default function ProjectIndentRegisterPage() {
         {indent.items.map((item, index) => (
           <li key={`${indent.id}-${item.boqItemId}-${index}`} className="px-3 py-2">
             <p className="break-words text-sm">
-              <span className="font-medium">{item.boqSlNo || "—"}</span>
+              <span className="font-medium">{item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—"}</span>
               <span className="text-muted-foreground"> · </span>
               {item.description || "—"}
             </p>
@@ -523,7 +525,7 @@ export default function ProjectIndentRegisterPage() {
         <TableBody>
           {indent.items.map((item, index) => (
             <TableRow key={`${indent.id}-${item.boqItemId}-${index}`}>
-              <TableCell>{item.boqSlNo || "—"}</TableCell>
+              <TableCell>{item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—"}</TableCell>
               <TableCell className="max-w-sm truncate" title={item.description}>{item.description || "—"}</TableCell>
               <TableCell className="whitespace-nowrap">{formatQuantity(item.requestedQty)} {item.unit}</TableCell>
               <TableCell className="whitespace-nowrap">{formatCurrency(item.budgetPrice)}</TableCell>
@@ -544,7 +546,7 @@ export default function ProjectIndentRegisterPage() {
       mobile: "omit",
       cell: (indent) => (
         <div onClick={(event) => event.stopPropagation()}>
-          <Button variant="ghost" size="icon" onClick={() => toggleExpanded(indent.id)} aria-label={expandedIds.has(indent.id) ? "Collapse" : "Expand"}>
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => toggleExpanded(indent.id)} aria-label={expandedIds.has(indent.id) ? "Collapse" : "Expand"}>
             {expandedIds.has(indent.id) ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
           </Button>
         </div>
@@ -568,24 +570,28 @@ export default function ProjectIndentRegisterPage() {
     {
       header: "Status",
       mobile: "aside",
-      cell: (indent) => (
-        <div className="max-sm:text-right">
-          <StatusBadge status={indent.status} tone={pmStatusTone(indent.status)} />
-          <div className="mt-1 space-y-0.5">
-            {indent.status === "Submitted" && indent.currentStepName && (
-              <p className="text-xs text-muted-foreground">at {indent.currentStepName}</p>
-            )}
-            {isLegacyIndent(indent) && (
-              <p className="text-xs text-muted-foreground" title="Raised before the approval workflow existed — keeps its BOQ reservation.">
-                Legacy
-              </p>
-            )}
-            <p className={`text-xs ${indentReservesQuantity(indent) ? "text-emerald-700" : "text-muted-foreground"}`}>
-              {indentReservesQuantity(indent) ? "Reserves BOQ qty" : "No reservation"}
-            </p>
-          </div>
-        </div>
-      ),
+      cell: (indent) => <StatusBadge status={indent.status} tone={pmStatusTone(indent.status)} />,
+    },
+    // One value per column: these used to stack under the badge and made every row three lines tall.
+    {
+      header: "Stage",
+      className: "whitespace-nowrap",
+      cell: (indent) =>
+        indent.status === "Submitted" && indent.currentStepName ? (
+          indent.currentStepName
+        ) : isLegacyIndent(indent) ? (
+          <span className="text-muted-foreground" title="Raised before the approval workflow existed — keeps its BOQ reservation.">
+            Legacy
+          </span>
+        ) : (
+          "—"
+        ),
+    },
+    {
+      header: "BOQ reservation",
+      className: "whitespace-nowrap",
+      cell: (indent) =>
+        indentReservesQuantity(indent) ? <span className="text-emerald-700">Reserves qty</span> : <span className="text-muted-foreground">None</span>,
     },
     {
       header: "Actions",
@@ -600,7 +606,7 @@ export default function ProjectIndentRegisterPage() {
             <Button
               variant="outline"
               size="sm"
-              className="sm:mr-1"
+              className="sm:mr-1 sm:h-7"
               disabled={submittingId === indent.id}
               onClick={() => void handleSubmitForApproval(indent)}
             >
@@ -615,7 +621,7 @@ export default function ProjectIndentRegisterPage() {
           {indent.status === "Draft" && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
-                <Button variant="ghost" size="icon" disabled={!canDelete || deletingId === indent.id} aria-label={`Delete ${indent.indentNumber}`}>
+                <Button variant="ghost" size="icon" className="h-7 w-7" disabled={!canDelete || deletingId === indent.id} aria-label={`Delete ${indent.indentNumber}`}>
                   {deletingId === indent.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4 text-destructive" />}
                 </Button>
               </AlertDialogTrigger>
@@ -737,6 +743,13 @@ export default function ProjectIndentRegisterPage() {
             one line beside the heading. */}
         <PmSectionHead
           title={activeTab === "all" ? "Indents" : `${activeTab} indents`}
+          info={
+            <>
+              Each indent can contain several items. Only approved indents reserve quantity from their
+              linked BOQ items — submit a draft to send it for approval. Indents raised before the workflow
+              existed are marked Legacy and keep their reservation.
+            </>
+          }
           stats={[
             { label: filteredIndents.length === 1 ? "indent" : "indents", value: String(filteredIndents.length) },
             { label: "requested qty", value: formatQuantity(totalRequestedQty) },
@@ -745,18 +758,8 @@ export default function ProjectIndentRegisterPage() {
           ]}
         />
 
-      {/* The card's title said "Indents" directly under a heading that already says it. What was
-          worth keeping is the rule about reservation, which is not obvious from the table. Hidden
-          on a phone, where it would push the first indent below the fold: each card's status
-          already says whether it reserves, and a draft carries its own Submit button. */}
-      <p className="mb-3 hidden max-w-4xl text-[13px] text-muted-foreground sm:block">
-        Each indent can contain multiple BOQ items. Only approved indents reserve quantity from
-        their linked BOQ items — submit a draft to send it for approval. Indents raised before the
-        workflow existed are marked <span className="font-medium text-foreground">Legacy</span> and
-        keep their reservation.
-      </p>
-
       <PmDataList
+        dense
         rows={filteredIndents}
         columns={columns}
         onRowClick={(indent) => toggleExpanded(indent.id)}

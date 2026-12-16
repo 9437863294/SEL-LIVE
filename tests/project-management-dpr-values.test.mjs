@@ -265,3 +265,43 @@ test('the BOQ register in money: each line its quantities × rate, a broken-down
   const total = sumDprNodeValues(breakdown.leaves, values);
   assert.deepEqual(total, { boq: 225000, projected: 85000, done: 50000, balance: 175000, priced: 3, unpriced: 1 });
 });
+
+test("a projection record's actual value: work done × the same rates its planned value uses; unpriced lines counted", async () => {
+  const { dprDoneValue } = await import('../src/lib/project-management-dpr-values.ts');
+  const done = { pcc: 12, exc: 40, none: 3 };
+  const total = dprDoneValue(
+    [{ boqItemId: 'pcc' }, { boqItemId: 'exc' }, { boqItemId: 'none' }],
+    rates,
+    (id) => done[id] ?? 0,
+  );
+  assert.deepEqual(total, { value: 12 * 5000 + 40 * 250.5, priced: 2, unpriced: 1 });
+  // Nothing done yet is worth 0, still priced — it is not "no rate".
+  assert.deepEqual(dprDoneValue([{ boqItemId: 'pcc' }], rates, () => 0), { value: 0, priced: 1, unpriced: 0 });
+});
+
+test('a BOQ row is a heading only with no unit, quantity or price in any column; a 0-quantity line with a unit or rate is a line', async () => {
+  const { isDprBoqHeading, dprBoqRowsInUse } = await import('../src/lib/project-management-dpr-plan.ts');
+  // Captions.
+  assert.equal(isDprBoqHeading({ Description: 'Earthwork in excavation', QTY: '' }), true);
+  assert.equal(isDprBoqHeading({ Description: 'Earthwork', QTY: 0, Unit: '  ' }), true);
+  assert.equal(isDprBoqHeading({ Description: 'Earthwork', QTY: '0', 'Unit Rate': 0, 'Budget Price': '' }), true);
+  // 0 quantity, but a unit — under any of the columns the register reads it from.
+  assert.equal(isDprBoqHeading({ Description: 'Extra excavation', QTY: 0, Unit: 'Cum' }), false);
+  assert.equal(isDprBoqHeading({ Description: 'Extra excavation', QTY: 0, UNIT: 'Cum' }), false);
+  assert.equal(isDprBoqHeading({ Description: 'Extra excavation', QTY: 0, Units: 'Nos' }), false);
+  // 0 quantity and no unit, but a price.
+  assert.equal(isDprBoqHeading({ Description: 'Dewatering', QTY: 0, 'Unit Rate': '1,500' }), false);
+  assert.equal(isDprBoqHeading({ Description: 'Dewatering', 'Budget Price': 900 }), false);
+  // A quantity under another column, or typed as text.
+  assert.equal(isDprBoqHeading({ Description: 'PCC', Quantity: 12 }), false);
+  assert.equal(isDprBoqHeading({ Description: 'PCC', QTY: '1,250.5' }), false);
+
+  // Anything hanging from a row keeps it a line.
+  const used = dprBoqRowsInUse({
+    targets: [{ boqItemId: 'h1' }, { boqItemId: '' }],
+    entries: [{ lines: [{ boqItemId: 'h2' }, { boqItemId: null }] }, { lines: null }, {}],
+    subItems: [{ boqItemId: 'h3' }],
+  });
+  assert.deepEqual([...used].sort(), ['h1', 'h2', 'h3']);
+  assert.equal(dprBoqRowsInUse({ targets: [], entries: [] }).size, 0);
+});

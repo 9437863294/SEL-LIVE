@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Library, ListChecks, Loader2, Plus, Save, ShieldAlert, Trash2 } from "lucide-react";
+import { Library, ListChecks, Loader2, PackagePlus, Plus, Save, ShieldAlert, Trash2 } from "lucide-react";
 import {
   collection,
   doc,
@@ -42,7 +42,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BoqItemSelector } from "@/components/billing-recon/BoqItemSelector";
 import { BoqMultiSelectDialog } from "@/components/billing-recon/BoqMultiSelectDialog";
 import type { BoqItem } from "@/lib/types";
-import { indentReservesQuantity, type IndentLike } from "@/lib/project-management-indent-workflow";
+import {
+  indentReservesQuantity,
+  newIndentLineId,
+  type IndentLike,
+} from "@/lib/project-management-indent-workflow";
 import { todayIso } from "@/lib/iso-date";
 
 const PERMISSION_RESOURCE = "Project Management.Indent";
@@ -56,6 +60,13 @@ type ProjectMapping = {
 
 type IndentRow = {
   rowId: string;
+  /**
+   * A line against a BOQ item, or an item the BOQ does not list (consumables, tools, a spare). A
+   * non-BOQ item is typed in — description, unit, an estimated rate — and reserves no BOQ quantity.
+   */
+  kind: "boq" | "free";
+  /** Non-BOQ items: the estimated rate, as typed. */
+  rateInput: string;
   boqItemId: string;
   boqSlNo: string;
   description: string;
@@ -68,8 +79,10 @@ type IndentRow = {
 /** A row as the line-item list keys it — `PmDataList` needs an `id`. */
 type IndentListRow = IndentRow & { id: string };
 
-const emptyRow = (): IndentRow => ({
+const emptyRow = (kind: IndentRow["kind"] = "boq"): IndentRow => ({
   rowId: Math.random().toString(36).slice(2),
+  kind,
+  rateInput: "",
   boqItemId: "",
   boqSlNo: "",
   description: "",
@@ -84,6 +97,10 @@ const toNumber = (value: unknown) => {
   const parsed = Number(String(value ?? "").replace(/,/g, "").trim());
   return Number.isFinite(parsed) ? parsed : 0;
 };
+
+/** A non-BOQ item is priced at the rate typed for it; a BOQ line at its budget price. */
+const rateOf = (row: IndentRow) => (row.kind === "free" ? toNumber(row.rateInput) : row.budgetPrice);
+const lineTotal = (row: IndentRow) => Math.round(rateOf(row) * toNumber(row.requestedQty) * 100) / 100;
 
 const compositeKey = (scope1: string, scope2: string, boqSlNo: string) =>
   `${scope1.trim().toLowerCase()}__${scope2.trim().toLowerCase()}__${boqSlNo.trim().toLowerCase()}`;
@@ -162,6 +179,8 @@ export default function NewIndentPage() {
             setRows(
               matches.map((item) => ({
                 rowId: Math.random().toString(36).slice(2),
+                kind: "boq",
+                rateInput: "",
                 boqItemId: item.id,
                 boqSlNo: String(item["BOQ SL No"] ?? item["SL. No."] ?? ""),
                 description: String(item["Description"] ?? ""),
@@ -246,6 +265,8 @@ export default function NewIndentPage() {
 
         return {
           rowId,
+          kind: "boq",
+          rateInput: "",
           boqItemId: boqItem.id,
           boqSlNo: String(boqItem["BOQ SL No"] ?? boqItem["SL. No."] ?? ""),
           description: String(boqItem["Description"] ?? ""),
@@ -263,7 +284,9 @@ export default function NewIndentPage() {
       .filter((item) => !usedBoqItemIds.has(item.id))
       .map((item) => ({
         rowId: Math.random().toString(36).slice(2),
-        boqItemId: item.id,
+        kind: "boq",
+                rateInput: "",
+                boqItemId: item.id,
         boqSlNo: String(item["BOQ SL No"] ?? item["SL. No."] ?? ""),
         description: String(item["Description"] ?? ""),
         unit: String(item["Unit"] ?? ""),
@@ -272,7 +295,7 @@ export default function NewIndentPage() {
         requestedQty: "",
       }));
 
-    const existing = rows.length === 1 && !rows[0].boqItemId ? [] : rows;
+    const existing = rows.length === 1 && rows[0].kind === "boq" && !rows[0].boqItemId ? [] : rows;
     setRows([...existing, ...newRows]);
   };
 
@@ -281,11 +304,19 @@ export default function NewIndentPage() {
   };
 
   const addRow = () => setRows((current) => [...current, emptyRow()]);
+  /** A non-BOQ item; replaces the untouched first row rather than leaving an empty BOQ row above it. */
+  const addFreeRow = () =>
+    setRows((current) => {
+      const keep = current.length === 1 && current[0].kind === "boq" && !current[0].boqItemId ? [] : current;
+      return [...keep, emptyRow("free")];
+    });
+  const handleFreeChange = (rowId: string, patch: Partial<Pick<IndentRow, "description" | "unit" | "rateInput">>) => {
+    setRows((current) => current.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
+  };
   const removeRow = (rowId: string) => {
     setRows((current) => (current.length > 1 ? current.filter((row) => row.rowId !== rowId) : [emptyRow()]));
   };
 
-  const lineTotal = (row: IndentRow) => Math.round(row.budgetPrice * toNumber(row.requestedQty) * 100) / 100;
 
   const totals = useMemo(
     () =>
@@ -302,9 +333,28 @@ export default function NewIndentPage() {
   const handleSave = async () => {
     if (!mapping || !user) return;
 
-    const validRows = rows.filter((row) => row.boqItemId && toNumber(row.requestedQty) > 0);
+    const freeComplete = (row: IndentRow) =>
+      Boolean(row.description.trim() && row.unit.trim() && toNumber(row.requestedQty) > 0);
+    // A non-BOQ item half filled in is a mistake to point out, not a row to drop silently.
+    const incompleteFree = rows.find(
+      (row) =>
+        row.kind === "free" &&
+        Boolean(row.description.trim() || row.unit.trim() || row.requestedQty || row.rateInput) &&
+        !freeComplete(row),
+    );
+    if (incompleteFree) {
+      toast({
+        title: "Complete the non-BOQ item",
+        description: "Give it a description, a unit and a quantity.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const validRows = rows.filter((row) =>
+      row.kind === "free" ? freeComplete(row) : Boolean(row.boqItemId) && toNumber(row.requestedQty) > 0,
+    );
     if (!validRows.length) {
-      toast({ title: "Add at least one BOQ item with a quantity", variant: "destructive" });
+      toast({ title: "Add at least one item with a quantity", variant: "destructive" });
       return;
     }
     if (!indentDate) {
@@ -330,6 +380,8 @@ export default function NewIndentPage() {
     }
 
     for (const row of validRows) {
+      // A non-BOQ item has no BOQ quantity to stay within.
+      if (row.kind === "free") continue;
       const available = availableFor(row.boqItemId, row.boqQty);
       if (toNumber(row.requestedQty) > available) {
         toast({
@@ -347,16 +399,33 @@ export default function NewIndentPage() {
       const dateCode = indentDate.replace(/-/g, "");
       const indentNumber = `IND-${dateCode}-${indentReference.id.slice(0, 5).toUpperCase()}`;
 
-      const items = validRows.map((row) => ({
-        boqItemId: row.boqItemId,
-        boqSlNo: row.boqSlNo,
-        description: row.description,
-        unit: row.unit,
-        boqQty: row.boqQty,
-        requestedQty: toNumber(row.requestedQty),
-        budgetPrice: row.budgetPrice,
-        lineTotal: lineTotal(row),
-      }));
+      // Every line gets its own id, so RFQ and PO can tell two non-BOQ lines apart.
+      const items = validRows.map((row) =>
+        row.kind === "free"
+          ? {
+              lineId: newIndentLineId(),
+              nonBoq: true,
+              boqItemId: "",
+              boqSlNo: "",
+              description: row.description.trim(),
+              unit: row.unit.trim(),
+              boqQty: 0,
+              requestedQty: toNumber(row.requestedQty),
+              budgetPrice: rateOf(row),
+              lineTotal: lineTotal(row),
+            }
+          : {
+              lineId: newIndentLineId(),
+              boqItemId: row.boqItemId,
+              boqSlNo: row.boqSlNo,
+              description: row.description,
+              unit: row.unit,
+              boqQty: row.boqQty,
+              requestedQty: toNumber(row.requestedQty),
+              budgetPrice: row.budgetPrice,
+              lineTotal: lineTotal(row),
+            },
+      );
       const totalAmount = items.reduce((sum, item) => sum + item.lineTotal, 0);
 
       await setDoc(indentReference, {
@@ -400,52 +469,101 @@ export default function NewIndentPage() {
   const columns: PmListColumn<IndentListRow>[] = [
     {
       header: "BOQ Sl. No.",
-      className: "min-w-[220px]",
+      className: "min-w-[200px]",
       mobile: "title",
-      cell: (row) => (
-        <div className="min-w-0">
-          <BoqItemSelector
-            boqItems={boqItems}
-            selectedSlNo={row.boqSlNo || null}
-            onSelect={(item) => handleBoqSelect(row.rowId, item)}
-            isLoading={isLoading}
-          />
-        </div>
-      ),
+      cell: (row) =>
+        row.kind === "free" ? (
+          <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
+            Non-BOQ item
+          </span>
+        ) : (
+          <div className="min-w-0">
+            <BoqItemSelector
+              boqItems={boqItems}
+              selectedSlNo={row.boqSlNo || null}
+              onSelect={(item) => handleBoqSelect(row.rowId, item)}
+              isLoading={isLoading}
+            />
+          </div>
+        ),
     },
     {
       header: "Description",
       className: "max-w-xs truncate",
       mobile: "title",
-      cell: (row) => <span title={row.description}>{row.description || "—"}</span>,
+      cell: (row) =>
+        row.kind === "free" ? (
+          <Input
+            value={row.description}
+            onChange={(event) => handleFreeChange(row.rowId, { description: event.target.value })}
+            placeholder="What is needed"
+            aria-label="Description"
+            className="h-8 w-full min-w-[12rem]"
+          />
+        ) : (
+          <span title={row.description}>{row.description || "—"}</span>
+        ),
     },
-    { header: "Unit", cell: (row) => row.unit || "—" },
+    {
+      header: "Unit",
+      cell: (row) =>
+        row.kind === "free" ? (
+          <Input
+            value={row.unit}
+            onChange={(event) => handleFreeChange(row.rowId, { unit: event.target.value })}
+            placeholder="Nos"
+            aria-label="Unit"
+            className="h-8 w-full sm:w-20"
+          />
+        ) : (
+          row.unit || "—"
+        ),
+    },
     {
       header: "BOQ Qty",
+      className: "whitespace-nowrap",
+      cell: (row) => {
+        if (!row.boqItemId) return "—";
+        const surveyed = surveyedQtyByBoqItem.get(row.boqItemId);
+        // The surveyed figure on the same line, so the row stays one line high.
+        return surveyed != null && surveyed !== row.boqQty ? (
+          <span title={`BOQ ${formatQuantity(row.boqQty)}, surveyed ${formatQuantity(surveyed)}`}>
+            {formatQuantity(surveyed)} <span className="text-xs text-muted-foreground">surveyed</span>
+          </span>
+        ) : (
+          formatQuantity(row.boqQty)
+        );
+      },
+    },
+    {
+      header: "Rate",
+      className: "whitespace-nowrap",
       cell: (row) =>
-        row.boqItemId ? (
-          <>
-            {formatQuantity(row.boqQty)}
-            {(() => {
-              const surveyed = surveyedQtyByBoqItem.get(row.boqItemId);
-              return surveyed != null && surveyed !== row.boqQty ? (
-                <div className="text-xs text-muted-foreground">Surveyed: {formatQuantity(surveyed)}</div>
-              ) : null;
-            })()}
-          </>
+        row.kind === "free" ? (
+          <Input
+            type="number"
+            step="0.01"
+            min="0"
+            value={row.rateInput}
+            onChange={(event) => handleFreeChange(row.rowId, { rateInput: event.target.value })}
+            placeholder="Estimate"
+            aria-label="Estimated rate"
+            className="h-8 w-full sm:w-28"
+          />
+        ) : row.boqItemId ? (
+          formatCurrency(row.budgetPrice)
         ) : (
           "—"
         ),
     },
-    { header: "Budget Price", cell: (row) => (row.boqItemId ? formatCurrency(row.budgetPrice) : "—") },
     {
       header: "Available",
+      className: "whitespace-nowrap",
       cell: (row) => {
-        const available = row.boqItemId ? availableFor(row.boqItemId, row.boqQty) : 0;
+        if (!row.boqItemId) return "—";
+        const available = availableFor(row.boqItemId, row.boqQty);
         return (
-          <span className={available <= 0 && row.boqItemId ? "text-destructive" : "text-emerald-700"}>
-            {row.boqItemId ? formatQuantity(available) : "—"}
-          </span>
+          <span className={available <= 0 ? "text-destructive" : "text-emerald-700"}>{formatQuantity(available)}</span>
         );
       },
     },
@@ -459,21 +577,24 @@ export default function NewIndentPage() {
           max={row.boqItemId ? availableFor(row.boqItemId, row.boqQty) : undefined}
           value={row.requestedQty}
           onChange={(e) => handleQtyChange(row.rowId, e.target.value)}
-          disabled={!row.boqItemId}
-          className="w-full sm:w-28"
+          disabled={row.kind === "boq" && !row.boqItemId}
+          aria-label="Requested quantity"
+          className="h-8 w-full sm:w-28"
         />
       ),
     },
     {
       header: "Line Total",
       className: "whitespace-nowrap",
-      cell: (row) => <span className="font-medium">{row.boqItemId ? formatCurrency(lineTotal(row)) : "—"}</span>,
+      cell: (row) => (
+        <span className="font-medium">{row.boqItemId || row.kind === "free" ? formatCurrency(lineTotal(row)) : "—"}</span>
+      ),
     },
     {
       header: "Action",
       mobile: "footer",
       cell: (row) => (
-        <Button variant="ghost" size="icon" onClick={() => removeRow(row.rowId)} aria-label="Remove row">
+        <Button variant="ghost" size="icon" className="h-7 w-7 max-sm:h-9 max-sm:w-auto max-sm:px-3" onClick={() => removeRow(row.rowId)} aria-label="Remove row">
           <Trash2 className="h-4 w-4 text-destructive" />
           <span className="ml-2 text-destructive sm:hidden">Remove</span>
         </Button>
@@ -592,10 +713,14 @@ export default function NewIndentPage() {
             <Button variant="outline" size="sm" className="h-9 px-2 text-xs max-sm:flex-1 sm:h-7" onClick={() => setIsMultiSelectOpen(true)}>
               <Library className="mr-1.5 h-3.5 w-3.5" /> Add from BOQ
             </Button>
+            <Button variant="outline" size="sm" className="h-9 px-2 text-xs max-sm:flex-1 sm:h-7" onClick={addFreeRow}>
+              <PackagePlus className="mr-1.5 h-3.5 w-3.5" /> Add non-BOQ item
+            </Button>
           </>
         }
       >
         <PmDataList
+          dense
           rows={rows.map((row) => ({ ...row, id: row.rowId }))}
           columns={columns}
           className="sm:rounded-none sm:border-0 sm:shadow-none"

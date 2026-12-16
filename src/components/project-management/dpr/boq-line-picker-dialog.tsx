@@ -10,9 +10,13 @@
  * On a phone it is a sheet rising from the bottom (`DPR_SHEET_DIALOG`), and the lines are a list a
  * thumb can tick — the box, the SL No and unit, the description on up to two lines, the figures
  * under it — rather than a table that scrolls sideways; the table shows from sm up.
+ *
+ * Where the caller passes `headings` — BOQ rows with no unit, quantity or price, read as captions
+ * — a switch lists them after the lines under "No quantity in the BOQ", so a 0-quantity row can be
+ * planned or recorded all the same; `onUseHeadings` makes the ones picked lines before `onAdd`.
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { ListPlus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
@@ -31,6 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
@@ -54,6 +59,8 @@ export function DprBoqLinePickerDialog({
   balanceTitle = "BOQ quantity less what is done",
   planned,
   lineLabel = "BOQ line",
+  headings,
+  onUseHeadings,
   onAdd,
 }: {
   open: boolean;
@@ -73,10 +80,23 @@ export function DprBoqLinePickerDialog({
   planned?: { of: (item: DprBoqItem) => number | null; title: string; /** The column heading; "Planned" by default. */ label?: string };
   /** What a line is called in the list's heading: a BOQ line, or one of Site progress's own items. */
   lineLabel?: string;
+  /** BOQ rows read as headings (no unit, quantity or price) that can be picked all the same. */
+  headings?: readonly DprBoqItem[];
+  /** Makes the heading rows picked lines — called before `onAdd`, with those rows' ids. */
+  onUseHeadings?: (ids: string[]) => void;
   onAdd: (ids: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  /** Whether the rows with no quantity in the BOQ are listed after the lines. */
+  const [showHeadings, setShowHeadings] = useState(false);
+  const headingRows = useMemo(() => (onUseHeadings ? (headings ?? []) : []), [headings, onUseHeadings]);
+  const headingIds = useMemo(() => new Set(headingRows.map((item) => item.id)), [headingRows]);
+  /** What the list offers: the lines, then the heading rows when they are switched on. */
+  const listed = useMemo(
+    () => (showHeadings && headingRows.length > 0 ? [...candidates, ...headingRows] : candidates),
+    [showHeadings, headingRows, candidates],
+  );
 
   const close = (next: boolean) => {
     if (!next) {
@@ -88,16 +108,18 @@ export function DprBoqLinePickerDialog({
 
   const shown = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    if (!needle) return candidates;
-    return candidates.filter((item) =>
+    if (!needle) return listed;
+    return listed.filter((item) =>
       `${item.boqSlNo} ${item.erpSlNo ?? ""} ${item.description} ${item.path ?? ""}`.toLowerCase().includes(needle),
     );
-  }, [candidates, filter]);
+  }, [listed, filter]);
+  /** Where the heading rows start in the list shown, for the caption above them; -1 when none show. */
+  const firstHeading = shown.findIndex((item) => headingIds.has(item.id));
   const allShownPicked = shown.length > 0 && shown.every((item) => picked.has(item.id));
   /** Wide enough for the longest SL No on the list (a sub-item's 27.1.1), so none is cut short. */
   const slNoWidth = useMemo(
-    () => dprSlNoColumnWidth(candidates.map((item) => item.boqSlNo || item.erpSlNo)),
-    [candidates],
+    () => dprSlNoColumnWidth(listed.map((item) => item.boqSlNo || item.erpSlNo)),
+    [listed],
   );
 
   const toggle = (id: string, on: boolean) =>
@@ -134,20 +156,34 @@ export function DprBoqLinePickerDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            aria-label="Filter the list"
-            placeholder="Filter by SL No or description…"
-            className="h-9 rounded-[11px] pl-9 font-semibold"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-          />
+        <div className="flex items-center gap-2 sm:gap-3">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label="Filter the list"
+              placeholder="Filter by SL No or description…"
+              className="h-9 rounded-[11px] pl-9 font-semibold"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          </div>
+          {headingRows.length > 0 ? (
+            <label
+              className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-semibold text-muted-foreground sm:text-sm"
+              title="BOQ rows with no unit, quantity or rate are read as headings. List them to plan or record one; once added it is a line."
+            >
+              <Switch checked={showHeadings} onCheckedChange={setShowHeadings} aria-label="List the rows with no quantity in the BOQ" />
+              <span className="whitespace-nowrap">
+                <span className="hidden sm:inline">No quantity in the BOQ</span>
+                <span className="sm:hidden">No qty</span> ({headingRows.length})
+              </span>
+            </label>
+          ) : null}
         </div>
         <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-border/60">
           {shown.length === 0 ? (
             <p className="p-6 text-center text-sm text-muted-foreground">
-              {candidates.length === 0 ? emptyText : "Nothing matches the filter."}
+              {listed.length === 0 ? emptyText : "Nothing matches the filter."}
             </p>
           ) : (
             <>
@@ -162,11 +198,12 @@ export function DprBoqLinePickerDialog({
                   Every line shown ({shown.length})
                 </label>
                 <ul className="max-h-[48dvh] divide-y divide-border/60 overflow-y-auto">
-                  {shown.map((item) => {
+                  {shown.map((item, index) => {
                     const on = picked.has(item.id);
                     const plannedLabel = plannedText(item);
                     return (
                       <li key={item.id}>
+                        {index === firstHeading ? <HeadingsCaption /> : null}
                         <label className={cn("flex cursor-pointer items-start gap-2.5 px-3 py-2.5", on && "bg-violet-50")}>
                           <Checkbox
                             className="mt-0.5"
@@ -242,12 +279,19 @@ export function DprBoqLinePickerDialog({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {shown.map((item) => {
+                    {shown.map((item, index) => {
                       const on = picked.has(item.id);
                       const plannedLabel = plannedText(item);
                       return (
+                        <Fragment key={item.id}>
+                        {index === firstHeading ? (
+                          <TableRow className="hover:bg-transparent">
+                            <TableCell colSpan={planned ? 6 : 5} className="p-0">
+                              <HeadingsCaption />
+                            </TableCell>
+                          </TableRow>
+                        ) : null}
                         <TableRow
-                          key={item.id}
                           className={cn("cursor-pointer", on && "bg-violet-50")}
                           onClick={() => toggle(item.id, !on)}
                         >
@@ -280,6 +324,7 @@ export function DprBoqLinePickerDialog({
                             </TableCell>
                           ) : null}
                         </TableRow>
+                        </Fragment>
                       );
                     })}
                   </TableBody>
@@ -300,8 +345,12 @@ export function DprBoqLinePickerDialog({
             <Button
               disabled={picked.size === 0}
               onClick={() => {
-                // Keep the list's order, whatever order they were ticked in.
-                onAdd(candidates.filter((item) => picked.has(item.id)).map((item) => item.id));
+                // Keep the list's order, whatever order they were ticked in — heading rows ticked
+                // and then switched out of view still count.
+                const ids = [...candidates, ...headingRows].filter((item) => picked.has(item.id)).map((item) => item.id);
+                const rows = ids.filter((id) => headingIds.has(id));
+                if (rows.length > 0) onUseHeadings?.(rows);
+                onAdd(ids);
                 close(false);
               }}
             >
@@ -312,5 +361,14 @@ export function DprBoqLinePickerDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The caption over the heading rows, once they are switched on. */
+function HeadingsCaption() {
+  return (
+    <div className="border-y border-amber-200/70 bg-amber-50/70 px-3 py-1.5 text-[11px] font-semibold text-amber-800">
+      No quantity in the BOQ — rows read as headings. Add one and it becomes a line you can plan and record.
+    </div>
   );
 }

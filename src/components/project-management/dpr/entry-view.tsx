@@ -320,6 +320,8 @@ export interface DprEntryViewProps {
     | "decimalsFor"
     | "isLoading"
     | "projectName"
+    | "boqHeadings"
+    | "pickBoqRows"
   >;
   mappingId: string;
   /** The sheet open: its scope and day. The page keeps them in the URL. */
@@ -380,6 +382,16 @@ export function DprEntryView({
   const scrollToRow = useRef<string | null>(null);
 
   const scopeItems = useMemo(() => boqItems.filter((item) => item.scope === scope), [boqItems, scope]);
+  /** The scope's BOQ rows with no quantity, read as headings — the line chooser offers them last. */
+  const scopeHeadings = useMemo(
+    () => (data.boqHeadings ?? []).filter((item) => item.scope === scope),
+    [data.boqHeadings, scope],
+  );
+  const pickBoqRows = data.pickBoqRows;
+  const takeHeading = useMemo(
+    () => (pickBoqRows ? (boqItemId: string) => pickBoqRows([boqItemId]) : undefined),
+    [pickBoqRows],
+  );
   const itemById = useMemo(() => {
     const map = new Map<string, (typeof boqItems)[number]>();
     for (const item of boqItems) map.set(item.id, item);
@@ -862,6 +874,8 @@ export function DprEntryView({
   const tableContext: SheetTableContext = {
     itemById,
     scopeItems,
+    scopeHeadings,
+    onUseHeading: takeHeading,
     breakdown,
     editable,
     decimalsFor,
@@ -1274,6 +1288,9 @@ interface SheetTableContext {
   onRemoveBranch: (lineId: string) => void;
   onPick: (row: RowState, boqItemId: string) => void;
   onToggle: (lineId: string) => void;
+  /** BOQ rows with no quantity, read as headings, and what makes one a line when it is picked. */
+  scopeHeadings: readonly DprBoqItem[];
+  onUseHeading?: (boqItemId: string) => void;
 }
 
 /** A leaf's text for the filter: its own SL No and description, and every line above it. */
@@ -1782,6 +1799,8 @@ function LooseRow({ row, index, ctx }: { row: RowState; index: number; ctx: Shee
           compact
           showSlNo={false}
           items={ctx.scopeItems}
+          headings={ctx.scopeHeadings}
+          onUseHeading={ctx.onUseHeading}
           value={row.boqItemId}
           disabled={!ctx.editable}
           ariaLabel={`BOQ line for ${label}`}

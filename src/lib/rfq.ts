@@ -19,7 +19,9 @@ export interface RfqItem {
   rfqItemId: string;
   sourceIndentId: string;
   sourceIndentNumber: string;
+  /** Empty on a non-BOQ item (`nonBoq`), an indent line the BOQ does not list. */
   boqItemId: string;
+  nonBoq?: boolean;
   boqSlNo: string;
   description: string;
   unit: string;

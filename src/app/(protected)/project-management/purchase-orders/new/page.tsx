@@ -83,7 +83,7 @@ import {
 } from "@/lib/rfq";
 import { VENDOR_COLLECTIONS, type Vendor } from "@/lib/vendor-management";
 import type { Client } from "@/lib/types";
-import { indentReservesQuantity } from "@/lib/project-management-indent-workflow";
+import { indentLineKey, indentReservesQuantity } from "@/lib/project-management-indent-workflow";
 
 type ProjectMapping = {
   id: string;
@@ -100,6 +100,10 @@ type RfqWithItems = {
 };
 
 type IndentLineItem = {
+  /** Present on lines raised since non-BOQ items arrived; see `indentLineKey`. */
+  lineId?: string;
+  /** An item the BOQ does not list — it has no `boqItemId`; the line goes on the PO without one. */
+  nonBoq?: boolean;
   boqItemId: string;
   boqSlNo: string;
   description: string;
@@ -183,7 +187,8 @@ const today = () => {
 };
 
 const rfqItemKey = (rfqId: string, rfqItemId: string) => `${rfqId}__${rfqItemId}`;
-const indentItemKey = (indentId: string, boqItemId: string) => `${indentId}__${boqItemId}`;
+/** An indent line, by its indent and its line key (a line id, or the BOQ item on older lines). */
+const indentItemKey = (indentId: string, lineKey: string) => `${indentId}__${lineKey}`;
 
 export default function NewProjectPurchaseOrderPage() {
   const router = useRouter();
@@ -425,7 +430,7 @@ export default function NewProjectPurchaseOrderPage() {
   };
 
   const toggleIndentItem = (indentId: string, item: IndentLineItem, checked: boolean) => {
-    const key = indentItemKey(indentId, item.boqItemId);
+    const key = indentItemKey(indentId, indentLineKey(item));
     setSelectedIndentItems((current) => {
       const next = { ...current };
       if (checked) {
@@ -494,7 +499,8 @@ export default function NewProjectPurchaseOrderPage() {
   };
 
   const findRfqItem = (rfqId: string, rfqItemId: string) => rfqs.find((r) => r.id === rfqId)?.items.find((i) => i.rfqItemId === rfqItemId) ?? null;
-  const findIndentItem = (indentId: string, boqItemId: string) => indents.find((i) => i.id === indentId)?.items.find((i) => i.boqItemId === boqItemId) ?? null;
+  const findIndentItem = (indentId: string, lineKey: string) =>
+    indents.find((i) => i.id === indentId)?.items.find((i) => indentLineKey(i) === lineKey) ?? null;
   const findBoqItem = (boqItemId: string) => boqItems.find((b) => b.id === boqItemId) ?? null;
 
   const lineAmount = (sel: Selection) => Math.round(toNumber(sel.qty) * toNumber(sel.rate) * 100) / 100;
@@ -591,9 +597,9 @@ export default function NewProjectPurchaseOrderPage() {
       });
 
       const indentSourcedItems: PurchaseOrderItem[] = indentKeys.map((key) => {
-        const [indentId, boqItemId] = key.split("__");
+        const [indentId, lineKey] = key.split("__");
         const indent = indents.find((i) => i.id === indentId)!;
-        const item = findIndentItem(indentId, boqItemId)!;
+        const item = findIndentItem(indentId, lineKey)!;
         const sel = selectedIndentItems[key];
         const qty = toNumber(sel.qty);
         const rate = toNumber(sel.rate);
@@ -802,7 +808,7 @@ export default function NewProjectPurchaseOrderPage() {
         </div>
       ),
     },
-    { header: "BOQ SL No", className: "whitespace-nowrap", cell: ({ item }) => item.boqSlNo || "—" },
+    { header: "BOQ SL No", className: "whitespace-nowrap", cell: ({ item }) => ("nonBoq" in item && item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—") },
     {
       header: "Description",
       className: "min-w-[200px] max-w-xs truncate",
@@ -839,7 +845,7 @@ export default function NewProjectPurchaseOrderPage() {
         </div>
       ),
     },
-    { header: "BOQ SL No", className: "whitespace-nowrap", cell: ({ item }) => item.boqSlNo || "—" },
+    { header: "BOQ SL No", className: "whitespace-nowrap", cell: ({ item }) => ("nonBoq" in item && item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—") },
     {
       header: "Description",
       className: "min-w-[200px] max-w-xs truncate",
@@ -909,9 +915,9 @@ export default function NewProjectPurchaseOrderPage() {
       return [{ id: `rfq:${key}`, source: "rfq", key, sel, rfqId, rfqNumber: rfq.rfqNumber, item }];
     }),
     ...Object.entries(selectedIndentItems).flatMap(([key, sel]): LineRow[] => {
-      const [indentId, boqItemId] = key.split("__");
+      const [indentId, lineKey] = key.split("__");
       const indent = indents.find((i) => i.id === indentId);
-      const item = findIndentItem(indentId, boqItemId);
+      const item = findIndentItem(indentId, lineKey);
       if (!indent || !item) return [];
       return [{ id: `indent:${key}`, source: "indent", key, sel, indentId, indentNumber: indent.indentNumber, item }];
     }),
@@ -1225,7 +1231,7 @@ export default function NewProjectPurchaseOrderPage() {
                     </div>
                     {isExpanded && (
                       <PmDataList
-                        rows={indent.items.map((item): IndentPickRow => ({ id: indentItemKey(indent.id, item.boqItemId), item }))}
+                        rows={indent.items.map((item): IndentPickRow => ({ id: indentItemKey(indent.id, indentLineKey(item)), item }))}
                         columns={indentPickColumns(indent.id)}
                         onRowClick={({ id, item }) => toggleIndentItem(indent.id, item, !(id in selectedIndentItems))}
                         className={cn("mt-2 sm:mt-0", LIST_IN_FRAME)}

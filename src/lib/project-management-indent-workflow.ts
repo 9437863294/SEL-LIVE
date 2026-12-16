@@ -56,6 +56,31 @@ export interface IndentWorkflowFields {
   approvedAt?: unknown;
 }
 
+/**
+ * One line of an indent, as far as picking it goes.
+ *
+ * A line is either against a BOQ item (`boqItemId`) or a **non-BOQ item** (`nonBoq: true`, no
+ * `boqItemId`): something the site needs that the contract BOQ does not list — consumables, tools,
+ * a spare. A non-BOQ line reserves nothing (there is no BOQ quantity to reserve) and every
+ * BOQ-keyed figure skips it, but it is raised, approved, sent for quotation and ordered like any
+ * other line.
+ *
+ * `lineId` names the line within its indent. Indents raised before it existed have none, and their
+ * lines are told apart by `boqItemId` (one BOQ item per indent) — see `indentLineKey`.
+ */
+export interface IndentLineRef {
+  lineId?: string;
+  boqItemId?: string;
+  nonBoq?: boolean;
+}
+
+/** How RFQ and PO tell one indent line from another within its indent. */
+export const indentLineKey = (line: IndentLineRef): string => line.lineId || line.boqItemId || "";
+
+/** A new line id: short, and free of the `__` the pickers use to join indent and line. */
+export const newIndentLineId = (): string =>
+  `ln${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
 /** Only the fields the rules below read — deliberately structural, so callers can pass their own
  * indent row types without converting. */
 export interface IndentLike extends IndentWorkflowFields {

@@ -39,6 +39,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ModuleTile, ModuleTileGrid } from "@/components/shared/module-tile";
+import { InfoTip } from "@/components/shared/info-tip";
 import { useSidebarDefault } from "@/components/theme/use-sidebar-default";
 import { cn } from "@/lib/utils";
 
@@ -113,7 +114,7 @@ export type PmSidebarGroup =
   | { label: string; views: PmSidebarView[] }
   | { label: string; links: PmSidebarLink[] };
 
-export function PmSidebar({
+function PmSidebarRail({
   title,
   subtitle,
   icon: ModuleIcon,
@@ -412,6 +413,80 @@ export function PmSidebar({
   );
 }
 
+type PmSidebarProps = Parameters<typeof PmSidebarRail>[0];
+
+/**
+ * A screen's views (or sibling links), as the side rail — or, inside a module sidebar, as one row
+ * of chips at the top of the page body.
+ *
+ * Inside a module (Project Management's own sidebar, MVAC's, Subcontractors') a second rail beside
+ * the module's would be two sets of navigation for one screen. Dropping the rail lost the views
+ * themselves — a register's All / Draft / Approved — so they become chips instead, with the same
+ * counts. `PmShell` hands the element to `PmContent`, which renders it below the page's header.
+ */
+export function PmSidebar(props: PmSidebarProps) {
+  const inModuleShell = useContext(PmInModuleShellContext);
+  return inModuleShell ? <PmViewChips {...props} /> : <PmSidebarRail {...props} />;
+}
+
+function PmViewChips({ groups, activeValue, onChange }: PmSidebarProps) {
+  const chipClass = (active: boolean, disabled = false) =>
+    cn(
+      "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-extrabold no-underline transition-colors",
+      disabled
+        ? "pointer-events-none border-border/60 bg-card text-muted-foreground opacity-40"
+        : active
+          ? "border-transparent bg-primary text-primary-foreground"
+          : "border-border/60 bg-card text-muted-foreground hover:text-foreground",
+    );
+  const count = (value: number | undefined, active: boolean) =>
+    value === undefined ? null : (
+      <span className={cn("rounded-full px-1.5 text-[11px] tabular-nums", active ? "bg-white/20" : "bg-muted")}>
+        {value}
+      </span>
+    );
+
+  const entries = groups.flatMap((group) =>
+    "views" in group
+      ? group.views.map((view) => {
+          const active = view.value === activeValue;
+          return (
+            <button
+              key={`view:${view.value}`}
+              type="button"
+              onClick={() => onChange?.(view.value)}
+              aria-pressed={active}
+              className={chipClass(active)}
+            >
+              <view.icon className="h-3.5 w-3.5" aria-hidden="true" />
+              {view.label}
+              {count(view.count, active)}
+            </button>
+          );
+        })
+      : group.links.map((link) => (
+          <Link
+            key={`link:${link.href}`}
+            href={link.href}
+            aria-current={link.active ? "page" : undefined}
+            aria-disabled={link.disabled || undefined}
+            className={chipClass(Boolean(link.active), link.disabled)}
+          >
+            <link.icon className="h-3.5 w-3.5" aria-hidden="true" />
+            {link.label}
+            {count(link.count, Boolean(link.active))}
+          </Link>
+        )),
+  );
+
+  if (!entries.length) return null;
+  return (
+    <nav aria-label="Views" className="flex flex-wrap gap-1.5">
+      {entries}
+    </nav>
+  );
+}
+
 /* ── Shell + topbar ─────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -441,10 +516,18 @@ export function PmShell({
 }) {
   const inModuleShell = useContext(PmInModuleShellContext);
 
+  if (inModuleShell) {
+    return (
+      <PmRailContext.Provider value={sidebar ?? null}>
+        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      </PmRailContext.Provider>
+    );
+  }
+
   // A column below `lg`, so the sidebar's phone strip sits above the content, not beside it.
   return (
     <div className="flex min-h-[calc(100dvh-3.5rem)] flex-col md:min-h-[calc(100dvh-4rem)] lg:flex-row">
-      {inModuleShell ? null : sidebar}
+      {sidebar}
       <div className="flex min-w-0 flex-1 flex-col">{children}</div>
     </div>
   );
@@ -457,6 +540,9 @@ export function PmShell({
  * content column already pads and is the page's `<main>`. `PmContent` then adds neither.
  */
 const PmInModuleShellContext = createContext(false);
+
+/** The screen's rail, handed from `PmShell` to `PmContent` inside a module shell (as chips). */
+const PmRailContext = createContext<ReactNode>(null);
 
 /**
  * True on a page hosted inside the shared ModuleShell.
@@ -472,7 +558,15 @@ export function PmInModuleShell({ children }: { children: ReactNode }) {
 /** The scrolling content area beneath the topbar. */
 export function PmContent({ children, className }: { children: ReactNode; className?: string }) {
   const inModuleShell = useContext(PmInModuleShellContext);
-  if (inModuleShell) return <div className={cn("min-w-0 flex-1 pt-4", className)}>{children}</div>;
+  const rail = useContext(PmRailContext);
+  if (inModuleShell) {
+    return (
+      <div className={cn("min-w-0 flex-1 pt-4", className)}>
+        {rail ? <div className="mb-3">{rail}</div> : null}
+        {children}
+      </div>
+    );
+  }
   return <main className={cn("min-w-0 flex-1 px-4 py-4 sm:py-5 md:px-6", className)}>{children}</main>;
 }
 
@@ -517,8 +611,11 @@ export function PmSectionHead({
   title,
   stats = [],
   actions,
+  info,
 }: {
   title: string;
+  /** An explanation behind an (i) beside the title, rather than a paragraph under it. */
+  info?: ReactNode;
   /** `tone: "flag"` colours a figure that wants attention. */
   stats?: Array<{ label: string; value: string; tone?: "default" | "flag" }>;
   actions?: ReactNode;
@@ -526,7 +623,10 @@ export function PmSectionHead({
   return (
     <div className="mb-3 flex flex-wrap items-end gap-x-6 gap-y-2">
       {/* The app's standard section-heading scale (`shared/page-header` → SectionHeader). */}
-      <h2 className="text-[15px] font-semibold leading-snug tracking-tight sm:text-base">{title}</h2>
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-[15px] font-semibold leading-snug tracking-tight sm:text-base">{title}</h2>
+        {info ? <InfoTip label={`About ${title}`}>{info}</InfoTip> : null}
+      </div>
       {stats.length > 0 && (
         <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] text-muted-foreground">
           {stats.map((stat) => (

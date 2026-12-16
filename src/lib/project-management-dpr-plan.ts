@@ -166,6 +166,48 @@ export function readDprBoqRate(raw: Record<string, unknown>, basis: DprRateBasis
   return 0;
 }
 
+/** The BOQ columns a unit and a quantity are read from — the same ones the register shows. */
+const DPR_UNIT_FIELDS = ["Unit", "UNIT", "Units"] as const;
+const DPR_QTY_FIELDS = ["QTY", "Quantity", "quantity"] as const;
+
+/**
+ * Whether a BOQ row reads as a heading — a caption over the lines under it — rather than a line
+ * work is planned and recorded against: no unit, no quantity and no price in any column the
+ * register reads them from. A line with a 0 quantity but a unit or a rate is a line (the user,
+ * 2026-12-16: "this should allow to add 0 qty item in to the projection and progress"); BOQ ›
+ * Costing's own test looks at the "Unit" and "QTY" columns only, and so took a 0-quantity line
+ * whose unit sits under "UNIT" for a heading.
+ *
+ * A row that still reads as a heading can be planned or recorded all the same — the pickers offer
+ * it under "No quantity in the BOQ" — and from then on it is a line (`dprBoqRowsInUse`).
+ */
+export function isDprBoqHeading(raw: Record<string, unknown>): boolean {
+  if (DPR_UNIT_FIELDS.some((key) => String(raw[key] ?? "").trim() !== "")) return false;
+  const qtyKey = DPR_QTY_FIELDS.find((key) => raw[key] !== undefined && raw[key] !== null && String(raw[key]).trim() !== "");
+  if (qtyKey && readPrice(raw[qtyKey]) !== 0) return false;
+  return readDprBoqRate(raw, "unitRate") <= 0 && readDprBoqRate(raw, "budgetPrice") <= 0;
+}
+
+/**
+ * The BOQ rows something already hangs from — a projection, a line on a progress sheet, or a
+ * sub-item. Such a row is always a line, whatever it looks like, so nothing recorded against it
+ * ever drops out of the register.
+ */
+export function dprBoqRowsInUse(input: {
+  targets: ReadonlyArray<{ boqItemId?: string | null }>;
+  entries: ReadonlyArray<{ lines?: ReadonlyArray<{ boqItemId?: string | null }> | null }>;
+  subItems?: ReadonlyArray<{ boqItemId?: string | null }>;
+}): Set<string> {
+  const used = new Set<string>();
+  const add = (id: string | null | undefined) => {
+    if (id) used.add(id);
+  };
+  for (const target of input.targets) add(target.boqItemId);
+  for (const entry of input.entries) for (const line of entry.lines ?? []) add(line.boqItemId);
+  for (const subItem of input.subItems ?? []) add(subItem.boqItemId);
+  return used;
+}
+
 /** A period that has ended is locked against projections (Settings › Limits › Past periods). */
 export const dprPastPeriodsLocked = (settings: Pick<DprSettings, "pastPeriods">): boolean =>
   settings.pastPeriods === "locked";

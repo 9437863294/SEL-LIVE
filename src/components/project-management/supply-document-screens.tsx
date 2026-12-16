@@ -1689,46 +1689,7 @@ export function SupplyDocumentRegister({ stage }: { stage: SupplyLedgerStage }) 
       />
 
       <PmContent>
-        {/*
-          * The views, where the module shell has taken the rail away.
-          *
-          * MVAC's register sits inside its own module, which supplies the sidebar; a second rail
-          * beside it was two sets of navigation for one screen. The views are the same list, as a
-          * row of tabs with the same counts.
-          */}
-        {inModuleShell ? (
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            {VIEWS.map((entry) => {
-              const count = countFor(entry.key);
-              const active = entry.key === view;
-              return (
-                <button
-                  key={entry.key}
-                  type="button"
-                  onClick={() => setView(entry.key)}
-                  aria-pressed={active}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-extrabold transition-colors",
-                    active
-                      ? "border-transparent bg-primary text-primary-foreground"
-                      : "border-border/60 bg-card text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <entry.icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  {entry.label}
-                  <span
-                    className={cn(
-                      "rounded-full px-1.5 text-[11px]",
-                      active ? "bg-white/20" : "bg-muted",
-                    )}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
+        {/* Inside a module shell the views arrive as chips from PmContent (pm-shell.tsx). */}
         <PmSectionHead
           title={VIEWS.find((entry) => entry.key === view)?.label ?? "All documents"}
           stats={[

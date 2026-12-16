@@ -72,6 +72,8 @@ import { formatIsoDate } from "@/lib/iso-date";
 
 type IndentLineItem = {
   boqItemId: string;
+  /** An item the BOQ does not list (no `boqItemId`). */
+  nonBoq?: boolean;
   boqSlNo: string;
   description: string;
   unit: string;
@@ -314,7 +316,7 @@ export default function IndentStagePage() {
         {indent.items.map((item, index) => (
           <li key={`${indent.id}-${item.boqItemId}-${index}`} className="px-3 py-2">
             <p className="break-words text-sm">
-              <span className="font-medium">{item.boqSlNo || "—"}</span>
+              <span className="font-medium">{item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—"}</span>
               <span className="text-muted-foreground"> · </span>
               {item.description || "—"}
             </p>
@@ -341,7 +343,7 @@ export default function IndentStagePage() {
         <TableBody>
           {indent.items.map((item, index) => (
             <TableRow key={`${indent.id}-${item.boqItemId}-${index}`}>
-              <TableCell>{item.boqSlNo || "—"}</TableCell>
+              <TableCell>{item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—"}</TableCell>
               <TableCell className="max-w-sm truncate" title={item.description}>
                 {item.description || "—"}
               </TableCell>

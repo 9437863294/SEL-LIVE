@@ -21,6 +21,7 @@ import {
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
+import { indentLineKey } from "@/lib/project-management-indent-workflow";
 import { auth, db } from "@/lib/firebase";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useAuthorization } from "@/hooks/useAuthorization";
@@ -67,6 +68,10 @@ type ProjectMapping = {
 };
 
 type IndentLineItem = {
+  /** Present on lines raised since non-BOQ items arrived; see `indentLineKey`. */
+  lineId?: string;
+  /** An item the BOQ does not list — it has no `boqItemId`. */
+  nonBoq?: boolean;
   boqItemId: string;
   boqSlNo: string;
   description: string;
@@ -82,7 +87,8 @@ type IndentRecord = {
 };
 
 
-const itemKey = (indentId: string, boqItemId: string) => `${indentId}__${boqItemId}`;
+/** An indent line, by its indent and its line key (a line id, or the BOQ item on older lines). */
+const itemKey = (indentId: string, lineKey: string) => `${indentId}__${lineKey}`;
 
 export default function NewRfqPage() {
   const router = useRouter();
@@ -167,10 +173,10 @@ export default function NewRfqPage() {
     });
   };
 
-  const toggleItem = (indentId: string, boqItemId: string, checked: boolean) => {
+  const toggleItem = (indentId: string, lineKey: string, checked: boolean) => {
     setSelectedItemKeys((current) => {
       const next = new Set(current);
-      const key = itemKey(indentId, boqItemId);
+      const key = itemKey(indentId, lineKey);
       checked ? next.add(key) : next.delete(key);
       return next;
     });
@@ -180,7 +186,7 @@ export default function NewRfqPage() {
     setSelectedItemKeys((current) => {
       const next = new Set(current);
       indent.items.forEach((item) => {
-        const key = itemKey(indent.id, item.boqItemId);
+        const key = itemKey(indent.id, indentLineKey(item));
         checked ? next.add(key) : next.delete(key);
       });
       return next;
@@ -201,13 +207,15 @@ export default function NewRfqPage() {
     const items: RfqItem[] = [];
     indents.forEach((indent) => {
       indent.items.forEach((item) => {
-        const key = itemKey(indent.id, item.boqItemId);
+        const key = itemKey(indent.id, indentLineKey(item));
         if (!selectedItemKeys.has(key)) return;
         items.push({
           rfqItemId: Math.random().toString(36).slice(2),
           sourceIndentId: indent.id,
           sourceIndentNumber: indent.indentNumber,
           boqItemId: item.boqItemId,
+          // Firestore rejects undefined, so the mark is added only when it is true.
+          ...(item.nonBoq ? { nonBoq: true } : {}),
           boqSlNo: item.boqSlNo,
           description: item.description,
           unit: item.unit,
@@ -425,8 +433,8 @@ export default function NewRfqPage() {
         </div>
         <CardContent className="space-y-3 p-4">
           {indents.length ? indents.map((indent) => {
-            const allSelected = indent.items.every((item) => selectedItemKeys.has(itemKey(indent.id, item.boqItemId)));
-            const someSelected = !allSelected && indent.items.some((item) => selectedItemKeys.has(itemKey(indent.id, item.boqItemId)));
+            const allSelected = indent.items.every((item) => selectedItemKeys.has(itemKey(indent.id, indentLineKey(item))));
+            const someSelected = !allSelected && indent.items.some((item) => selectedItemKeys.has(itemKey(indent.id, indentLineKey(item))));
             const isExpanded = expandedIndents.has(indent.id);
             return (
               <div key={indent.id} className="rounded-lg border">
@@ -450,7 +458,7 @@ export default function NewRfqPage() {
                 {isExpanded && (
                   <div className="divide-y">
                     {indent.items.map((item) => {
-                      const key = itemKey(indent.id, item.boqItemId);
+                      const key = itemKey(indent.id, indentLineKey(item));
                       return (
                         // On a phone the Sl. No. sits above a wrapping description — beside it, a
                         // 360px row left the description a truncated sliver.
@@ -458,10 +466,10 @@ export default function NewRfqPage() {
                           <Checkbox
                             className="mt-0.5 sm:mt-0"
                             checked={selectedItemKeys.has(key)}
-                            onCheckedChange={(checked) => toggleItem(indent.id, item.boqItemId, checked === true)}
+                            onCheckedChange={(checked) => toggleItem(indent.id, indentLineKey(item), checked === true)}
                           />
                           <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-3">
-                            <span className="text-xs text-muted-foreground sm:w-20 sm:shrink-0">{item.boqSlNo || "—"}</span>
+                            <span className="text-xs text-muted-foreground sm:w-20 sm:shrink-0">{item.nonBoq ? "Non-BOQ" : item.boqSlNo || "—"}</span>
                             <span className="break-words text-sm sm:flex-1 sm:truncate">{item.description}</span>
                           </span>
                           <span className="shrink-0 text-xs text-muted-foreground">{formatQuantity(toNumber(item.requestedQty))} {item.unit}</span>

@@ -949,7 +949,9 @@ export function DprBoqSummary({
 
 /**
  * A searchable BOQ line picker. A plain Select is unusable over a BOQ of hundreds of lines; this
- * filters on the BOQ number, ERP number and description as you type.
+ * filters on the BOQ number, ERP number and description as you type. `headings` — BOQ rows with
+ * no unit, quantity or price, read as captions — follow the lines under "No quantity in the BOQ";
+ * picking one calls `onUseHeading` (which makes it a line) before `onChange`.
  */
 export function DprBoqPicker({
   items,
@@ -961,8 +963,13 @@ export function DprBoqPicker({
   ariaLabel,
   compact = false,
   showSlNo = true,
+  headings,
+  onUseHeading,
 }: {
   items: readonly DprBoqItem[];
+  /** BOQ rows read as headings that can be picked all the same; listed only with `onUseHeading`. */
+  headings?: readonly DprBoqItem[];
+  onUseHeading?: (boqItemId: string) => void;
   value: string;
   onChange: (boqItemId: string) => void;
   disabled?: boolean;
@@ -979,15 +986,16 @@ export function DprBoqPicker({
 }) {
   const [open, setOpen] = useState(false);
   const selected = items.find((item) => item.id === value);
+  const headingRows = useMemo(() => (onUseHeading ? (headings ?? []) : []), [headings, onUseHeading]);
   const searchText = useMemo(
     () =>
       new Map(
-        items.map((item) => [
+        [...items, ...headingRows].map((item) => [
           item.id,
           `${item.boqSlNo} ${item.erpSlNo ?? ""} ${item.description} ${item.unit} ${item.path ?? ""}`.toLowerCase(),
         ]),
       ),
-    [items],
+    [items, headingRows],
   );
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -1086,6 +1094,31 @@ export function DprBoqPicker({
                 </CommandItem>
               ))}
             </CommandGroup>
+            {headingRows.length > 0 ? (
+              <CommandGroup heading="No quantity in the BOQ — picking one makes it a line">
+                {headingRows.map((item) => (
+                  <CommandItem
+                    key={item.id}
+                    value={item.id}
+                    onSelect={() => {
+                      onUseHeading?.(item.id);
+                      onChange(item.id);
+                      setOpen(false);
+                    }}
+                    className="items-start gap-2"
+                  >
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 opacity-0" />
+                    <span className="w-16 shrink-0 truncate font-semibold tabular-nums" title={item.boqSlNo}>
+                      {item.boqSlNo || "—"}
+                    </span>
+                    <span className="line-clamp-2 min-w-0 flex-1" title={item.description}>
+                      {item.description || "BOQ row"}
+                    </span>
+                    <span className="w-16 shrink-0 truncate text-right text-xs text-muted-foreground">—</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
           </CommandList>
         </Command>
       </PopoverContent>

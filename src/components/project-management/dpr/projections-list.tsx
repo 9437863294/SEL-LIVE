@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   buildDprRateLookup,
+  dprDoneValue,
   dprPlannedValue,
   dprUnpricedText,
   formatDprValue,
@@ -63,6 +64,7 @@ import {
   DprStat,
   DprStatStrip,
 } from "@/components/project-management/dpr/reports-parts";
+import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
@@ -110,7 +112,7 @@ export function ProjectionList({
   /** Deletes every projection in the record; resolves true when it was deleted. The page owns the write, toast and reload. */
   onDeleteRecord: (record: DprProjectionRecord) => Promise<boolean>;
 }) {
-  const { data, today, canEdit, canDelete } = context;
+  const { data, actuals, today, canEdit, canDelete } = context;
   const terms = projectionTerms(data);
   const [scope, setScope] = useState<DprScope | "All">("All");
   const [deleting, setDeleting] = useState<DprProjectionRecord | null>(null);
@@ -140,6 +142,25 @@ export function ProjectionList({
     return (record: DprProjectionRecord) => byKey.get(record.key) ?? dprPlannedValue(record.targets, rates);
   }, [records, rates]);
   const shownValue = useMemo(() => dprPlannedValue(rows, rates), [rows, rates]);
+  /**
+   * Work done on a record's lines inside the record's own dates × rate — the actual beside the
+   * planned value. Work outside the period counts towards another record, never this one.
+   */
+  const actualOf = useMemo(() => {
+    const byKey = new Map(
+      records.map((record) => {
+        const own = { startDate: record.startDate, endDate: record.endDate };
+        return [record.key, dprDoneValue(record.targets, rates, (id) => actuals.total(id, own))] as const;
+      }),
+    );
+    return (record: DprProjectionRecord) => byKey.get(record.key) ?? { value: 0, priced: 0, unpriced: 0 };
+  }, [records, rates, actuals]);
+  const shownActual = useMemo(
+    () => records.reduce((sum, record) => sum + actualOf(record).value, 0),
+    [records, actualOf],
+  );
+  /** Actual ÷ planned value over the priced lines shown; null with nothing priced to plan. */
+  const shownAchieved = shownValue.value > 0 ? (shownActual / shownValue.value) * 100 : null;
   /** The register's items in the scope shown, and those with no projection at all. */
   const scopeItemCount = data.boqItems.filter((item) => scope === "All" || item.scope === scope).length;
   const unplannedCount = useMemo(() => {
@@ -201,7 +222,7 @@ export function ProjectionList({
   return (
     <div className="space-y-4">
       {!data.isLoading ? (
-        <DprStatStrip label="The records at a glance">
+        <DprStatStrip label="The records at a glance" columns={terms.values ? 6 : 4}>
           <DprStat
             label="Records"
             accent="#7c3aed"
@@ -227,6 +248,29 @@ export function ProjectionList({
                 )
               }
               detail={rows.length === 0 ? "No projections" : dprUnpricedText(shownValue.unpriced) || "planned quantity × BOQ rate"}
+            />
+          ) : null}
+          {terms.values ? (
+            <DprStat
+              label="Actual value"
+              accent="#0284c7"
+              value={
+                rows.length > 0 ? (
+                  <span title={`${formatDprValue(shownActual)} done`}>{formatDprValueCompact(shownActual)}</span>
+                ) : (
+                  "—"
+                )
+              }
+              detail={rows.length === 0 ? "No projections" : "work done in each record's period × BOQ rate"}
+            />
+          ) : null}
+          {terms.values ? (
+            <DprStat
+              label="Achieved"
+              accent="#e11d48"
+              value={shownAchieved === null ? "—" : `${Math.round(shownAchieved)}%`}
+              valueClassName={shownAchieved !== null && shownAchieved < 100 - 1e-9 ? "text-rose-600" : undefined}
+              detail={shownAchieved === null ? "Nothing priced is planned" : "actual value ÷ planned value"}
             />
           ) : (
             // The site's items carry no money: how many still have nothing planned instead.
@@ -255,7 +299,7 @@ export function ProjectionList({
                 ? "Records whose period has ended are locked (Settings › Limits › Past periods)."
                 : "A record whose period has ended can still be changed, after the fact (Settings › Limits › Past periods)."}
               {terms.values
-                ? " Planned value is each line’s planned quantity × its BOQ rate; a line with no rate is left out and marked *."
+                ? " Planned value is each line’s planned quantity × its BOQ rate; Actual value is the work recorded on those lines inside the record’s own dates × the same rate, and Achieved is one ÷ the other (red once an ended period falls short). A line with no rate is left out and marked *."
                 : ""}
             </InfoTip>
             <DprScopeTabs value={scope} onChange={setScope} includeAll asField />
@@ -307,6 +351,19 @@ export function ProjectionList({
                     Planned value
                   </TableHead>
                 ) : null}
+                {terms.values ? (
+                  <TableHead
+                    className="whitespace-nowrap text-right"
+                    title="Work done on the record's lines inside its own dates × BOQ rate"
+                  >
+                    Actual value
+                  </TableHead>
+                ) : null}
+                {terms.values ? (
+                  <TableHead className="whitespace-nowrap text-right" title="Actual value ÷ planned value">
+                    Achieved
+                  </TableHead>
+                ) : null}
                 <TableHead className="whitespace-nowrap">Revised</TableHead>
                 <TableHead className="whitespace-nowrap">Spread</TableHead>
                 <TableHead className="whitespace-nowrap">Status</TableHead>
@@ -342,6 +399,10 @@ export function ProjectionList({
                   : `Needs ${terms.deleteRight}.`;
                 const value = valueOf(record);
                 const unpriced = dprUnpricedText(value.unpriced);
+                const actual = actualOf(record);
+                /** Actual ÷ planned value; only judged once the period has ended. */
+                const achieved = value.value > 0 ? (actual.value / value.value) * 100 : null;
+                const short = record.status === "ended" && achieved !== null && achieved < 100 - 1e-9;
                 const madeBy =
                   record.madeBy.length === 0
                     ? "—"
@@ -393,6 +454,41 @@ export function ProjectionList({
                         </>
                       ) : null}
                     </TableCell>
+                    ) : null}
+                    {terms.values ? (
+                      <TableCell
+                        className={cn(
+                          "whitespace-nowrap text-right text-sm font-bold tabular-nums",
+                          record.status === "upcoming" && "text-muted-foreground",
+                          short && "text-rose-600",
+                        )}
+                        title={
+                          record.status === "upcoming"
+                            ? "This period has not started yet."
+                            : unpriced
+                              ? `${unpriced} — left out of the value`
+                              : undefined
+                        }
+                      >
+                        {actual.priced > 0 ? formatDprValue(actual.value) : "—"}
+                      </TableCell>
+                    ) : null}
+                    {terms.values ? (
+                      <TableCell
+                        className={cn(
+                          "whitespace-nowrap text-right text-sm font-semibold tabular-nums",
+                          short ? "text-rose-600" : "text-muted-foreground",
+                        )}
+                        title={
+                          record.status === "upcoming"
+                            ? "This period has not started yet."
+                            : record.status === "running"
+                              ? "So far — the period is still running."
+                              : undefined
+                        }
+                      >
+                        {achieved !== null && record.status !== "upcoming" ? `${Math.round(achieved)}%` : "—"}
+                      </TableCell>
                     ) : null}
                     <TableCell className="whitespace-nowrap py-1.5">
                       {record.revisedCount > 0 ? (
