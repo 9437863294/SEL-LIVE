@@ -15,8 +15,11 @@
  * Given `values`, every row is priced too (the user, 2026-12-08: "this page should [show] … this
  * price for projection and all"): Rate, BOQ value, Projected value, Value done and Balance value —
  * quantity × the BOQ rate; a group's are its lowest levels' added up (`buildDprNodeValues`).
+ *
+ * Columns hidden in Settings › Columns ("boq-register") are left out — heading, cells and width.
  */
 
+import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import {
   ChevronDown,
@@ -31,6 +34,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import { formatDprRate, formatDprValue, type DprNodeValues } from "@/lib/project-management-dpr-values";
 import { dprSectionOf, groupDprRegisterSections } from "@/lib/project-management-dpr-register";
 import { formatPct, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
@@ -80,9 +84,47 @@ const rgbOf = (hex: string): string => {
   return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
 };
 
-/** The columns without values; the five value columns follow Progress when shown. */
-const COLUMNS = 12;
-const VALUE_COLUMNS = 5;
+/** The register's columns, in order ("boq-register" in Settings › Columns); the five value columns follow Progress when shown. */
+type RegisterColumn =
+  | "slNo"
+  | "description"
+  | "type"
+  | "unit"
+  | "qty"
+  | "share"
+  | "ofLine"
+  | "done"
+  | "balance"
+  | "planned"
+  | "progress"
+  | "rate"
+  | "boqValue"
+  | "projectedValue"
+  | "valueDone"
+  | "balanceValue"
+  | "actions";
+const BASE_COLUMNS: readonly RegisterColumn[] = ["slNo", "description", "type", "unit", "qty", "share", "ofLine", "done", "balance", "planned", "progress"];
+const VALUE_COLUMN_IDS: readonly RegisterColumn[] = ["rate", "boqValue", "projectedValue", "valueDone", "balanceValue"];
+/** Each column's width (px); the description takes what is left, at least `DESCRIPTION_MIN`. */
+const WIDTH: Record<Exclude<RegisterColumn, "description">, number> = {
+  slNo: 132,
+  type: 92,
+  unit: 92,
+  qty: 88,
+  share: 92,
+  ofLine: 92,
+  done: 96,
+  balance: 100,
+  planned: 100,
+  progress: 120,
+  rate: 112,
+  boqValue: 116,
+  projectedValue: 116,
+  valueDone: 112,
+  balanceValue: 120,
+  actions: 84,
+};
+const DESCRIPTION_MIN = 176;
 /** The small square icon buttons of the Actions column. */
 const ACTION_BUTTON =
   "h-[30px] w-[30px] rounded-[9px] border border-border/70 bg-background text-violet-700 hover:bg-violet-50 hover:text-violet-800";
@@ -105,6 +147,7 @@ export function BreakdownTree({
   onEdit,
   onDelete,
   values = null,
+  hiddenColumns,
 }: {
   rows: readonly BreakdownTreeRow[];
   collapsed: ReadonlySet<string>;
@@ -129,82 +172,94 @@ export function BreakdownTree({
   onDelete: (node: DprBreakdownNode) => void;
   /** Each row's price and values (`buildDprNodeValues`); without it no value columns are shown. */
   values?: ReadonlyMap<string, DprNodeValues> | null;
+  /** Settings › Columns ("boq-register"); left out, every column shows. */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const sections = groupDprRegisterSections(rows, (row) => breakdownSectionOf(row.node));
   const showValues = Boolean(values);
+  const shown = dprColumnsShown(hiddenColumns, "boq-register");
+  const columns = [...BASE_COLUMNS, ...(showValues ? VALUE_COLUMN_IDS : []), "actions" as const].filter(shown);
+  const minWidth = columns.reduce((sum, column) => sum + (column === "description" ? DESCRIPTION_MIN : WIDTH[column]), 0);
+  const head: Record<RegisterColumn, ReactNode> = {
+    slNo: <TableHead className="truncate">SL No</TableHead>,
+    description: <TableHead className="truncate">Description</TableHead>,
+    type: <TableHead className="truncate">Type</TableHead>,
+    unit: <TableHead className="truncate">Unit</TableHead>,
+    qty: <TableHead className="truncate text-right">Qty</TableHead>,
+    share: (
+      <TableHead className="truncate text-right" title="Share of the line directly above">
+        Share
+      </TableHead>
+    ),
+    ofLine: (
+      <TableHead className="truncate text-right" title="Share of the BOQ line at the top of the branch">
+        Of line
+      </TableHead>
+    ),
+    done: (
+      <TableHead className="truncate text-right" title="Submitted work, rolled up to this line">
+        Done
+      </TableHead>
+    ),
+    balance: (
+      <TableHead className="truncate text-right" title="Quantity less done">
+        Balance
+      </TableHead>
+    ),
+    planned: (
+      <TableHead className="truncate text-right" title="Still planned from today on, from Projections">
+        Planned
+      </TableHead>
+    ),
+    progress: (
+      <TableHead className="truncate" title="Done ÷ quantity">
+        Progress
+      </TableHead>
+    ),
+    rate: (
+      <TableHead className="truncate text-right" title="The BOQ price per unit">
+        Rate
+      </TableHead>
+    ),
+    boqValue: (
+      <TableHead className="truncate text-right" title="Its whole quantity × the rate">
+        BOQ value
+      </TableHead>
+    ),
+    projectedValue: (
+      <TableHead className="truncate text-right" title="Everything its projections plan × the rate">
+        Projected value
+      </TableHead>
+    ),
+    valueDone: (
+      <TableHead className="truncate text-right" title="Submitted work to date × the rate">
+        Value done
+      </TableHead>
+    ),
+    balanceValue: (
+      <TableHead className="truncate text-right" title="BOQ value less value done">
+        Balance value
+      </TableHead>
+    ),
+    actions: (
+      <TableHead className="truncate text-right">
+        <span className="sr-only">Actions</span>
+      </TableHead>
+    ),
+  };
   return (
     <TooltipProvider delayDuration={150}>
-      <Table stickyHeader containerClassName="max-h-[65vh]" className={cn("table-fixed", showValues ? "min-w-[1840px]" : "min-w-[1264px]")}>
+      <Table stickyHeader containerClassName="max-h-[65vh]" className="table-fixed" style={{ minWidth }}>
         <colgroup>
-          <col className="w-[132px]" />
-          <col />
-          <col className="w-[92px]" />
-          <col className="w-[92px]" />
-          <col className="w-[88px]" />
-          <col className="w-[92px]" />
-          <col className="w-[92px]" />
-          <col className="w-[96px]" />
-          <col className="w-[100px]" />
-          <col className="w-[100px]" />
-          <col className="w-[120px]" />
-          {showValues ? (
-            <>
-              <col className="w-[112px]" />
-              <col className="w-[116px]" />
-              <col className="w-[116px]" />
-              <col className="w-[112px]" />
-              <col className="w-[120px]" />
-            </>
-          ) : null}
-          <col className="w-[84px]" />
+          {columns.map((column) =>
+            column === "description" ? <col key={column} /> : <col key={column} style={{ width: WIDTH[column] }} />,
+          )}
         </colgroup>
         <TableHeader>
           <TableRow>
-            <TableHead className="truncate">SL No</TableHead>
-            <TableHead className="truncate">Description</TableHead>
-            <TableHead className="truncate">Type</TableHead>
-            <TableHead className="truncate">Unit</TableHead>
-            <TableHead className="truncate text-right">Qty</TableHead>
-            <TableHead className="truncate text-right" title="Share of the line directly above">
-              Share
-            </TableHead>
-            <TableHead className="truncate text-right" title="Share of the BOQ line at the top of the branch">
-              Of line
-            </TableHead>
-            <TableHead className="truncate text-right" title="Submitted work, rolled up to this line">
-              Done
-            </TableHead>
-            <TableHead className="truncate text-right" title="Quantity less done">
-              Balance
-            </TableHead>
-            <TableHead className="truncate text-right" title="Still planned from today on, from Projections">
-              Planned
-            </TableHead>
-            <TableHead className="truncate" title="Done ÷ quantity">
-              Progress
-            </TableHead>
-            {showValues ? (
-              <>
-                <TableHead className="truncate text-right" title="The BOQ price per unit">
-                  Rate
-                </TableHead>
-                <TableHead className="truncate text-right" title="Its whole quantity × the rate">
-                  BOQ value
-                </TableHead>
-                <TableHead className="truncate text-right" title="Everything its projections plan × the rate">
-                  Projected value
-                </TableHead>
-                <TableHead className="truncate text-right" title="Submitted work to date × the rate">
-                  Value done
-                </TableHead>
-                <TableHead className="truncate text-right" title="BOQ value less value done">
-                  Balance value
-                </TableHead>
-              </>
-            ) : null}
-            <TableHead className="truncate text-right">
-              <span className="sr-only">Actions</span>
-            </TableHead>
+            {columns.map((column) => (
+              <Fragment key={column}>{head[column]}</Fragment>
+            ))}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -218,7 +273,7 @@ export function BreakdownTree({
                 className="hover:bg-transparent"
                 style={{ backgroundImage: `linear-gradient(90deg, rgba(${rgbOf(to)}, 0.1), transparent 60%)` }}
               >
-                <TableCell colSpan={COLUMNS + (showValues ? VALUE_COLUMNS : 0)} className="p-0">
+                <TableCell colSpan={columns.length} className="p-0">
                   <button
                     type="button"
                     onClick={() => onToggleSection(section.key)}
@@ -264,7 +319,7 @@ export function BreakdownTree({
                       onAddSeveral={onAddSeveral}
                       onEdit={onEdit}
                       onDelete={onDelete}
-                      showValues={showValues}
+                      columns={columns}
                       value={values?.get(row.node.id) ?? null}
                     />
                   ))
@@ -292,7 +347,7 @@ function TreeRow({
   onAddSeveral,
   onEdit,
   onDelete,
-  showValues,
+  columns,
   value,
 }: {
   row: BreakdownTreeRow;
@@ -310,7 +365,8 @@ function TreeRow({
   onAddSeveral?: (node: DprBreakdownNode) => void;
   onEdit: (node: DprBreakdownNode) => void;
   onDelete: (node: DprBreakdownNode) => void;
-  showValues: boolean;
+  /** The columns shown, in order. */
+  columns: readonly RegisterColumn[];
   value: DprNodeValues | null;
 }) {
   const { node, done, balance, openPlan, addBlockedBy, hasRecords } = row;
@@ -328,9 +384,9 @@ function TreeRow({
   const record = canRecord && node.isLeaf && recordHref ? recordHref(node) : null;
   const showMenu = canEdit || (canDelete && node.kind === "sub") || Boolean(planHref) || Boolean(record);
 
-  return (
-    <TableRow className={cn(node.kind === "boq" && "bg-muted/20")}>
-      {/* SL No, indented by level, with the group's open/close toggle and the section's edge. */}
+  const cells: Record<RegisterColumn, ReactNode> = {
+    // SL No, indented by level, with the group's open/close toggle and the section's edge.
+    slNo: (
       <TableCell className="py-1.5" style={{ boxShadow: `inset 3px 0 0 ${edge}` }}>
         <div className="flex min-w-0 items-center gap-1" style={{ paddingLeft: `${node.depth * 12}px` }}>
           {isGroup ? (
@@ -356,12 +412,16 @@ function TreeRow({
           </span>
         </div>
       </TableCell>
+    ),
+    description: (
       <TableCell
         className={cn("truncate text-sm", node.kind === "boq" && "font-medium")}
         title={path ? `${path} › ${node.description}` : node.description}
       >
         {node.description || "BOQ line"}
       </TableCell>
+    ),
+    type: (
       <TableCell className="whitespace-nowrap py-1.5">
         {isGroup ? (
           <span
@@ -379,15 +439,21 @@ function TreeRow({
           </span>
         )}
       </TableCell>
+    ),
+    unit: (
       <TableCell className="truncate text-sm" title={node.unit}>
         {node.unit || "—"}
       </TableCell>
+    ),
+    qty: (
       <TableCell
         className="truncate text-right text-sm font-bold tabular-nums"
         title={node.qty > 0 ? figure(node.qty) : undefined}
       >
         {node.qty > 0 ? formatQtyAt(node.qty, decimalsFor(node.unit)) : "—"}
       </TableCell>
+    ),
+    share: (
       <TableCell className="truncate text-right text-sm tabular-nums">
         {node.kind === "boq" ? (
           <span className="text-muted-foreground">—</span>
@@ -402,9 +468,13 @@ function TreeRow({
           </span>
         )}
       </TableCell>
+    ),
+    ofLine: (
       <TableCell className="truncate text-right text-sm font-extrabold tabular-nums text-cyan-700">
         {formatPct(node.shareOfLine * 100)}
       </TableCell>
+    ),
+    done: (
       <TableCell
         className={cn(
           "truncate text-right text-sm tabular-nums",
@@ -414,12 +484,16 @@ function TreeRow({
       >
         {figure(done)}
       </TableCell>
+    ),
+    balance: (
       <TableCell
         className={cn("truncate text-right text-sm tabular-nums", balance < -1e-9 && "text-destructive")}
         title={balance < -1e-9 ? `${figure(balance)} — work has run past the quantity` : figure(balance)}
       >
         {node.qty > 0 ? figure(balance) : "—"}
       </TableCell>
+    ),
+    planned: (
       <TableCell
         className="truncate text-right text-sm tabular-nums"
         title={openPlan > 0 ? `${figure(openPlan)} still planned from today on` : "Nothing planned from today on"}
@@ -430,6 +504,8 @@ function TreeRow({
           <span className="text-muted-foreground">—</span>
         )}
       </TableCell>
+    ),
+    progress: (
       <TableCell className="py-1.5">
         {progress === null ? (
           <span className="text-sm text-muted-foreground">—</span>
@@ -448,7 +524,9 @@ function TreeRow({
           </span>
         )}
       </TableCell>
-      {showValues ? <ValueCells node={node} value={value} /> : null}
+    ),
+    ...valueCells(node, value),
+    actions: (
       <TableCell className="py-1.5">
         <div className="flex items-center justify-end gap-1">
           {canEdit ? (
@@ -555,6 +633,14 @@ function TreeRow({
           ) : null}
         </div>
       </TableCell>
+    ),
+  };
+
+  return (
+    <TableRow className={cn(node.kind === "boq" && "bg-muted/20")}>
+      {columns.map((column) => (
+        <Fragment key={column}>{cells[column]}</Fragment>
+      ))}
     </TableRow>
   );
 }
@@ -563,7 +649,10 @@ function TreeRow({
  * A row's price and values. A line with no rate shows "—"; a group whose parts are only partly
  * priced says how many are left out.
  */
-function ValueCells({ node, value }: { node: DprBreakdownNode; value: DprNodeValues | null }) {
+function valueCells(
+  node: DprBreakdownNode,
+  value: DprNodeValues | null,
+): Record<"rate" | "boqValue" | "projectedValue" | "valueDone" | "balanceValue", ReactNode> {
   const isGroup = !node.isLeaf;
   const none = <span className="text-muted-foreground">—</span>;
   const priced = value !== null && value.boq !== null;
@@ -571,17 +660,21 @@ function ValueCells({ node, value }: { node: DprBreakdownNode; value: DprNodeVal
   const noRate = isGroup ? "No line under it has a rate, so it has no value." : "This line has no rate, so it has no value.";
   const title = (what: string, amount: number | null | undefined) =>
     priced ? `${what}: ${formatDprValue(amount)}${isGroup ? " — its sub-items' values added up" : ""}${leftOut}` : noRate;
-  return (
-    <>
+  return {
+    rate: (
       <TableCell
         className="truncate text-right text-sm tabular-nums text-muted-foreground"
         title={value?.rate ? (isGroup ? `${formatDprRate(value.rate)} per ${node.unit || "unit"}; its values are its sub-items' added up` : undefined) : noRate}
       >
         {value?.rate ? formatDprRate(value.rate) : none}
       </TableCell>
+    ),
+    boqValue: (
       <TableCell className="truncate text-right text-sm font-bold tabular-nums" title={title("BOQ value", value?.boq)}>
         {priced ? formatDprValue(value.boq) : none}
       </TableCell>
+    ),
+    projectedValue: (
       <TableCell className="truncate text-right text-sm tabular-nums" title={title("Projected value", value?.projected)}>
         {priced && (value.projected ?? 0) > 0.005 ? (
           <span className="rounded-full bg-violet-50 px-2 py-0.5 font-extrabold text-violet-700">{formatDprValue(value.projected)}</span>
@@ -589,18 +682,22 @@ function ValueCells({ node, value }: { node: DprBreakdownNode; value: DprNodeVal
           none
         )}
       </TableCell>
+    ),
+    valueDone: (
       <TableCell
         className={cn("truncate text-right text-sm tabular-nums", priced && (value.done ?? 0) > 0.005 ? "font-extrabold text-emerald-600" : "text-muted-foreground")}
         title={title("Value done", value?.done)}
       >
         {priced ? formatDprValue(value.done) : "—"}
       </TableCell>
+    ),
+    balanceValue: (
       <TableCell
         className={cn("truncate text-right text-sm tabular-nums", priced && (value.balance ?? 0) < -0.005 && "text-destructive")}
         title={title("Balance value", value?.balance)}
       >
         {priced ? formatDprValue(value.balance) : none}
       </TableCell>
-    </>
-  );
+    ),
+  };
 }

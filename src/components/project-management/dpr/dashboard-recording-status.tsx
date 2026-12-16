@@ -14,6 +14,7 @@ import { ArrowRight } from "lucide-react";
 import { DPR_BASE_PATH, parseIsoDate } from "@/lib/project-management-dpr";
 import { dprShortDate } from "@/lib/project-management-dpr-plan";
 import type { DprRecordingStatusRow } from "@/lib/project-management-dpr-due";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import { dprHref, dprScopeTone, formatDisplayDate } from "@/components/project-management/dpr/dpr-shell";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
@@ -42,10 +43,14 @@ const PILL = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bo
 export function DprRecordingStatusTable({
   rows,
   mappingId,
+  hiddenColumns,
 }: {
   rows: readonly DprRecordingStatusRow[];
   mappingId: string;
+  /** Settings › Columns ("dashboard-recording"); left out, every column shows. */
+  hiddenColumns?: DprHiddenColumns;
 }) {
+  const shown = dprColumnsShown(hiddenColumns, "dashboard-recording");
   const sheetHref = (scope: string, date?: string) =>
     dprHref(`${DPR_BASE_PATH}/entry`, mappingId, date ? { scope, date } : { scope });
 
@@ -56,10 +61,10 @@ export function DprRecordingStatusTable({
           <TableRow>
             <TableHead>SL No</TableHead>
             <TableHead>Scope</TableHead>
-            <TableHead>Schedule</TableHead>
-            <TableHead>Last sheet</TableHead>
-            <TableHead>Next due</TableHead>
-            <TableHead>Gaps</TableHead>
+            {shown("schedule") ? <TableHead>Schedule</TableHead> : null}
+            {shown("lastSheet") ? <TableHead>Last sheet</TableHead> : null}
+            {shown("nextDue") ? <TableHead>Next due</TableHead> : null}
+            {shown("gaps") ? <TableHead>Gaps</TableHead> : null}
             <TableHead className="text-right">Action</TableHead>
           </TableRow>
         </TableHeader>
@@ -81,7 +86,8 @@ export function DprRecordingStatusTable({
                 <TableCell>
                   <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
                 </TableCell>
-                <TableCell className="text-sm font-semibold">{row.scheduleText}</TableCell>
+                {shown("schedule") ? <TableCell className="text-sm font-semibold">{row.scheduleText}</TableCell> : null}
+                {shown("lastSheet") ? (
                 <TableCell className="text-sm">
                   {row.lastSheet ? (
                     <span className="inline-flex items-center gap-2">
@@ -101,6 +107,8 @@ export function DprRecordingStatusTable({
                     <span className="text-muted-foreground">None yet</span>
                   )}
                 </TableCell>
+                ) : null}
+                {shown("nextDue") ? (
                 <TableCell className="text-sm">
                   {row.due.state === "due-today" ? (
                     <span className={cn(PILL, "border-blue-200 bg-blue-50 text-blue-700")}>
@@ -125,6 +133,8 @@ export function DprRecordingStatusTable({
                     <span className="text-muted-foreground">No recording day left</span>
                   )}
                 </TableCell>
+                ) : null}
+                {shown("gaps") ? (
                 <TableCell className="text-sm">
                   {!row.started ? (
                     <span
@@ -172,6 +182,7 @@ export function DprRecordingStatusTable({
                     </span>
                   )}
                 </TableCell>
+                ) : null}
                 <TableCell className="text-right">
                   <Button asChild size="sm" variant="outline" className="h-8 rounded-[10px] font-bold">
                     <Link href={action.href} aria-label={`${row.scope}: ${action.label}`}>

@@ -14,7 +14,7 @@
  * Props only — the figures come from `buildDprProjectionVsProgress`.
  */
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { GitCompareArrows, Search } from "lucide-react";
 import { DPR_BASE_PATH } from "@/lib/project-management-dpr";
@@ -26,6 +26,8 @@ import type {
   DprProjectionVsProgressSummary,
 } from "@/lib/project-management-dpr-reports";
 import { formatDprRate, formatDprValue, formatDprValueCompact } from "@/lib/project-management-dpr-values";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
+import { dprColumnRuns } from "@/lib/project-management-dpr-columns-reports";
 import { dprHref, dprScopeTone, formatDisplayDate, formatPct, formatQtyAt, formatRangeCompact } from "@/components/project-management/dpr/dpr-shell";
 import {
   DprReportCard,
@@ -121,6 +123,59 @@ function totalsOf(rows: readonly DprProjectionVsProgressRow[]) {
   };
 }
 
+/** The table's columns, in order (Settings › Columns: "report-projection-vs-progress"), and widths in px. */
+type VersusColumn =
+  | "slNo"
+  | "line"
+  | "scope"
+  | "unit"
+  | "given"
+  | "projected"
+  | "done"
+  | "overShort"
+  | "toDo"
+  | "achievement"
+  | "result"
+  | "days"
+  | "lastDay"
+  | "rate"
+  | "projectedValue"
+  | "valueDone"
+  | "overShortValue"
+  | "toDoValue"
+  | "boqQty"
+  | "toDate"
+  | "boqPct"
+  | "boqBalance";
+
+const VERSUS_COLUMNS: ReadonlyArray<{ id: VersusColumn; width: number | null }> = [
+  { id: "slNo", width: null },
+  { id: "line", width: null },
+  { id: "scope", width: 92 },
+  { id: "unit", width: 64 },
+  { id: "given", width: 88 },
+  { id: "projected", width: 112 },
+  { id: "done", width: 96 },
+  { id: "overShort", width: 124 },
+  { id: "toDo", width: 120 },
+  { id: "achievement", width: 88 },
+  { id: "result", width: 112 },
+  { id: "days", width: 64 },
+  { id: "lastDay", width: 120 },
+  { id: "rate", width: 110 },
+  { id: "projectedValue", width: 150 },
+  { id: "valueDone", width: 140 },
+  { id: "overShortValue", width: 168 },
+  { id: "toDoValue", width: 156 },
+  { id: "boqQty", width: 100 },
+  { id: "toDate", width: 128 },
+  { id: "boqPct", width: 96 },
+  { id: "boqBalance", width: 120 },
+];
+
+/** On a record's row and the total, the columns with a figure of their own; the rest are spanned. */
+const SPAN_OWN: ReadonlySet<string> = new Set(["achievement", "result", "projectedValue", "valueDone", "overShortValue", "toDoValue"]);
+
 export function DprProjectionProgressView({
   groups,
   summary,
@@ -129,6 +184,7 @@ export function DprProjectionProgressView({
   showScopes,
   subtitle,
   periodNoun,
+  hiddenColumns,
 }: {
   groups: readonly DprProjectionVsProgressGroup[];
   summary: DprProjectionVsProgressSummary;
@@ -137,8 +193,15 @@ export function DprProjectionProgressView({
   showScopes: boolean;
   subtitle: string;
   periodNoun: string;
+  /** Settings › Columns: the columns hidden on this table ("report-projection-vs-progress"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const [search, setSearch] = useState("");
+  /** The columns shown: Settings › Columns, and Scope only while every scope is shown. */
+  const columns = useMemo(() => {
+    const shownColumn = dprColumnsShown(hiddenColumns, "report-projection-vs-progress");
+    return VERSUS_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  }, [hiddenColumns, showScopes]);
   const [show, setShow] = useState<ShowFilter>("all");
   const recordHref = (key: string) => dprHref(`${DPR_BASE_PATH}/targets`, mappingId, { view: "list", record: key });
 
@@ -178,12 +241,11 @@ export function DprProjectionProgressView({
 
   const slNoWidth = dprSlNoColumnWidth(allRows.map((row) => row.boqSlNo));
   // The line's name takes what is left, at least 240px; every other column is fixed.
-  // Unit, given, projected, done, over / short, still to do, ach., result, days, last worked, rate,
-  // the four values, BOQ qty, done to date, % of BOQ, BOQ balance.
-  const fixed = [64, 88, 112, 96, 124, 120, 88, 112, 64, 120, 110, 150, 140, 168, 156, 100, 128, 96, 120];
-  const minWidth = slNoWidth + 240 + (showScopes ? 92 : 0) + fixed.reduce((sum, width) => sum + width, 0);
-  /** Columns before Ach., which a record's row spans with its period and status. */
-  const leadSpan = 2 + (showScopes ? 1 : 0) + 6;
+  const minWidth = slNoWidth + 240 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0);
+  const columnIds = columns.map((column) => column.id);
+  /** A record's row and the total: the record (or the label) spans what has no figure of its own. */
+  const spanRuns = dprColumnRuns(columnIds, (id) => SPAN_OWN.has(id));
+  const cellsOf = (cells: Record<VersusColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
   const unpricedNote = summary.unpriced > 0 ? `${plural(summary.unpriced, "line")} with no rate left out` : null;
   const achievementBasis = summary.unpriced === 0 ? "value done ÷ projected value" : "average of each line's %";
 
@@ -292,71 +354,42 @@ export function DprProjectionProgressView({
         ) : (
           <Table stickyHeader containerClassName="max-h-[70vh]" className="table-fixed" style={{ minWidth }}>
             <colgroup>
-              <col style={{ width: slNoWidth }} />
-              <col />
-              {showScopes ? <col className="w-[92px]" /> : null}
-              {fixed.map((width, index) => (
-                <col key={index} style={{ width }} />
-              ))}
+              {columns.map((column) =>
+                column.id === "slNo" ? (
+                  <col key={column.id} style={{ width: slNoWidth }} />
+                ) : column.width === null ? (
+                  <col key={column.id} />
+                ) : (
+                  <col key={column.id} style={{ width: column.width }} />
+                ),
+              )}
             </colgroup>
             <TableHeader>
               <TableRow>
-                <TableHead className="truncate">SL No</TableHead>
-                <TableHead className="truncate">BOQ line</TableHead>
-                {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
-                <TableHead className="truncate">Unit</TableHead>
-                <TableHead className="truncate text-right" title="The quantity as first given">
-                  Given
-                </TableHead>
-                <TableHead className="truncate text-right" title="The projection as it stands, after any revisions">
-                  Projected
-                </TableHead>
-                <TableHead className="truncate text-right" title="Counted in the projection's own period">
-                  Done
-                </TableHead>
-                <TableHead className="truncate text-right" title="Done less projected: below zero is short">
-                  Over / short
-                </TableHead>
-                <TableHead className="truncate text-right" title="What is left of the projection">
-                  Still to do
-                </TableHead>
-                <TableHead className="truncate text-right" title="Done ÷ projected">
-                  Ach.
-                </TableHead>
-                <TableHead className="truncate">Result</TableHead>
-                <TableHead className="truncate text-right" title="Days with work in the projection's period">
-                  Days
-                </TableHead>
-                <TableHead className="truncate" title="The last day worked in the projection's period">
-                  Last worked
-                </TableHead>
-                <TableHead className="truncate text-right" title="The BOQ rate per unit">
-                  Rate
-                </TableHead>
-                <TableHead className="truncate text-right" title="Projected × rate">
-                  Projected value
-                </TableHead>
-                <TableHead className="truncate text-right" title="Done × rate">
-                  Value done
-                </TableHead>
-                <TableHead className="truncate text-right" title="Over / short × rate">
-                  Over / short value
-                </TableHead>
-                <TableHead className="truncate text-right" title="Still to do × rate">
-                  Still-to-do value
-                </TableHead>
-                <TableHead className="truncate text-right" title="The BOQ line's own quantity">
-                  BOQ qty
-                </TableHead>
-                <TableHead className="truncate text-right" title="Everything counted on the line so far">
-                  Done to date
-                </TableHead>
-                <TableHead className="truncate text-right" title="Done to date ÷ BOQ quantity">
-                  % of BOQ
-                </TableHead>
-                <TableHead className="truncate text-right" title="BOQ quantity less done to date">
-                  BOQ balance
-                </TableHead>
+                {cellsOf({
+                  slNo: <TableHead className="truncate">SL No</TableHead>,
+                  line: <TableHead className="truncate">BOQ line</TableHead>,
+                  scope: <TableHead className="truncate">Scope</TableHead>,
+                  unit: <TableHead className="truncate">Unit</TableHead>,
+                  given: <TableHead className="truncate text-right" title="The quantity as first given">Given</TableHead>,
+                  projected: <TableHead className="truncate text-right" title="The projection as it stands, after any revisions">Projected</TableHead>,
+                  done: <TableHead className="truncate text-right" title="Counted in the projection's own period">Done</TableHead>,
+                  overShort: <TableHead className="truncate text-right" title="Done less projected: below zero is short">Over / short</TableHead>,
+                  toDo: <TableHead className="truncate text-right" title="What is left of the projection">Still to do</TableHead>,
+                  achievement: <TableHead className="truncate text-right" title="Done ÷ projected">Ach.</TableHead>,
+                  result: <TableHead className="truncate">Result</TableHead>,
+                  days: <TableHead className="truncate text-right" title="Days with work in the projection's period">Days</TableHead>,
+                  lastDay: <TableHead className="truncate" title="The last day worked in the projection's period">Last worked</TableHead>,
+                  rate: <TableHead className="truncate text-right" title="The BOQ rate per unit">Rate</TableHead>,
+                  projectedValue: <TableHead className="truncate text-right" title="Projected × rate">Projected value</TableHead>,
+                  valueDone: <TableHead className="truncate text-right" title="Done × rate">Value done</TableHead>,
+                  overShortValue: <TableHead className="truncate text-right" title="Over / short × rate">Over / short value</TableHead>,
+                  toDoValue: <TableHead className="truncate text-right" title="Still to do × rate">Still-to-do value</TableHead>,
+                  boqQty: <TableHead className="truncate text-right" title="The BOQ line's own quantity">BOQ qty</TableHead>,
+                  toDate: <TableHead className="truncate text-right" title="Everything counted on the line so far">Done to date</TableHead>,
+                  boqPct: <TableHead className="truncate text-right" title="Done to date ÷ BOQ quantity">% of BOQ</TableHead>,
+                  boqBalance: <TableHead className="truncate text-right" title="BOQ quantity less done to date">BOQ balance</TableHead>,
+                })}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -367,7 +400,10 @@ export function DprProjectionProgressView({
                   <Fragment key={record.key}>
                     {/* The record: its period and status, and its lines' values added up. */}
                     <TableRow className="bg-indigo-50/60 hover:bg-indigo-50/80">
-                      <TableCell colSpan={leadSpan} className="py-1.5">
+                      {spanRuns.map((run, index) => {
+                        if (!run.own && index > 0) return <TableCell key={run.id} colSpan={run.span} />;
+                        if (!run.own) return (
+                      <TableCell key={run.id} colSpan={run.span} className="py-1.5">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate text-sm font-extrabold tabular-nums text-indigo-900">
                             {formatRangeCompact(record.startDate, record.endDate)}
@@ -385,54 +421,79 @@ export function DprProjectionProgressView({
                           </Button>
                         </div>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap text-right">
+                        );
+                        const own: Partial<Record<VersusColumn, ReactNode>> = {
+                          achievement: (
+                      <TableCell key={run.id} className="whitespace-nowrap text-right">
                         {totals.achievementPct === null ? null : (
                           <StatusBadge status="Achievement" tone={achievementTone(totals.achievementPct, record.status === "ended")}>
                             {formatPct(totals.achievementPct)}
                           </StatusBadge>
                         )}
                       </TableCell>
-                      <TableCell className="truncate text-xs font-bold text-muted-foreground">
+                          ),
+                          result: (
+                      <TableCell key={run.id} className="truncate text-xs font-bold text-muted-foreground">
                         {totals.met} of {rows.length} met
                       </TableCell>
-                      <TableCell colSpan={3} />
-                      <TableCell className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.projectedValue) : "—"}</TableCell>
-                      <TableCell className={cn(numberCell, "font-bold text-emerald-700")}>
+                          ),
+                          projectedValue: <TableCell key={run.id} className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.projectedValue) : "—"}</TableCell>,
+                          valueDone: (
+                      <TableCell key={run.id} className={cn(numberCell, "font-bold text-emerald-700")}>
                         {totals.priced > 0 ? formatDprValue(totals.doneValue) : "—"}
                       </TableCell>
-                      <TableCell className={cn(numberCell, "font-bold", totals.varianceValue < 0 && record.status === "ended" && "text-rose-600")}>
+                          ),
+                          overShortValue: (
+                      <TableCell key={run.id} className={cn(numberCell, "font-bold", totals.varianceValue < 0 && record.status === "ended" && "text-rose-600")}>
                         {totals.priced > 0 ? signedValue(totals.varianceValue) : "—"}
                       </TableCell>
-                      <TableCell className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.balanceValue) : "—"}</TableCell>
-                      <TableCell colSpan={4} />
+                          ),
+                          toDoValue: <TableCell key={run.id} className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.balanceValue) : "—"}</TableCell>,
+                        };
+                        return own[run.id as VersusColumn] ?? <TableCell key={run.id} />;
+                      })}
                     </TableRow>
                     {rows.map((row) => {
                       const qty = (value: number) => formatQtyAt(value, decimalsFor(row.unit));
                       return (
                         <TableRow key={row.targetId}>
+                          {cellsOf({
+                          slNo: (
                           <TableCell className="truncate text-sm font-semibold tabular-nums" title={row.boqSlNo}>
                             {row.boqSlNo || "—"}
                           </TableCell>
+                          ),
+                          line: (
                           <TableCell className="truncate text-sm" title={row.description}>
                             {row.description || "—"}
                           </TableCell>
-                          {showScopes ? (
+                          ),
+                          scope: (
                             <TableCell className="py-1.5">
                               <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
                             </TableCell>
-                          ) : null}
+                          ),
+                          unit: (
                           <TableCell className="truncate text-sm text-muted-foreground">{row.unit || "—"}</TableCell>
+                          ),
+                          given: (
                           <TableCell
                             className={cn(numberCell, row.revisions > 0 && "text-muted-foreground")}
                             title={row.revisions > 0 ? `Given ${qty(row.givenQty)}; revised ${plural(row.revisions, "time")}` : undefined}
                           >
                             {qty(row.givenQty)}
                           </TableCell>
+                          ),
+                          projected: (
                           <TableCell className={cn(numberCell, "font-semibold")}>
                             {qty(row.projectedQty)}
                             {row.revisions > 0 ? <span className="text-indigo-600" title={`Revised ${plural(row.revisions, "time")}`}>*</span> : null}
                           </TableCell>
+                          ),
+                          done: (
                           <TableCell className={cn(numberCell, "font-semibold text-emerald-700")}>{qty(row.doneQty)}</TableCell>
+                          ),
+                          overShort: (
                           <TableCell
                             className={cn(
                               numberCell,
@@ -443,7 +504,11 @@ export function DprProjectionProgressView({
                             {row.varianceQty > 0 ? "+" : ""}
                             {qty(row.varianceQty)}
                           </TableCell>
+                          ),
+                          toDo: (
                           <TableCell className={numberCell}>{qty(row.balanceQty)}</TableCell>
+                          ),
+                          achievement: (
                           <TableCell className="whitespace-nowrap text-right">
                             {row.achievementPct === null ? (
                               <span className="text-muted-foreground">—</span>
@@ -453,24 +518,50 @@ export function DprProjectionProgressView({
                               </StatusBadge>
                             )}
                           </TableCell>
+                          ),
+                          result: (
                           <TableCell className="py-1.5" title={RESULT_TIP[row.result]}>
                             <StatusBadge status={row.result} tone={RESULT_TONE[row.result]} />
                           </TableCell>
+                          ),
+                          days: (
                           <TableCell className={numberCell}>{row.workedDays || "—"}</TableCell>
+                          ),
+                          lastDay: (
                           <TableCell className="truncate text-sm tabular-nums text-muted-foreground">
                             {row.lastWorkedDate ? formatDisplayDate(row.lastWorkedDate) : "—"}
                           </TableCell>
+                          ),
+                          rate: (
                           <TableCell className={cn(numberCell, "text-muted-foreground")}>{formatDprRate(row.rate)}</TableCell>
+                          ),
+                          projectedValue: (
                           <TableCell className={cn(numberCell, "font-medium")}>{formatDprValue(row.projectedValue)}</TableCell>
+                          ),
+                          valueDone: (
                           <TableCell className={cn(numberCell, "font-semibold text-emerald-700")}>{formatDprValue(row.doneValue)}</TableCell>
+                          ),
+                          overShortValue: (
                           <TableCell className={cn(numberCell, (row.varianceValue ?? 0) < 0 && row.status === "ended" && "text-rose-600")}>
                             {signedValue(row.varianceValue)}
                           </TableCell>
+                          ),
+                          toDoValue: (
                           <TableCell className={numberCell}>{formatDprValue(row.balanceValue)}</TableCell>
+                          ),
+                          boqQty: (
                           <TableCell className={cn(numberCell, "text-muted-foreground")}>{row.boqQty > 0 ? qty(row.boqQty) : "—"}</TableCell>
+                          ),
+                          toDate: (
                           <TableCell className={numberCell}>{qty(row.toDateQty)}</TableCell>
+                          ),
+                          boqPct: (
                           <TableCell className={numberCell}>{row.progressPct === null ? "—" : formatPct(row.progressPct)}</TableCell>
+                          ),
+                          boqBalance: (
                           <TableCell className={numberCell}>{row.boqQty > 0 ? qty(row.boqBalanceQty) : "—"}</TableCell>
+                          ),
+                          })}
                         </TableRow>
                       );
                     })}
@@ -479,30 +570,45 @@ export function DprProjectionProgressView({
               })}
               {/* Every line shown, added up in money: quantities in different units are never added. */}
               <TableRow className="border-t-2 bg-muted/40 font-bold hover:bg-muted/40">
-                <TableCell colSpan={leadSpan} className="truncate text-sm font-extrabold">
-                  Total of the lines shown
-                  {grand.unpriced > 0 ? (
-                    <span className="ml-2 text-xs font-semibold text-muted-foreground">({plural(grand.unpriced, "line")} with no rate left out)</span>
-                  ) : null}
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right">
-                  {grand.achievementPct === null ? null : (
-                    <StatusBadge status="Achievement" tone={achievementTone(grand.achievementPct, shownRows.every((row) => row.status === "ended"))}>
-                      {formatPct(grand.achievementPct)}
-                    </StatusBadge>
-                  )}
-                </TableCell>
-                <TableCell className="truncate text-xs font-bold text-muted-foreground">
-                  {grand.met} of {shownRows.length} met
-                </TableCell>
-                <TableCell colSpan={3} />
-                <TableCell className={numberCell}>{grand.priced > 0 ? formatDprValue(grand.projectedValue) : "—"}</TableCell>
-                <TableCell className={cn(numberCell, "text-emerald-700")}>{grand.priced > 0 ? formatDprValue(grand.doneValue) : "—"}</TableCell>
-                <TableCell className={cn(numberCell, grand.varianceValue < 0 && shownRows.every((row) => row.status === "ended") && "text-rose-600")}>
-                  {grand.priced > 0 ? signedValue(grand.varianceValue) : "—"}
-                </TableCell>
-                <TableCell className={numberCell}>{grand.priced > 0 ? formatDprValue(grand.balanceValue) : "—"}</TableCell>
-                <TableCell colSpan={4} />
+                {spanRuns.map((run, index) => {
+                  if (!run.own && index > 0) return <TableCell key={run.id} colSpan={run.span} />;
+                  if (!run.own) {
+                    return (
+                      <TableCell key={run.id} colSpan={run.span} className="truncate text-sm font-extrabold">
+                        Total of the lines shown
+                        {grand.unpriced > 0 ? (
+                          <span className="ml-2 text-xs font-semibold text-muted-foreground">({plural(grand.unpriced, "line")} with no rate left out)</span>
+                        ) : null}
+                      </TableCell>
+                    );
+                  }
+                  const allEnded = shownRows.every((row) => row.status === "ended");
+                  const own: Partial<Record<VersusColumn, ReactNode>> = {
+                    achievement: (
+                      <TableCell key={run.id} className="whitespace-nowrap text-right">
+                        {grand.achievementPct === null ? null : (
+                          <StatusBadge status="Achievement" tone={achievementTone(grand.achievementPct, allEnded)}>
+                            {formatPct(grand.achievementPct)}
+                          </StatusBadge>
+                        )}
+                      </TableCell>
+                    ),
+                    result: (
+                      <TableCell key={run.id} className="truncate text-xs font-bold text-muted-foreground">
+                        {grand.met} of {shownRows.length} met
+                      </TableCell>
+                    ),
+                    projectedValue: <TableCell key={run.id} className={numberCell}>{grand.priced > 0 ? formatDprValue(grand.projectedValue) : "—"}</TableCell>,
+                    valueDone: <TableCell key={run.id} className={cn(numberCell, "text-emerald-700")}>{grand.priced > 0 ? formatDprValue(grand.doneValue) : "—"}</TableCell>,
+                    overShortValue: (
+                      <TableCell key={run.id} className={cn(numberCell, grand.varianceValue < 0 && allEnded && "text-rose-600")}>
+                        {grand.priced > 0 ? signedValue(grand.varianceValue) : "—"}
+                      </TableCell>
+                    ),
+                    toDoValue: <TableCell key={run.id} className={numberCell}>{grand.priced > 0 ? formatDprValue(grand.balanceValue) : "—"}</TableCell>,
+                  };
+                  return own[run.id as VersusColumn] ?? <TableCell key={run.id} />;
+                })}
               </TableRow>
             </TableBody>
           </Table>

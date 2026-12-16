@@ -13,13 +13,14 @@
  * from fabricated data.
  */
 
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { CalendarDays, ClipboardCheck } from "lucide-react";
 import { DPR_BASE_PATH, type DprScope } from "@/lib/project-management-dpr";
 import { dprShortDate } from "@/lib/project-management-dpr-plan";
 import type { DprDailyRegister, DprRecordingRow, DprRecordingSummary, DprSheetState } from "@/lib/project-management-dpr-reports";
 import { dprUnpricedText, formatDprValue, formatDprValueCompact } from "@/lib/project-management-dpr-values";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
 import { dprHref, dprScopeTone, formatDisplayDate, formatPct, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
 import {
@@ -47,6 +48,17 @@ const weekdayOf = (iso: string): string => {
 
 /* ── Day by day ─────────────────────────────────────────────────────────────────────────────── */
 
+/** Day by day's columns before the days, in order (Settings › Columns: "report-daily"; "days" is every day's column). */
+type DailyColumn = "slNo" | "line" | "scope" | "unit" | "total" | "value";
+const DAILY_COLUMNS: ReadonlyArray<{ id: DailyColumn; width: number | null }> = [
+  { id: "slNo", width: null },
+  { id: "line", width: null },
+  { id: "scope", width: 92 },
+  { id: "unit", width: 64 },
+  { id: "total", width: 96 },
+  { id: "value", width: 112 },
+];
+
 export function DprDailyView({
   register,
   items,
@@ -54,6 +66,7 @@ export function DprDailyView({
   showScopes,
   subtitle,
   periodNoun,
+  hiddenColumns,
 }: {
   register: DprDailyRegister;
   /** The register's lines, in register order: those worked are listed. */
@@ -62,8 +75,18 @@ export function DprDailyView({
   showScopes: boolean;
   subtitle: string;
   periodNoun: string;
+  /** Settings › Columns: the columns hidden on this table ("report-daily"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const { dates } = register;
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-daily");
+  const columns = DAILY_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  /** The day columns, unless they are hidden (then the table is the lines and their totals). */
+  const dayColumns = shownColumn("days") ? dates : [];
+  const cellsOf = (cells: Record<DailyColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
+  /** The foot's label spans every column before Value (all of them, with Value hidden). */
+  const valueIndex = columns.findIndex((column) => column.id === "value");
+  const labelSpan = valueIndex < 0 ? columns.length : valueIndex;
   const lines = items.filter((item) => register.rows.has(item.id));
   // Lines worked that the register no longer lists (removed since) still count, at the foot.
   const known = new Set(lines.map((item) => item.id));
@@ -71,7 +94,7 @@ export function DprDailyView({
   const busiest = [...register.valueByDate].sort((a, b) => b[1] - a[1])[0] ?? null;
   const slNoWidth = dprSlNoColumnWidth(lines.map((item) => item.boqSlNo));
   // The fixed columns, the BOQ line's 260px, and a column per day.
-  const minWidth = slNoWidth + 260 + (showScopes ? 92 : 0) + 64 + 96 + 112 + dates.length * 84;
+  const minWidth = slNoWidth + 260 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0) + dayColumns.length * 84;
 
   if (dates.length === 0) {
     return (
@@ -125,29 +148,38 @@ export function DprDailyView({
       >
         <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
           <colgroup>
-            <col style={{ width: slNoWidth }} />
-            <col />
-            {showScopes ? <col className="w-[92px]" /> : null}
-            <col className="w-[64px]" />
-            <col className="w-[96px]" />
-            <col className="w-[112px]" />
-            {dates.map((date) => (
+            {columns.map((column) =>
+              column.id === "slNo" ? (
+                <col key={column.id} style={{ width: slNoWidth }} />
+              ) : column.width === null ? (
+                <col key={column.id} />
+              ) : (
+                <col key={column.id} style={{ width: column.width }} />
+              ),
+            )}
+            {dayColumns.map((date) => (
               <col key={date} className="w-[84px]" />
             ))}
           </colgroup>
           <TableHeader>
             <TableRow>
-              <TableHead className="truncate">SL No</TableHead>
-              <TableHead className="truncate">BOQ line</TableHead>
-              {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
-              <TableHead className="truncate">Unit</TableHead>
-              <TableHead className="truncate text-right" title={`Counted actual over the ${periodNoun}`}>
-                Total
-              </TableHead>
-              <TableHead className="truncate text-right" title="Total × the BOQ rate">
-                Value
-              </TableHead>
-              {dates.map((date) => (
+              {cellsOf({
+                slNo: <TableHead className="truncate">SL No</TableHead>,
+                line: <TableHead className="truncate">BOQ line</TableHead>,
+                scope: <TableHead className="truncate">Scope</TableHead>,
+                unit: <TableHead className="truncate">Unit</TableHead>,
+                total: (
+                  <TableHead className="truncate text-right" title={`Counted actual over the ${periodNoun}`}>
+                    Total
+                  </TableHead>
+                ),
+                value: (
+                  <TableHead className="truncate text-right" title="Total × the BOQ rate">
+                    Value
+                  </TableHead>
+                ),
+              })}
+              {dayColumns.map((date) => (
                 <TableHead key={date} className="truncate text-right" title={`${weekdayOf(date)} ${formatDisplayDate(date)}`}>
                   {dprShortDate(date)}
                 </TableHead>
@@ -160,25 +192,35 @@ export function DprDailyView({
               const qty = (value: number) => formatQtyAt(value, decimalsFor(item.unit));
               return (
                 <TableRow key={item.id}>
-                  <TableCell className="py-1.5">
-                    <DprSlNoPill slNo={item.boqSlNo} seed={item.rootBoqItemId ?? item.id} />
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={item.path ? `${item.path} › ${item.description}` : item.description}>
-                    <span style={(item.depth ?? 0) > 0 ? { paddingLeft: (item.depth ?? 0) * 14 } : undefined}>{item.description}</span>
-                  </TableCell>
-                  {showScopes ? (
-                    <TableCell className="py-1.5">
-                      <StatusBadge status={item.scope} tone={dprScopeTone(item.scope)} />
-                    </TableCell>
-                  ) : null}
-                  <TableCell className="truncate text-sm" title={item.unit}>
-                    {item.unit || "—"}
-                  </TableCell>
-                  <TableCell className={cn(numberCell, "font-bold")}>{qty(row.total)}</TableCell>
-                  <TableCell className={cn(numberCell, "font-semibold text-emerald-700")} title={row.value === null ? "This BOQ line has no rate" : undefined}>
-                    {row.value === null ? <span className="text-muted-foreground">—</span> : formatDprValue(row.value)}
-                  </TableCell>
-                  {dates.map((date) => {
+                  {cellsOf({
+                    slNo: (
+                      <TableCell className="py-1.5">
+                        <DprSlNoPill slNo={item.boqSlNo} seed={item.rootBoqItemId ?? item.id} />
+                      </TableCell>
+                    ),
+                    line: (
+                      <TableCell className="truncate text-sm" title={item.path ? `${item.path} › ${item.description}` : item.description}>
+                        <span style={(item.depth ?? 0) > 0 ? { paddingLeft: (item.depth ?? 0) * 14 } : undefined}>{item.description}</span>
+                      </TableCell>
+                    ),
+                    scope: (
+                      <TableCell className="py-1.5">
+                        <StatusBadge status={item.scope} tone={dprScopeTone(item.scope)} />
+                      </TableCell>
+                    ),
+                    unit: (
+                      <TableCell className="truncate text-sm" title={item.unit}>
+                        {item.unit || "—"}
+                      </TableCell>
+                    ),
+                    total: <TableCell className={cn(numberCell, "font-bold")}>{qty(row.total)}</TableCell>,
+                    value: (
+                      <TableCell className={cn(numberCell, "font-semibold text-emerald-700")} title={row.value === null ? "This BOQ line has no rate" : undefined}>
+                        {row.value === null ? <span className="text-muted-foreground">—</span> : formatDprValue(row.value)}
+                      </TableCell>
+                    ),
+                  })}
+                  {dayColumns.map((date) => {
                     const value = row.byDate.get(date);
                     return (
                       <TableCell key={date} className={numberCell}>
@@ -191,7 +233,7 @@ export function DprDailyView({
             })}
             {strays.length > 0 ? (
               <TableRow>
-                <TableCell colSpan={(showScopes ? 6 : 5) + dates.length} className="text-xs text-muted-foreground">
+                <TableCell colSpan={columns.length + dayColumns.length} className="text-xs text-muted-foreground">
                   {plural(strays.length, "line")} worked in the {periodNoun} {strays.length === 1 ? "is" : "are"} no longer in the
                   BOQ register; {strays.length === 1 ? "its" : "their"} figures are left out above.
                 </TableCell>
@@ -199,11 +241,13 @@ export function DprDailyView({
             ) : null}
             {/* Each day's work in money: its priced lines added up. */}
             <TableRow className="border-t-2 border-border/60 bg-muted/40 hover:bg-muted/40">
-              <TableCell colSpan={showScopes ? 5 : 4} className="text-sm font-bold">
+              <TableCell colSpan={labelSpan} className="text-sm font-bold">
                 Value by day
               </TableCell>
-              <TableCell className={cn(numberCell, "font-extrabold text-emerald-700")}>{formatDprValue(register.totalValue)}</TableCell>
-              {dates.map((date) => (
+              {valueIndex < 0 ? null : (
+                <TableCell className={cn(numberCell, "font-extrabold text-emerald-700")}>{formatDprValue(register.totalValue)}</TableCell>
+              )}
+              {dayColumns.map((date) => (
                 <TableCell key={date} className={cn(numberCell, "font-semibold")} title={formatDprValue(register.valueByDate.get(date) ?? 0)}>
                   {register.valueByDate.has(date) ? formatDprValueCompact(register.valueByDate.get(date) ?? 0) : "—"}
                 </TableCell>
@@ -226,6 +270,22 @@ const STATE_TONE: Record<DprSheetState, "success" | "warning" | "danger"> = {
   Missing: "danger",
 };
 
+/** Recording's columns, in order (Settings › Columns: "report-recording"), and widths in px. */
+type RecordingColumn = "date" | "day" | "scope" | "sheet" | "due" | "lines" | "manpower" | "lostTime" | "preparedBy" | "submittedBy" | "action";
+const RECORDING_COLUMNS: ReadonlyArray<{ id: RecordingColumn; width: number | null }> = [
+  { id: "date", width: 128 },
+  { id: "day", width: 68 },
+  { id: "scope", width: 96 },
+  { id: "sheet", width: 112 },
+  { id: "due", width: 120 },
+  { id: "lines", width: 72 },
+  { id: "manpower", width: 108 },
+  { id: "lostTime", width: 96 },
+  { id: "preparedBy", width: 160 },
+  { id: "submittedBy", width: null },
+  { id: "action", width: 96 },
+];
+
 export function DprRecordingView({
   rows,
   summary,
@@ -233,6 +293,7 @@ export function DprRecordingView({
   showScopes,
   subtitle,
   dayNoun,
+  hiddenColumns,
 }: {
   rows: readonly DprRecordingRow[];
   summary: DprRecordingSummary;
@@ -241,14 +302,20 @@ export function DprRecordingView({
   subtitle: string;
   /** "working day", or "recording day" while a scope shown is not recorded daily. */
   dayNoun: string;
+  /** Settings › Columns: the columns hidden on this table ("report-recording"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const [filter, setFilter] = useState<RecordingFilter>("all");
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-recording");
+  const columns = RECORDING_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  const cellsOf = (cells: Record<RecordingColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
   const shown = rows.filter((row) =>
     filter === "missing" ? row.state === "Missing" : filter === "drafts" ? row.state === "Draft" : true,
   );
   const sheetHref = (row: { scope: DprScope; date: string }) =>
     dprHref(`${DPR_BASE_PATH}/entry`, mappingId, { scope: row.scope, date: row.date });
-  const minWidth = 128 + 68 + (showScopes ? 96 : 0) + 112 + 120 + 72 + 108 + 96 + 160 + 160 + 96;
+  // The fixed columns, and at least 160px for Submitted by.
+  const minWidth = columns.reduce((sum, column) => sum + (column.width ?? 160), 0);
 
   return (
     <div className="space-y-4">
@@ -323,69 +390,81 @@ export function DprRecordingView({
         ) : (
           <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
             <colgroup>
-              <col className="w-[128px]" />
-              <col className="w-[68px]" />
-              {showScopes ? <col className="w-[96px]" /> : null}
-              <col className="w-[112px]" />
-              <col className="w-[120px]" />
-              <col className="w-[72px]" />
-              <col className="w-[108px]" />
-              <col className="w-[96px]" />
-              <col className="w-[160px]" />
-              <col />
-              <col className="w-[96px]" />
+              {columns.map((column) => (column.width === null ? <col key={column.id} /> : <col key={column.id} style={{ width: column.width }} />))}
             </colgroup>
             <TableHeader>
               <TableRow>
-                <TableHead className="truncate">Date</TableHead>
-                <TableHead className="truncate">Day</TableHead>
-                {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
-                <TableHead className="truncate">Sheet</TableHead>
-                <TableHead className="truncate" title="A day the scope is due to record on (Settings › Recording schedule)">
-                  Due
-                </TableHead>
-                <TableHead className="truncate text-right" title="Lines with an actual on the sheet">
-                  Lines
-                </TableHead>
-                <TableHead className="truncate text-right" title="Headcount on the sheet, every trade">
-                  Manpower
-                </TableHead>
-                <TableHead className="truncate text-right">Lost time</TableHead>
-                <TableHead className="truncate">Prepared by</TableHead>
-                <TableHead className="truncate">Submitted by</TableHead>
-                <TableHead>
-                  <span className="sr-only">Open</span>
-                </TableHead>
+                {cellsOf({
+                  date: <TableHead className="truncate">Date</TableHead>,
+                  day: <TableHead className="truncate">Day</TableHead>,
+                  scope: <TableHead className="truncate">Scope</TableHead>,
+                  sheet: <TableHead className="truncate">Sheet</TableHead>,
+                  due: (
+                    <TableHead className="truncate" title="A day the scope is due to record on (Settings › Recording schedule)">
+                      Due
+                    </TableHead>
+                  ),
+                  lines: (
+                    <TableHead className="truncate text-right" title="Lines with an actual on the sheet">
+                      Lines
+                    </TableHead>
+                  ),
+                  manpower: (
+                    <TableHead className="truncate text-right" title="Headcount on the sheet, every trade">
+                      Manpower
+                    </TableHead>
+                  ),
+                  lostTime: <TableHead className="truncate text-right">Lost time</TableHead>,
+                  preparedBy: <TableHead className="truncate">Prepared by</TableHead>,
+                  submittedBy: <TableHead className="truncate">Submitted by</TableHead>,
+                  action: (
+                    <TableHead>
+                      <span className="sr-only">Open</span>
+                    </TableHead>
+                  ),
+                })}
               </TableRow>
             </TableHeader>
             <TableBody>
               {shown.map((row) => (
                 <TableRow key={`${row.scope}-${row.date}`}>
-                  <TableCell className="truncate text-sm font-semibold tabular-nums">{formatDisplayDate(row.date)}</TableCell>
-                  <TableCell className="truncate text-sm text-muted-foreground">{weekdayOf(row.date)}</TableCell>
-                  {showScopes ? (
-                    <TableCell className="py-1.5">
-                      <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
-                    </TableCell>
-                  ) : null}
-                  <TableCell className="py-1.5">
-                    <DprReportPill tone={STATE_TONE[row.state]}>{row.state}</DprReportPill>
-                  </TableCell>
-                  <TableCell className="truncate text-sm text-muted-foreground">{row.expected ? "Due" : "Not a due day"}</TableCell>
-                  <TableCell className={numberCell}>{row.entry ? row.lines : "—"}</TableCell>
-                  <TableCell className={numberCell}>{row.entry ? row.manpower : "—"}</TableCell>
-                  <TableCell className={numberCell}>{row.entry && row.lostTimeHours > 0 ? `${formatQtyAt(row.lostTimeHours, 2)} h` : "—"}</TableCell>
-                  <TableCell className="truncate text-sm" title={row.entry?.preparedByName || undefined}>
-                    {row.entry?.preparedByName || row.entry?.createdByName || "—"}
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={row.entry?.submittedByName || undefined}>
-                    {row.state === "Submitted" ? row.entry?.submittedByName || "—" : "—"}
-                  </TableCell>
-                  <TableCell className="py-1.5 text-right">
-                    <Button asChild size="sm" variant="outline" className="h-8 rounded-[10px] px-2.5 text-xs font-bold">
-                      <Link href={sheetHref(row)}>{row.state === "Missing" ? "Record" : "Open"}</Link>
-                    </Button>
-                  </TableCell>
+                  {cellsOf({
+                    date: <TableCell className="truncate text-sm font-semibold tabular-nums">{formatDisplayDate(row.date)}</TableCell>,
+                    day: <TableCell className="truncate text-sm text-muted-foreground">{weekdayOf(row.date)}</TableCell>,
+                    scope: (
+                      <TableCell className="py-1.5">
+                        <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
+                      </TableCell>
+                    ),
+                    sheet: (
+                      <TableCell className="py-1.5">
+                        <DprReportPill tone={STATE_TONE[row.state]}>{row.state}</DprReportPill>
+                      </TableCell>
+                    ),
+                    due: <TableCell className="truncate text-sm text-muted-foreground">{row.expected ? "Due" : "Not a due day"}</TableCell>,
+                    lines: <TableCell className={numberCell}>{row.entry ? row.lines : "—"}</TableCell>,
+                    manpower: <TableCell className={numberCell}>{row.entry ? row.manpower : "—"}</TableCell>,
+                    lostTime: (
+                      <TableCell className={numberCell}>{row.entry && row.lostTimeHours > 0 ? `${formatQtyAt(row.lostTimeHours, 2)} h` : "—"}</TableCell>
+                    ),
+                    preparedBy: (
+                      <TableCell className="truncate text-sm" title={row.entry?.preparedByName || undefined}>
+                        {row.entry?.preparedByName || row.entry?.createdByName || "—"}
+                      </TableCell>
+                    ),
+                    submittedBy: (
+                      <TableCell className="truncate text-sm" title={row.entry?.submittedByName || undefined}>
+                        {row.state === "Submitted" ? row.entry?.submittedByName || "—" : "—"}
+                      </TableCell>
+                    ),
+                    action: (
+                      <TableCell className="py-1.5 text-right">
+                        <Button asChild size="sm" variant="outline" className="h-8 rounded-[10px] px-2.5 text-xs font-bold">
+                          <Link href={sheetHref(row)}>{row.state === "Missing" ? "Record" : "Open"}</Link>
+                        </Button>
+                      </TableCell>
+                    ),
+                  })}
                 </TableRow>
               ))}
             </TableBody>

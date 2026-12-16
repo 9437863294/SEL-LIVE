@@ -28,6 +28,7 @@ import {
   Unlock,
 } from "lucide-react";
 import { DPR_STATUSES, type DprEntry, type DprScope, type DprStatus } from "@/lib/project-management-dpr";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import { dprLogSheetStats, summariseDprLog } from "@/lib/project-management-dpr-log";
 import {
   dprProgressRecordState,
@@ -130,8 +131,11 @@ function StatePill({ state }: { state: DprProgressRecordState }) {
 }
 
 export interface ProgressRecordListProps {
-  /** The register as `useDprData` gives it; only these parts are read (BOQ lines for their rates). */
-  data: Pick<DprDataState, "entries" | "isLoading" | "boqItems">;
+  /**
+   * The register as `useDprData` gives it; only these parts are read (BOQ lines for their rates, the
+   * settings for the columns hidden in Settings › Columns — every column without them).
+   */
+  data: Pick<DprDataState, "entries" | "isLoading" | "boqItems"> & Partial<Pick<DprDataState, "settings">>;
   /** What this user may do: edit (Add), reopen a submitted sheet (Reopen), delete (Delete). */
   access: DprRecordAccess;
   /** Opens a record's screen. */
@@ -156,6 +160,8 @@ export function ProgressRecordList({
   today: todayProp,
 }: ProgressRecordListProps) {
   const { entries, isLoading, boqItems } = data;
+  /** Whether a column shows (Settings › Columns, "progress-records"); SL No, Date and Action always do. */
+  const show = useMemo(() => dprColumnsShown(data.settings?.hiddenColumns, "progress-records"), [data.settings?.hiddenColumns]);
   const [today] = useState(() => todayProp ?? todayIso());
   /** Quantity × the BOQ line's rate; a line with no rate is counted, never priced. */
   const rates = useMemo(() => buildDprRateLookup(boqItems), [boqItems]);
@@ -374,31 +380,41 @@ export function ProgressRecordList({
                 <TableRow>
                   <TableHead className="whitespace-nowrap">SL No</TableHead>
                   <TableHead className="whitespace-nowrap">Date</TableHead>
-                  <TableHead className="whitespace-nowrap">Scope</TableHead>
-                  <TableHead className="whitespace-nowrap">BOQ lines</TableHead>
-                  <TableHead className="whitespace-nowrap" title="Lines with an actual above zero">
-                    Worked
-                  </TableHead>
-                  <TableHead
-                    className="whitespace-nowrap text-right"
-                    title="Planned lines whose actual fell short of the plan written onto the sheet"
-                  >
-                    Behind plan
-                  </TableHead>
-                  <TableHead
-                    className="whitespace-nowrap text-right"
-                    title="The plan written onto the sheet × each line's BOQ rate"
-                  >
-                    Planned value
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap text-right" title="Actual × each line's BOQ rate">
-                    Actual value
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap text-right" title="Headcount across every trade">
-                    Manpower
-                  </TableHead>
-                  <TableHead className="whitespace-nowrap">Status</TableHead>
-                  <TableHead className="whitespace-nowrap">Prepared by</TableHead>
+                  {show("scope") ? <TableHead className="whitespace-nowrap">Scope</TableHead> : null}
+                  {show("lines") ? <TableHead className="whitespace-nowrap">BOQ lines</TableHead> : null}
+                  {show("worked") ? (
+                    <TableHead className="whitespace-nowrap" title="Lines with an actual above zero">
+                      Worked
+                    </TableHead>
+                  ) : null}
+                  {show("behind") ? (
+                    <TableHead
+                      className="whitespace-nowrap text-right"
+                      title="Planned lines whose actual fell short of the plan written onto the sheet"
+                    >
+                      Behind plan
+                    </TableHead>
+                  ) : null}
+                  {show("plannedValue") ? (
+                    <TableHead
+                      className="whitespace-nowrap text-right"
+                      title="The plan written onto the sheet × each line's BOQ rate"
+                    >
+                      Planned value
+                    </TableHead>
+                  ) : null}
+                  {show("actualValue") ? (
+                    <TableHead className="whitespace-nowrap text-right" title="Actual × each line's BOQ rate">
+                      Actual value
+                    </TableHead>
+                  ) : null}
+                  {show("manpower") ? (
+                    <TableHead className="whitespace-nowrap text-right" title="Headcount across every trade">
+                      Manpower
+                    </TableHead>
+                  ) : null}
+                  {show("status") ? <TableHead className="whitespace-nowrap">Status</TableHead> : null}
+                  {show("preparedBy") ? <TableHead className="whitespace-nowrap">Prepared by</TableHead> : null}
                   <TableHead className="whitespace-nowrap text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
@@ -441,74 +457,92 @@ export function ProgressRecordList({
                         <span className="font-bold">{day}</span>
                         {hint ? <span className="ml-1.5 text-xs text-muted-foreground">{hint}</span> : null}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <ScopeBadge scope={entry.scope} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm" title={fullList || undefined}>
-                        {stats.lines === 0 ? (
-                          <span className="text-muted-foreground">No lines</span>
-                        ) : (
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            <span className="shrink-0 font-extrabold tabular-nums">{plural(stats.lines, "line")}</span>
-                            <span className="block max-w-[220px] truncate text-xs tabular-nums text-muted-foreground">
-                              {preview}
+                      {show("scope") ? (
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <ScopeBadge scope={entry.scope} />
+                        </TableCell>
+                      ) : null}
+                      {show("lines") ? (
+                        <TableCell className="whitespace-nowrap text-sm" title={fullList || undefined}>
+                          {stats.lines === 0 ? (
+                            <span className="text-muted-foreground">No lines</span>
+                          ) : (
+                            <span className="flex min-w-0 items-baseline gap-2">
+                              <span className="shrink-0 font-extrabold tabular-nums">{plural(stats.lines, "line")}</span>
+                              <span className="block max-w-[220px] truncate text-xs tabular-nums text-muted-foreground">
+                                {preview}
+                              </span>
                             </span>
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm tabular-nums">
-                        {stats.lines === 0 ? (
-                          <span className="text-muted-foreground">—</span>
-                        ) : (
-                          <>
-                            <span className="font-bold">{stats.worked}</span>
-                            <span className="text-muted-foreground"> of {stats.lines}</span>
-                          </>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5 text-right">
-                        {stats.behind > 0 ? (
-                          <DprReportPill tone="warning">{stats.behind}</DprReportPill>
-                        ) : (
-                          <span className="text-sm text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell
-                        className="whitespace-nowrap text-right text-sm tabular-nums text-muted-foreground"
-                        title={unpriced ? `${unpriced} — left out of the value` : undefined}
-                      >
-                        {value.priced > 0 ? formatDprValue(value.planned) : "—"}
-                      </TableCell>
-                      <TableCell
-                        className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
-                        title={unpriced ? `${unpriced} — left out of the value` : undefined}
-                      >
-                        {value.priced > 0 ? formatDprValue(value.actual) : <span className="text-muted-foreground">—</span>}
-                        {unpriced ? (
-                          <>
-                            <span className="ml-1 text-xs font-semibold text-muted-foreground" aria-hidden="true">
-                              *
-                            </span>
-                            <span className="sr-only"> ({unpriced})</span>
-                          </>
-                        ) : null}
-                      </TableCell>
-                      <TableCell
-                        className="whitespace-nowrap text-right text-sm tabular-nums"
-                        title={trades || undefined}
-                      >
-                        {stats.manpower > 0 ? (
-                          <span className="font-bold">{formatQty(stats.manpower)}</span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-1.5">
-                        <StatePill state={state} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-sm" title={preparedBy || undefined}>
-                        <span className="block max-w-[160px] truncate">{preparedBy || "—"}</span>
-                      </TableCell>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {show("worked") ? (
+                        <TableCell className="whitespace-nowrap text-sm tabular-nums">
+                          {stats.lines === 0 ? (
+                            <span className="text-muted-foreground">—</span>
+                          ) : (
+                            <>
+                              <span className="font-bold">{stats.worked}</span>
+                              <span className="text-muted-foreground"> of {stats.lines}</span>
+                            </>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {show("behind") ? (
+                        <TableCell className="whitespace-nowrap py-1.5 text-right">
+                          {stats.behind > 0 ? (
+                            <DprReportPill tone="warning">{stats.behind}</DprReportPill>
+                          ) : (
+                            <span className="text-sm text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {show("plannedValue") ? (
+                        <TableCell
+                          className="whitespace-nowrap text-right text-sm tabular-nums text-muted-foreground"
+                          title={unpriced ? `${unpriced} — left out of the value` : undefined}
+                        >
+                          {value.priced > 0 ? formatDprValue(value.planned) : "—"}
+                        </TableCell>
+                      ) : null}
+                      {show("actualValue") ? (
+                        <TableCell
+                          className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
+                          title={unpriced ? `${unpriced} — left out of the value` : undefined}
+                        >
+                          {value.priced > 0 ? formatDprValue(value.actual) : <span className="text-muted-foreground">—</span>}
+                          {unpriced ? (
+                            <>
+                              <span className="ml-1 text-xs font-semibold text-muted-foreground" aria-hidden="true">
+                                *
+                              </span>
+                              <span className="sr-only"> ({unpriced})</span>
+                            </>
+                          ) : null}
+                        </TableCell>
+                      ) : null}
+                      {show("manpower") ? (
+                        <TableCell
+                          className="whitespace-nowrap text-right text-sm tabular-nums"
+                          title={trades || undefined}
+                        >
+                          {stats.manpower > 0 ? (
+                            <span className="font-bold">{formatQty(stats.manpower)}</span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {show("status") ? (
+                        <TableCell className="whitespace-nowrap py-1.5">
+                          <StatePill state={state} />
+                        </TableCell>
+                      ) : null}
+                      {show("preparedBy") ? (
+                        <TableCell className="whitespace-nowrap text-sm" title={preparedBy || undefined}>
+                          <span className="block max-w-[160px] truncate">{preparedBy || "—"}</span>
+                        </TableCell>
+                      ) : null}
                       <TableCell className="whitespace-nowrap py-1.5 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <Button

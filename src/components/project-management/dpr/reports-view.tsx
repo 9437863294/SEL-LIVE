@@ -799,6 +799,7 @@ export function DprReportsView({
           rates={rates}
           scopeOf={(id) => scopeById.get(id)}
           showScopes={scope === "All"}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "versus" ? (
         <DprProjectionProgressView
@@ -809,6 +810,7 @@ export function DprReportsView({
           showScopes={scope === "All"}
           subtitle={`${scopeLabel} · projections touching ${periodLabel} · each judged over its own period`}
           periodNoun={periodWords.noun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "trend" ? (
         <DprTrendView
@@ -823,6 +825,7 @@ export function DprReportsView({
           range={range}
           today={today}
           periodNoun={periodWords.noun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "daily" ? (
         <DprDailyView
@@ -832,6 +835,7 @@ export function DprReportsView({
           showScopes={scope === "All"}
           subtitle={`${scopeLabel} · ${periodLabel} · submitted sheets`}
           periodNoun={periodWords.noun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "projections" ? (
         <DprProjectionRecordsView
@@ -841,6 +845,7 @@ export function DprReportsView({
           showScopes={scope === "All"}
           subtitle={`${scopeLabel} · records touching ${periodLabel}`}
           periodNoun={periodWords.noun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "revisions" ? (
         <DprRevisionsView
@@ -850,6 +855,7 @@ export function DprReportsView({
           showScopes={scope === "All"}
           subtitle={`${scopeLabel} · changes made ${periodLabel}`}
           periodNoun={periodWords.noun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "forecast" ? (
         <DprForecastView
@@ -863,6 +869,7 @@ export function DprReportsView({
           onWindowDays={setForecastWindow}
           completionDate={data.projectDates.endDate}
           today={today}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "recording" ? (
         <DprRecordingView
@@ -872,6 +879,7 @@ export function DprReportsView({
           showScopes={scope === "All"}
           subtitle={`${scopeLabel} · ${periodLabel} · up to today`}
           dayNoun={calendarDays.dayNoun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "manpower" ? (
         <DprManpowerView
@@ -884,11 +892,12 @@ export function DprReportsView({
           periodChoiceLabel={periodWords.choice}
           periodNoun={periodWords.noun}
           dayNoun={calendarDays.dayNoun}
+          hiddenColumns={settings.hiddenColumns}
         />
       ) : view === "equipment" ? (
-        <DprPlantView rows={equipment} subtitle="Machines deployed on the daily sheets, with utilisation" />
+        <DprPlantView rows={equipment} subtitle="Machines deployed on the daily sheets, with utilisation" hiddenColumns={settings.hiddenColumns} />
       ) : (
-        <DprDelaysView lostTime={lostTime} hindrances={hindrances} periodNoun={periodWords.noun} />
+        <DprDelaysView lostTime={lostTime} hindrances={hindrances} periodNoun={periodWords.noun} hiddenColumns={settings.hiddenColumns} />
       )}
     </DprPageShell>
   );

@@ -18,10 +18,13 @@
  *    item, read-only: their quantity per unit of the parent, their share, what the item's projections
  *    come to on them, and the site's work done to date — every parent rolled up from its children.
  *
+ * Columns follow Daily Progress › Settings › Columns ("site-items"). Where Site progress has no
+ * projections (Settings › Site progress), the Projected column and the Planned figure are gone.
+ *
  * Props only — the page does the writes — so a probe can render it with fabricated data.
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -37,6 +40,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { DPR_SCOPES, type DprScope } from "@/lib/project-management-dpr";
+import { dprSiteProjectionsOn } from "@/lib/project-management-dpr-plan";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
 import { DPR_SITE_QTY_DECIMALS, indexDprSiteProgress } from "@/lib/project-management-dpr-site";
 import {
@@ -70,6 +75,22 @@ const PER_UNIT_DECIMALS = 6;
 const indentFor = (depth: number): number => Math.min(depth, 12) * 14;
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** The table's columns, in order (Settings › Columns lists them as "site-items"). */
+type ItemsColumn = "slNo" | "item" | "scope" | "unit" | "quantity" | "share" | "projected" | "doneToDate" | "actions";
+
+const ITEMS_COLUMNS: readonly ItemsColumn[] = ["slNo", "item", "scope", "unit", "quantity", "share", "projected", "doneToDate", "actions"];
+
+/** Each column's width (px), but the actions' (which follow Break Down); the item's name takes what is left. */
+const ITEMS_WIDTH: Record<Exclude<ItemsColumn, "slNo" | "item" | "actions">, number> = {
+  scope: 96,
+  unit: 84,
+  quantity: 150,
+  // Wide enough for "All needed" under a parent counted so.
+  share: 96,
+  projected: 110,
+  doneToDate: 124,
+};
 
 const pathOf = (node: DprBreakdownNode): string =>
   [...node.ancestors.map((ancestor) => `${ancestor.slNo} ${ancestor.description}`.trim()), dprSiteItemLabel(node)].join(" › ");
@@ -106,6 +127,10 @@ export function DprSiteItemsView({
   onOpenItem,
 }: DprSiteItemsViewProps) {
   const tree = register.siteTree;
+  /** Site progress plans its items (Settings › Site progress): off, nothing projected shows. */
+  const projectionsOn = dprSiteProjectionsOn(register.settings);
+  /** Settings › Columns: whether the table shows a column. */
+  const shownColumn = useMemo(() => dprColumnsShown(register.settings.hiddenColumns, "site-items"), [register.settings.hiddenColumns]);
   const [search, setSearch] = useState("");
   const [deleting, setDeleting] = useState<DprBreakdownNode | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -164,6 +189,8 @@ export function DprSiteItemsView({
   const anyExpanded = groups.some((node) => expanded.has(node.id));
 
   const planned = roots.filter((node) => (uses.get(node.id)?.projections ?? 0) > 0).length;
+  /** Main items with submitted work on them or under them. */
+  const worked = roots.filter((node) => (doneRolled.get(node.id) ?? 0) > 0).length;
   const subCount = inScope.length - roots.length;
   const loading = register.isLoading || site.isLoading;
   const slNoWidth = dprSlNoColumnWidth(shown.map((node) => node.slNo));
@@ -349,12 +376,21 @@ export function DprSiteItemsView({
             valueClassName="text-indigo-700 dark:text-indigo-300"
             detail={subCount > 0 ? `Under ${plural(roots.filter((node) => !node.isLeaf).length, "item")}` : "None yet"}
           />
-          <DprKpiCard
-            label="Planned"
-            value={`${planned} / ${roots.length}`}
-            valueClassName="text-emerald-700 dark:text-emerald-300"
-            detail="Items with a projection"
-          />
+          {projectionsOn ? (
+            <DprKpiCard
+              label="Planned"
+              value={`${planned} / ${roots.length}`}
+              valueClassName="text-emerald-700 dark:text-emerald-300"
+              detail="Items with a projection"
+            />
+          ) : (
+            <DprKpiCard
+              label="Worked"
+              value={`${worked} / ${roots.length}`}
+              valueClassName="text-emerald-700 dark:text-emerald-300"
+              detail="Items with work submitted"
+            />
+          )}
         </section>
       ) : null}
 
@@ -363,12 +399,12 @@ export function DprSiteItemsView({
         info={
           <InfoTip label="About the site's items">
             The site&apos;s own items, kept apart from the BOQ — each can be linked to a BOQ line if you wish, for
-            reference only (the chip beside its name). Projections go on the items. Each item can hold sub-items,
+            reference only (the chip beside its name).{projectionsOn ? " Projections go on the items." : ""} Each item can hold sub-items,
             and any sub-item its own, as deep as the work needs — open them with the sub-items button on the item&apos;s
             row. A sub-item&apos;s quantity is for one unit of its parent. The site enters its daily work on the lowest
             level; everything above follows it by each sub-item&apos;s share — or, where it is marked All needed, only
             as far as every sub-item under it has gone (the least done). An item with projections or work on it or under it
-            cannot be deleted.
+            cannot be deleted. Columns can be hidden in Daily Progress › Settings › Columns.
           </InfoTip>
         }
         subtitle={loading ? "Loading…" : `${plural(roots.length, "item")} · ${plural(subCount, "sub-item")}`}
@@ -456,24 +492,41 @@ export function DprSiteItemsView({
                     {scope === "All" && node.depth === 0 ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}
                   </div>
                   <div className="mt-1.5 flex items-center gap-2">
-                    <dl className="grid min-w-0 flex-1 grid-cols-3 gap-x-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px]">
-                      <div className="min-w-0">
-                        <dt className="truncate text-muted-foreground">{node.depth === 0 ? "Quantity" : "Per unit"}</dt>
-                        <dd className="truncate font-semibold tabular-nums" title={qtyCell(node)}>
-                          {qtyCell(node)}
-                        </dd>
-                      </div>
-                      <div className="min-w-0">
-                        <dt className="truncate text-muted-foreground">{node.depth === 0 ? "Projected" : "Share"}</dt>
-                        <dd className="truncate font-semibold tabular-nums">
-                          {node.depth === 0 ? qty(projectedOf(node), node.unit) : shareText(node)}
-                        </dd>
-                      </div>
-                      <div className="min-w-0">
-                        <dt className="truncate text-muted-foreground">Done</dt>
-                        <dd className="truncate font-semibold tabular-nums">{qty(doneRolled.get(node.id) ?? 0, node.unit)}</dd>
-                      </div>
-                    </dl>
+                    {(() => {
+                      // The figures the table shows (Settings › Columns), the projections' only where there are some.
+                      const middle =
+                        node.depth === 0
+                          ? projectionsOn && shownColumn("projected")
+                            ? { label: "Projected", value: qty(projectedOf(node), node.unit) }
+                            : null
+                          : shownColumn("share")
+                            ? { label: "Share", value: shareText(node) }
+                            : null;
+                      const figures = [
+                        shownColumn("quantity") ? { label: node.depth === 0 ? "Quantity" : "Per unit", value: qtyCell(node) } : null,
+                        middle,
+                        shownColumn("doneToDate") ? { label: "Done", value: qty(doneRolled.get(node.id) ?? 0, node.unit) } : null,
+                      ].filter((figure): figure is { label: string; value: string } => figure !== null);
+                      return figures.length > 0 ? (
+                        <dl
+                          className={cn(
+                            "grid min-w-0 flex-1 gap-x-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px]",
+                            figures.length === 3 ? "grid-cols-3" : figures.length === 2 ? "grid-cols-2" : "grid-cols-1",
+                          )}
+                        >
+                          {figures.map((figure) => (
+                            <div key={figure.label} className="min-w-0">
+                              <dt className="truncate text-muted-foreground">{figure.label}</dt>
+                              <dd className="truncate font-semibold tabular-nums" title={figure.value}>
+                                {figure.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ) : (
+                        <span className="min-w-0 flex-1" />
+                      );
+                    })()}
                     <div className="flex shrink-0 items-center gap-1">{actionsFor(node)}</div>
                   </div>
                 </li>
@@ -482,121 +535,161 @@ export function DprSiteItemsView({
 
             {/* From sm up: one line per item and sub-item, all of it inside the table. */}
             <div className="hidden min-w-0 sm:block">
-              <Table stickyHeader containerClassName="max-h-[70vh]" className="min-w-[1100px] table-fixed">
-                <colgroup>
-                  <col style={{ width: slNoWidth }} />
-                  <col />
-                  {scope === "All" ? <col className="w-[96px]" /> : null}
-                  <col className="w-[84px]" />
-                  <col className="w-[150px]" />
-                  {/* Wide enough for "All needed" under a parent counted so. */}
-                  <col className="w-[96px]" />
-                  <col className="w-[110px]" />
-                  <col className="w-[124px]" />
-                  <col className={canBreakDown ? "w-[124px]" : "w-[56px]"} />
-                </colgroup>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="truncate">SL No</TableHead>
-                    <TableHead className="truncate">Item / sub-item</TableHead>
-                    {scope === "All" ? <TableHead className="truncate">Scope</TableHead> : null}
-                    <TableHead className="truncate">Unit</TableHead>
+              {(() => {
+                const columns = ITEMS_COLUMNS.filter(
+                  (column) => shownColumn(column) && (column !== "scope" || scope === "All") && (projectionsOn || column !== "projected"),
+                );
+                const actionsWidth = canBreakDown ? 124 : 56;
+                const widthOf = (column: ItemsColumn): number | null =>
+                  column === "slNo" ? slNoWidth : column === "item" ? null : column === "actions" ? actionsWidth : ITEMS_WIDTH[column];
+                // At least 300px for the item's name beside the columns shown; a narrower screen scrolls the table.
+                const minWidth = 300 + columns.reduce((sum, column) => sum + (widthOf(column) ?? 0), 0);
+                const headOf: Record<ItemsColumn, ReactNode> = {
+                  slNo: <TableHead className="truncate">SL No</TableHead>,
+                  item: <TableHead className="truncate">Item / sub-item</TableHead>,
+                  scope: <TableHead className="truncate">Scope</TableHead>,
+                  unit: <TableHead className="truncate">Unit</TableHead>,
+                  quantity: (
                     <TableHead className="truncate text-right" title="An item's whole quantity; a sub-item's for one unit of its parent">
                       Quantity
                     </TableHead>
+                  ),
+                  share: (
                     <TableHead className="truncate text-right" title="Its share of the item or sub-item above it">
                       Share
                     </TableHead>
+                  ),
+                  projected: (
                     <TableHead className="truncate text-right" title="Everything the item's projections plan — on a sub-item, its share of it">
                       Projected
                     </TableHead>
+                  ),
+                  doneToDate: (
                     <TableHead className="truncate text-right" title="Submitted site entries, rolled up from the lowest level">
                       Done to date
                     </TableHead>
+                  ),
+                  actions: (
                     <TableHead>
                       <span className="sr-only">Actions</span>
                     </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {shown.map((node) => {
-                    const projected = projectedOf(node);
-                    const own = node.depth === 0 ? (itemById.get(node.id)?.qty ?? 0) : 0;
-                    const projections = uses.get(node.id)?.projections ?? 0;
-                    return (
-                      <TableRow
-                        key={node.id}
-                        className={cn(node.depth === 0 && "border-t-2 border-border/60 bg-muted/20", !node.isLeaf && "cursor-pointer")}
-                        onClick={!node.isLeaf ? () => toggle(node.id) : undefined}
-                      >
-                        <TableCell className="py-1.5">
-                          {node.depth === 0 ? (
-                            <DprSlNoPill slNo={node.slNo} seed={node.id} />
-                          ) : (
-                            <span className="block truncate text-xs font-semibold tabular-nums text-muted-foreground" title={node.slNo}>
-                              {node.slNo}
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-sm">{nameCell(node, indentFor(node.depth))}</TableCell>
-                        {scope === "All" ? (
-                          <TableCell className="py-1.5">
-                            {node.depth === 0 ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}
-                          </TableCell>
-                        ) : null}
-                        <TableCell className="truncate text-sm" title={node.unit}>
-                          {node.unit}
-                        </TableCell>
-                        <TableCell className="truncate text-right text-sm tabular-nums" title={qtyCell(node)}>
-                          {node.depth === 0 ? (
-                            own > 0 ? qty(own, node.unit) : <span className="text-muted-foreground">—</span>
-                          ) : (
-                            <span className="text-muted-foreground">{qtyCell(node)}</span>
-                          )}
-                        </TableCell>
-                        <TableCell
-                          className="truncate text-right text-sm tabular-nums text-muted-foreground"
-                          title={
-                            node.depth === 0
-                              ? undefined
-                              : underAllNeeded(node)
-                                ? "The one above is done only when all its sub-items are: no share applies"
-                                : node.weightPct
-                                  ? "Typed"
-                                  : "Worked out: no share typed"
-                          }
-                        >
-                          {node.depth === 0 ? (
-                            ""
-                          ) : underAllNeeded(node) ? (
-                            <span className="text-xs font-semibold text-violet-700">All needed</span>
-                          ) : node.weightPct ? (
-                            <b className="text-foreground">{shareText(node)}</b>
-                          ) : (
-                            `≈ ${shareText(node)}`
-                          )}
-                        </TableCell>
-                        <TableCell
-                          className={cn(
-                            "truncate text-right text-sm tabular-nums",
-                            node.depth === 0 && own > 0 && projected > own + 1e-9 && "font-bold text-amber-700 dark:text-amber-300",
-                            node.depth > 0 && "text-muted-foreground",
-                          )}
-                          title={projections > 0 ? plural(projections, "projection") : undefined}
-                        >
-                          {projected > 0 ? qty(projected, node.unit) : <span className="text-muted-foreground">—</span>}
-                        </TableCell>
-                        <TableCell className="truncate text-right text-sm font-semibold tabular-nums">
-                          {qty(doneRolled.get(node.id) ?? 0, node.unit)}
-                        </TableCell>
-                        <TableCell className="py-1.5">
-                          <div className="flex items-center justify-end gap-1">{actionsFor(node)}</div>
-                        </TableCell>
+                  ),
+                };
+                return (
+                  <Table stickyHeader containerClassName="max-h-[70vh]" className="table-fixed" style={{ minWidth }}>
+                    <colgroup>
+                      {columns.map((column) => {
+                        const width = widthOf(column);
+                        return width === null ? <col key={column} /> : <col key={column} style={{ width }} />;
+                      })}
+                    </colgroup>
+                    <TableHeader>
+                      <TableRow>
+                        {columns.map((column) => (
+                          <Fragment key={column}>{headOf[column]}</Fragment>
+                        ))}
                       </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {shown.map((node) => {
+                        const projected = projectedOf(node);
+                        const own = node.depth === 0 ? (itemById.get(node.id)?.qty ?? 0) : 0;
+                        const projections = uses.get(node.id)?.projections ?? 0;
+                        const cells: Record<ItemsColumn, ReactNode> = {
+                          slNo: (
+                            <TableCell className="py-1.5">
+                              {node.depth === 0 ? (
+                                <DprSlNoPill slNo={node.slNo} seed={node.id} />
+                              ) : (
+                                <span className="block truncate text-xs font-semibold tabular-nums text-muted-foreground" title={node.slNo}>
+                                  {node.slNo}
+                                </span>
+                              )}
+                            </TableCell>
+                          ),
+                          item: <TableCell className="text-sm">{nameCell(node, indentFor(node.depth))}</TableCell>,
+                          scope: (
+                            <TableCell className="py-1.5">
+                              {node.depth === 0 ? <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} /> : null}
+                            </TableCell>
+                          ),
+                          unit: (
+                            <TableCell className="truncate text-sm" title={node.unit}>
+                              {node.unit}
+                            </TableCell>
+                          ),
+                          quantity: (
+                            <TableCell className="truncate text-right text-sm tabular-nums" title={qtyCell(node)}>
+                              {node.depth === 0 ? (
+                                own > 0 ? qty(own, node.unit) : <span className="text-muted-foreground">—</span>
+                              ) : (
+                                <span className="text-muted-foreground">{qtyCell(node)}</span>
+                              )}
+                            </TableCell>
+                          ),
+                          share: (
+                            <TableCell
+                              className="truncate text-right text-sm tabular-nums text-muted-foreground"
+                              title={
+                                node.depth === 0
+                                  ? undefined
+                                  : underAllNeeded(node)
+                                    ? "The one above is done only when all its sub-items are: no share applies"
+                                    : node.weightPct
+                                      ? "Typed"
+                                      : "Worked out: no share typed"
+                              }
+                            >
+                              {node.depth === 0 ? (
+                                ""
+                              ) : underAllNeeded(node) ? (
+                                <span className="text-xs font-semibold text-violet-700">All needed</span>
+                              ) : node.weightPct ? (
+                                <b className="text-foreground">{shareText(node)}</b>
+                              ) : (
+                                `≈ ${shareText(node)}`
+                              )}
+                            </TableCell>
+                          ),
+                          projected: (
+                            <TableCell
+                              className={cn(
+                                "truncate text-right text-sm tabular-nums",
+                                node.depth === 0 && own > 0 && projected > own + 1e-9 && "font-bold text-amber-700 dark:text-amber-300",
+                                node.depth > 0 && "text-muted-foreground",
+                              )}
+                              title={projections > 0 ? plural(projections, "projection") : undefined}
+                            >
+                              {projected > 0 ? qty(projected, node.unit) : <span className="text-muted-foreground">—</span>}
+                            </TableCell>
+                          ),
+                          doneToDate: (
+                            <TableCell className="truncate text-right text-sm font-semibold tabular-nums">
+                              {qty(doneRolled.get(node.id) ?? 0, node.unit)}
+                            </TableCell>
+                          ),
+                          actions: (
+                            <TableCell className="py-1.5">
+                              <div className="flex items-center justify-end gap-1">{actionsFor(node)}</div>
+                            </TableCell>
+                          ),
+                        };
+                        return (
+                          <TableRow
+                            key={node.id}
+                            className={cn(node.depth === 0 && "border-t-2 border-border/60 bg-muted/20", !node.isLeaf && "cursor-pointer")}
+                            onClick={!node.isLeaf ? () => toggle(node.id) : undefined}
+                          >
+                            {columns.map((column) => (
+                              <Fragment key={column}>{cells[column]}</Fragment>
+                            ))}
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                );
+              })()}
             </div>
           </>
         )}

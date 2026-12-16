@@ -17,6 +17,10 @@
  *    month's figures (`targets/breakdown?item=`). It replaced the month-by-month
  *    breakdown the same day; an old `view=breakdown` link lands here.
  *
+ * With Site progress's projections off (Daily Progress › Settings › Site progress — the user, 2026-12-16:
+ * "this site progress projection system [should] be enable and disable in this setting"), only Items
+ * shows: the view switch, Add projection and the look-ahead go, and a projections link lands on Items.
+ *
  * Site progress › Break Down sets all of it; View reads it. This page resolves the project and the
  * permissions and does the writes (`useDprSiteActions`, the shared Projections writes).
  */
@@ -27,7 +31,7 @@ import { ArrowLeft, CalendarRange, Plus } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useToast } from "@/hooks/use-toast";
 import { DPR_SCOPES, type DprScope, type DprTarget } from "@/lib/project-management-dpr";
-import { indexDprActuals } from "@/lib/project-management-dpr-plan";
+import { dprSiteProjectionsOn, indexDprActuals } from "@/lib/project-management-dpr-plan";
 import {
   buildDprProjectionRecords,
   dprRecordKey,
@@ -240,16 +244,21 @@ export default function SiteTargetsPage() {
     );
   }
 
+  /** Site progress plans its items (Settings › Site progress); off, only Items shows. */
+  const projectionsOn = dprSiteProjectionsOn(data.settings);
+  const shownView: ViewId = projectionsOn ? view : "items";
   const pill = register.isLoading
     ? { text: "Loading…", className: "bg-muted text-muted-foreground" }
     : site.items.length === 0
       ? { text: "No items yet", className: "bg-muted text-muted-foreground" }
       : {
-          text: `${countLines(terms, site.items.length)} · ${records.length} projection record${records.length === 1 ? "" : "s"}`,
+          text: projectionsOn
+            ? `${countLines(terms, site.items.length)} · ${records.length} projection record${records.length === 1 ? "" : "s"}`
+            : `${countLines(terms, site.items.length)} · projections off`,
           className: "bg-indigo-100 text-indigo-800",
         };
 
-  const listShown = view === "projections" && mode === "list" && !recordKey;
+  const listShown = shownView === "projections" && mode === "list" && !recordKey;
 
   return (
     <DprPageShell>
@@ -260,7 +269,9 @@ export default function SiteTargetsPage() {
         pill={pill}
         title={TARGETS_TAB.label}
         controls={
-          <DprScopePills value={view} options={VIEWS} onChange={(next) => navigate({ view: next })} labelOf={(option) => VIEW_LABELS[option]} />
+          projectionsOn ? (
+            <DprScopePills value={view} options={VIEWS} onChange={(next) => navigate({ view: next })} labelOf={(option) => VIEW_LABELS[option]} />
+          ) : undefined
         }
         badges={
           listShown ? (
@@ -297,7 +308,7 @@ export default function SiteTargetsPage() {
         </Card>
       ) : null}
 
-      {view === "items" ? (
+      {shownView === "items" ? (
         <DprSiteItemsView
           register={register}
           site={site}

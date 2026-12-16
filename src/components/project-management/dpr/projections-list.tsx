@@ -29,6 +29,7 @@ import {
   formatDprValueCompact,
 } from "@/lib/project-management-dpr-values";
 import { daysInRange, type DprScope } from "@/lib/project-management-dpr";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   DPR_DISTRIBUTION_LABELS,
   DPR_PERIOD_LABELS,
@@ -119,6 +120,8 @@ export function ProjectionList({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const calendar = useMemo(() => dprCalendar(data.settings), [data.settings]);
+  /** The table's columns (Settings › Columns, "projection-records"). */
+  const col = dprColumnsShown(data.settings.hiddenColumns, "projection-records");
   /** Ended records are locked only while the project's settings lock past periods. */
   const pastLocked = dprPastPeriodsLocked(data.settings);
   /** The current SL No of each line (a sub-item renumbered since keeps its record row current). */
@@ -338,12 +341,14 @@ export function ProjectionList({
               <TableRow>
                 <TableHead className="whitespace-nowrap">SL No</TableHead>
                 <TableHead className="whitespace-nowrap">Period</TableHead>
-                <TableHead className="whitespace-nowrap">Scope</TableHead>
-                <TableHead className="whitespace-nowrap text-right" title="Working days in the period">
-                  Days
-                </TableHead>
-                <TableHead className="whitespace-nowrap">{terms.Lines}</TableHead>
-                {terms.values ? (
+                {col("scope") ? <TableHead className="whitespace-nowrap">Scope</TableHead> : null}
+                {col("days") ? (
+                  <TableHead className="whitespace-nowrap text-right" title="Working days in the period">
+                    Days
+                  </TableHead>
+                ) : null}
+                {col("lines") ? <TableHead className="whitespace-nowrap">{terms.Lines}</TableHead> : null}
+                {terms.values && col("plannedValue") ? (
                   <TableHead
                     className="whitespace-nowrap text-right"
                     title="Planned quantity × BOQ rate, over the record's lines"
@@ -351,7 +356,7 @@ export function ProjectionList({
                     Planned value
                   </TableHead>
                 ) : null}
-                {terms.values ? (
+                {terms.values && col("actualValue") ? (
                   <TableHead
                     className="whitespace-nowrap text-right"
                     title="Work done on the record's lines inside its own dates × BOQ rate"
@@ -359,15 +364,15 @@ export function ProjectionList({
                     Actual value
                   </TableHead>
                 ) : null}
-                {terms.values ? (
+                {terms.values && col("achieved") ? (
                   <TableHead className="whitespace-nowrap text-right" title="Actual value ÷ planned value">
                     Achieved
                   </TableHead>
                 ) : null}
-                <TableHead className="whitespace-nowrap">Revised</TableHead>
-                <TableHead className="whitespace-nowrap">Spread</TableHead>
-                <TableHead className="whitespace-nowrap">Status</TableHead>
-                <TableHead className="whitespace-nowrap">Made by</TableHead>
+                {col("revised") ? <TableHead className="whitespace-nowrap">Revised</TableHead> : null}
+                {col("spread") ? <TableHead className="whitespace-nowrap">Spread</TableHead> : null}
+                {col("status") ? <TableHead className="whitespace-nowrap">Status</TableHead> : null}
+                {col("madeBy") ? <TableHead className="whitespace-nowrap">Made by</TableHead> : null}
                 <TableHead className="whitespace-nowrap text-right">Action</TableHead>
               </TableRow>
             </TableHeader>
@@ -420,15 +425,20 @@ export function ProjectionList({
                       <span className="font-bold">{periodLabel}</span>
                       <span className="text-muted-foreground"> · {range}</span>
                     </TableCell>
+                    {col("scope") ? (
                     <TableCell className="whitespace-nowrap py-1.5">
                       <ScopeBadge scope={record.scope} />
                     </TableCell>
+                    ) : null}
+                    {col("days") ? (
                     <TableCell
                       className="whitespace-nowrap text-right text-sm tabular-nums"
                       title={`${working} working day${working === 1 ? "" : "s"}`}
                     >
                       {working}
                     </TableCell>
+                    ) : null}
+                    {col("lines") ? (
                     <TableCell className="whitespace-nowrap text-sm" title={fullList}>
                       <span className="flex min-w-0 items-baseline gap-2">
                         <span className="shrink-0 font-extrabold tabular-nums">
@@ -439,7 +449,8 @@ export function ProjectionList({
                         </span>
                       </span>
                     </TableCell>
-                    {terms.values ? (
+                    ) : null}
+                    {terms.values && col("plannedValue") ? (
                     <TableCell
                       className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
                       title={unpriced ? `${unpriced} — left out of the value` : undefined}
@@ -455,7 +466,7 @@ export function ProjectionList({
                       ) : null}
                     </TableCell>
                     ) : null}
-                    {terms.values ? (
+                    {terms.values && col("actualValue") ? (
                       <TableCell
                         className={cn(
                           "whitespace-nowrap text-right text-sm font-bold tabular-nums",
@@ -473,7 +484,7 @@ export function ProjectionList({
                         {actual.priced > 0 ? formatDprValue(actual.value) : "—"}
                       </TableCell>
                     ) : null}
-                    {terms.values ? (
+                    {terms.values && col("achieved") ? (
                       <TableCell
                         className={cn(
                           "whitespace-nowrap text-right text-sm font-semibold tabular-nums",
@@ -490,6 +501,7 @@ export function ProjectionList({
                         {achieved !== null && record.status !== "upcoming" ? `${Math.round(achieved)}%` : "—"}
                       </TableCell>
                     ) : null}
+                    {col("revised") ? (
                     <TableCell className="whitespace-nowrap py-1.5">
                       {record.revisedCount > 0 ? (
                         <DprReportPill tone="warning">
@@ -499,13 +511,18 @@ export function ProjectionList({
                         <DprReportPill tone="neutral">Baseline</DprReportPill>
                       )}
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-sm">{spread}</TableCell>
+                    ) : null}
+                    {col("spread") ? <TableCell className="whitespace-nowrap text-sm">{spread}</TableCell> : null}
+                    {col("status") ? (
                     <TableCell className="whitespace-nowrap py-1.5">
                       <StatusPill status={record.status} pastLocked={pastLocked} />
                     </TableCell>
+                    ) : null}
+                    {col("madeBy") ? (
                     <TableCell className="whitespace-nowrap text-sm" title={record.madeBy.join(", ") || undefined}>
                       <span className="block max-w-[160px] truncate">{madeBy}</span>
                     </TableCell>
+                    ) : null}
                     <TableCell className="whitespace-nowrap py-1.5 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <Button

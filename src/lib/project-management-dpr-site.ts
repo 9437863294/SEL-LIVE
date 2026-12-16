@@ -1384,8 +1384,14 @@ export function checkDprSiteEntry(input: {
   /** Someone with the Reopen action may record a date past the backdating limit. */
   canRecordAnyDate: boolean;
   leafOf: (key: string) => DprSiteLeafInfo | null;
+  /**
+   * Site progress plans its items (Settings › Site progress › Projections). Off, nothing is planned
+   * by design: work is never measured against a plan, so neither plan warning is given.
+   */
+  projections?: boolean;
 }): DprSiteCheck {
   const { date, today, rows, settings, projectDates } = input;
+  const planned = input.projections !== false;
   const errors: string[] = [];
   const warnings: string[] = [];
   if (!parseIsoDate(date)) {
@@ -1421,6 +1427,7 @@ export function checkDprSiteEntry(input: {
     const decimals = DPR_SITE_QTY_DECIMALS;
     if (!fitsUnitPrecision(qty, decimals)) errors.push(`${leaf.label}: ${precisionMessage(leaf.unit, decimals)}`);
     if (qty > 0) anyWork = true;
+    if (!planned) continue;
     if (leaf.planned > 0 && leaf.doneBefore + qty > leaf.planned + EPSILON) {
       warnings.push(
         `${leaf.label}: ${fmtQty(leaf.doneBefore + qty)} ${leaf.unit} this month would pass its planned ${fmtQty(leaf.planned)}.`,

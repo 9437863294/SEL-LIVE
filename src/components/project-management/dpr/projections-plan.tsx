@@ -47,6 +47,7 @@ import {
   type DprScope,
 } from "@/lib/project-management-dpr";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   DPR_DISTRIBUTIONS,
   DPR_DISTRIBUTION_LABELS,
@@ -156,6 +157,22 @@ const OVERLAP_ACCENT: { colour: string; icon: LucideIcon } = { colour: "#e11d48"
 /** A box's coloured 3px left edge, as the decorated filter bar draws them. */
 const edge = (colour: string) => ({ borderLeftWidth: 3, borderLeftColor: colour });
 
+/** The planner's fixed columns and their widths (px), after the SL No and the line, in order. */
+const PLAN_FIXED_COLUMNS: ReadonlyArray<readonly [string, number]> = [
+  ["unit", 76],
+  ["qty", 88],
+  ["rate", 100],
+  ["done", 76],
+  ["valueDone", 116],
+  ["balance", 140],
+  ["planned", 92],
+  ["plan", 160],
+  ["worksOut", 142],
+  ["planValue", 128],
+  ["remarks", 124],
+  ["actions", 112],
+];
+
 /** A white-text gradient button (the mock-up's `.gb`), for the planner's actions and Save. */
 const gradientButton = (from: string, to: string) => ({
   backgroundImage: `linear-gradient(135deg, ${from}, ${to})`,
@@ -187,6 +204,9 @@ export function ProjectionPlanner({
   const terms = projectionTerms(data);
   /** Prices: the register carries money (the site's own items do not). */
   const showValues = terms.values;
+  /** The planner's columns (Settings › Columns, "projection-planner"); the value ones only where there is money. */
+  const columnShown = dprColumnsShown(data.settings.hiddenColumns, "projection-planner");
+  const col = (id: string) => (id === "rate" || id === "valueDone" || id === "planValue" ? showValues && columnShown(id) : columnShown(id));
   const rates = useMemo(() => buildDprRateLookup(data.boqItems), [data.boqItems]);
 
   const [scope, setScope] = useState<DprScope>("Civil");
@@ -817,49 +837,44 @@ export function ProjectionPlanner({
                   <Table
                     stickyHeader
                     containerClassName="max-h-[65vh]"
-                    className={cn("table-fixed", showValues ? "min-w-[1680px]" : "min-w-[1336px]")}
+                    className="table-fixed"
+                    // The fixed columns shown, the SL No taken as 72px, and 254px for the line.
+                    style={{ minWidth: 326 + PLAN_FIXED_COLUMNS.reduce((sum, [id, width]) => sum + (col(id) ? width : 0), 0) }}
                   >
                     <colgroup>
                       {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
                       <col style={{ width: dprSlNoColumnWidth(displayRows.map(({ node }) => node.slNo)) }} />
                       <col />
-                      <col className="w-[76px]" />
-                      <col className="w-[88px]" />
-                      {showValues ? <col className="w-[100px]" /> : null}
-                      <col className="w-[76px]" />
-                      {showValues ? <col className="w-[116px]" /> : null}
-                      <col className="w-[140px]" />
-                      <col className="w-[92px]" />
-                      <col className="w-[160px]" />
-                      <col className="w-[142px]" />
-                      {showValues ? <col className="w-[128px]" /> : null}
-                      <col className="w-[124px]" />
-                      <col className="w-[112px]" />
+                      {PLAN_FIXED_COLUMNS.filter(([id]) => col(id)).map(([id, width]) => (
+                        <col key={id} style={{ width }} />
+                      ))}
                     </colgroup>
                     <TableHeader>
                       <TableRow>
                         <TableHead className="truncate">SL No</TableHead>
                         <TableHead className="truncate">{terms.Line}</TableHead>
-                        <TableHead className="truncate">Unit</TableHead>
-                        <TableHead className="truncate text-right">{terms.qty}</TableHead>
-                        {showValues ? (
+                        {col("unit") ? <TableHead className="truncate">Unit</TableHead> : null}
+                        {col("qty") ? <TableHead className="truncate text-right">{terms.qty}</TableHead> : null}
+                        {col("rate") ? (
                           <TableHead className="truncate text-right" title="The BOQ rate per unit">
                             Rate
                           </TableHead>
                         ) : null}
-                        <TableHead className="truncate text-right">Done</TableHead>
-                        {showValues ? (
+                        {col("done") ? <TableHead className="truncate text-right">Done</TableHead> : null}
+                        {col("valueDone") ? (
                           <TableHead className="truncate text-right" title="Work done to date × the rate">
                             Value done
                           </TableHead>
                         ) : null}
-                        <TableHead className="truncate text-right">Balance</TableHead>
-                        <TableHead className="truncate text-right" title="Already planned in this period">
-                          Planned
-                        </TableHead>
+                        {col("balance") ? <TableHead className="truncate text-right">Balance</TableHead> : null}
+                        {col("planned") ? (
+                          <TableHead className="truncate text-right" title="Already planned in this period">
+                            Planned
+                          </TableHead>
+                        ) : null}
                         <TableHead className="truncate text-right">Plan for this period</TableHead>
-                        <TableHead className="truncate">Works out at</TableHead>
-                        {showValues ? (
+                        {col("worksOut") ? <TableHead className="truncate">Works out at</TableHead> : null}
+                        {col("planValue") ? (
                           <TableHead className="truncate text-right" title="The quantity planned for this period × the rate">
                             Plan value
                           </TableHead>
@@ -979,21 +994,27 @@ export function ProjectionPlanner({
                               <TableCell className="text-sm" title={nodeTitle(node)}>
                                 <DprIndentedText text={node.description} depth={node.depth} strong />
                               </TableCell>
-                              <TableCell className="truncate text-sm" title={node.unit}>
-                                {node.unit || "—"}
-                              </TableCell>
-                              <TableCell className="truncate text-right text-sm tabular-nums">
-                                {node.qty > 0 ? formatQtyAt(node.qty, data.decimalsFor(node.unit)) : "—"}
-                              </TableCell>
-                              {showValues ? (
+                              {col("unit") ? (
+                                <TableCell className="truncate text-sm" title={node.unit}>
+                                  {node.unit || "—"}
+                                </TableCell>
+                              ) : null}
+                              {col("qty") ? (
+                                <TableCell className="truncate text-right text-sm tabular-nums">
+                                  {node.qty > 0 ? formatQtyAt(node.qty, data.decimalsFor(node.unit)) : "—"}
+                                </TableCell>
+                              ) : null}
+                              {col("rate") ? (
                                 <TableCell className="truncate text-right text-sm text-muted-foreground" title="A line with sub-items is priced on them">
                                   —
                                 </TableCell>
                               ) : null}
-                              <TableCell className="truncate text-right text-sm tabular-nums">
-                                {formatQtyAt(done, 3)}
-                              </TableCell>
-                              {showValues ? (
+                              {col("done") ? (
+                                <TableCell className="truncate text-right text-sm tabular-nums">
+                                  {formatQtyAt(done, 3)}
+                                </TableCell>
+                              ) : null}
+                              {col("valueDone") ? (
                                 <TableCell
                                   className="truncate text-right text-sm font-semibold tabular-nums"
                                   title={groupPriced > 0 ? "Its sub-items' values added up" : "No sub-item under it has a rate"}
@@ -1001,20 +1022,25 @@ export function ProjectionPlanner({
                                   {groupPriced > 0 ? formatDprValue(groupDoneValue) : "—"}
                                 </TableCell>
                               ) : null}
-                              <TableCell className="truncate text-right text-sm font-medium tabular-nums">
-                                {node.qty > 0 ? formatQtyAt(node.qty - done, 3) : "—"}
-                              </TableCell>
-                              <TableCell className="truncate text-right text-sm tabular-nums">
-                                {rangeOk ? formatQtyAt(rolledPlanned.get(node.id) ?? 0, 3) : "—"}
-                              </TableCell>
+                              {col("balance") ? (
+                                <TableCell className="truncate text-right text-sm font-medium tabular-nums">
+                                  {node.qty > 0 ? formatQtyAt(node.qty - done, 3) : "—"}
+                                </TableCell>
+                              ) : null}
+                              {col("planned") ? (
+                                <TableCell className="truncate text-right text-sm tabular-nums">
+                                  {rangeOk ? formatQtyAt(rolledPlanned.get(node.id) ?? 0, 3) : "—"}
+                                </TableCell>
+                              ) : null}
+                              {/* Across the plan box and Works out at — and Remarks too where no Plan value stands between. */}
                               <TableCell
-                                colSpan={showValues ? 2 : 3}
+                                colSpan={1 + (col("worksOut") ? 1 : 0) + (col("planValue") ? 0 : 1)}
                                 className="truncate text-xs text-muted-foreground"
                                 title="A line with sub-items is planned on them; its figures roll up from theirs."
                               >
                                 Plan on its sub-items · {leafCount} below
                               </TableCell>
-                              {showValues ? (
+                              {col("planValue") ? (
                                 <>
                                   <TableCell className="truncate text-right text-sm font-semibold tabular-nums" title="What is typed under it, priced">
                                     {groupPlanValue > 0 ? formatDprValue(groupPlanValue) : "—"}
@@ -1049,26 +1075,32 @@ export function ProjectionPlanner({
                             <TableCell className="text-sm" title={breakdownTitle(item)}>
                               <DprIndentedText text={item.description} depth={item.depth ?? 0} />
                             </TableCell>
-                            <TableCell className="truncate text-sm" title={item.unit}>
-                              {item.unit || "—"}
-                            </TableCell>
-                            <TableCell className="truncate text-right text-sm tabular-nums">
-                              {hasQuantity ? formatQtyAt(item.boqQty, decimals) : "—"}
-                            </TableCell>
-                            {showValues ? (
+                            {col("unit") ? (
+                              <TableCell className="truncate text-sm" title={item.unit}>
+                                {item.unit || "—"}
+                              </TableCell>
+                            ) : null}
+                            {col("qty") ? (
+                              <TableCell className="truncate text-right text-sm tabular-nums">
+                                {hasQuantity ? formatQtyAt(item.boqQty, decimals) : "—"}
+                              </TableCell>
+                            ) : null}
+                            {col("rate") ? (
                               <TableCell className="truncate text-right text-sm tabular-nums text-muted-foreground" title={rate === null ? noRate : undefined}>
                                 {formatDprRate(rate)}
                               </TableCell>
                             ) : null}
-                            <TableCell
-                              className={cn(
-                                "truncate text-right text-sm tabular-nums",
-                                executed > 0 && "font-bold text-emerald-600",
-                              )}
-                            >
-                              {formatQtyAt(executed, decimals)}
-                            </TableCell>
-                            {showValues ? (
+                            {col("done") ? (
+                              <TableCell
+                                className={cn(
+                                  "truncate text-right text-sm tabular-nums",
+                                  executed > 0 && "font-bold text-emerald-600",
+                                )}
+                              >
+                                {formatQtyAt(executed, decimals)}
+                              </TableCell>
+                            ) : null}
+                            {col("valueDone") ? (
                               <TableCell
                                 className={cn("truncate text-right text-sm tabular-nums", rate !== null && executed > 0 && "font-bold text-emerald-700")}
                                 title={
@@ -1080,6 +1112,7 @@ export function ProjectionPlanner({
                                 {rate === null ? <span className="text-muted-foreground">—</span> : formatDprValue(executed * rate)}
                               </TableCell>
                             ) : null}
+                            {col("balance") ? (
                             <TableCell className="text-right text-sm font-medium tabular-nums">
                               {balance === null ? (
                                 <span className="text-muted-foreground">—</span>
@@ -1098,6 +1131,8 @@ export function ProjectionPlanner({
                                 </span>
                               )}
                             </TableCell>
+                            ) : null}
+                            {col("planned") ? (
                             <TableCell className="truncate text-right text-sm tabular-nums">
                               {plannedHere === null ? (
                                 "—"
@@ -1109,6 +1144,7 @@ export function ProjectionPlanner({
                                 formatQtyAt(0, decimals)
                               )}
                             </TableCell>
+                            ) : null}
                             <TableCell className="py-1.5">
                               <div className="flex items-center justify-end gap-1.5">
                                 {hasErrors || hasWarnings ? (
@@ -1162,6 +1198,7 @@ export function ProjectionPlanner({
                                 />
                               </div>
                             </TableCell>
+                            {col("worksOut") ? (
                             <TableCell
                               className="truncate text-xs tabular-nums text-muted-foreground"
                               title={
@@ -1187,7 +1224,8 @@ export function ProjectionPlanner({
                                 worksOut
                               )}
                             </TableCell>
-                            {showValues ? (
+                            ) : null}
+                            {col("planValue") ? (
                               <TableCell
                                 className={cn("truncate text-right text-sm tabular-nums", typedOk && rate !== null && "font-extrabold text-indigo-700")}
                                 title={

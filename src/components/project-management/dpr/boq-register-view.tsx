@@ -565,6 +565,7 @@ export function DprBoqRegisterView({
             onEdit={(node) => setDialog({ mode: "edit", id: node.id })}
             onDelete={askDelete}
             values={values}
+            hiddenColumns={data.settings.hiddenColumns}
           />
         )}
       </DprReportCard>

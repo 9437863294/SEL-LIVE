@@ -58,6 +58,7 @@ import {
   sanitizeDprRecordingSchedule,
   type DprRecordingSchedule,
 } from "./project-management-dpr-schedule.ts";
+import { sanitizeDprHiddenColumns } from "./project-management-dpr-columns.ts";
 
 /* ── Settings ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -110,6 +111,19 @@ export interface DprSettings {
    */
   rateBasis: DprRateBasis;
   /**
+   * Whether Site progress plans its items (`DprSiteProjections`; the user, 2026-12-16: "this site
+   * progress projection system [should] be enable and disable in this setting for that project"). Off:
+   * its Projections, month targets, and every planned, variance and balance-to-plan figure are gone
+   * from the site screens — the site simply records against its items' scope. Nothing stored is
+   * touched, so turning it back on brings them all back.
+   */
+  siteProjections: DprSiteProjections;
+  /**
+   * Columns hidden on each table and report (Settings › Columns): table id → column ids
+   * (`project-management-dpr-columns.ts`). Empty: every column shows.
+   */
+  hiddenColumns: Record<string, string[]>;
+  /**
    * The units work is measured in, offered wherever a unit is typed — Site progress's items and
    * sub-items (the user, 2026-11-28: "why the units are not pre-define in the settings"). A unit
    * typed in another case or spacing takes the list's spelling ("nos" → "Nos").
@@ -136,6 +150,13 @@ export interface DprSettings {
 
 /** Whether projections can be set in a period that has ended: after the fact, or not at all. */
 export type DprPastPeriods = "open" | "locked";
+
+/** Whether Site progress has projections: "on" (the default), or "off" — it records against scope only. */
+export type DprSiteProjections = "on" | "off";
+
+/** Site progress plans its items (Settings › Site progress › Projections). */
+export const dprSiteProjectionsOn = (settings: Pick<DprSettings, "siteProjections"> | null | undefined): boolean =>
+  settings?.siteProjections !== "off";
 
 /** Which BOQ price values are worked out at: the Unit Rate (BOQ › Costing's) or the Budget Price. */
 export type DprRateBasis = "unitRate" | "budgetPrice";
@@ -227,6 +248,8 @@ export const defaultDprSettings = (): DprSettings => ({
   spikeMultiple: 3,
   pastPeriods: "open",
   rateBasis: "unitRate",
+  siteProjections: "on",
+  hiddenColumns: {},
   units: ["Nos", "Rmt", "Sqm", "Cum", "MT", "Kg", "Km", "Ltr", "Set", "Pair", "Each", "Pcs", "Lot", "LS", "Bags"],
   wholeNumberUnits: ["Nos", "No", "Each", "Set", "Pair", "Pcs"],
   weatherOptions: ["Clear", "Cloudy", "Rain", "Hot"],
@@ -340,6 +363,8 @@ export function sanitizeDprSettings(raw: unknown): DprSettings {
     spikeMultiple: readNumber(source.spikeMultiple, { min: 1, max: 100, fallback: defaults.spikeMultiple }),
     pastPeriods: source.pastPeriods === "locked" ? "locked" : defaults.pastPeriods,
     rateBasis: source.rateBasis === "budgetPrice" ? "budgetPrice" : defaults.rateBasis,
+    siteProjections: source.siteProjections === "off" ? "off" : defaults.siteProjections,
+    hiddenColumns: sanitizeDprHiddenColumns(source.hiddenColumns),
     units: readList(source.units, defaults.units),
     wholeNumberUnits: readList(source.wholeNumberUnits, defaults.wholeNumberUnits),
     // The sheet requires a weather, so an emptied list falls back rather than blocking every submit.

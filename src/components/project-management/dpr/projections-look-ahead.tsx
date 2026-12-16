@@ -16,6 +16,7 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { CalendarRange, Plus } from "lucide-react";
 import type { DprScope, DprTarget } from "@/lib/project-management-dpr";
 import { buildDprLookAhead, dprPastPeriodsLocked, dprShortDate, type DprLookAheadWeek } from "@/lib/project-management-dpr-plan";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   buildDprLookAheadChecks,
   dprLookAheadShortfall,
@@ -69,6 +70,10 @@ export function ProjectionLookAhead({
 }) {
   const { data, today, canEdit } = context;
   const terms = projectionTerms(data);
+  /** The table's columns (Settings › Columns, "projection-look-ahead"). */
+  const columnShown = dprColumnsShown(data.settings.hiddenColumns, "projection-look-ahead");
+  const showUnit = columnShown("unit");
+  const showTotal = columnShown("total");
   const [scope, setScope] = useState<DprScope | "All">("All");
   /** Lines added by hand, so a line with nothing planned yet can be planned from here too. */
   const [extraIds, setExtraIds] = useState<string[]>([]);
@@ -210,22 +215,28 @@ export function ProjectionLookAhead({
           // One line per BOQ line, all of it inside the table: fixed columns, a bounded height
           // under a pinned header, and a narrow screen scrolls it sideways. A started week's cell
           // carries its planned chip with the done chip under it, so every row has one height.
-          <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[1252px] table-fixed">
+          <Table
+            stickyHeader
+            containerClassName="max-h-[65vh]"
+            className="table-fixed"
+            // The SL No (84), the line (260), six weeks of 120, the unit (80) and the total (108): 1252 px with every column.
+            style={{ minWidth: 344 + lookAhead.weeks.length * 120 + (showUnit ? 80 : 0) + (showTotal ? 108 : 0) }}
+          >
             <colgroup>
               {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
               <col style={{ width: dprSlNoColumnWidth(rows.map(({ item }) => item.boqSlNo), 84) }} />
               <col />
-              <col className="w-[80px]" />
+              {showUnit ? <col className="w-[80px]" /> : null}
               {lookAhead.weeks.map((week) => (
                 <col key={week.startDate} className="w-[120px]" />
               ))}
-              <col className="w-[108px]" />
+              {showTotal ? <col className="w-[108px]" /> : null}
             </colgroup>
             <TableHeader>
               <TableRow>
                 <TableHead className="truncate">SL No</TableHead>
                 <TableHead className="truncate">{terms.Line}</TableHead>
-                <TableHead className="truncate">Unit</TableHead>
+                {showUnit ? <TableHead className="truncate">Unit</TableHead> : null}
                 {lookAhead.weeks.map((week) => (
                   <TableHead
                     key={week.startDate}
@@ -236,9 +247,11 @@ export function ProjectionLookAhead({
                     {week.label}
                   </TableHead>
                 ))}
-                <TableHead className="whitespace-nowrap bg-violet-50 text-right text-violet-700" title="Planned over the six weeks">
-                  6-wk total
-                </TableHead>
+                {showTotal ? (
+                  <TableHead className="whitespace-nowrap bg-violet-50 text-right text-violet-700" title="Planned over the six weeks">
+                    6-wk total
+                  </TableHead>
+                ) : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -254,9 +267,11 @@ export function ProjectionLookAhead({
                     <TableCell className="text-sm" title={breakdownTitle(item)}>
                       <DprIndentedText text={item.description} depth={item.depth ?? 0} />
                     </TableCell>
-                    <TableCell className="truncate text-sm" title={item.unit}>
-                      {item.unit || "—"}
-                    </TableCell>
+                    {showUnit ? (
+                      <TableCell className="truncate text-sm" title={item.unit}>
+                        {item.unit || "—"}
+                      </TableCell>
+                    ) : null}
                     {cells.map((cell, index) => {
                       const week = lookAhead.weeks[index]!;
                       // An ended week is planned after the fact, unless the settings lock past periods.
@@ -321,9 +336,11 @@ export function ProjectionLookAhead({
                         </TableCell>
                       );
                     })}
-                    <TableCell className="truncate bg-violet-50 text-right text-sm font-extrabold tabular-nums text-violet-900">
-                      {total > 0 ? formatQtyAt(total, decimals) : <span className="font-bold text-muted-foreground/60">—</span>}
-                    </TableCell>
+                    {showTotal ? (
+                      <TableCell className="truncate bg-violet-50 text-right text-sm font-extrabold tabular-nums text-violet-900">
+                        {total > 0 ? formatQtyAt(total, decimals) : <span className="font-bold text-muted-foreground/60">—</span>}
+                      </TableCell>
+                    ) : null}
                   </TableRow>
                 );
               })}

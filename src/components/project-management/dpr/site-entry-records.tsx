@@ -16,7 +16,7 @@
  * Props only: the page does the writes and the navigation, so both render from fabricated data.
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ChevronDown,
@@ -36,6 +36,7 @@ import {
   Users,
 } from "lucide-react";
 import { DPR_SCOPES, daysInRange, dprNumber, type DprScope } from "@/lib/project-management-dpr";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   DPR_SITE_STATUSES,
   dprSiteEntryMatches,
@@ -145,10 +146,16 @@ const itemsOf = (entry: DprSiteEntry, tree: SiteTree, order: ReadonlyMap<string,
     .sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER))
     .map((id) => ({ id, item: (tree.nodes.get(id) ?? null) as SiteNode | null }));
 
+/** The log's columns, in order (Settings › Columns lists them as "site-entry-records"). */
+type LogColumn = "slNo" | "date" | "scope" | "items" | "worked" | "manpower" | "plant" | "status" | "enteredBy" | "action";
+
+const LOG_COLUMNS: readonly LogColumn[] = ["slNo", "date", "scope", "items", "worked", "manpower", "plant", "status", "enteredBy", "action"];
+
 /* ── The log ────────────────────────────────────────────────────────────────────────────────── */
 
 export interface SiteEntryRecordListProps {
-  data: Pick<DprSiteRegister, "siteTree" | "isLoading" | "projectName">;
+  /** `settings`: which columns show (Daily Progress › Settings › Columns). */
+  data: Pick<DprSiteRegister, "siteTree" | "isLoading" | "projectName" | "settings">;
   site: Pick<DprSiteDataState, "entries" | "isLoading">;
   /** The project, for the header's path and its way back to Project Management. */
   mappingId?: string;
@@ -187,6 +194,10 @@ export function SiteEntryRecordList({
 
   const tree = data.siteTree;
   const order = useMemo(() => new Map(tree.ordered.map((node, index) => [node.id, index])), [tree]);
+  /** Settings › Columns: whether the log shows a column (the phone cards' figures too). */
+  const hiddenColumns = data.settings?.hiddenColumns;
+  const shownColumn = useMemo(() => dprColumnsShown(hiddenColumns, "site-entry-records"), [hiddenColumns]);
+  const columns = LOG_COLUMNS.filter((column) => shownColumn(column));
 
   // Every filter change starts the list from its top again.
   const changeScope = (next: DprScope | "All") => {
@@ -444,13 +455,21 @@ export function SiteEntryRecordList({
                       </>
                     }
                     figures={[
-                      { label: "Worked", value: row.stats.lines === 0 ? "—" : `${row.stats.worked} of ${row.stats.lines}` },
-                      { label: "Manpower", value: row.stats.headcount > 0 ? formatQty(row.stats.headcount) : "—", title: row.trades || undefined },
-                      {
-                        label: "Plant",
-                        value: row.stats.machines > 0 ? `${row.stats.machines} · ${formatQty(row.stats.runningHours)} h` : "—",
-                        title: row.plant || undefined,
-                      },
+                      ...(shownColumn("worked")
+                        ? [{ label: "Worked", value: row.stats.lines === 0 ? "—" : `${row.stats.worked} of ${row.stats.lines}` }]
+                        : []),
+                      ...(shownColumn("manpower")
+                        ? [{ label: "Manpower", value: row.stats.headcount > 0 ? formatQty(row.stats.headcount) : "—", title: row.trades || undefined }]
+                        : []),
+                      ...(shownColumn("plant")
+                        ? [
+                            {
+                              label: "Plant",
+                              value: row.stats.machines > 0 ? `${row.stats.machines} · ${formatQty(row.stats.runningHours)} h` : "—",
+                              title: row.plant || undefined,
+                            },
+                          ]
+                        : []),
                     ]}
                     actions={
                       <>
@@ -500,22 +519,36 @@ export function SiteEntryRecordList({
               <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-full">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="whitespace-nowrap">SL No</TableHead>
-                    <TableHead className="whitespace-nowrap">Date</TableHead>
-                    <TableHead className="whitespace-nowrap">Scope</TableHead>
-                    <TableHead className="whitespace-nowrap">Items</TableHead>
-                    <TableHead className="whitespace-nowrap" title="Lines with a figure above zero, of the lines entered">
-                      Worked
-                    </TableHead>
-                    <TableHead className="whitespace-nowrap text-right" title="Headcount across every trade">
-                      Manpower
-                    </TableHead>
-                    <TableHead className="whitespace-nowrap text-right" title="Machines on site, and their running hours">
-                      Plant
-                    </TableHead>
-                    <TableHead className="whitespace-nowrap">Status</TableHead>
-                    <TableHead className="whitespace-nowrap">Entered by</TableHead>
-                    <TableHead className="whitespace-nowrap text-right">Action</TableHead>
+                    {columns.map((column) => (
+                      <Fragment key={column}>
+                        {
+                          {
+                            slNo: <TableHead className="whitespace-nowrap">SL No</TableHead>,
+                            date: <TableHead className="whitespace-nowrap">Date</TableHead>,
+                            scope: <TableHead className="whitespace-nowrap">Scope</TableHead>,
+                            items: <TableHead className="whitespace-nowrap">Items</TableHead>,
+                            worked: (
+                              <TableHead className="whitespace-nowrap" title="Lines with a figure above zero, of the lines entered">
+                                Worked
+                              </TableHead>
+                            ),
+                            manpower: (
+                              <TableHead className="whitespace-nowrap text-right" title="Headcount across every trade">
+                                Manpower
+                              </TableHead>
+                            ),
+                            plant: (
+                              <TableHead className="whitespace-nowrap text-right" title="Machines on site, and their running hours">
+                                Plant
+                              </TableHead>
+                            ),
+                            status: <TableHead className="whitespace-nowrap">Status</TableHead>,
+                            enteredBy: <TableHead className="whitespace-nowrap">Entered by</TableHead>,
+                            action: <TableHead className="whitespace-nowrap text-right">Action</TableHead>,
+                          }[column]
+                        }
+                      </Fragment>
+                    ))}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -524,18 +557,24 @@ export function SiteEntryRecordList({
                     const preview = `${row.slNos.slice(0, PREVIEW_COUNT).join(" · ")}${
                       row.slNos.length > PREVIEW_COUNT ? ` +${row.slNos.length - PREVIEW_COUNT}` : ""
                     }`;
-                    return (
-                      <TableRow key={entry.id} className="cursor-pointer" onClick={() => onOpen(entry)}>
+                    const cells: Record<LogColumn, ReactNode> = {
+                      slNo: (
                         <TableCell className="whitespace-nowrap py-1.5">
                           <DprSlNoPill slNo={String(index + 1)} seed={entry.id || entry.date} />
                         </TableCell>
+                      ),
+                      date: (
                         <TableCell className="whitespace-nowrap text-sm tabular-nums" title={row.day}>
                           <span className="font-bold">{row.day}</span>
                           {row.hint ? <span className="ml-1.5 text-xs text-muted-foreground">{row.hint}</span> : null}
                         </TableCell>
+                      ),
+                      scope: (
                         <TableCell className="whitespace-nowrap py-1.5">
                           <ScopeBadge scope={entry.scope} />
                         </TableCell>
+                      ),
+                      items: (
                         <TableCell className="whitespace-nowrap text-sm" title={row.fullList || undefined}>
                           {row.stats.items === 0 ? (
                             <span className="text-muted-foreground">No work entered</span>
@@ -548,6 +587,8 @@ export function SiteEntryRecordList({
                             </span>
                           )}
                         </TableCell>
+                      ),
+                      worked: (
                         <TableCell className="whitespace-nowrap text-sm tabular-nums">
                           {row.stats.lines === 0 ? (
                             <span className="text-muted-foreground">—</span>
@@ -558,6 +599,8 @@ export function SiteEntryRecordList({
                             </>
                           )}
                         </TableCell>
+                      ),
+                      manpower: (
                         <TableCell className="whitespace-nowrap text-right text-sm tabular-nums" title={row.trades || undefined}>
                           {row.stats.headcount > 0 ? (
                             <span className="font-bold">{formatQty(row.stats.headcount)}</span>
@@ -565,6 +608,8 @@ export function SiteEntryRecordList({
                             <span className="text-muted-foreground">—</span>
                           )}
                         </TableCell>
+                      ),
+                      plant: (
                         <TableCell className="whitespace-nowrap text-right text-sm tabular-nums" title={row.plant || undefined}>
                           {row.stats.machines > 0 ? (
                             <>
@@ -575,12 +620,18 @@ export function SiteEntryRecordList({
                             <span className="text-muted-foreground">—</span>
                           )}
                         </TableCell>
+                      ),
+                      status: (
                         <TableCell className="whitespace-nowrap py-1.5">
                           <DprSiteStatusBadge status={entry.status} />
                         </TableCell>
+                      ),
+                      enteredBy: (
                         <TableCell className="whitespace-nowrap text-sm" title={entry.preparedByName || undefined}>
                           <span className="block max-w-[160px] truncate">{entry.preparedByName || "—"}</span>
                         </TableCell>
+                      ),
+                      action: (
                         <TableCell className="whitespace-nowrap py-1.5 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             <Button
@@ -630,6 +681,13 @@ export function SiteEntryRecordList({
                             </span>
                           </div>
                         </TableCell>
+                      ),
+                    };
+                    return (
+                      <TableRow key={entry.id} className="cursor-pointer" onClick={() => onOpen(entry)}>
+                        {columns.map((column) => (
+                          <Fragment key={column}>{cells[column]}</Fragment>
+                        ))}
                       </TableRow>
                     );
                   })}
@@ -668,7 +726,8 @@ export function SiteEntryRecordList({
 /* ── One day, read ──────────────────────────────────────────────────────────────────────────── */
 
 export interface SiteEntryRecordViewProps {
-  data: Pick<DprSiteRegister, "siteTree" | "decimalsFor" | "isLoading">;
+  /** `settings`: which columns show (Daily Progress › Settings › Columns). */
+  data: Pick<DprSiteRegister, "siteTree" | "decimalsFor" | "isLoading" | "settings">;
   /** The site's days: where all sub-items are needed, a parent's figure on a day counts the days before it. */
   site: Pick<DprSiteDataState, "isLoading" | "entries">;
   /** Null when the address names a day that is no longer there (or not read yet). */
@@ -806,6 +865,13 @@ function RecordBody({
   };
 
   const slNoWidth = dprSlNoColumnWidth(groups.map(({ item }) => item?.slNo));
+  /** Settings › Columns ("site-entry-record"): the unit and the remarks can be hidden; the rest always shows. */
+  const hiddenColumns = data.settings?.hiddenColumns;
+  const shownColumn = useMemo(() => dprColumnsShown(hiddenColumns, "site-entry-record"), [hiddenColumns]);
+  const showUnit = shownColumn("unit");
+  const showRemarks = shownColumn("remarks");
+  // At least 280px for the name beside the columns shown; a narrower screen scrolls the table.
+  const recordMinWidth = slNoWidth + 280 + (showUnit ? 110 : 0) + 130 + (showRemarks ? 240 : 0);
 
   /**
    * Items and parent sub-items opened to show what is under them. The day opens folded — each item
@@ -985,23 +1051,23 @@ function RecordBody({
             text={entry.remarks || entry.hindrances ? "The diary below says why." : "It was saved without any work."}
           />
         ) : (
-          <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[760px] table-fixed">
+          <Table stickyHeader containerClassName="max-h-[65vh]" className="table-fixed" style={{ minWidth: recordMinWidth }}>
             <colgroup>
               <col style={{ width: slNoWidth }} />
               <col />
-              <col className="w-[110px]" />
+              {showUnit ? <col className="w-[110px]" /> : null}
               <col className="w-[130px]" />
-              <col className="w-[240px]" />
+              {showRemarks ? <col className="w-[240px]" /> : null}
             </colgroup>
             <TableHeader>
               <TableRow>
                 <TableHead className="truncate">SL No</TableHead>
                 <TableHead className="truncate">Item / sub-item</TableHead>
-                <TableHead className="truncate">Unit</TableHead>
+                {showUnit ? <TableHead className="truncate">Unit</TableHead> : null}
                 <TableHead className="truncate text-right" title="The day's figure; an item's, its sub-items' in its unit">
                   Entered
                 </TableHead>
-                <TableHead className="truncate">Remarks</TableHead>
+                {showRemarks ? <TableHead className="truncate">Remarks</TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1025,13 +1091,17 @@ function RecordBody({
                         <span className="min-w-0 truncate">{item?.description ?? "An item no longer in the site's list"}</span>
                       </span>
                     </TableCell>
-                    <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell>
+                    {showUnit ? (
+                      <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell>
+                    ) : null}
                     <TableCell className="text-right text-sm font-extrabold tabular-nums">
                       {formatQtyFixed(totals.get(id) ?? 0, DPR_SITE_QTY_DECIMALS)}
                     </TableCell>
-                    <TableCell className="truncate text-sm" title={itemRemark || undefined}>
-                      {itemRemark || <span className="text-muted-foreground">{subLines.length > 0 ? "" : "—"}</span>}
-                    </TableCell>
+                    {showRemarks ? (
+                      <TableCell className="truncate text-sm" title={itemRemark || undefined}>
+                        {itemRemark || <span className="text-muted-foreground">{subLines.length > 0 ? "" : "—"}</span>}
+                      </TableCell>
+                    ) : null}
                   </TableRow>,
                   ...(subLines.length > 0
                     ? (() => {
@@ -1062,15 +1132,19 @@ function RecordBody({
                                 <span className="min-w-0 truncate">{label}</span>
                               </span>
                             </TableCell>
-                            <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">
-                              {lineUnit || "—"}
-                            </TableCell>
+                            {showUnit ? (
+                              <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">
+                                {lineUnit || "—"}
+                              </TableCell>
+                            ) : null}
                             <TableCell className="text-right text-sm font-semibold tabular-nums">
                               {formatQtyFixed(dprNumber(line.qty), DPR_SITE_QTY_DECIMALS)}
                             </TableCell>
-                            <TableCell className="truncate text-sm" title={line.remarks || undefined}>
-                              {line.remarks || <span className="text-muted-foreground">—</span>}
-                            </TableCell>
+                            {showRemarks ? (
+                              <TableCell className="truncate text-sm" title={line.remarks || undefined}>
+                                {line.remarks || <span className="text-muted-foreground">—</span>}
+                              </TableCell>
+                            ) : null}
                           </TableRow>
                         );
                         return [
@@ -1095,13 +1169,15 @@ function RecordBody({
                                     <span className="min-w-0 truncate">{name}</span>
                                   </span>
                                 </TableCell>
-                                <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">
-                                  {node.unit || unit || "—"}
-                                </TableCell>
+                                {showUnit ? (
+                                  <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">
+                                    {node.unit || unit || "—"}
+                                  </TableCell>
+                                ) : null}
                                 <TableCell className="text-right text-sm font-bold tabular-nums">
                                   {formatQtyFixed(totals.get(node.id) ?? 0, DPR_SITE_QTY_DECIMALS)}
                                 </TableCell>
-                                <TableCell className="truncate text-xs text-muted-foreground">Sub-group total</TableCell>
+                                {showRemarks ? <TableCell className="truncate text-xs text-muted-foreground">Sub-group total</TableCell> : null}
                               </TableRow>
                             );
                           }),

@@ -21,9 +21,13 @@
 import { Fragment, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  CalendarCheck,
   CalendarClock,
   CalendarDays,
+  CalendarOff,
   Clock,
+  Columns3,
+  HardHat,
   CloudSun,
   Database,
   Hash,
@@ -63,6 +67,7 @@ import {
   type DprHoliday,
   type DprPastPeriods,
   type DprRateBasis,
+  type DprSiteProjections,
   type DprSettings,
 } from "@/lib/project-management-dpr-plan";
 import {
@@ -99,6 +104,7 @@ import {
   type DprLimitTone,
   type DprListTone,
 } from "@/components/project-management/dpr/settings-parts";
+import { DprColumnSettings } from "@/components/project-management/dpr/settings-columns";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -132,7 +138,7 @@ export interface DprSettingsUser {
 const SETTINGS_TAB = DPR_TABS.find((tab) => tab.key === "settings")!;
 
 /** The page's tabs, one per part of the settings. */
-export type DprSettingsArea = "schedule" | "calendar" | "limits" | "lists" | "boq";
+export type DprSettingsArea = "schedule" | "calendar" | "limits" | "lists" | "boq" | "site" | "columns";
 
 export const DPR_SETTINGS_AREAS: ReadonlyArray<{
   id: DprSettingsArea;
@@ -146,6 +152,8 @@ export const DPR_SETTINGS_AREAS: ReadonlyArray<{
   { id: "limits", label: "Limits", short: "Limits", icon: SlidersHorizontal },
   { id: "lists", label: "Lists", short: "Lists", icon: ListChecks },
   { id: "boq", label: "BOQ data", short: "BOQ", icon: Database },
+  { id: "site", label: "Site progress", short: "Site", icon: HardHat },
+  { id: "columns", label: "Columns", short: "Columns", icon: Columns3 },
 ];
 
 export const isDprSettingsArea = (value: string | null | undefined): value is DprSettingsArea =>
@@ -163,6 +171,8 @@ const AREA_FIELDS: Record<DprSettingsArea, ReadonlyArray<keyof DprSettings>> = {
   limits: ["tolerancePct", "backdateDays", "shiftHours", "spikeMultiple", "pastPeriods"],
   lists: ["weatherOptions", "units", "wholeNumberUnits", "trades", "equipmentTypes"],
   boq: ["rateBasis"],
+  site: ["siteProjections"],
+  columns: ["hiddenColumns"],
 };
 
 /** The form as typed. Numbers stay text so a half-typed "0." is not clamped under the cursor. */
@@ -177,6 +187,8 @@ interface SettingsForm {
   spikeMultiple: string;
   pastPeriods: DprPastPeriods;
   rateBasis: DprRateBasis;
+  siteProjections: DprSiteProjections;
+  hiddenColumns: Record<string, string[]>;
   units: string[];
   wholeNumberUnits: string[];
   weatherOptions: string[];
@@ -198,6 +210,8 @@ const toForm = (settings: DprSettings): SettingsForm => ({
   spikeMultiple: String(settings.spikeMultiple),
   pastPeriods: settings.pastPeriods,
   rateBasis: settings.rateBasis,
+  siteProjections: settings.siteProjections,
+  hiddenColumns: Object.fromEntries(Object.entries(settings.hiddenColumns).map(([id, columns]) => [id, [...columns]])),
   units: [...settings.units],
   wholeNumberUnits: [...settings.wholeNumberUnits],
   weatherOptions: [...settings.weatherOptions],
@@ -326,6 +340,22 @@ const LIMITS: ReadonlyArray<{
 ];
 
 /** Settings › Limits › Past periods: what a projection in a period that has ended may do. */
+/** Site progress with projections, or recording against scope only (`DprSiteProjections`). */
+const SITE_PROJECTION_OPTIONS: ReadonlyArray<{ value: DprSiteProjections; label: string; icon: LucideIcon; title: string }> = [
+  {
+    value: "on",
+    label: "On",
+    icon: CalendarCheck,
+    title: "Site progress plans its items: Projections, month targets, planned and variance figures",
+  },
+  {
+    value: "off",
+    label: "Off",
+    icon: CalendarOff,
+    title: "Site progress records against its items' scope only: no Projections, targets or planned figures",
+  },
+];
+
 const PAST_PERIOD_OPTIONS: ReadonlyArray<{ value: DprPastPeriods; label: string; icon: LucideIcon; title: string }> = [
   {
     value: "open",
@@ -548,6 +578,8 @@ export function DprSettingsView({
           spikeMultiple: clean.spikeMultiple,
           pastPeriods: clean.pastPeriods,
           rateBasis: clean.rateBasis,
+          siteProjections: clean.siteProjections,
+          hiddenColumns: Object.values(clean.hiddenColumns).reduce((sum, ids) => sum + ids.length, 0),
           recordingSchedule: DPR_SCOPES.map(
             (scope) => `${scope}: ${describeDprSchedule(clean.recordingSchedule[scope])}`,
           ).join("; "),
@@ -1142,6 +1174,80 @@ export function DprSettingsView({
                   No Civil, Erection or Supply BOQ lines on this project yet.
                 </p>
               )}
+            </DprReportCard>
+          </TabsContent>
+          <TabsContent value="site" className="mt-0 min-w-0">
+            <DprReportCard
+              icon={HardHat}
+              colours={["#fcd34d", "#d97706"]}
+              title="Site progress"
+              subtitle="How the site's own items are planned"
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
+                <span className="flex items-center gap-1.5">
+                  <span id="dpr-site-projections-label" className="text-sm font-bold">
+                    Projections
+                  </span>
+                  <InfoTip label="About site projections">
+                    On: Site progress plans its items — Site targets has its Projections (records, Plan several
+                    items, the look-ahead), the site entry shows each item&apos;s month target and balance to it, and
+                    Site reports show planned, variance and achievement, and Plan vs actual. Off: the site records
+                    against its items&apos; scope only — every item can be entered on any day, and the screens show
+                    scope, done to date and balance to scope instead. Nothing stored is deleted: turning it back on
+                    brings the projections back as they were.
+                  </InfoTip>
+                </span>
+                <span
+                  role="group"
+                  aria-labelledby="dpr-site-projections-label"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+                >
+                  {SITE_PROJECTION_OPTIONS.map((option) => {
+                    const Icon = option.icon;
+                    const pressed = form.siteProjections === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={pressed}
+                        title={option.title}
+                        disabled={disabled}
+                        onClick={() => patch({ siteProjections: option.value })}
+                        className={cn(
+                          "inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                          pressed ? "bg-card text-indigo-700 shadow-sm" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {form.siteProjections === "on"
+                    ? "The site plans its items and is measured against the plan."
+                    : "The site records against scope only."}
+                </span>
+              </div>
+            </DprReportCard>
+          </TabsContent>
+
+          <TabsContent value="columns" className="mt-0 min-w-0">
+            <DprReportCard
+              icon={Columns3}
+              colours={["#c4b5fd", "#7c3aed"]}
+              title="Columns"
+              subtitle="Which columns each table and report shows"
+              aside={
+                <InfoTip label="About columns">
+                  Tick off a column to hide it on that table for everyone on this project; tick it again to bring it
+                  back. Export CSV still takes every column. A column with a lock — the row&apos;s name, or a box
+                  the site types into — always shows. A column added to a table later shows until it is hidden here.
+                </InfoTip>
+              }
+            >
+              <DprColumnSettings value={form.hiddenColumns} onChange={(next) => patch({ hiddenColumns: next })} disabled={disabled} />
             </DprReportCard>
           </TabsContent>
         </Tabs>

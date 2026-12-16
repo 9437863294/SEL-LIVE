@@ -937,3 +937,43 @@ test('the share figures to date stop each scope at its last recording day', () =
   assert.equal(round(daily.plannedPct), 60);
   assert.equal(buildDprShareToDate({ items, entries, plan: p, range, settings: weekly, today: '2026-10-31' }), null);
 });
+
+test('site projections are on unless switched off; column settings keep only known tables and hideable columns', async () => {
+  const columns = await import('../src/lib/project-management-dpr-columns.ts');
+  assert.equal(sanitizeDprSettings(undefined).siteProjections, 'on');
+  assert.equal(sanitizeDprSettings({ siteProjections: 'off' }).siteProjections, 'off');
+  assert.equal(sanitizeDprSettings({ siteProjections: 'maybe' }).siteProjections, 'on');
+  assert.equal(plan.dprSiteProjectionsOn(sanitizeDprSettings({ siteProjections: 'off' })), false);
+  assert.equal(plan.dprSiteProjectionsOn(undefined), true);
+
+  // Unknown tables and columns, locked columns, duplicates and non-strings are dropped; order is the table's.
+  const hidden = sanitizeDprSettings({
+    hiddenColumns: {
+      'site-entry': ['remarks', 'scope', 'item', 'scope', 7, 'nope'],
+      'no-such-table': ['x'],
+      'site-entry-empty': [],
+    },
+  }).hiddenColumns;
+  assert.deepEqual(hidden, { 'site-entry': ['scope', 'remarks'] });
+  assert.deepEqual(sanitizeDprSettings({ hiddenColumns: ['x'] }).hiddenColumns, {});
+
+  const shown = columns.dprColumnsShown(hidden, 'site-entry');
+  assert.equal(shown('scope'), false);
+  assert.equal(shown('toDate'), true);
+  // A locked column, or one the list does not know, always shows.
+  assert.equal(columns.dprColumnsShown({ 'site-entry': ['item'] }, 'site-entry')('item'), true);
+  assert.equal(shown('unknownColumn'), true);
+  assert.equal(columns.dprColumnsShown(undefined, 'site-entry')('scope'), true);
+  assert.equal(columns.dprHiddenCount(hidden, 'site-entry'), 2);
+
+  // Every table is listed once, under a known group, with unique column ids and at least one locked column.
+  const ids = columns.DPR_TABLES.map((table) => table.id);
+  assert.equal(new Set(ids).size, ids.length, `duplicate table ids: ${ids.join(', ')}`);
+  for (const table of columns.DPR_TABLES) {
+    assert.ok(columns.DPR_TABLE_GROUPS.includes(table.group), `${table.id}: group ${table.group}`);
+    const columnIds = table.columns.map((column) => column.id);
+    assert.equal(new Set(columnIds).size, columnIds.length, `${table.id}: duplicate column ids`);
+    assert.ok(table.columns.some((column) => column.locked), `${table.id}: nothing names its rows`);
+    assert.ok(table.label && table.where, `${table.id}: label and where`);
+  }
+});

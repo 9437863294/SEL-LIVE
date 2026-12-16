@@ -10,6 +10,7 @@ import { TriangleAlert } from "lucide-react";
 import type { DprBoardRow } from "@/lib/project-management-dpr-plan";
 import type { DprComingUp, DprScopeSplitRow } from "@/lib/project-management-dpr-dashboard";
 import type { DprHindranceRow } from "@/lib/project-management-dpr";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
 import { dprScopeTone, formatDisplayDate, formatPct } from "@/components/project-management/dpr/dpr-shell";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
@@ -156,10 +157,19 @@ export function DprScopeSplitPanel({ rows }: { rows: DprScopeSplitRow[] }) {
 export function DprComingUpTable({
   comingUp,
   qty,
+  hiddenColumns,
 }: {
   comingUp: DprComingUp<DprBoqItem>;
   qty: QtyFormatter;
+  /** Settings › Columns ("dashboard-coming-up"); left out, every column shows. */
+  hiddenColumns?: DprHiddenColumns;
 }) {
+  const shown = dprColumnsShown(hiddenColumns, "dashboard-coming-up");
+  const showUnit = shown("unit");
+  const showDays = shown("days");
+  const showTotal = shown("total");
+  // SL No 72, the line 200, the unit 60, each day 64 and the week's total 80: the 792 px it always had.
+  const minWidth = 272 + (showUnit ? 60 : 0) + (showDays ? comingUp.days.length * 64 : 0) + (showTotal ? 80 : 0);
   if (comingUp.rows.length === 0) {
     return (
       <PmEmptyState
@@ -170,22 +180,24 @@ export function DprComingUpTable({
   }
   return (
     <div className="min-w-0 overflow-hidden rounded-lg border border-border/60">
-      <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[792px]">
+      <Table stickyHeader containerClassName="max-h-[65vh]" style={{ minWidth }}>
         <colgroup>
           <col className="w-[72px]" />
           <col />
-          <col />
-          {comingUp.days.map((day) => (
-            <col key={day.date} />
-          ))}
-          <col />
+          {showUnit ? <col /> : null}
+          {showDays
+            ? comingUp.days.map((day) => (
+                <col key={day.date} />
+              ))
+            : null}
+          {showTotal ? <col /> : null}
         </colgroup>
         <TableHeader>
           <TableRow>
             <TableHead className="truncate">SL No</TableHead>
             <TableHead>BOQ line</TableHead>
-            <TableHead>Unit</TableHead>
-            {comingUp.days.map((day) => (
+            {showUnit ? <TableHead>Unit</TableHead> : null}
+            {(showDays ? comingUp.days : []).map((day) => (
               <TableHead
                 key={day.date}
                 className={cn("text-right", !day.working && "text-muted-foreground/70")}
@@ -194,7 +206,7 @@ export function DprComingUpTable({
                 {day.label}
               </TableHead>
             ))}
-            <TableHead className="text-right">7 days</TableHead>
+            {showTotal ? <TableHead className="text-right">7 days</TableHead> : null}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -208,15 +220,17 @@ export function DprComingUpTable({
                   {row.item.description || "BOQ line"}
                 </div>
               </TableCell>
-              <TableCell className="whitespace-nowrap text-sm">{row.item.unit || "—"}</TableCell>
-              {row.perDay.map((value, index) => (
+              {showUnit ? <TableCell className="whitespace-nowrap text-sm">{row.item.unit || "—"}</TableCell> : null}
+              {(showDays ? row.perDay : []).map((value, index) => (
                 <TableCell key={comingUp.days[index]!.date} className="whitespace-nowrap text-right tabular-nums">
                   {value > 0 ? qty(value, row.item.unit) : <span className="text-muted-foreground">—</span>}
                 </TableCell>
               ))}
-              <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
-                {qty(row.total, row.item.unit)}
-              </TableCell>
+              {showTotal ? (
+                <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
+                  {qty(row.total, row.item.unit)}
+                </TableCell>
+              ) : null}
             </TableRow>
           ))}
         </TableBody>

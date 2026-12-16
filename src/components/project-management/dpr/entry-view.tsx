@@ -88,6 +88,7 @@ import {
   type DprCompletion,
   type DprSheet,
 } from "@/lib/project-management-dpr-plan";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   describeDprScheduleShort,
   dprCoverIsWindow,
@@ -871,7 +872,10 @@ export function DprEntryView({
           ? "A draft — it counts in progress only once it is submitted."
           : "Not filed yet — save a draft, or submit when the day is complete.";
 
+  const sheetShown = useMemo(() => dprColumnsShown(settings.hiddenColumns, "record-sheet"), [settings.hiddenColumns]);
+  const completedShown = useMemo(() => dprColumnsShown(settings.hiddenColumns, "record-completed-lines"), [settings.hiddenColumns]);
   const tableContext: SheetTableContext = {
+    shown: sheetShown,
     itemById,
     scopeItems,
     scopeHeadings,
@@ -1107,6 +1111,7 @@ export function DprEntryView({
             />
             {editable && completedOffSheet.length > 0 ? (
               <DprCompletedLines
+                shown={completedShown}
                 items={completedOffSheet}
                 completed={completed}
                 open={showCompleted}
@@ -1291,7 +1296,24 @@ interface SheetTableContext {
   /** BOQ rows with no quantity, read as headings, and what makes one a line when it is picked. */
   scopeHeadings: readonly DprBoqItem[];
   onUseHeading?: (boqItemId: string) => void;
+  /** Whether a column shows (Settings › Columns, table "record-sheet"); SL No, the line, Actual and Remove always do. */
+  shown: (column: SheetColumn) => boolean;
 }
+
+/** The sheet's columns, as Settings › Columns names them ("record-sheet"). */
+type SheetColumn = "slNo" | "line" | "unit" | "planned" | "doneBoq" | "actual" | "remarks" | "remove";
+
+/** The fixed columns' widths (px); SL No sizes to the longest number and the line takes what is left. */
+const SHEET_WIDTH: Partial<Record<SheetColumn, number>> = {
+  // Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off.
+  unit: 96,
+  planned: 104,
+  doneBoq: 150,
+  // The day column: room for "ACTUAL (29 NOV–5 DEC)".
+  actual: 176,
+  remarks: 200,
+  remove: 44,
+};
 
 /** A leaf's text for the filter: its own SL No and description, and every line above it. */
 const nodeText = (node: DprBreakdownNode): string =>
@@ -1338,6 +1360,10 @@ function SheetTable({
     ...blocks.map((block) => block.line.node.slNo),
     ...loose.map((row) => ctx.itemById.get(row.boqItemId)?.boqSlNo),
   ]);
+  const { shown } = ctx;
+  /** The fixed columns shown, in order (SL No and the line come first, always). */
+  const fixedColumns = (["unit", "planned", "doneBoq", "actual", "remarks", "remove"] as const).filter((column) => shown(column));
+  const minWidth = slWidth + 300 + fixedColumns.reduce((sum, column) => sum + (SHEET_WIDTH[column] ?? 0), 0);
 
   if (blocks.length === 0 && loose.length === 0) {
     return <p className="px-4 py-8 text-center text-sm text-muted-foreground">No lines yet. Add the BOQ lines worked on this day.</p>;
@@ -1347,38 +1373,43 @@ function SheetTable({
   }
   return (
     // On a phone the BOQ line column stays pinned while the figures scroll beside it (DPR_PIN_*).
-    <Table stickyHeader containerClassName="max-h-[70vh]" className={cn("min-w-[1120px] table-fixed", DPR_PIN_TABLE)}>
+    <Table
+      stickyHeader
+      containerClassName="max-h-[70vh]"
+      className={cn("table-fixed", DPR_PIN_TABLE)}
+      // The line column keeps at least 300 px beside the columns shown.
+      style={{ minWidth }}
+    >
       <colgroup>
         {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
         <col style={{ width: slWidth }} />
         <col className={DPR_PIN_COL} />
-        {/* Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off. */}
-        <col className="w-[96px]" />
-        <col className="w-[104px]" />
-        <col className="w-[150px]" />
-        {/* The day column: room for "ACTUAL (29 NOV–5 DEC)". */}
-        <col className="w-[176px]" />
-        <col className="w-[200px]" />
-        <col className="w-[44px]" />
+        {fixedColumns.map((column) => (
+          <col key={column} style={{ width: SHEET_WIDTH[column] }} />
+        ))}
       </colgroup>
       <TableHeader>
         <TableRow className="bg-muted/40 hover:bg-muted/40">
           <TableHead className={DPR_TABLE_HEAD}>SL No</TableHead>
           <TableHead className={cn(DPR_TABLE_HEAD, DPR_PIN_HEAD)}>BOQ line / sub-item</TableHead>
-          <TableHead className={DPR_TABLE_HEAD}>Unit</TableHead>
-          <TableHead className={cn(DPR_TABLE_HEAD, "text-right")} title={plannedTitle}>
-            Planned
-          </TableHead>
-          <TableHead
-            className={cn(DPR_TABLE_HEAD, "text-right")}
-            title="Submitted before this sheet, of the BOQ quantity; the bar adds today"
-          >
-            Done / BOQ
-          </TableHead>
+          {shown("unit") ? <TableHead className={DPR_TABLE_HEAD}>Unit</TableHead> : null}
+          {shown("planned") ? (
+            <TableHead className={cn(DPR_TABLE_HEAD, "text-right")} title={plannedTitle}>
+              Planned
+            </TableHead>
+          ) : null}
+          {shown("doneBoq") ? (
+            <TableHead
+              className={cn(DPR_TABLE_HEAD, "text-right")}
+              title="Submitted before this sheet, of the BOQ quantity; the bar adds today"
+            >
+              Done / BOQ
+            </TableHead>
+          ) : null}
           <TableHead className={cn(DPR_TABLE_HEAD, DPR_TODAY_HEAD, "truncate text-right")} title={actualHead}>
             {actualHead}
           </TableHead>
-          <TableHead className={DPR_TABLE_HEAD}>Remarks</TableHead>
+          {shown("remarks") ? <TableHead className={DPR_TABLE_HEAD}>Remarks</TableHead> : null}
           <TableHead className="text-right">
             <span className="sr-only">Remove</span>
           </TableHead>
@@ -1582,6 +1613,7 @@ function EntryCells({
           </span>
         )}
       </TableCell>
+      {ctx.shown("remarks") ? (
       <TableCell className="py-1.5">
         {ctx.editable ? (
           <Input
@@ -1597,6 +1629,7 @@ function EntryCells({
           </span>
         )}
       </TableCell>
+      ) : null}
     </>
   );
 }
@@ -1635,16 +1668,18 @@ function LeafRow({ node, row, ctx }: { node: DprBreakdownNode; row: RowState; ct
           </span>
         )}
       </TableCell>
-      <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell>
-      <PlannedCell planned={ctx.plannedFor(node.id)} decimals={decimals} />
-      <StandingCell
-        boqQty={item?.boqQty ?? node.qty}
-        doneBefore={ctx.doneBefore(node.id)}
-        sheetQty={ctx.lineQty.get(node.id) ?? 0}
-        unit={unit}
-        decimals={decimals}
-        tolerancePct={ctx.tolerancePct}
-      />
+      {ctx.shown("unit") ? <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{unit || "—"}</TableCell> : null}
+      {ctx.shown("planned") ? <PlannedCell planned={ctx.plannedFor(node.id)} decimals={decimals} /> : null}
+      {ctx.shown("doneBoq") ? (
+        <StandingCell
+          boqQty={item?.boqQty ?? node.qty}
+          doneBefore={ctx.doneBefore(node.id)}
+          sheetQty={ctx.lineQty.get(node.id) ?? 0}
+          unit={unit}
+          decimals={decimals}
+          tolerancePct={ctx.tolerancePct}
+        />
+      ) : null}
       <EntryCells row={row} label={label} item={item} ctx={ctx} />
       <TableCell className="py-1.5 text-right">
         {ctx.editable ? <DprRowRemoveButton label={`Remove ${label}`} onClick={() => ctx.onRemoveRow(row.id)} /> : null}
@@ -1692,20 +1727,22 @@ function GroupRow({
             <span className="min-w-0 truncate">{node.description || "Sub-item"}</span>
           </span>
         </TableCell>
-        <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{node.unit || "—"}</TableCell>
-        <PlannedCell planned={ctx.rolledPlanned.get(node.id) ?? 0} decimals={decimals} />
-        <StandingCell
-          boqQty={node.qty}
-          doneBefore={ctx.rolledDone.get(node.id) ?? 0}
-          sheetQty={today}
-          unit={node.unit}
-          decimals={decimals}
-          tolerancePct={ctx.tolerancePct}
-        />
+        {ctx.shown("unit") ? <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{node.unit || "—"}</TableCell> : null}
+        {ctx.shown("planned") ? <PlannedCell planned={ctx.rolledPlanned.get(node.id) ?? 0} decimals={decimals} /> : null}
+        {ctx.shown("doneBoq") ? (
+          <StandingCell
+            boqQty={node.qty}
+            doneBefore={ctx.rolledDone.get(node.id) ?? 0}
+            sheetQty={today}
+            unit={node.unit}
+            decimals={decimals}
+            tolerancePct={ctx.tolerancePct}
+          />
+        ) : null}
         <TableCell className={cn("text-right text-sm font-extrabold tabular-nums", "bg-indigo-50/30")}>
           {formatQtyAt(today, decimals)}
         </TableCell>
-        <TableCell className="text-[11px] text-muted-foreground">Sub-group total</TableCell>
+        {ctx.shown("remarks") ? <TableCell className="text-[11px] text-muted-foreground">Sub-group total</TableCell> : null}
         <TableCell />
       </TableRow>
     );
@@ -1754,20 +1791,26 @@ function GroupRow({
           </span>
         </span>
       </TableCell>
-      <TableCell className="whitespace-normal break-words align-top text-sm text-muted-foreground">{node.unit || "—"}</TableCell>
-      <PlannedCell planned={ctx.rolledPlanned.get(node.id) ?? 0} decimals={decimals} />
-      <StandingCell
-        boqQty={node.qty}
-        doneBefore={ctx.rolledDone.get(node.id) ?? 0}
-        sheetQty={today}
-        unit={node.unit}
-        decimals={decimals}
-        tolerancePct={ctx.tolerancePct}
-      />
+      {ctx.shown("unit") ? (
+        <TableCell className="whitespace-normal break-words align-top text-sm text-muted-foreground">{node.unit || "—"}</TableCell>
+      ) : null}
+      {ctx.shown("planned") ? <PlannedCell planned={ctx.rolledPlanned.get(node.id) ?? 0} decimals={decimals} /> : null}
+      {ctx.shown("doneBoq") ? (
+        <StandingCell
+          boqQty={node.qty}
+          doneBefore={ctx.rolledDone.get(node.id) ?? 0}
+          sheetQty={today}
+          unit={node.unit}
+          decimals={decimals}
+          tolerancePct={ctx.tolerancePct}
+        />
+      ) : null}
       <TableCell className="bg-indigo-50/60 text-right align-top font-extrabold tabular-nums text-indigo-800">
         {formatQtyAt(today, decimals)}
       </TableCell>
-      <TableCell className="align-top text-[11px] font-normal text-muted-foreground">Rolled up from its sub-items</TableCell>
+      {ctx.shown("remarks") ? (
+        <TableCell className="align-top text-[11px] font-normal text-muted-foreground">Rolled up from its sub-items</TableCell>
+      ) : null}
       <TableCell className="py-1.5 text-right align-top">
         {ctx.editable ? (
           <DprRowRemoveButton
@@ -1812,9 +1855,9 @@ function LooseRow({ row, index, ctx }: { row: RowState; index: number; ctx: Shee
           </span>
         ) : null}
       </TableCell>
-      <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{item?.unit || "—"}</TableCell>
-      <PlannedCell planned={item ? ctx.plannedFor(item.id) : 0} decimals={decimals} />
-      {item ? (
+      {ctx.shown("unit") ? <TableCell className="whitespace-normal break-words text-sm text-muted-foreground">{item?.unit || "—"}</TableCell> : null}
+      {ctx.shown("planned") ? <PlannedCell planned={item ? ctx.plannedFor(item.id) : 0} decimals={decimals} /> : null}
+      {!ctx.shown("doneBoq") ? null : item ? (
         <StandingCell
           boqQty={item.boqQty}
           doneBefore={ctx.doneBefore(item.id)}

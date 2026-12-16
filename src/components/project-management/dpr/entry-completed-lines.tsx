@@ -7,7 +7,8 @@
  * The plan still spreads quantity on such a line — its BOQ quantity is reached, or the projection
  * owning the day was met early — so the sheet leaves it off rather than asking for a 0. It is
  * listed here instead of silently dropped, and can be put back if more was done after all. The
- * columns line up with the work-done table above (same widths, same minimum).
+ * columns line up with the work-done table above (same widths, same minimum). Its columns can be
+ * hidden in Settings › Columns ("record-completed-lines"); SL No, the line and Add to sheet always show.
  */
 
 import { CheckCircle2, ChevronRight, Plus } from "lucide-react";
@@ -36,7 +37,14 @@ export function completionText(completion: DprCompletion, unit: string, decimals
   )} of ${formatQtyAt(completion.plannedQty, decimals)} ${unit}`.trim();
 }
 
+/** The fixed columns' widths (px); SL No sizes to the longest number and the line takes what is left. */
+const COMPLETED_WIDTH = { unit: 76, planned: 100, doneBoq: 150, why: 400, add: 218 } as const;
+type CompletedColumn = keyof typeof COMPLETED_WIDTH;
+const COMPLETED_COLUMNS: readonly CompletedColumn[] = ["unit", "planned", "doneBoq", "why", "add"];
+const allShown = () => true;
+
 export function DprCompletedLines({
+  shown = allShown,
   items,
   completed,
   open,
@@ -54,7 +62,13 @@ export function DprCompletedLines({
   doneBefore: (boqItemId: string) => number;
   decimalsFor: (unit: string) => number;
   onAdd: (boqItemId: string) => void;
+  /** Whether a column shows (Settings › Columns, "record-completed-lines"); every column when left out. */
+  shown?: (column: string) => boolean;
 }) {
+  const slWidth = dprSlNoColumnWidth(items.map((item) => item.boqSlNo));
+  const columns = COMPLETED_COLUMNS.filter((column) => shown(column));
+  // The line column keeps at least 260 px beside the columns shown.
+  const minWidth = slWidth + 260 + columns.reduce((sum, column) => sum + COMPLETED_WIDTH[column], 0);
   return (
     <div className="border-t border-border/60">
       <button
@@ -75,27 +89,27 @@ export function DprCompletedLines({
         </span>
       </button>
       {open ? (
-        <Table stickyHeader containerClassName="max-h-[40vh]" className="min-w-[1252px] table-fixed">
+        <Table stickyHeader containerClassName="max-h-[40vh]" className="table-fixed" style={{ minWidth }}>
           <colgroup>
             {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
-            <col style={{ width: dprSlNoColumnWidth(items.map((item) => item.boqSlNo)) }} />
+            <col style={{ width: slWidth }} />
             <col />
-            <col className="w-[76px]" />
-            <col className="w-[100px]" />
-            <col className="w-[150px]" />
-            <col className="w-[400px]" />
-            <col className="w-[218px]" />
+            {columns.map((column) => (
+              <col key={column} style={{ width: COMPLETED_WIDTH[column] }} />
+            ))}
           </colgroup>
           <TableHeader>
             <TableRow>
               <TableHead className="truncate">SL No</TableHead>
               <TableHead className="truncate">BOQ line</TableHead>
-              <TableHead className="truncate">Unit</TableHead>
-              <TableHead className="truncate text-right" title="Planned for this day">
-                Planned
-              </TableHead>
-              <TableHead className="truncate text-right">Done / BOQ</TableHead>
-              <TableHead className="truncate">Why it needs nothing today</TableHead>
+              {shown("unit") ? <TableHead className="truncate">Unit</TableHead> : null}
+              {shown("planned") ? (
+                <TableHead className="truncate text-right" title="Planned for this day">
+                  Planned
+                </TableHead>
+              ) : null}
+              {shown("doneBoq") ? <TableHead className="truncate text-right">Done / BOQ</TableHead> : null}
+              {shown("why") ? <TableHead className="truncate">Why it needs nothing today</TableHead> : null}
               <TableHead className="text-right">
                 <span className="sr-only">Add back</span>
               </TableHead>
@@ -118,27 +132,35 @@ export function DprCompletedLines({
                   >
                     {item.description || "—"}
                   </TableCell>
-                  <TableCell className="truncate text-sm" title={item.unit}>
-                    {item.unit || "—"}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm tabular-nums">
-                    {formatQtyAt(planned(item.id), decimals)}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm tabular-nums">
-                    {formatQtyAt(doneBefore(item.id), decimals)}
-                    {item.boqQty > 0 ? (
-                      <span className="text-xs">
-                        {" / "}
-                        {formatQtyAt(item.boqQty, decimals)}
+                  {shown("unit") ? (
+                    <TableCell className="truncate text-sm" title={item.unit}>
+                      {item.unit || "—"}
+                    </TableCell>
+                  ) : null}
+                  {shown("planned") ? (
+                    <TableCell className="truncate text-right text-sm tabular-nums">
+                      {formatQtyAt(planned(item.id), decimals)}
+                    </TableCell>
+                  ) : null}
+                  {shown("doneBoq") ? (
+                    <TableCell className="truncate text-right text-sm tabular-nums">
+                      {formatQtyAt(doneBefore(item.id), decimals)}
+                      {item.boqQty > 0 ? (
+                        <span className="text-xs">
+                          {" / "}
+                          {formatQtyAt(item.boqQty, decimals)}
+                        </span>
+                      ) : null}
+                    </TableCell>
+                  ) : null}
+                  {shown("why") ? (
+                    <TableCell className="truncate text-sm" title={why}>
+                      <span className="inline-flex max-w-full items-center gap-1.5">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                        <span className="truncate">{why}</span>
                       </span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={why}>
-                    <span className="inline-flex max-w-full items-center gap-1.5">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
-                      <span className="truncate">{why}</span>
-                    </span>
-                  </TableCell>
+                    </TableCell>
+                  ) : null}
                   <TableCell className="py-1.5 text-right">
                     <Button
                       size="sm"

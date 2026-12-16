@@ -15,7 +15,7 @@
  * counted ("1 line has no rate").
  */
 
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import { Activity, IndianRupee, ListFilter } from "lucide-react";
 import type { DprPeriodRow, DprScope } from "@/lib/project-management-dpr";
 import { buildDprProgressChecks, summariseDprProgress } from "@/lib/project-management-dpr-progress-checks";
@@ -28,6 +28,7 @@ import {
   type DprPeriodValueSummary,
   type DprRateLookup,
 } from "@/lib/project-management-dpr-values";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import { dprScopeTone, formatPct } from "@/components/project-management/dpr/dpr-shell";
 import { DprFindingsList, DprReportCard, DprReportZero, DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
 import {
@@ -64,6 +65,7 @@ export function DprBoqProgressView({
   rates,
   scopeOf,
   showScopes,
+  hiddenColumns,
 }: {
   /** Leaf lines, in the report's order. */
   rows: readonly DprPeriodRow[];
@@ -89,6 +91,8 @@ export function DprBoqProgressView({
   scopeOf: (boqItemId: string) => DprScope | undefined;
   /** "All scopes" is chosen: show the value-by-scope table and a Scope column. */
   showScopes: boolean;
+  /** Settings › Columns: what is hidden on the lines table and on Value by scope. */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   /** A finding narrowing the table to its lines. */
   const [focus, setFocus] = useState<{ title: string; ids: readonly string[] } | null>(null);
@@ -203,7 +207,7 @@ export function DprBoqProgressView({
         />
       </DprStatStrip>
 
-      {byScope.length > 1 ? <ValueByScope rows={byScope} total={values} /> : null}
+      {byScope.length > 1 ? <ValueByScope rows={byScope} total={values} hiddenColumns={hiddenColumns} /> : null}
 
       {/* What stands out, a line each; each finding can narrow the table below to its lines. */}
       <DprFindingsList
@@ -255,6 +259,7 @@ export function DprBoqProgressView({
             scopeOf={scopeOf}
             focus={focus}
             onClearFocus={() => setFocus(null)}
+            hiddenColumns={hiddenColumns}
           />
         </DprReportCard>
       </div>
@@ -269,10 +274,25 @@ const linesText = (lines: number, unpriced: number) => (unpriced > 0 ? `${lines}
  * The period's value scope by scope — shown with "All scopes", when more than one scope has lines.
  * One line per scope, every figure in whole rupees, and a total row over every line in the report.
  */
-function ValueByScope({ rows, total }: { rows: ReturnType<typeof dprPeriodValuesByScope>; total: DprPeriodValueSummary }) {
+/** Value by scope's columns, in order (Settings › Columns: "report-value-by-scope"). */
+const SCOPE_VALUE_COLUMNS = ["slNo", "scope", "lines", "plannedValue", "valueDone", "achieved", "valueToDate", "boqValue", "boqPct"] as const;
+type ScopeValueColumn = (typeof SCOPE_VALUE_COLUMNS)[number];
+
+function ValueByScope({
+  rows,
+  total,
+  hiddenColumns,
+}: {
+  rows: ReturnType<typeof dprPeriodValuesByScope>;
+  total: DprPeriodValueSummary;
+  hiddenColumns?: DprHiddenColumns;
+}) {
   const totalLines = total.priced + total.unpriced;
   const head = "h-9 whitespace-nowrap text-right";
   const cell = "whitespace-nowrap py-1.5 text-right text-sm tabular-nums";
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-value-by-scope");
+  const columns = SCOPE_VALUE_COLUMNS.filter((column) => shownColumn(column));
+  const cellsOf = (cells: Record<ScopeValueColumn, ReactNode>) => columns.map((column) => <Fragment key={column}>{cells[column]}</Fragment>);
   return (
     <DprReportCard
       icon={IndianRupee}
@@ -291,19 +311,25 @@ function ValueByScope({ rows, total }: { rows: ReturnType<typeof dprPeriodValues
       <Table className="min-w-full">
         <TableHeader>
           <TableRow>
-            <TableHead className="h-9 w-[72px] whitespace-nowrap">SL No</TableHead>
-            <TableHead className="h-9 whitespace-nowrap">Scope</TableHead>
-            <TableHead className={head}>Lines</TableHead>
-            <TableHead className={head}>Planned value</TableHead>
-            <TableHead className={head}>Value done</TableHead>
-            <TableHead className={head} title="Value done ÷ planned value">
-              Achieved
-            </TableHead>
-            <TableHead className={head}>Value to date</TableHead>
-            <TableHead className={head}>BOQ value</TableHead>
-            <TableHead className={head} title="Value to date ÷ BOQ value">
-              % of BOQ
-            </TableHead>
+            {cellsOf({
+              slNo: <TableHead className="h-9 w-[72px] whitespace-nowrap">SL No</TableHead>,
+              scope: <TableHead className="h-9 whitespace-nowrap">Scope</TableHead>,
+              lines: <TableHead className={head}>Lines</TableHead>,
+              plannedValue: <TableHead className={head}>Planned value</TableHead>,
+              valueDone: <TableHead className={head}>Value done</TableHead>,
+              achieved: (
+                <TableHead className={head} title="Value done ÷ planned value">
+                  Achieved
+                </TableHead>
+              ),
+              valueToDate: <TableHead className={head}>Value to date</TableHead>,
+              boqValue: <TableHead className={head}>BOQ value</TableHead>,
+              boqPct: (
+                <TableHead className={head} title="Value to date ÷ BOQ value">
+                  % of BOQ
+                </TableHead>
+              ),
+            })}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -311,30 +337,36 @@ function ValueByScope({ rows, total }: { rows: ReturnType<typeof dprPeriodValues
             const priced = row.priced > 0;
             return (
               <TableRow key={row.scope}>
-                <TableCell className="whitespace-nowrap py-1.5 text-sm tabular-nums text-muted-foreground">{index + 1}</TableCell>
-                <TableCell className="whitespace-nowrap py-1.5">
-                  <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
-                </TableCell>
-                <TableCell className={cell}>{linesText(row.lines, row.unpriced)}</TableCell>
-                <TableCell className={cell}>{priced ? formatDprValue(row.planned) : "—"}</TableCell>
-                <TableCell className={`${cell} font-semibold`}>{priced ? formatDprValue(row.actual) : "—"}</TableCell>
-                <TableCell className={cell}>{formatPct(row.achievementPct)}</TableCell>
-                <TableCell className={cell}>{priced ? formatDprValue(row.toDate) : "—"}</TableCell>
-                <TableCell className={cell}>{priced ? formatDprValue(row.boq) : "—"}</TableCell>
-                <TableCell className={cell}>{formatPct(row.progressPct)}</TableCell>
+                {cellsOf({
+                  slNo: <TableCell className="whitespace-nowrap py-1.5 text-sm tabular-nums text-muted-foreground">{index + 1}</TableCell>,
+                  scope: (
+                    <TableCell className="whitespace-nowrap py-1.5">
+                      <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
+                    </TableCell>
+                  ),
+                  lines: <TableCell className={cell}>{linesText(row.lines, row.unpriced)}</TableCell>,
+                  plannedValue: <TableCell className={cell}>{priced ? formatDprValue(row.planned) : "—"}</TableCell>,
+                  valueDone: <TableCell className={`${cell} font-semibold`}>{priced ? formatDprValue(row.actual) : "—"}</TableCell>,
+                  achieved: <TableCell className={cell}>{formatPct(row.achievementPct)}</TableCell>,
+                  valueToDate: <TableCell className={cell}>{priced ? formatDprValue(row.toDate) : "—"}</TableCell>,
+                  boqValue: <TableCell className={cell}>{priced ? formatDprValue(row.boq) : "—"}</TableCell>,
+                  boqPct: <TableCell className={cell}>{formatPct(row.progressPct)}</TableCell>,
+                })}
               </TableRow>
             );
           })}
           <TableRow className="bg-muted/40 font-semibold">
-            <TableCell className="whitespace-nowrap py-1.5 text-sm" />
-            <TableCell className="whitespace-nowrap py-1.5 text-sm font-bold">Total</TableCell>
-            <TableCell className={cell}>{linesText(totalLines, total.unpriced)}</TableCell>
-            <TableCell className={cell}>{total.priced > 0 ? formatDprValue(total.planned) : "—"}</TableCell>
-            <TableCell className={`${cell} font-bold`}>{total.priced > 0 ? formatDprValue(total.actual) : "—"}</TableCell>
-            <TableCell className={cell}>{formatPct(total.achievementPct)}</TableCell>
-            <TableCell className={cell}>{total.priced > 0 ? formatDprValue(total.toDate) : "—"}</TableCell>
-            <TableCell className={cell}>{total.priced > 0 ? formatDprValue(total.boq) : "—"}</TableCell>
-            <TableCell className={cell}>{formatPct(total.progressPct)}</TableCell>
+            {cellsOf({
+              slNo: <TableCell className="whitespace-nowrap py-1.5 text-sm" />,
+              scope: <TableCell className="whitespace-nowrap py-1.5 text-sm font-bold">Total</TableCell>,
+              lines: <TableCell className={cell}>{linesText(totalLines, total.unpriced)}</TableCell>,
+              plannedValue: <TableCell className={cell}>{total.priced > 0 ? formatDprValue(total.planned) : "—"}</TableCell>,
+              valueDone: <TableCell className={`${cell} font-bold`}>{total.priced > 0 ? formatDprValue(total.actual) : "—"}</TableCell>,
+              achieved: <TableCell className={cell}>{formatPct(total.achievementPct)}</TableCell>,
+              valueToDate: <TableCell className={cell}>{total.priced > 0 ? formatDprValue(total.toDate) : "—"}</TableCell>,
+              boqValue: <TableCell className={cell}>{total.priced > 0 ? formatDprValue(total.boq) : "—"}</TableCell>,
+              boqPct: <TableCell className={cell}>{formatPct(total.progressPct)}</TableCell>,
+            })}
           </TableRow>
         </TableBody>
       </Table>

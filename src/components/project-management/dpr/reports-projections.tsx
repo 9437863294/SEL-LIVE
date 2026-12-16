@@ -13,6 +13,7 @@
  * Props only — the figures come from `project-management-dpr-reports.ts`.
  */
 
+import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { History, Target } from "lucide-react";
 import { DPR_BASE_PATH } from "@/lib/project-management-dpr";
@@ -24,6 +25,7 @@ import type {
   DprRevisionSummary,
 } from "@/lib/project-management-dpr-reports";
 import { formatDprValue, formatDprValueCompact } from "@/lib/project-management-dpr-values";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import { dprHref, dprScopeTone, formatDisplayDate, formatPct, formatQtyAt, formatRangeCompact } from "@/components/project-management/dpr/dpr-shell";
 import {
   DprReportCard,
@@ -50,6 +52,23 @@ const achievementTone = (pct: number): "success" | "warning" | "danger" => (pct 
 
 /* ── Projection records ─────────────────────────────────────────────────────────────────────── */
 
+/** Projection records' columns, in order (Settings › Columns: "report-projection-records"), and widths in px. */
+type RecordColumn = "scope" | "period" | "type" | "status" | "lines" | "worked" | "met" | "plannedValue" | "valueDone" | "achievement" | "revised" | "action";
+const RECORD_COLUMNS: ReadonlyArray<{ id: RecordColumn; width: number | null }> = [
+  { id: "scope", width: 96 },
+  { id: "period", width: null },
+  { id: "type", width: 96 },
+  { id: "status", width: 104 },
+  { id: "lines", width: 72 },
+  { id: "worked", width: 80 },
+  { id: "met", width: 72 },
+  { id: "plannedValue", width: 132 },
+  { id: "valueDone", width: 132 },
+  { id: "achievement", width: 96 },
+  { id: "revised", width: 88 },
+  { id: "action", width: 96 },
+];
+
 export function DprProjectionRecordsView({
   rows,
   summary,
@@ -57,6 +76,7 @@ export function DprProjectionRecordsView({
   showScopes,
   subtitle,
   periodNoun,
+  hiddenColumns,
 }: {
   rows: readonly DprProjectionRecordReportRow[];
   summary: DprProjectionRecordSummary;
@@ -64,10 +84,16 @@ export function DprProjectionRecordsView({
   showScopes: boolean;
   subtitle: string;
   periodNoun: string;
+  /** Settings › Columns: the columns hidden on this table ("report-projection-records"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const overall = summary.plannedValue > 0 ? (summary.doneValue / summary.plannedValue) * 100 : null;
   const recordHref = (key: string) => dprHref(`${DPR_BASE_PATH}/targets`, mappingId, { view: "list", record: key });
-  const minWidth = (showScopes ? 96 : 0) + 200 + 96 + 104 + 72 + 80 + 72 + 132 + 132 + 96 + 88 + 96;
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-projection-records");
+  const columns = RECORD_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  const cellsOf = (cells: Record<RecordColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
+  // The fixed columns, and at least 200px for the period.
+  const minWidth = columns.reduce((sum, column) => sum + (column.width ?? 200), 0);
 
   if (rows.length === 0) {
     return (
@@ -122,92 +148,111 @@ export function DprProjectionRecordsView({
       >
         <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
           <colgroup>
-            {showScopes ? <col className="w-[96px]" /> : null}
-            <col />
-            <col className="w-[96px]" />
-            <col className="w-[104px]" />
-            <col className="w-[72px]" />
-            <col className="w-[80px]" />
-            <col className="w-[72px]" />
-            <col className="w-[132px]" />
-            <col className="w-[132px]" />
-            <col className="w-[96px]" />
-            <col className="w-[88px]" />
-            <col className="w-[96px]" />
+            {columns.map((column) => (column.width === null ? <col key={column.id} /> : <col key={column.id} style={{ width: column.width }} />))}
           </colgroup>
           <TableHeader>
             <TableRow>
-              {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
-              <TableHead className="truncate">Period</TableHead>
-              <TableHead className="truncate">Type</TableHead>
-              <TableHead className="truncate">Status</TableHead>
-              <TableHead className="truncate text-right">Lines</TableHead>
-              <TableHead className="truncate text-right" title="Lines with work done in the record's period">
-                Worked
-              </TableHead>
-              <TableHead className="truncate text-right" title="Lines whose work in the period reached their plan">
-                Met
-              </TableHead>
-              <TableHead className="truncate text-right" title="Planned quantity × BOQ rate">
-                Planned value
-              </TableHead>
-              <TableHead className="truncate text-right" title="Work done in the record's period × BOQ rate">
-                Value done
-              </TableHead>
-              <TableHead
-                className="truncate text-right"
-                title="Value done ÷ planned when every line has a rate; else the average of each line's own percentage"
-              >
-                Ach.
-              </TableHead>
-              <TableHead className="truncate text-right" title="Lines revised at least once">
-                Revised
-              </TableHead>
-              <TableHead>
-                <span className="sr-only">Open</span>
-              </TableHead>
+              {cellsOf({
+                scope: <TableHead className="truncate">Scope</TableHead>,
+                period: <TableHead className="truncate">Period</TableHead>,
+                type: <TableHead className="truncate">Type</TableHead>,
+                status: <TableHead className="truncate">Status</TableHead>,
+                lines: <TableHead className="truncate text-right">Lines</TableHead>,
+                worked: (
+                  <TableHead className="truncate text-right" title="Lines with work done in the record's period">
+                    Worked
+                  </TableHead>
+                ),
+                met: (
+                  <TableHead className="truncate text-right" title="Lines whose work in the period reached their plan">
+                    Met
+                  </TableHead>
+                ),
+                plannedValue: (
+                  <TableHead className="truncate text-right" title="Planned quantity × BOQ rate">
+                    Planned value
+                  </TableHead>
+                ),
+                valueDone: (
+                  <TableHead className="truncate text-right" title="Work done in the record's period × BOQ rate">
+                    Value done
+                  </TableHead>
+                ),
+                achievement: (
+                  <TableHead
+                    className="truncate text-right"
+                    title="Value done ÷ planned when every line has a rate; else the average of each line's own percentage"
+                  >
+                    Ach.
+                  </TableHead>
+                ),
+                revised: (
+                  <TableHead className="truncate text-right" title="Lines revised at least once">
+                    Revised
+                  </TableHead>
+                ),
+                action: (
+                  <TableHead>
+                    <span className="sr-only">Open</span>
+                  </TableHead>
+                ),
+              })}
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((row) => (
               <TableRow key={row.record.key}>
-                {showScopes ? (
-                  <TableCell className="py-1.5">
-                    <StatusBadge status={row.record.scope} tone={dprScopeTone(row.record.scope)} />
-                  </TableCell>
-                ) : null}
-                <TableCell className="truncate text-sm font-semibold tabular-nums">
-                  {formatRangeCompact(row.record.startDate, row.record.endDate)}
-                </TableCell>
-                <TableCell className="truncate text-sm text-muted-foreground">{DPR_PERIOD_LABELS[row.record.periodType] ?? "Custom"}</TableCell>
-                <TableCell className="py-1.5">
-                  <DprReportPill tone={STATUS_TONE[row.record.status]}>{STATUS_TEXT[row.record.status]}</DprReportPill>
-                </TableCell>
-                <TableCell className={numberCell}>{row.lines}</TableCell>
-                <TableCell className={numberCell}>{row.worked}</TableCell>
-                <TableCell className={numberCell}>{row.met}</TableCell>
-                <TableCell className={cn(numberCell, "font-medium")} title={row.unpriced > 0 ? `${plural(row.unpriced, "line")} with no rate left out` : undefined}>
-                  {row.priced > 0 ? formatDprValue(row.plannedValue) : "—"}
-                  {row.unpriced > 0 && row.priced > 0 ? <span className="text-muted-foreground">*</span> : null}
-                </TableCell>
-                <TableCell className={cn(numberCell, "font-semibold text-emerald-700")}>
-                  {row.priced > 0 ? formatDprValue(row.doneValue) : "—"}
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right">
-                  {row.achievementPct === null ? (
-                    <span className="text-muted-foreground">—</span>
-                  ) : (
-                    <StatusBadge status="Achievement" tone={achievementTone(row.achievementPct)}>
-                      {formatPct(row.achievementPct)}
-                    </StatusBadge>
-                  )}
-                </TableCell>
-                <TableCell className={numberCell}>{row.revised || "—"}</TableCell>
-                <TableCell className="py-1.5 text-right">
-                  <Button asChild size="sm" variant="outline" className="h-8 rounded-[10px] px-2.5 text-xs font-bold">
-                    <Link href={recordHref(row.record.key)}>Open</Link>
-                  </Button>
-                </TableCell>
+                {cellsOf({
+                  scope: (
+                    <TableCell className="py-1.5">
+                      <StatusBadge status={row.record.scope} tone={dprScopeTone(row.record.scope)} />
+                    </TableCell>
+                  ),
+                  period: (
+                    <TableCell className="truncate text-sm font-semibold tabular-nums">
+                      {formatRangeCompact(row.record.startDate, row.record.endDate)}
+                    </TableCell>
+                  ),
+                  type: <TableCell className="truncate text-sm text-muted-foreground">{DPR_PERIOD_LABELS[row.record.periodType] ?? "Custom"}</TableCell>,
+                  status: (
+                    <TableCell className="py-1.5">
+                      <DprReportPill tone={STATUS_TONE[row.record.status]}>{STATUS_TEXT[row.record.status]}</DprReportPill>
+                    </TableCell>
+                  ),
+                  lines: <TableCell className={numberCell}>{row.lines}</TableCell>,
+                  worked: <TableCell className={numberCell}>{row.worked}</TableCell>,
+                  met: <TableCell className={numberCell}>{row.met}</TableCell>,
+                  plannedValue: (
+                    <TableCell className={cn(numberCell, "font-medium")} title={row.unpriced > 0 ? `${plural(row.unpriced, "line")} with no rate left out` : undefined}>
+                      {row.priced > 0 ? formatDprValue(row.plannedValue) : "—"}
+                      {row.unpriced > 0 && row.priced > 0 ? <span className="text-muted-foreground">*</span> : null}
+                    </TableCell>
+                  ),
+                  valueDone: (
+                    <TableCell className={cn(numberCell, "font-semibold text-emerald-700")}>
+                      {row.priced > 0 ? formatDprValue(row.doneValue) : "—"}
+                    </TableCell>
+                  ),
+                  achievement: (
+                    <TableCell className="whitespace-nowrap text-right">
+                      {row.achievementPct === null ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : (
+                        <StatusBadge status="Achievement" tone={achievementTone(row.achievementPct)}>
+                          {formatPct(row.achievementPct)}
+                        </StatusBadge>
+                      )}
+                    </TableCell>
+                  ),
+                  revised: <TableCell className={numberCell}>{row.revised || "—"}</TableCell>,
+                  action: (
+                    <TableCell className="py-1.5 text-right">
+                      <Button asChild size="sm" variant="outline" className="h-8 rounded-[10px] px-2.5 text-xs font-bold">
+                        <Link href={recordHref(row.record.key)}>Open</Link>
+                      </Button>
+                    </TableCell>
+                  ),
+                })}
               </TableRow>
             ))}
           </TableBody>
@@ -219,6 +264,24 @@ export function DprProjectionRecordsView({
 
 /* ── Revisions ──────────────────────────────────────────────────────────────────────────────── */
 
+/** Revisions' columns, in order (Settings › Columns: "report-revisions"), and widths in px. */
+type RevisionColumn = "date" | "scope" | "slNo" | "line" | "unit" | "rev" | "from" | "to" | "change" | "valueChange" | "period" | "reason" | "by";
+const REVISION_COLUMNS: ReadonlyArray<{ id: RevisionColumn; width: number | null }> = [
+  { id: "date", width: 128 },
+  { id: "scope", width: 96 },
+  { id: "slNo", width: null },
+  { id: "line", width: null },
+  { id: "unit", width: 64 },
+  { id: "rev", width: 56 },
+  { id: "from", width: 88 },
+  { id: "to", width: 88 },
+  { id: "change", width: 96 },
+  { id: "valueChange", width: 120 },
+  { id: "period", width: 220 },
+  { id: "reason", width: 220 },
+  { id: "by", width: 140 },
+];
+
 export function DprRevisionsView({
   rows,
   summary,
@@ -226,6 +289,7 @@ export function DprRevisionsView({
   showScopes,
   subtitle,
   periodNoun,
+  hiddenColumns,
 }: {
   rows: readonly DprRevisionRow[];
   summary: DprRevisionSummary;
@@ -233,9 +297,15 @@ export function DprRevisionsView({
   showScopes: boolean;
   subtitle: string;
   periodNoun: string;
+  /** Settings › Columns: the columns hidden on this table ("report-revisions"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const slNoWidth = dprSlNoColumnWidth(rows.map((row) => row.boqSlNo));
-  const minWidth = 128 + (showScopes ? 96 : 0) + slNoWidth + 220 + 64 + 56 + 88 + 88 + 96 + 120 + 220 + 220 + 140;
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-revisions");
+  const columns = REVISION_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  const cellsOf = (cells: Record<RevisionColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
+  // The fixed columns, the SL No's own width, and at least 220px for the line.
+  const minWidth = slNoWidth + 220 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0);
 
   if (rows.length === 0) {
     return (
@@ -291,41 +361,45 @@ export function DprRevisionsView({
       >
         <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
           <colgroup>
-            <col className="w-[128px]" />
-            {showScopes ? <col className="w-[96px]" /> : null}
-            <col style={{ width: slNoWidth }} />
-            <col />
-            <col className="w-[64px]" />
-            <col className="w-[56px]" />
-            <col className="w-[88px]" />
-            <col className="w-[88px]" />
-            <col className="w-[96px]" />
-            <col className="w-[120px]" />
-            <col className="w-[220px]" />
-            <col className="w-[220px]" />
-            <col className="w-[140px]" />
+            {columns.map((column) =>
+              column.id === "slNo" ? (
+                <col key={column.id} style={{ width: slNoWidth }} />
+              ) : column.width === null ? (
+                <col key={column.id} />
+              ) : (
+                <col key={column.id} style={{ width: column.width }} />
+              ),
+            )}
           </colgroup>
           <TableHeader>
             <TableRow>
-              <TableHead className="truncate">Date</TableHead>
-              {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
-              <TableHead className="truncate">SL No</TableHead>
-              <TableHead className="truncate">BOQ line</TableHead>
-              <TableHead className="truncate">Unit</TableHead>
-              <TableHead className="truncate text-right" title="The revision's number on its projection">
-                Rev
-              </TableHead>
-              <TableHead className="truncate text-right">From</TableHead>
-              <TableHead className="truncate text-right">To</TableHead>
-              <TableHead className="truncate text-right">Change</TableHead>
-              <TableHead className="truncate text-right" title="Change × BOQ rate">
-                Value change
-              </TableHead>
-              <TableHead className="truncate" title="The projection's period — and where it moved from, when it moved">
-                Period
-              </TableHead>
-              <TableHead className="truncate">Reason</TableHead>
-              <TableHead className="truncate">By</TableHead>
+              {cellsOf({
+                date: <TableHead className="truncate">Date</TableHead>,
+                scope: <TableHead className="truncate">Scope</TableHead>,
+                slNo: <TableHead className="truncate">SL No</TableHead>,
+                line: <TableHead className="truncate">BOQ line</TableHead>,
+                unit: <TableHead className="truncate">Unit</TableHead>,
+                rev: (
+                  <TableHead className="truncate text-right" title="The revision's number on its projection">
+                    Rev
+                  </TableHead>
+                ),
+                from: <TableHead className="truncate text-right">From</TableHead>,
+                to: <TableHead className="truncate text-right">To</TableHead>,
+                change: <TableHead className="truncate text-right">Change</TableHead>,
+                valueChange: (
+                  <TableHead className="truncate text-right" title="Change × BOQ rate">
+                    Value change
+                  </TableHead>
+                ),
+                period: (
+                  <TableHead className="truncate" title="The projection's period — and where it moved from, when it moved">
+                    Period
+                  </TableHead>
+                ),
+                reason: <TableHead className="truncate">Reason</TableHead>,
+                by: <TableHead className="truncate">By</TableHead>,
+              })}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -335,59 +409,79 @@ export function DprRevisionsView({
               const moved = row.fromPeriod && row.toPeriod;
               return (
                 <TableRow key={`${row.targetId}-${row.revisionNo}`}>
-                  <TableCell className="truncate text-sm tabular-nums" title={row.changedAt}>
-                    {formatDisplayDate(row.date)}
-                  </TableCell>
-                  {showScopes ? (
-                    <TableCell className="py-1.5">
-                      <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
-                    </TableCell>
-                  ) : null}
-                  <TableCell className="py-1.5">
-                    <DprSlNoPill slNo={row.boqSlNo} seed={row.boqItemId} />
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={row.description}>
-                    {row.description || "—"}
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={row.unit}>
-                    {row.unit || "—"}
-                  </TableCell>
-                  <TableCell className={numberCell}>R{row.revisionNo}</TableCell>
-                  <TableCell className={numberCell}>{qty(row.fromQty)}</TableCell>
-                  <TableCell className={cn(numberCell, "font-semibold")}>{qty(row.toQty)}</TableCell>
-                  <TableCell
-                    className={cn(numberCell, row.deltaQty < 0 ? "text-rose-600" : row.deltaQty > 0 ? "text-emerald-600" : "text-muted-foreground")}
-                  >
-                    {row.deltaQty === 0 ? "—" : change}
-                  </TableCell>
-                  <TableCell
-                    className={cn(numberCell, (row.deltaValue ?? 0) < 0 ? "text-rose-600" : (row.deltaValue ?? 0) > 0 ? "text-emerald-600" : "text-muted-foreground")}
-                    title={row.deltaValue === null ? "This BOQ line has no rate" : undefined}
-                  >
-                    {row.deltaValue === null || row.deltaValue === 0 ? "—" : `${row.deltaValue > 0 ? "+" : ""}${formatDprValue(row.deltaValue)}`}
-                  </TableCell>
-                  <TableCell
-                    className="truncate text-sm tabular-nums"
-                    title={
-                      moved
-                        ? `Moved from ${formatRangeCompact(row.fromPeriod!.startDate, row.fromPeriod!.endDate)} to ${formatRangeCompact(row.toPeriod!.startDate, row.toPeriod!.endDate)}`
-                        : formatRangeCompact(row.startDate, row.endDate)
-                    }
-                  >
-                    {moved ? (
-                      <span className="font-semibold text-blue-700">
-                        Moved → {formatRangeCompact(row.toPeriod!.startDate, row.toPeriod!.endDate)}
-                      </span>
-                    ) : (
-                      formatRangeCompact(row.startDate, row.endDate)
-                    )}
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={row.reason}>
-                    {row.reason || "—"}
-                  </TableCell>
-                  <TableCell className="truncate text-sm" title={row.changedByName}>
-                    {row.changedByName || "—"}
-                  </TableCell>
+                  {cellsOf({
+                    date: (
+                      <TableCell className="truncate text-sm tabular-nums" title={row.changedAt}>
+                        {formatDisplayDate(row.date)}
+                      </TableCell>
+                    ),
+                    scope: (
+                      <TableCell className="py-1.5">
+                        <StatusBadge status={row.scope} tone={dprScopeTone(row.scope)} />
+                      </TableCell>
+                    ),
+                    slNo: (
+                      <TableCell className="py-1.5">
+                        <DprSlNoPill slNo={row.boqSlNo} seed={row.boqItemId} />
+                      </TableCell>
+                    ),
+                    line: (
+                      <TableCell className="truncate text-sm" title={row.description}>
+                        {row.description || "—"}
+                      </TableCell>
+                    ),
+                    unit: (
+                      <TableCell className="truncate text-sm" title={row.unit}>
+                        {row.unit || "—"}
+                      </TableCell>
+                    ),
+                    rev: <TableCell className={numberCell}>R{row.revisionNo}</TableCell>,
+                    from: <TableCell className={numberCell}>{qty(row.fromQty)}</TableCell>,
+                    to: <TableCell className={cn(numberCell, "font-semibold")}>{qty(row.toQty)}</TableCell>,
+                    change: (
+                      <TableCell
+                        className={cn(numberCell, row.deltaQty < 0 ? "text-rose-600" : row.deltaQty > 0 ? "text-emerald-600" : "text-muted-foreground")}
+                      >
+                        {row.deltaQty === 0 ? "—" : change}
+                      </TableCell>
+                    ),
+                    valueChange: (
+                      <TableCell
+                        className={cn(numberCell, (row.deltaValue ?? 0) < 0 ? "text-rose-600" : (row.deltaValue ?? 0) > 0 ? "text-emerald-600" : "text-muted-foreground")}
+                        title={row.deltaValue === null ? "This BOQ line has no rate" : undefined}
+                      >
+                        {row.deltaValue === null || row.deltaValue === 0 ? "—" : `${row.deltaValue > 0 ? "+" : ""}${formatDprValue(row.deltaValue)}`}
+                      </TableCell>
+                    ),
+                    period: (
+                      <TableCell
+                        className="truncate text-sm tabular-nums"
+                        title={
+                          moved
+                            ? `Moved from ${formatRangeCompact(row.fromPeriod!.startDate, row.fromPeriod!.endDate)} to ${formatRangeCompact(row.toPeriod!.startDate, row.toPeriod!.endDate)}`
+                            : formatRangeCompact(row.startDate, row.endDate)
+                        }
+                      >
+                        {moved ? (
+                          <span className="font-semibold text-blue-700">
+                            Moved → {formatRangeCompact(row.toPeriod!.startDate, row.toPeriod!.endDate)}
+                          </span>
+                        ) : (
+                          formatRangeCompact(row.startDate, row.endDate)
+                        )}
+                      </TableCell>
+                    ),
+                    reason: (
+                      <TableCell className="truncate text-sm" title={row.reason}>
+                        {row.reason || "—"}
+                      </TableCell>
+                    ),
+                    by: (
+                      <TableCell className="truncate text-sm" title={row.changedByName}>
+                        {row.changedByName || "—"}
+                      </TableCell>
+                    ),
+                  })}
                 </TableRow>
               );
             })}

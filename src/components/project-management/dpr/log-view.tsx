@@ -56,6 +56,7 @@ import {
   type DprStatus,
 } from "@/lib/project-management-dpr";
 import { dprCalendar, dprShortDate } from "@/lib/project-management-dpr-plan";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import { dprIsRecordingDay, dprScheduleIsDaily, dprScopeScheduleOf } from "@/lib/project-management-dpr-schedule";
 import { buildDprLogChecks, dprLogSheetStats, summariseDprLog } from "@/lib/project-management-dpr-log";
 import type { DprDataState } from "@/components/project-management/dpr/use-dpr-data";
@@ -211,6 +212,8 @@ export function DprLogView({
   const [deleting, setDeleting] = useState<DprEntry | null>(null);
 
   const calendar = useMemo(() => dprCalendar(settings), [settings]);
+  /** Whether a column of the sheets table shows (Settings › Columns, "log"); SL No, Date and Action always do. */
+  const show = useMemo(() => dprColumnsShown(settings.hiddenColumns, "log"), [settings.hiddenColumns]);
   /** The scopes this project has BOQ lines in: the ones a sheet is expected for. */
   const scopesWithLines = useMemo(
     () => DPR_SCOPES.filter((candidate) => boqItems.some((item) => item.scope === candidate)),
@@ -500,27 +503,37 @@ export function DprLogView({
               <TableRow className="bg-muted/40 hover:bg-muted/40">
                 <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>SL No</TableHead>
                 <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Date</TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Scope</TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>BOQ lines</TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")} title="Lines with an actual above zero">
-                  Worked
-                </TableHead>
-                <TableHead
-                  className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}
-                  title="Planned lines whose actual fell short of the plan written onto the sheet"
-                >
-                  Behind
-                </TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")} title="Actual × each line's BOQ rate">
-                  Value done
-                </TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")} title="Headcount across every trade">
-                  Manpower
-                </TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}>Lost hrs</TableHead>
-                <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Status</TableHead>
+                {show("scope") ? <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Scope</TableHead> : null}
+                {show("lines") ? <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>BOQ lines</TableHead> : null}
+                {show("worked") ? (
+                  <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")} title="Lines with an actual above zero">
+                    Worked
+                  </TableHead>
+                ) : null}
+                {show("behind") ? (
+                  <TableHead
+                    className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}
+                    title="Planned lines whose actual fell short of the plan written onto the sheet"
+                  >
+                    Behind
+                  </TableHead>
+                ) : null}
+                {show("valueDone") ? (
+                  <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")} title="Actual × each line's BOQ rate">
+                    Value done
+                  </TableHead>
+                ) : null}
+                {show("manpower") ? (
+                  <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")} title="Headcount across every trade">
+                    Manpower
+                  </TableHead>
+                ) : null}
+                {show("lostHours") ? <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}>Lost hrs</TableHead> : null}
+                {show("status") ? <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap")}>Status</TableHead> : null}
                 {/* From 2xl only: on a laptop beside the sidebar the name is in the date's tooltip. */}
-                <TableHead className={cn(DPR_TABLE_HEAD, "hidden whitespace-nowrap 2xl:table-cell")}>Prepared by</TableHead>
+                {show("preparedBy") ? (
+                  <TableHead className={cn(DPR_TABLE_HEAD, "hidden whitespace-nowrap 2xl:table-cell")}>Prepared by</TableHead>
+                ) : null}
                 <TableHead className={cn(DPR_TABLE_HEAD, "whitespace-nowrap text-right")}>Action</TableHead>
               </TableRow>
             </TableHeader>
@@ -530,6 +543,7 @@ export function DprLogView({
                   key={entry.id}
                   entry={entry}
                   index={index}
+                  show={show}
                   rates={rates}
                   today={today}
                   access={access}
@@ -699,6 +713,7 @@ function SheetPhoneCard({
 function SheetRow({
   entry,
   index,
+  show,
   rates,
   today,
   access,
@@ -708,6 +723,8 @@ function SheetRow({
 }: {
   entry: DprEntry;
   index: number;
+  /** Whether a column shows (Settings › Columns, "log"). */
+  show: (column: string) => boolean;
   rates: ReturnType<typeof buildDprRateLookup>;
   today: string;
   access: DprRecordAccess;
@@ -751,89 +768,107 @@ function SheetRow({
         <span className="font-bold">{label}</span>
         {hint ? <span className="ml-1.5 text-xs text-muted-foreground">{hint}</span> : null}
       </TableCell>
-      <TableCell className="whitespace-nowrap py-1.5">
-        <ScopeBadge scope={entry.scope} />
-      </TableCell>
-      <TableCell className="py-1.5">
-        {boqLines.length === 0 ? (
-          <span className="text-xs text-muted-foreground">None recorded</span>
-        ) : (
-          // The BOQ lines on the sheet, once each, by SL No — the description on hover.
-          <span className="flex min-w-0 items-center gap-1">
-            {boqLines.slice(0, LINES_SHOWN).map((line) => (
-              <span key={line.key} title={lineTitle(line)} className="inline-flex">
-                <DprSlNoPill slNo={line.slNo} seed={line.key} />
-                <span className="sr-only">{lineTitle(line)}</span>
-              </span>
-            ))}
-            {hidden.length > 0 ? (
-              <span className="whitespace-nowrap text-xs font-bold text-muted-foreground" title={hidden.map(lineTitle).join("\n")}>
-                +{hidden.length}
-              </span>
-            ) : null}
-          </span>
-        )}
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-sm tabular-nums">
-        {stats.lines === 0 ? (
-          <span className="text-muted-foreground">—</span>
-        ) : (
-          <>
-            <span className="font-bold">{stats.worked}</span>
-            <span className="text-muted-foreground"> of {stats.lines}</span>
-          </>
-        )}
-      </TableCell>
-      <TableCell className="whitespace-nowrap py-1.5 text-right">
-        {stats.behind > 0 ? (
-          <DprReportPill tone="warning">{stats.behind}</DprReportPill>
-        ) : (
-          <span className="text-sm text-muted-foreground">—</span>
-        )}
-      </TableCell>
-      <TableCell
-        className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
-        title={
-          value.priced > 0
-            ? `${formatDprValue(value.actual)} done of ${formatDprValue(value.planned)} planned${unpriced ? ` · ${unpriced}` : ""}`
-            : unpriced || undefined
-        }
-      >
-        {value.priced > 0 ? formatDprValueCompact(value.actual) : <span className="font-normal text-muted-foreground">—</span>}
-        {unpriced ? (
-          <>
-            <span className="ml-1 text-xs font-semibold text-muted-foreground" aria-hidden="true">
-              *
+      {show("scope") ? (
+        <TableCell className="whitespace-nowrap py-1.5">
+          <ScopeBadge scope={entry.scope} />
+        </TableCell>
+      ) : null}
+      {show("lines") ? (
+        <TableCell className="py-1.5">
+          {boqLines.length === 0 ? (
+            <span className="text-xs text-muted-foreground">None recorded</span>
+          ) : (
+            // The BOQ lines on the sheet, once each, by SL No — the description on hover.
+            <span className="flex min-w-0 items-center gap-1">
+              {boqLines.slice(0, LINES_SHOWN).map((line) => (
+                <span key={line.key} title={lineTitle(line)} className="inline-flex">
+                  <DprSlNoPill slNo={line.slNo} seed={line.key} />
+                  <span className="sr-only">{lineTitle(line)}</span>
+                </span>
+              ))}
+              {hidden.length > 0 ? (
+                <span className="whitespace-nowrap text-xs font-bold text-muted-foreground" title={hidden.map(lineTitle).join("\n")}>
+                  +{hidden.length}
+                </span>
+              ) : null}
             </span>
-            <span className="sr-only"> ({unpriced})</span>
-          </>
-        ) : null}
-      </TableCell>
-      <TableCell
-        className="whitespace-nowrap text-right text-sm tabular-nums"
-        title={noCrew ? "Work recorded with no manpower" : trades || undefined}
-      >
-        {stats.manpower > 0 ? (
-          <span className="font-bold">{formatQty(stats.manpower)}</span>
-        ) : noCrew ? (
-          <span className="font-bold text-amber-700 dark:text-amber-300">0</span>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-right text-sm tabular-nums">
-        {stats.lostHours > 0 ? (
-          <span className="font-bold text-rose-700 dark:text-rose-300">{formatQty(stats.lostHours)}</span>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </TableCell>
-      <TableCell className="whitespace-nowrap py-1.5">
-        <StatePill state={state} />
-      </TableCell>
-      <TableCell className="hidden whitespace-nowrap text-sm 2xl:table-cell" title={preparedBy || undefined}>
-        <span className="block max-w-[130px] truncate">{preparedBy || "—"}</span>
-      </TableCell>
+          )}
+        </TableCell>
+      ) : null}
+      {show("worked") ? (
+        <TableCell className="whitespace-nowrap text-sm tabular-nums">
+          {stats.lines === 0 ? (
+            <span className="text-muted-foreground">—</span>
+          ) : (
+            <>
+              <span className="font-bold">{stats.worked}</span>
+              <span className="text-muted-foreground"> of {stats.lines}</span>
+            </>
+          )}
+        </TableCell>
+      ) : null}
+      {show("behind") ? (
+        <TableCell className="whitespace-nowrap py-1.5 text-right">
+          {stats.behind > 0 ? (
+            <DprReportPill tone="warning">{stats.behind}</DprReportPill>
+          ) : (
+            <span className="text-sm text-muted-foreground">—</span>
+          )}
+        </TableCell>
+      ) : null}
+      {show("valueDone") ? (
+        <TableCell
+          className="whitespace-nowrap text-right text-sm font-bold tabular-nums"
+          title={
+            value.priced > 0
+              ? `${formatDprValue(value.actual)} done of ${formatDprValue(value.planned)} planned${unpriced ? ` · ${unpriced}` : ""}`
+              : unpriced || undefined
+          }
+        >
+          {value.priced > 0 ? formatDprValueCompact(value.actual) : <span className="font-normal text-muted-foreground">—</span>}
+          {unpriced ? (
+            <>
+              <span className="ml-1 text-xs font-semibold text-muted-foreground" aria-hidden="true">
+                *
+              </span>
+              <span className="sr-only"> ({unpriced})</span>
+            </>
+          ) : null}
+        </TableCell>
+      ) : null}
+      {show("manpower") ? (
+        <TableCell
+          className="whitespace-nowrap text-right text-sm tabular-nums"
+          title={noCrew ? "Work recorded with no manpower" : trades || undefined}
+        >
+          {stats.manpower > 0 ? (
+            <span className="font-bold">{formatQty(stats.manpower)}</span>
+          ) : noCrew ? (
+            <span className="font-bold text-amber-700 dark:text-amber-300">0</span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </TableCell>
+      ) : null}
+      {show("lostHours") ? (
+        <TableCell className="whitespace-nowrap text-right text-sm tabular-nums">
+          {stats.lostHours > 0 ? (
+            <span className="font-bold text-rose-700 dark:text-rose-300">{formatQty(stats.lostHours)}</span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </TableCell>
+      ) : null}
+      {show("status") ? (
+        <TableCell className="whitespace-nowrap py-1.5">
+          <StatePill state={state} />
+        </TableCell>
+      ) : null}
+      {show("preparedBy") ? (
+        <TableCell className="hidden whitespace-nowrap text-sm 2xl:table-cell" title={preparedBy || undefined}>
+          <span className="block max-w-[130px] truncate">{preparedBy || "—"}</span>
+        </TableCell>
+      ) : null}
       <TableCell className="whitespace-nowrap py-1.5 text-right">
         <div className="flex items-center justify-end gap-1">
           <Button

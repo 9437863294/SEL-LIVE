@@ -33,6 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import { daysInRange, dprNumber, type DprEntry } from "@/lib/project-management-dpr";
 import { dprLogSheetStats } from "@/lib/project-management-dpr-log";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   dprProgressRecordState,
   dprRecordDeleteAction,
@@ -127,8 +128,11 @@ const agoText = (isoDate: string, today: string): string => {
 };
 
 export interface ProgressRecordViewProps {
-  /** The register as `useDprData` gives it; only these parts are read. */
-  data: Pick<DprDataState, "boqItems" | "decimalsFor" | "isLoading">;
+  /**
+   * The register as `useDprData` gives it; only these parts are read — the settings for the columns
+   * hidden in Settings › Columns (every column without them).
+   */
+  data: Pick<DprDataState, "boqItems" | "decimalsFor" | "isLoading"> & Partial<Pick<DprDataState, "settings">>;
   /** Null when the address names a sheet that is no longer there (or not read yet). */
   entry: DprEntry | null;
   access: DprRecordAccess;
@@ -240,6 +244,22 @@ export function ReopenSheetDialog({
   );
 }
 
+/** The work lines' fixed columns, in order, with their widths (px) — Settings › Columns "progress-record". */
+const LINE_WIDTH = {
+  unit: 60,
+  planned: 96,
+  actual: 96,
+  vsPlan: 120,
+  rate: 88,
+  plannedValue: 124,
+  actualValue: 124,
+  remarks: 200,
+} as const;
+const LINE_COLUMNS = Object.keys(LINE_WIDTH) as Array<keyof typeof LINE_WIDTH>;
+/** The plant table's figure columns and widths (px) — "progress-record-plant". */
+const PLANT_WIDTH = { deployed: 104, runningHours: 96, idleHours: 80 } as const;
+const PLANT_COLUMNS = Object.keys(PLANT_WIDTH) as Array<keyof typeof PLANT_WIDTH>;
+
 function RecordBody({
   data,
   entry,
@@ -268,7 +288,18 @@ function RecordBody({
   const editAction = dprRecordEditAction(entry, access);
   const deleteAction = dprRecordDeleteAction(entry, access);
 
+  /** Whether a column shows (Settings › Columns, "progress-record"); SL No and the BOQ line always do. */
+  const show = useMemo(() => dprColumnsShown(data.settings?.hiddenColumns, "progress-record"), [data.settings?.hiddenColumns]);
+  const plantShow = useMemo(() => dprColumnsShown(data.settings?.hiddenColumns, "progress-record-plant"), [data.settings?.hiddenColumns]);
+  /** The fixed columns shown, in order, and their widths (px); the BOQ line takes what is left. */
+  const lineColumns = LINE_COLUMNS.filter((column) => show(column));
+  /** Before the two value columns: what the Value row's label spans. */
+  const valueLabelSpan = 2 + lineColumns.filter((column) => column !== "plannedValue" && column !== "actualValue" && column !== "remarks").length;
+  const showValueRow = show("plannedValue") || show("actualValue");
+
   const lines = (entry.lines ?? []).filter(Boolean);
+  /** Wide enough for the longest SL No, so a sub-item's number is never cut short. */
+  const slWidth = dprSlNoColumnWidth(lines.map((line) => line.boqSlNo || line.erpSlNo || itemById.get(line.boqItemId)?.boqSlNo));
   const manpower = (entry.manpower ?? []).filter(Boolean);
   const equipment = (entry.equipment ?? []).filter(Boolean);
   const trades = new Set(manpower.map((row) => (row.trade ?? "").trim().toLowerCase()).filter(Boolean)).size;
@@ -423,48 +454,52 @@ function RecordBody({
           // columns (980px) beside an auto description column that keeps at least 300px of the
           // minimum width, sideways scroll on a phone. No Location or Agency: the sheet stopped
           // asking for them (user, 2026-11-21).
-          <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[1280px] table-fixed">
+          <Table
+            stickyHeader
+            containerClassName="max-h-[65vh]"
+            className="table-fixed"
+            style={{ minWidth: slWidth + 300 + lineColumns.reduce((sum, column) => sum + LINE_WIDTH[column], 0) }}
+          >
             <colgroup>
               {/* Wide enough for the longest SL No, so a sub-item's number is never cut short. */}
-              <col
-                style={{
-                  width: dprSlNoColumnWidth(
-                    lines.map((line) => line.boqSlNo || line.erpSlNo || itemById.get(line.boqItemId)?.boqSlNo),
-                  ),
-                }}
-              />
+              <col style={{ width: slWidth }} />
               <col />
-              <col className="w-[60px]" />
-              <col className="w-[96px]" />
-              <col className="w-[96px]" />
-              <col className="w-[120px]" />
-              <col className="w-[88px]" />
-              <col className="w-[124px]" />
-              <col className="w-[124px]" />
-              <col className="w-[200px]" />
+              {lineColumns.map((column) => (
+                <col key={column} style={{ width: LINE_WIDTH[column] }} />
+              ))}
             </colgroup>
             <TableHeader>
               <TableRow>
                 <TableHead className="truncate">SL No</TableHead>
                 <TableHead className="truncate">BOQ line</TableHead>
-                <TableHead className="truncate">Unit</TableHead>
-                <TableHead className="truncate text-right" title="The plan for this day, as saved with the sheet">
-                  Planned
-                </TableHead>
-                <TableHead className="truncate text-right">Actual</TableHead>
-                <TableHead className="truncate text-right" title="Actual against the planned snapshot">
-                  vs plan
-                </TableHead>
-                <TableHead className="truncate text-right" title="The BOQ line's rate, per unit">
-                  Rate
-                </TableHead>
-                <TableHead className="truncate text-right" title="Planned × rate">
-                  Planned value
-                </TableHead>
-                <TableHead className="truncate text-right" title="Actual × rate">
-                  Actual value
-                </TableHead>
-                <TableHead className="truncate">Remarks</TableHead>
+                {show("unit") ? <TableHead className="truncate">Unit</TableHead> : null}
+                {show("planned") ? (
+                  <TableHead className="truncate text-right" title="The plan for this day, as saved with the sheet">
+                    Planned
+                  </TableHead>
+                ) : null}
+                {show("actual") ? <TableHead className="truncate text-right">Actual</TableHead> : null}
+                {show("vsPlan") ? (
+                  <TableHead className="truncate text-right" title="Actual against the planned snapshot">
+                    vs plan
+                  </TableHead>
+                ) : null}
+                {show("rate") ? (
+                  <TableHead className="truncate text-right" title="The BOQ line's rate, per unit">
+                    Rate
+                  </TableHead>
+                ) : null}
+                {show("plannedValue") ? (
+                  <TableHead className="truncate text-right" title="Planned × rate">
+                    Planned value
+                  </TableHead>
+                ) : null}
+                {show("actualValue") ? (
+                  <TableHead className="truncate text-right" title="Actual × rate">
+                    Actual value
+                  </TableHead>
+                ) : null}
+                {show("remarks") ? <TableHead className="truncate">Remarks</TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -488,78 +523,109 @@ function RecordBody({
                     <TableCell className="text-sm" title={breakdownTitle({ description, path: item?.path })}>
                       <DprIndentedText text={description} depth={item?.depth ?? 0} />
                     </TableCell>
-                    <TableCell className="truncate text-sm" title={unit || undefined}>
-                      {unit || "—"}
-                    </TableCell>
-                    <TableCell className="truncate text-right text-sm tabular-nums">
-                      {figures.planned > 0 ? (
-                        formatQtyAt(figures.planned, decimals)
-                      ) : (
-                        <span className="font-extrabold text-muted-foreground/50">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="truncate text-right text-sm tabular-nums">
-                      {figures.entered ? (
-                        <span className="font-extrabold">{formatQtyAt(figures.actual, decimals)}</span>
-                      ) : (
-                        <span className="text-xs font-semibold text-muted-foreground">Not entered</span>
-                      )}
-                    </TableCell>
-                    <TableCell
-                      className="truncate text-right text-xs"
-                      title={
-                        figures.entered && figures.planned > 0
-                          ? `Actual ${formatQtyAt(figures.actual, decimals)} against ${formatQtyAt(figures.planned, decimals)} planned`
-                          : undefined
-                      }
-                    >
-                      <VsPlan figures={figures} decimals={decimals} />
-                    </TableCell>
-                    <TableCell className="truncate text-right text-sm tabular-nums text-muted-foreground">
-                      {formatDprRate(rate)}
-                    </TableCell>
-                    <TableCell
-                      className="truncate text-right text-sm tabular-nums text-muted-foreground"
-                      title={rate === null ? NO_RATE : undefined}
-                    >
-                      {rate === null ? <span className="font-extrabold text-muted-foreground/50">—</span> : formatDprValue(figures.planned * rate)}
-                    </TableCell>
-                    <TableCell
-                      className="truncate text-right text-sm font-bold tabular-nums"
-                      title={rate === null ? NO_RATE : undefined}
-                    >
-                      {rate === null || !figures.entered ? (
-                        <span className="font-extrabold text-muted-foreground/50">—</span>
-                      ) : (
-                        formatDprValue(figures.actual * rate)
-                      )}
-                    </TableCell>
-                    <TableCell className="truncate text-sm" title={line.remarks || undefined}>
-                      {line.remarks || <span className="text-muted-foreground">—</span>}
-                    </TableCell>
+                    {show("unit") ? (
+                      <TableCell className="truncate text-sm" title={unit || undefined}>
+                        {unit || "—"}
+                      </TableCell>
+                    ) : null}
+                    {show("planned") ? (
+                      <TableCell className="truncate text-right text-sm tabular-nums">
+                        {figures.planned > 0 ? (
+                          formatQtyAt(figures.planned, decimals)
+                        ) : (
+                          <span className="font-extrabold text-muted-foreground/50">—</span>
+                        )}
+                      </TableCell>
+                    ) : null}
+                    {show("actual") ? (
+                      <TableCell className="truncate text-right text-sm tabular-nums">
+                        {figures.entered ? (
+                          <span className="font-extrabold">{formatQtyAt(figures.actual, decimals)}</span>
+                        ) : (
+                          <span className="text-xs font-semibold text-muted-foreground">Not entered</span>
+                        )}
+                      </TableCell>
+                    ) : null}
+                    {show("vsPlan") ? (
+                      <TableCell
+                        className="truncate text-right text-xs"
+                        title={
+                          figures.entered && figures.planned > 0
+                            ? `Actual ${formatQtyAt(figures.actual, decimals)} against ${formatQtyAt(figures.planned, decimals)} planned`
+                            : undefined
+                        }
+                      >
+                        <VsPlan figures={figures} decimals={decimals} />
+                      </TableCell>
+                    ) : null}
+                    {show("rate") ? (
+                      <TableCell className="truncate text-right text-sm tabular-nums text-muted-foreground">
+                        {formatDprRate(rate)}
+                      </TableCell>
+                    ) : null}
+                    {show("plannedValue") ? (
+                      <TableCell
+                        className="truncate text-right text-sm tabular-nums text-muted-foreground"
+                        title={rate === null ? NO_RATE : undefined}
+                      >
+                        {rate === null ? <span className="font-extrabold text-muted-foreground/50">—</span> : formatDprValue(figures.planned * rate)}
+                      </TableCell>
+                    ) : null}
+                    {show("actualValue") ? (
+                      <TableCell
+                        className="truncate text-right text-sm font-bold tabular-nums"
+                        title={rate === null ? NO_RATE : undefined}
+                      >
+                        {rate === null || !figures.entered ? (
+                          <span className="font-extrabold text-muted-foreground/50">—</span>
+                        ) : (
+                          formatDprValue(figures.actual * rate)
+                        )}
+                      </TableCell>
+                    ) : null}
+                    {show("remarks") ? (
+                      <TableCell className="truncate text-sm" title={line.remarks || undefined}>
+                        {line.remarks || <span className="text-muted-foreground">—</span>}
+                      </TableCell>
+                    ) : null}
                   </TableRow>
                 );
               })}
-              {/* The sheet's value: planned against done, over the lines that have a rate. */}
-              <TableRow className="bg-muted/30 hover:bg-muted/30">
-                <TableCell colSpan={7} className="py-2 text-right text-xs font-extrabold uppercase tracking-wide text-muted-foreground">
-                  Value
-                  {value.unpriced > 0 ? (
-                    <span className="ml-2 font-semibold normal-case tracking-normal">
-                      ({dprUnpricedText(value.unpriced)} — left out)
-                    </span>
+              {/* The sheet's value: planned against done, over the lines that have a rate — while a value column shows. */}
+              {showValueRow ? (
+                <TableRow className="bg-muted/30 hover:bg-muted/30">
+                  <TableCell
+                    colSpan={valueLabelSpan}
+                    className="py-2 text-right text-xs font-extrabold uppercase tracking-wide text-muted-foreground"
+                  >
+                    Value
+                    {value.unpriced > 0 ? (
+                      <span className="ml-2 font-semibold normal-case tracking-normal">
+                        ({dprUnpricedText(value.unpriced)} — left out)
+                      </span>
+                    ) : null}
+                    {/* With Remarks hidden, the share of the planned value moves here. */}
+                    {!show("remarks") && valuePct !== null ? (
+                      <span className="ml-2 font-semibold normal-case tracking-normal">· {Math.round(valuePct)}% of the planned value</span>
+                    ) : null}
+                  </TableCell>
+                  {show("plannedValue") ? (
+                    <TableCell className="py-2 text-right text-sm font-bold tabular-nums text-muted-foreground">
+                      {value.priced > 0 ? formatDprValue(value.planned) : "—"}
+                    </TableCell>
                   ) : null}
-                </TableCell>
-                <TableCell className="py-2 text-right text-sm font-bold tabular-nums text-muted-foreground">
-                  {value.priced > 0 ? formatDprValue(value.planned) : "—"}
-                </TableCell>
-                <TableCell className="py-2 text-right text-sm font-extrabold tabular-nums">
-                  {value.priced > 0 ? formatDprValue(value.actual) : "—"}
-                </TableCell>
-                <TableCell className="truncate py-2 text-xs font-semibold tabular-nums text-muted-foreground">
-                  {valuePct !== null ? `${Math.round(valuePct)}% of the planned value` : ""}
-                </TableCell>
-              </TableRow>
+                  {show("actualValue") ? (
+                    <TableCell className="py-2 text-right text-sm font-extrabold tabular-nums">
+                      {value.priced > 0 ? formatDprValue(value.actual) : "—"}
+                    </TableCell>
+                  ) : null}
+                  {show("remarks") ? (
+                    <TableCell className="truncate py-2 text-xs font-semibold tabular-nums text-muted-foreground">
+                      {valuePct !== null ? `${Math.round(valuePct)}% of the planned value` : ""}
+                    </TableCell>
+                  ) : null}
+                </TableRow>
+              ) : null}
             </TableBody>
           </Table>
         )}
@@ -621,21 +687,24 @@ function RecordBody({
           {equipment.length === 0 ? (
             <p className="px-4 py-4 text-sm text-muted-foreground sm:px-5">No plant was recorded on this sheet.</p>
           ) : (
-            <Table className="min-w-[500px] table-fixed">
+            <Table
+              className="table-fixed"
+              style={{ minWidth: 72 + 220 + PLANT_COLUMNS.filter((column) => plantShow(column)).reduce((sum, column) => sum + PLANT_WIDTH[column], 0) }}
+            >
               <colgroup>
                 <col className="w-[72px]" />
                 <col />
-                <col className="w-[104px]" />
-                <col className="w-[96px]" />
-                <col className="w-[80px]" />
+                {PLANT_COLUMNS.filter((column) => plantShow(column)).map((column) => (
+                  <col key={column} style={{ width: PLANT_WIDTH[column] }} />
+                ))}
               </colgroup>
               <TableHeader>
                 <TableRow>
                   <TableHead className="truncate">SL No</TableHead>
                   <TableHead className="truncate">Plant</TableHead>
-                  <TableHead className="truncate text-right">Deployed</TableHead>
-                  <TableHead className="truncate text-right">Running h</TableHead>
-                  <TableHead className="truncate text-right">Idle h</TableHead>
+                  {plantShow("deployed") ? <TableHead className="truncate text-right">Deployed</TableHead> : null}
+                  {plantShow("runningHours") ? <TableHead className="truncate text-right">Running h</TableHead> : null}
+                  {plantShow("idleHours") ? <TableHead className="truncate text-right">Idle h</TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -645,13 +714,19 @@ function RecordBody({
                     <TableCell className="truncate text-sm font-semibold" title={row.name || undefined}>
                       {row.name || "—"}
                     </TableCell>
-                    <TableCell className="text-right text-sm font-extrabold tabular-nums">
-                      {formatQty(dprNumber(row.deployed))}
-                    </TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">
-                      {formatQty(dprNumber(row.runningHours))}
-                    </TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{formatQty(dprNumber(row.idleHours))}</TableCell>
+                    {plantShow("deployed") ? (
+                      <TableCell className="text-right text-sm font-extrabold tabular-nums">
+                        {formatQty(dprNumber(row.deployed))}
+                      </TableCell>
+                    ) : null}
+                    {plantShow("runningHours") ? (
+                      <TableCell className="text-right text-sm tabular-nums">
+                        {formatQty(dprNumber(row.runningHours))}
+                      </TableCell>
+                    ) : null}
+                    {plantShow("idleHours") ? (
+                      <TableCell className="text-right text-sm tabular-nums">{formatQty(dprNumber(row.idleHours))}</TableCell>
+                    ) : null}
                   </TableRow>
                 ))}
               </TableBody>

@@ -31,7 +31,7 @@
  * the permissions and the URL, and does the writes.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { nanoid } from "nanoid";
 import {
@@ -59,7 +59,8 @@ import {
   type DprManpowerLine,
   type DprScope,
 } from "@/lib/project-management-dpr";
-import { dprCalendar, dprShortDate, indexDprActuals } from "@/lib/project-management-dpr-plan";
+import { dprCalendar, dprShortDate, dprSiteProjectionsOn, indexDprActuals } from "@/lib/project-management-dpr-plan";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   checkDprSiteEntry,
   dprMonthOf,
@@ -82,6 +83,7 @@ import {
   dprSiteBefore,
   dprSiteItemLabel,
   rollUpDprSiteChange,
+  rollUpDprSiteFigures,
   type DprSiteDayItem,
   type DprSiteDayLeaf,
 } from "@/lib/project-management-dpr-site-items";
@@ -585,8 +587,16 @@ function SiteEntryForm({
     [data.boqLines, data.siteTree, data.plan, monthRange, scope, progress],
   );
   const dayItemById = useMemo(() => new Map(dayItems.map((day) => [day.item.id, day])), [dayItems]);
-  /** The month's targets: items with anything projected on them or under them — what "Select items" offers. */
-  const allTargets = useMemo(() => dayItems.filter((day) => day.target > 0), [dayItems]);
+  /** Site progress plans its items (Settings › Site progress). Off: no targets, every item is open to enter. */
+  const projectionsOn = dprSiteProjectionsOn(data.settings);
+  /**
+   * The month's targets: items with anything projected on them or under them — what "Select items"
+   * offers. With no projections, every item of the scope (none is "unplanned").
+   */
+  const allTargets = useMemo(
+    () => (projectionsOn ? dayItems.filter((day) => day.target > 0) : dayItems),
+    [dayItems, projectionsOn],
+  );
   const targetById = useMemo(() => new Map(allTargets.map((day) => [day.item.id, day])), [allTargets]);
 
   /** The items on the table: picked targets in register order, then unplanned work as added. */
@@ -636,6 +646,27 @@ function SiteEntryForm({
       (id) => typedQty(rows[id]?.qty),
     );
   }, [data.siteTree, rows, progress, date, validDate]);
+
+  /**
+   * Everything counted up to the day — from the start, any month — with today's typed figures, rolled
+   * up every level: done to date against the scope.
+   */
+  const toDateRolled = useMemo(() => {
+    const upTo = { startDate: "", endDate: validDate ? date : "9999-12-31" };
+    return rollUpDprSiteFigures(data.siteTree, (id) => progress.line(id, upTo) + typedQty(rows[id]?.qty));
+  }, [data.siteTree, rows, progress, date, validDate]);
+  /** A line's scope: the item's quantity (1 unit where none is given), a sub-item's share of it. */
+  const scopeOf = (id: string): WorkScope => {
+    const node = data.siteTree.nodes.get(id);
+    const root = node ? (data.siteTree.nodes.get(node.boqItemId) ?? node) : null;
+    const given = (itemById.get(root?.id ?? "")?.boqQty ?? 0) > 0;
+    return { qty: node?.qty ?? 0, given };
+  };
+  /** The columns shown: Settings › Columns, less the projections' where Site progress has none. */
+  const workColumns = useMemo(() => {
+    const shown = dprColumnsShown(data.settings.hiddenColumns, "site-entry");
+    return WORK_COLUMNS.filter((column) => shown(column) && (projectionsOn || (column !== "target" && column !== "monthBalance")));
+  }, [data.settings.hiddenColumns, projectionsOn]);
 
   /**
    * Lines on the stored entry that are no longer a place to type — a sub-item given sub-items of its
@@ -798,6 +829,7 @@ function SiteEntryForm({
       settings: data.settings,
       projectDates: data.projectDates,
       canRecordAnyDate: canReopen,
+      projections: projectionsOn,
       leafOf: (key) => leafByKey.get(key)?.info ?? null,
     });
     const warnings = submit ? check.warnings : [];
@@ -982,6 +1014,18 @@ function SiteEntryForm({
     }, 0);
     return (share / allTargets.length) * 100;
   })();
+  /**
+   * With no projections: each item's done to date over its scope (capped at all of it), averaged over
+   * the scope's items — they are in different units, so never added.
+   */
+  const scopePct = (() => {
+    if (dayItems.length === 0) return null;
+    const share = dayItems.reduce((sum, day) => {
+      const whole = scopeOf(day.item.id).qty;
+      return sum + (whole > 0 ? Math.min(1, Math.max(0, toDateRolled.get(day.item.id) ?? 0) / whole) : 0);
+    }, 0);
+    return (share / dayItems.length) * 100;
+  })();
   const leafTotal = cards.reduce((sum, card) => sum + card.day.leaves.length, 0);
   const leafEntered = cards.reduce(
     (sum, card) => sum + card.day.leaves.filter((leaf) => (rows[leaf.key]?.qty ?? "").trim() !== "").length,
@@ -1007,24 +1051,37 @@ function SiteEntryForm({
       {/* ── The month, the day and the sheet's pool, at a glance ─────────────────────────────── */}
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border/60 bg-border/60 shadow-sm lg:grid-cols-4">
         <DprKpiCard
-          label={`${dprMonthShort(month)} projection`}
+          label={projectionsOn ? `${dprMonthShort(month)} projection` : `${scope} items`}
           value={`${allTargets.length} item${allTargets.length === 1 ? "" : "s"}`}
           detail={
             subActivities > 0
               ? `${subActivities} sub-item${subActivities === 1 ? "" : "s"} to enter on, under ${brokenDown} item${brokenDown === 1 ? "" : "s"}`
               : allTargets.length === 0
-                ? `Nothing planned for ${scope}`
+                ? projectionsOn
+                  ? `Nothing planned for ${scope}`
+                  : `No ${scope} items yet`
                 : "Entered on the items themselves"
           }
         />
-        <DprKpiCard
-          label={`Site done (${dprMonthShort(month)})`}
-          value={monthPct === null ? "—" : `${formatQtyAt(monthPct, 1)}%`}
-          valueClassName="text-emerald-700 dark:text-emerald-300"
-          info="Each target item's progress this month — submitted days plus what is typed today — against its target, averaged over the items. Items are in different units, so their quantities are never added."
-        >
-          {monthPct !== null ? <DprKpiBar pct={monthPct} /> : null}
-        </DprKpiCard>
+        {projectionsOn ? (
+          <DprKpiCard
+            label={`Site done (${dprMonthShort(month)})`}
+            value={monthPct === null ? "—" : `${formatQtyAt(monthPct, 1)}%`}
+            valueClassName="text-emerald-700 dark:text-emerald-300"
+            info="Each target item's progress this month — submitted days plus what is typed today — against its target, averaged over the items. Items are in different units, so their quantities are never added."
+          >
+            {monthPct !== null ? <DprKpiBar pct={monthPct} /> : null}
+          </DprKpiCard>
+        ) : (
+          <DprKpiCard
+            label="Done to date"
+            value={scopePct === null ? "—" : `${formatQtyAt(scopePct, 1)}%`}
+            valueClassName="text-emerald-700 dark:text-emerald-300"
+            info="Each item's work to date — every submitted day plus what is typed today — against its scope, averaged over the scope's items. Items are in different units, so their quantities are never added."
+          >
+            {scopePct !== null ? <DprKpiBar pct={scopePct} /> : null}
+          </DprKpiCard>
+        )}
         <DprKpiCard
           label="Today's lines entered"
           value={`${leafEntered} / ${leafTotal}`}
@@ -1043,10 +1100,15 @@ function SiteEntryForm({
         title={`Work done — ${monthText} breakdown`}
         info={
               <InfoTip label="About the work done">
-                The month&apos;s targets come from the site&apos;s own projections (Site targets). Enter today&apos;s quantity on each
+                {projectionsOn
+                  ? "The month's targets come from the site's own projections (Site targets). "
+                  : "Site progress has no projections on this project (Settings › Site progress), so every item can be entered on and nothing is measured against a plan. "}
+                Enter today&apos;s quantity on each
                 line worked — the lowest sub-item of an item, or the item itself where it has none. Every sub-item above
-                and the item add their lines up by share. Target is what the projections plan for it this month; Prev done
-                is what was submitted on other days this month. Leave a line blank if nothing was done on it. When you add items, the
+                and the item add their lines up by share. Scope is the item&apos;s whole quantity (a sub-item&apos;s share of it); Done
+                to date is everything submitted up to this day, today included, and Scope balance what is left of it.
+                {projectionsOn ? " Target is what the projections plan for it this month, and Month balance what is left of it." : ""} Prev
+                done is what was submitted on other days this month. Columns can be hidden in Settings › Columns. Leave a line blank if nothing was done on it. When you add items, the
                 ones already on the day fold down to their own row; the arrow beside an item opens or folds it, and Expand
                 all opens them all. Figures under a folded item are kept.
               </InfoTip>
@@ -1054,7 +1116,7 @@ function SiteEntryForm({
         subtitle={
           <>
               Enter today&apos;s executed quantity on the lowest sub-items. Everything above them adds up by itself.
-              {allTargets.length > 0 ? ` ${shownTargets} of ${allTargets.length} target items on this day.` : ""}
+              {projectionsOn && allTargets.length > 0 ? ` ${shownTargets} of ${allTargets.length} target items on this day.` : ""}
           </>
         }
         toolbar={
@@ -1097,7 +1159,7 @@ function SiteEntryForm({
                 Select items
               </Button>
             ) : null}
-            {editable ? (
+            {editable && projectionsOn ? (
               <Button
                 type="button"
                 variant="outline"
@@ -1118,10 +1180,11 @@ function SiteEntryForm({
           allTargets.length === 0 ? (
             <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
               <DprGradientChip icon={Inbox} colours={["#c7d2fe", "#4f46e5"]} className="h-12 w-12 rounded-2xl" iconClassName="h-6 w-6" />
-              <b className="text-sm">Nothing is planned for {scope} in {monthText}</b>
+              <b className="text-sm">{projectionsOn ? `Nothing is planned for ${scope} in ${monthText}` : `No ${scope} items yet`}</b>
               <span className="max-w-md text-xs text-muted-foreground">
-                Targets come from the site&apos;s own projections in Site targets. Work done on an item anyway can still be
-                entered — Add unplanned item.
+                {projectionsOn
+                  ? "Targets come from the site's own projections in Site targets. Work done on an item anyway can still be entered — Add unplanned item."
+                  : "Add the site's items in Site targets › Items, then enter the day's work on them here."}
               </span>
             </div>
           ) : (
@@ -1129,7 +1192,7 @@ function SiteEntryForm({
               <DprGradientChip icon={ListChecks} colours={["#c7d2fe", "#4f46e5"]} className="h-12 w-12 rounded-2xl" iconClassName="h-6 w-6" />
               <b className="text-sm">{editable ? "Select the items worked on today" : "No items were entered on this day"}</b>
               <span className="max-w-md text-xs text-muted-foreground">
-                {allTargets.length} {scope} item{allTargets.length === 1 ? " is" : "s are"} projected for {monthText}.
+                {allTargets.length} {scope} item{allTargets.length === 1 ? " is" : "s are"} {projectionsOn ? `projected for ${monthText}` : "on the site's list"}.
                 {editable ? " Pick the ones worked on today — only those open here, with their breakdown." : ""}
               </span>
               {editable ? (
@@ -1164,6 +1227,9 @@ function SiteEntryForm({
             rows={rows}
             editable={editable}
             todayRolled={todayRolled}
+            toDateRolled={toDateRolled}
+            scopeOf={scopeOf}
+            columns={workColumns}
             qty={qty}
             itemsHref={canBreakDown ? targetsHref : null}
             onEditRow={editRow}
@@ -1348,22 +1414,34 @@ function SiteEntryForm({
       <DprBoqLinePickerDialog
         open={pickerMode === "targets"}
         onOpenChange={(open) => setPickerMode(open ? "targets" : null)}
-        title={`Select items · ${monthText} targets`}
-        description={`The ${scope} items projected for ${monthText}. Tick the ones worked on today: they open on the table, with their breakdown, to enter.`}
-        emptyText={`Every ${scope} target item for ${monthText} is already on this day.`}
+        title={projectionsOn ? `Select items · ${monthText} targets` : "Select items"}
+        description={
+          projectionsOn
+            ? `The ${scope} items projected for ${monthText}. Tick the ones worked on today: they open on the table, with their breakdown, to enter.`
+            : `The site's ${scope} items. Tick the ones worked on today: they open on the table, with their breakdown, to enter.`
+        }
+        emptyText={projectionsOn ? `Every ${scope} target item for ${monthText} is already on this day.` : `Every ${scope} item is already on this day.`}
         lineLabel="Item"
         candidates={targetPickable}
         decimalsFor={decimalsFor}
         balanceOf={(item) => {
+          if (!projectionsOn) {
+            const whole = scopeOf(item.id).qty;
+            return whole > 0 ? Math.max(0, whole - doneByItem.total(item.id)) : null;
+          }
           const day = targetById.get(item.id);
           return day ? Math.max(0, day.target - (day.done.get(item.id) ?? 0)) : null;
         }}
-        balanceTitle="The month's target less what the site entered on other days"
-        planned={{
-          of: (item) => targetById.get(item.id)?.target ?? null,
-          title: `Target for ${monthText}, from the site's projections`,
-          label: "Target",
-        }}
+        balanceTitle={projectionsOn ? "The month's target less what the site entered on other days" : "The item's scope less everything submitted on it"}
+        planned={
+          projectionsOn
+            ? {
+                of: (item) => targetById.get(item.id)?.target ?? null,
+                title: `Target for ${monthText}, from the site's projections`,
+                label: "Target",
+              }
+            : undefined
+        }
         onAdd={pickItems}
       />
       <DprBoqLinePickerDialog
@@ -1416,11 +1494,71 @@ const dprMonthShort = (month: string): string => formatDprMonth(month).split(" "
 /** Indentation for a level of sub-items, in the item column — it stops moving right after twelve. */
 const indentFor = (depth: number): number => Math.min(Math.max(0, depth), 12) * 16;
 
+/**
+ * The columns the table can show, in order (Settings › Columns lists them as "site-entry"). Scope,
+ * done to date, its share of the scope and the balance to it measure each line against the whole job
+ * (the user, 2026-12-16: "it should show the scope qty and upto date qty against the scope like
+ * done"); the month's target and the balance to it are the projections' and go when Site progress
+ * has none (Settings › Site progress).
+ */
+type WorkColumn =
+  | "slNo"
+  | "item"
+  | "unit"
+  | "scope"
+  | "target"
+  | "prevDone"
+  | "today"
+  | "toDate"
+  | "scopePct"
+  | "monthBalance"
+  | "scopeBalance"
+  | "remarks";
+
+const WORK_COLUMNS: readonly WorkColumn[] = [
+  "slNo",
+  "item",
+  "unit",
+  "scope",
+  "target",
+  "prevDone",
+  "today",
+  "toDate",
+  "scopePct",
+  "monthBalance",
+  "scopeBalance",
+  "remarks",
+];
+
+/** Each column's width (px); the item column takes what is left (pinned on a phone). */
+const WORK_WIDTH: Record<Exclude<WorkColumn, "slNo" | "item">, number> = {
+  // Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off.
+  unit: 104,
+  scope: 110,
+  target: 110,
+  prevDone: 104,
+  today: 140,
+  toDate: 116,
+  scopePct: 96,
+  monthBalance: 116,
+  scopeBalance: 116,
+  remarks: 220,
+};
+
+/** A line's scope: its quantity, and whether the item's quantity was given (else read as 1 unit). */
+interface WorkScope {
+  qty: number;
+  given: boolean;
+}
+
 function WorkTable({
   cards,
   rows,
   editable,
   todayRolled,
+  toDateRolled,
+  scopeOf,
+  columns,
   qty,
   itemsHref,
   onEditRow,
@@ -1436,6 +1574,12 @@ function WorkTable({
   editable: boolean;
   /** Today's typed figures rolled up every level of the tree. */
   todayRolled: ReadonlyMap<string, number>;
+  /** Everything counted up to the day, today's typed figures included, rolled up every level. */
+  toDateRolled: ReadonlyMap<string, number>;
+  /** A line's scope (an item, or a sub-item: its share of the item's). */
+  scopeOf: (id: string) => WorkScope;
+  /** The columns shown: Settings › Columns, less the projections' where Site progress has none. */
+  columns: readonly WorkColumn[];
   qty: (value: number, unit: string) => string;
   /** Site targets › Items, where sub-items are added; null without Break Down. */
   itemsHref: string | null;
@@ -1465,39 +1609,72 @@ function WorkTable({
   if (shown.length === 0) {
     return <p className="px-4 py-8 text-center text-sm text-muted-foreground">No item on this day matches “{filter.trim()}”.</p>;
   }
+  const has = (column: WorkColumn) => columns.includes(column);
+  // The item column keeps at least 280 px beside the others.
+  const minWidth = slWidth + 280 + columns.reduce((sum, column) => sum + (column in WORK_WIDTH ? WORK_WIDTH[column as keyof typeof WORK_WIDTH] : 0), 0);
+  const head = "text-[11px] uppercase tracking-wider";
+  const headOf: Record<WorkColumn, ReactNode> = {
+    slNo: <TableHead className={head}>SL No</TableHead>,
+    item: <TableHead className={cn(head, DPR_PIN_HEAD)}>Item / sub-item</TableHead>,
+    unit: <TableHead className={head}>Unit</TableHead>,
+    scope: (
+      <TableHead className={cn("text-right", head)} title="The item's whole quantity; a sub-item's share of it">
+        Scope
+      </TableHead>
+    ),
+    target: (
+      <TableHead className={cn("text-right", head)} title="What the projections plan for it this month">
+        {monthShort} target
+      </TableHead>
+    ),
+    prevDone: (
+      <TableHead className={cn("text-right", head)} title="Submitted on other days this month">
+        Prev done
+      </TableHead>
+    ),
+    today: <TableHead className={cn("bg-indigo-50/60 text-right text-indigo-900", head)}>Today ({todayLabel})</TableHead>,
+    toDate: (
+      <TableHead className={cn("text-right", head)} title="Everything submitted up to this day, from the start — today's figures included">
+        Done to date
+      </TableHead>
+    ),
+    scopePct: (
+      <TableHead className={cn("text-right", head)} title="Done to date ÷ scope">
+        % of scope
+      </TableHead>
+    ),
+    monthBalance: (
+      <TableHead className={cn("text-right", head)} title="The month's target less what is done this month, today included">
+        Month balance
+      </TableHead>
+    ),
+    scopeBalance: (
+      <TableHead className={cn("text-right", head)} title="Scope less done to date — what is left of the whole job">
+        Scope balance
+      </TableHead>
+    ),
+    remarks: <TableHead className={head}>Site remarks</TableHead>,
+  };
   return (
     <div className="min-w-0 overflow-x-auto">
       {/* On a phone the item column stays pinned while the figures scroll beside it (DPR_PIN_*). */}
-      <Table className={cn("min-w-[1120px] table-fixed", DPR_PIN_TABLE)}>
+      <Table className={cn("table-fixed", DPR_PIN_TABLE)} style={{ minWidth }}>
         <colgroup>
-          <col style={{ width: slWidth }} />
-          <col className={DPR_PIN_COL} />
-          {/* Wide enough for "SQ.MTRS."; a longer unit wraps rather than being cut off. */}
-          <col className="w-[104px]" />
-          <col className="w-[110px]" />
-          <col className="w-[104px]" />
-          <col className="w-[140px]" />
-          <col className="w-[104px]" />
-          <col className="w-[220px]" />
+          {columns.map((column) =>
+            column === "slNo" ? (
+              <col key={column} style={{ width: slWidth }} />
+            ) : column === "item" ? (
+              <col key={column} className={DPR_PIN_COL} />
+            ) : (
+              <col key={column} style={{ width: WORK_WIDTH[column] }} />
+            ),
+          )}
         </colgroup>
         <TableHeader>
           <TableRow className="bg-muted/40 hover:bg-muted/40">
-            <TableHead className="text-[11px] uppercase tracking-wider">SL No</TableHead>
-            <TableHead className={cn("text-[11px] uppercase tracking-wider", DPR_PIN_HEAD)}>Item / sub-item</TableHead>
-            <TableHead className="text-[11px] uppercase tracking-wider">Unit</TableHead>
-            <TableHead className="text-right text-[11px] uppercase tracking-wider" title="What the projections plan for it this month">
-              {monthShort} target
-            </TableHead>
-            <TableHead className="text-right text-[11px] uppercase tracking-wider" title="Submitted on other days this month">
-              Prev done
-            </TableHead>
-            <TableHead className="bg-indigo-50/60 text-right text-[11px] uppercase tracking-wider text-indigo-900">
-              Today ({todayLabel})
-            </TableHead>
-            <TableHead className="text-right text-[11px] uppercase tracking-wider" title="Target less done, today included">
-              Balance
-            </TableHead>
-            <TableHead className="text-[11px] uppercase tracking-wider">Site remarks</TableHead>
+            {columns.map((column) => (
+              <Fragment key={column}>{headOf[column]}</Fragment>
+            ))}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -1508,6 +1685,10 @@ function WorkTable({
               rows={rows}
               editable={editable}
               todayRolled={todayRolled}
+              toDateRolled={toDateRolled}
+              scopeOf={scopeOf}
+              has={has}
+              columns={columns}
               qty={qty}
               itemsHref={itemsHref}
               onEditRow={onEditRow}
@@ -1522,12 +1703,44 @@ function WorkTable({
   );
 }
 
+/** A line's scope: its figure, grey (with why on hover) where the item's quantity was not given. */
+function ScopeCell({ scope, unit, qty, strong }: { scope: WorkScope; unit: string; qty: (value: number, unit: string) => string; strong?: boolean }) {
+  return (
+    <TableCell
+      className={cn("text-right align-top tabular-nums", strong && "font-semibold", !scope.given && "text-muted-foreground")}
+      title={scope.given ? undefined : "The item has no quantity of its own, so it is read as 1 unit — give it its quantity on Site targets › Items"}
+    >
+      {scope.qty > 0 ? qty(scope.qty, unit) : "—"}
+    </TableCell>
+  );
+}
+
+/** Done to date over the scope, in percent; green once the scope is done. */
+function ScopePctCell({ toDate, scope }: { toDate: number; scope: WorkScope }) {
+  const pct = scope.qty > 0 ? (toDate / scope.qty) * 100 : null;
+  return (
+    <TableCell
+      className={cn(
+        "text-right align-top tabular-nums",
+        pct !== null && pct >= 100 - 1e-9 && "font-bold text-emerald-700 dark:text-emerald-300",
+        !scope.given && "text-muted-foreground",
+      )}
+    >
+      {pct === null ? "—" : `${formatQtyAt(pct, 1)}%`}
+    </TableCell>
+  );
+}
+
 /** One item's rows: the item, then its sub-items, level by level, however deep. */
 function ItemRows({
   card,
   rows,
   editable,
   todayRolled,
+  toDateRolled,
+  scopeOf,
+  has,
+  columns,
   qty,
   itemsHref,
   onEditRow,
@@ -1539,6 +1752,10 @@ function ItemRows({
   rows: RowsState;
   editable: boolean;
   todayRolled: ReadonlyMap<string, number>;
+  toDateRolled: ReadonlyMap<string, number>;
+  scopeOf: (id: string) => WorkScope;
+  has: (column: WorkColumn) => boolean;
+  columns: readonly WorkColumn[];
   qty: (value: number, unit: string) => string;
   itemsHref: string | null;
   onEditRow: (key: string, patch: Partial<RowState>) => void;
@@ -1560,6 +1777,29 @@ function ItemRows({
   const todayItem = hasSubItems ? (todayRolled.get(item.id) ?? 0) : typedQty(rows[itemKey]?.qty);
   const doneItem = done.get(item.id) ?? 0;
   const balance = day.target - doneItem - todayItem;
+  const itemScope = scopeOf(item.id);
+  const itemToDate = toDateRolled.get(item.id) ?? 0;
+  // The scope balance and % of scope only follow the plan's "unplanned" rule for the month columns.
+  const itemCells: Record<Exclude<WorkColumn, "slNo" | "item">, ReactNode> = {
+    unit: <TableCell className="whitespace-normal break-words align-top text-muted-foreground">{unit || "—"}</TableCell>,
+    scope: <ScopeCell scope={itemScope} unit={unit} qty={qty} strong />,
+    target: <TableCell className="text-right align-top font-semibold tabular-nums">{unplanned ? "—" : qty(day.target, unit)}</TableCell>,
+    prevDone: <TableCell className="text-right align-top tabular-nums">{qty(doneItem, unit)}</TableCell>,
+    today: hasSubItems ? (
+      <TableCell className="bg-indigo-50/60 text-right align-top font-extrabold tabular-nums text-indigo-800">{qty(todayItem, unit)}</TableCell>
+    ) : (
+      <TodayCell lineKey={itemKey} row={rows[itemKey]} unit={unit} editable={editable} qty={qty} fieldLabel={itemLabel} onEditRow={onEditRow} />
+    ),
+    toDate: <TableCell className="text-right align-top font-semibold tabular-nums">{qty(itemToDate, unit)}</TableCell>,
+    scopePct: <ScopePctCell toDate={itemToDate} scope={itemScope} />,
+    monthBalance: <BalanceCell value={unplanned ? null : balance} unit={unit} qty={qty} />,
+    scopeBalance: <BalanceCell value={itemScope.qty > 0 ? itemScope.qty - itemToDate : null} unit={unit} qty={qty} />,
+    remarks: hasSubItems ? (
+      <TableCell className="align-top text-[11px] font-normal text-muted-foreground">Auto-summed from sub-items</TableCell>
+    ) : (
+      <RemarkCell lineKey={itemKey} row={rows[itemKey]} editable={editable} fieldLabel={itemLabel} onEditRow={onEditRow} />
+    ),
+  };
 
   return (
     <>
@@ -1576,9 +1816,11 @@ function ItemRows({
             : undefined
         }
       >
-        <TableCell className="align-top">
-          <DprSlNoPill slNo={item.boqSlNo || item.erpSlNo || ""} seed={item.id} />
-        </TableCell>
+        {has("slNo") ? (
+          <TableCell className="align-top">
+            <DprSlNoPill slNo={item.boqSlNo || item.erpSlNo || ""} seed={item.id} />
+          </TableCell>
+        ) : null}
         <TableCell className={cn("align-top", DPR_PIN_CELL, DPR_PIN_TINT)}>
           <span className="flex min-w-0 items-start gap-1.5">
             {hasSubItems ? (
@@ -1640,21 +1882,8 @@ function ItemRows({
             ) : null}
           </span>
         </TableCell>
-        <TableCell className="whitespace-normal break-words align-top text-muted-foreground">{unit || "—"}</TableCell>
-        <TableCell className="text-right align-top font-semibold tabular-nums">{unplanned ? "—" : qty(day.target, unit)}</TableCell>
-        <TableCell className="text-right align-top tabular-nums">{qty(doneItem, unit)}</TableCell>
-        {hasSubItems ? (
-          <>
-            <TableCell className="bg-indigo-50/60 text-right align-top font-extrabold tabular-nums text-indigo-800">{qty(todayItem, unit)}</TableCell>
-            <BalanceCell value={unplanned ? null : balance} unit={unit} qty={qty} />
-            <TableCell className="align-top text-[11px] font-normal text-muted-foreground">Auto-summed from sub-items</TableCell>
-          </>
-        ) : (
-          <>
-            <TodayCell lineKey={itemKey} row={rows[itemKey]} unit={unit} editable={editable} qty={qty} fieldLabel={itemLabel} onEditRow={onEditRow} />
-            <BalanceCell value={unplanned ? null : balance} unit={unit} qty={qty} />
-            <RemarkCell lineKey={itemKey} row={rows[itemKey]} editable={editable} fieldLabel={itemLabel} onEditRow={onEditRow} />
-          </>
+        {columns.map((column) =>
+          column === "slNo" || column === "item" ? null : <Fragment key={column}>{itemCells[column]}</Fragment>,
         )}
       </TableRow>
 
@@ -1665,9 +1894,31 @@ function ItemRows({
         const nodePlanned = planned.get(node.id) ?? 0;
         const nodeUnit = node.unit;
         const label = dprSiteItemLabel(node);
+        const nodeScope = scopeOf(node.id);
+        const nodeToDate = toDateRolled.get(node.id) ?? 0;
+        const cells: Record<Exclude<WorkColumn, "slNo" | "item">, ReactNode> = {
+          unit: <TableCell className="whitespace-normal break-words text-muted-foreground">{nodeUnit || "—"}</TableCell>,
+          scope: <ScopeCell scope={nodeScope} unit={nodeUnit} qty={qty} />,
+          target: <TableCell className="text-right tabular-nums">{unplanned ? "—" : qty(nodePlanned, nodeUnit)}</TableCell>,
+          prevDone: <TableCell className="text-right tabular-nums">{qty(nodeDone, nodeUnit)}</TableCell>,
+          today: node.isLeaf ? (
+            <TodayCell lineKey={lineKey} row={rows[lineKey]} unit={nodeUnit} editable={editable} qty={qty} fieldLabel={label} onEditRow={onEditRow} />
+          ) : (
+            <TableCell className="bg-indigo-50/30 text-right font-extrabold tabular-nums">{qty(today, nodeUnit)}</TableCell>
+          ),
+          toDate: <TableCell className={cn("text-right tabular-nums", !node.isLeaf && "font-semibold")}>{qty(nodeToDate, nodeUnit)}</TableCell>,
+          scopePct: <ScopePctCell toDate={nodeToDate} scope={nodeScope} />,
+          monthBalance: <BalanceCell value={unplanned ? null : nodePlanned - nodeDone - today} unit={nodeUnit} qty={qty} />,
+          scopeBalance: <BalanceCell value={nodeScope.qty > 0 ? nodeScope.qty - nodeToDate : null} unit={nodeUnit} qty={qty} />,
+          remarks: node.isLeaf ? (
+            <RemarkCell lineKey={lineKey} row={rows[lineKey]} editable={editable} fieldLabel={label} onEditRow={onEditRow} />
+          ) : (
+            <TableCell className="text-[11px] text-muted-foreground">Sub-group total</TableCell>
+          ),
+        };
         return (
           <TableRow key={node.id} className={cn(!node.isLeaf && "bg-muted/10")}>
-            <TableCell />
+            {has("slNo") ? <TableCell /> : null}
             <TableCell className={cn(DPR_PIN_CELL, !node.isLeaf && DPR_PIN_TINT_SOFT)}>
               <span
                 className={cn("flex min-w-0 items-center gap-1.5 text-[12.5px]", node.isLeaf ? "font-medium" : "font-bold")}
@@ -1687,19 +1938,8 @@ function ItemRows({
                 </span>
               </span>
             </TableCell>
-            <TableCell className="whitespace-normal break-words text-muted-foreground">{nodeUnit || "—"}</TableCell>
-            <TableCell className="text-right tabular-nums">{unplanned ? "—" : qty(nodePlanned, nodeUnit)}</TableCell>
-            <TableCell className="text-right tabular-nums">{qty(nodeDone, nodeUnit)}</TableCell>
-            {node.isLeaf ? (
-              <TodayCell lineKey={lineKey} row={rows[lineKey]} unit={nodeUnit} editable={editable} qty={qty} fieldLabel={label} onEditRow={onEditRow} />
-            ) : (
-              <TableCell className="bg-indigo-50/30 text-right font-extrabold tabular-nums">{qty(today, nodeUnit)}</TableCell>
-            )}
-            <BalanceCell value={unplanned ? null : nodePlanned - nodeDone - today} unit={nodeUnit} qty={qty} />
-            {node.isLeaf ? (
-              <RemarkCell lineKey={lineKey} row={rows[lineKey]} editable={editable} fieldLabel={label} onEditRow={onEditRow} />
-            ) : (
-              <TableCell className="text-[11px] text-muted-foreground">Sub-group total</TableCell>
+            {columns.map((column) =>
+              column === "slNo" || column === "item" ? null : <Fragment key={column}>{cells[column]}</Fragment>,
             )}
           </TableRow>
         );

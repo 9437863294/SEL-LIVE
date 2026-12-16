@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { daysInRange, dprNumber, periodRangeFor, type DprTarget } from "@/lib/project-management-dpr";
+import { dprColumnsShown } from "@/lib/project-management-dpr-columns";
 import {
   DPR_DISTRIBUTION_LABELS,
   DPR_PERIOD_LABELS,
@@ -157,6 +158,21 @@ const perDayFigure = (qty: number, decimals: number, workingDays: number): strin
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
+/** The record table's fixed columns and their widths (px), after the SL No and the line, in order. */
+const RECORD_FIXED_COLUMNS: ReadonlyArray<readonly [string, number]> = [
+  ["unit", 64],
+  ["qty", 84],
+  ["done", 80],
+  ["inPeriod", 92],
+  ["planned", 140],
+  ["rate", 80],
+  ["value", 112],
+  ["perDay", 160],
+  ["revision", 104],
+  ["remarks", 130],
+  ["actions", 88],
+];
+
 /** The period picker set to a record's own period: its preset when the dates are one, else Custom. */
 function periodSelectionOf(record: Pick<DprProjectionRecord, "periodType" | "startDate" | "endDate">): DprPeriodSelection {
   const { periodType, startDate, endDate } = record;
@@ -179,9 +195,12 @@ function ValueCells({
   struck = false,
   wasQty = null,
   hidden = false,
+  col = () => true,
 }: {
   /** The register carries no money (Site progress's own items): no cells at all. */
   hidden?: boolean;
+  /** Settings › Columns: whether "rate" and "value" show. */
+  col?: (columnId: string) => boolean;
   rate: number | null;
   /** null while an added line has no quantity yet. */
   qty: number | null;
@@ -200,15 +219,19 @@ function ValueCells({
           }`;
   return (
     <>
-      <TableCell className={cn("truncate text-right text-sm tabular-nums text-muted-foreground", struck && "line-through")}>
-        {formatDprRate(rate)}
-      </TableCell>
-      <TableCell
-        className={cn("truncate text-right text-sm font-bold tabular-nums", struck && "line-through text-muted-foreground")}
-        title={title}
-      >
-        {value === null ? <span className="font-extrabold text-muted-foreground/60">—</span> : formatDprValue(value)}
-      </TableCell>
+      {col("rate") ? (
+        <TableCell className={cn("truncate text-right text-sm tabular-nums text-muted-foreground", struck && "line-through")}>
+          {formatDprRate(rate)}
+        </TableCell>
+      ) : null}
+      {col("value") ? (
+        <TableCell
+          className={cn("truncate text-right text-sm font-bold tabular-nums", struck && "line-through text-muted-foreground")}
+          title={title}
+        >
+          {value === null ? <span className="font-extrabold text-muted-foreground/60">—</span> : formatDprValue(value)}
+        </TableCell>
+      ) : null}
     </>
   );
 }
@@ -314,6 +337,8 @@ function RecordBody({
   onDelete: (record: DprProjectionRecord) => Promise<boolean>;
 }) {
   const { data, actuals, today, canEdit, canDelete } = context;
+  /** The table's columns (Settings › Columns, "projection-record"). */
+  const col = dprColumnsShown(data.settings.hiddenColumns, "projection-record");
   const terms = projectionTerms(data);
   /** Ended, and the project's settings lock past periods. */
   const locked = record.status === "ended" && dprPastPeriodsLocked(data.settings);
@@ -693,8 +718,17 @@ function RecordBody({
             <Table
               stickyHeader
               containerClassName="max-h-[65vh]"
-              // The fixed columns sum to 1118px (1206px editing); the rest is the BOQ line's.
-              className={cn("table-fixed", terms.values ? (editing ? "min-w-[1442px]" : "min-w-[1372px]") : editing ? "min-w-[1250px]" : "min-w-[1180px]")}
+              // The fixed columns shown, the SL No taken as 72px, and 254px for the BOQ line.
+              className="table-fixed"
+              style={{
+                minWidth:
+                  326 +
+                  RECORD_FIXED_COLUMNS.reduce(
+                    (sum, [id, width]) =>
+                      sum + ((id === "rate" || id === "value") && !terms.values ? 0 : id === "actions" && !editing ? 0 : col(id) ? width : 0),
+                    0,
+                  ),
+              }}
             >
               <colgroup>
                 {/* Wide enough for the longest SL No (added lines too), so none is cut short. */}
@@ -707,15 +741,15 @@ function RecordBody({
                   }}
                 />
                 <col />
-                <col className="w-[64px]" />
-                <col className="w-[84px]" />
-                <col className="w-[80px]" />
-                <col className="w-[92px]" />
+                {col("unit") ? <col className="w-[64px]" /> : null}
+                {col("qty") ? <col className="w-[84px]" /> : null}
+                {col("done") ? <col className="w-[80px]" /> : null}
+                {col("inPeriod") ? <col className="w-[92px]" /> : null}
                 <col className="w-[140px]" />
-                {terms.values ? <col className="w-[80px]" /> : null}
-                {terms.values ? <col className="w-[112px]" /> : null}
-                <col className="w-[160px]" />
-                <col className="w-[104px]" />
+                {terms.values && col("rate") ? <col className="w-[80px]" /> : null}
+                {terms.values && col("value") ? <col className="w-[112px]" /> : null}
+                {col("perDay") ? <col className="w-[160px]" /> : null}
+                {col("revision") ? <col className="w-[104px]" /> : null}
                 <col className="w-[130px]" />
                 {editing ? <col className="w-[88px]" /> : null}
               </colgroup>
@@ -723,27 +757,35 @@ function RecordBody({
                 <TableRow>
                   <TableHead className="truncate">SL No</TableHead>
                   <TableHead className="truncate">{terms.Line}</TableHead>
-                  <TableHead className="truncate">Unit</TableHead>
-                  <TableHead className="truncate text-right">{terms.qty}</TableHead>
-                  <TableHead className="truncate text-right" title="Done to date, all sheets">
-                    Done
-                  </TableHead>
-                  <TableHead className="truncate text-right" title="Done within this record's period">
-                    In period
-                  </TableHead>
+                  {col("unit") ? <TableHead className="truncate">Unit</TableHead> : null}
+                  {col("qty") ? <TableHead className="truncate text-right">{terms.qty}</TableHead> : null}
+                  {col("done") ? (
+                    <TableHead className="truncate text-right" title="Done to date, all sheets">
+                      Done
+                    </TableHead>
+                  ) : null}
+                  {col("inPeriod") ? (
+                    <TableHead className="truncate text-right" title="Done within this record's period">
+                      In period
+                    </TableHead>
+                  ) : null}
                   <TableHead className="truncate text-right">{editing ? "Quantity" : "Planned"}</TableHead>
                   {terms.values ? (
                     <>
-                      <TableHead className="truncate text-right" title="The BOQ line's rate, per unit">
-                        Rate
-                      </TableHead>
-                      <TableHead className="truncate text-right" title="Planned quantity × rate">
-                        Value
-                      </TableHead>
+                      {col("rate") ? (
+                        <TableHead className="truncate text-right" title="The BOQ line's rate, per unit">
+                          Rate
+                        </TableHead>
+                      ) : null}
+                      {col("value") ? (
+                        <TableHead className="truncate text-right" title="Planned quantity × rate">
+                          Value
+                        </TableHead>
+                      ) : null}
                     </>
                   ) : null}
-                  <TableHead className="truncate">{editing ? "Works out at" : "Per working day"}</TableHead>
-                  <TableHead className="truncate">Revision</TableHead>
+                  {col("perDay") ? <TableHead className="truncate">{editing ? "Works out at" : "Per working day"}</TableHead> : null}
+                  {col("revision") ? <TableHead className="truncate">Revision</TableHead> : null}
                   <TableHead className="truncate">Remarks</TableHead>
                   {editing ? (
                     <TableHead className="text-right">
@@ -779,10 +821,12 @@ function RecordBody({
                       >
                         <DprIndentedText text={item?.description || target.description} depth={item?.depth ?? 0} />
                       </TableCell>
-                      <TableCell className="truncate text-sm" title={unit}>
-                        {unit || "—"}
-                      </TableCell>
-                      <BoqFigures item={item} decimals={decimals} done={actuals.total(target.boqItemId)} doneInPeriod={actuals.total(target.boqItemId, range)} />
+                      {col("unit") ? (
+                        <TableCell className="truncate text-sm" title={unit}>
+                          {unit || "—"}
+                        </TableCell>
+                      ) : null}
+                      <BoqFigures item={item} decimals={decimals} done={actuals.total(target.boqItemId)} doneInPeriod={actuals.total(target.boqItemId, range)} col={col} />
                       <TableCell className="py-1.5 text-right">
                         {editing && !row.removed ? (
                           <QtyInput
@@ -807,7 +851,9 @@ function RecordBody({
                         struck={row.removed}
                         wasQty={changed ? currentQty : null}
                         hidden={!terms.values}
+                        col={col}
                       />
+                      {col("perDay") ? (
                       <TableCell
                         className="truncate text-xs tabular-nums text-muted-foreground"
                         title={hasErrors ? check?.errors.join(" ") : undefined}
@@ -828,9 +874,12 @@ function RecordBody({
                           "—"
                         )}
                       </TableCell>
-                      <TableCell className="py-1.5">
-                        <RevisionPill target={target} slNo={slNo} decimals={decimals} pending={changed} />
-                      </TableCell>
+                      ) : null}
+                      {col("revision") ? (
+                        <TableCell className="py-1.5">
+                          <RevisionPill target={target} slNo={slNo} decimals={decimals} pending={changed} />
+                        </TableCell>
+                      ) : null}
                       <TableCell className="truncate py-1.5 text-sm" title={editing ? undefined : target.remarks || undefined}>
                         {editing && !row.removed ? (
                           <Input
@@ -904,10 +953,12 @@ function RecordBody({
                           <TableCell className="text-sm" title={breakdownTitle(item)}>
                             <DprIndentedText text={item.description} depth={item.depth ?? 0} />
                           </TableCell>
-                          <TableCell className="truncate text-sm" title={item.unit}>
-                            {item.unit || "—"}
-                          </TableCell>
-                          <BoqFigures item={item} decimals={decimals} done={actuals.total(item.id)} doneInPeriod={actuals.total(item.id, range)} />
+                          {col("unit") ? (
+                            <TableCell className="truncate text-sm" title={item.unit}>
+                              {item.unit || "—"}
+                            </TableCell>
+                          ) : null}
+                          <BoqFigures item={item} decimals={decimals} done={actuals.total(item.id)} doneInPeriod={actuals.total(item.id, range)} col={col} />
                           <TableCell className="py-1.5 text-right">
                             <QtyInput
                               label={`Quantity for ${slNo || "the new line"}`}
@@ -920,7 +971,8 @@ function RecordBody({
                               onChange={(value) => setAddedRow(line.boqItemId, { qty: value })}
                             />
                           </TableCell>
-                          <ValueCells rate={dprRateOf(rates, item.id)} qty={typedOk ? (typed ?? 0) : null} hidden={!terms.values} />
+                          <ValueCells rate={dprRateOf(rates, item.id)} qty={typedOk ? (typed ?? 0) : null} hidden={!terms.values} col={col} />
+                          {col("perDay") ? (
                           <TableCell
                             className="truncate text-xs tabular-nums text-muted-foreground"
                             title={hasErrors ? check?.errors.join(" ") : undefined}
@@ -938,9 +990,12 @@ function RecordBody({
                               "Type a quantity"
                             )}
                           </TableCell>
-                          <TableCell className="py-1.5">
-                            <DprReportPill tone="success">New</DprReportPill>
-                          </TableCell>
+                          ) : null}
+                          {col("revision") ? (
+                            <TableCell className="py-1.5">
+                              <DprReportPill tone="success">New</DprReportPill>
+                            </TableCell>
+                          ) : null}
                           <TableCell className="py-1.5">
                             <Input
                               aria-label={`Remarks for ${slNo || "the new line"}`}
@@ -993,9 +1048,12 @@ function RecordBody({
                   : null}
 
                 {/* The record's value: what it is, and — while editing — what it will be. */}
-                {terms.values ? (
+                {terms.values && col("value") ? (
                 <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableCell colSpan={8} className="py-2 text-right text-xs font-extrabold uppercase tracking-wide text-muted-foreground">
+                  <TableCell
+                    colSpan={["slNo", "line", "unit", "qty", "done", "inPeriod", "planned", "rate"].filter(col).length}
+                    className="py-2 text-right text-xs font-extrabold uppercase tracking-wide text-muted-foreground"
+                  >
                     {editing ? "Planned value on save" : "Planned value"}
                     {liveValue.unpriced > 0 ? (
                       <span className="ml-2 font-semibold normal-case tracking-normal">
@@ -1009,7 +1067,10 @@ function RecordBody({
                   >
                     {liveValue.priced > 0 ? formatDprValue(liveValue.value) : "—"}
                   </TableCell>
-                  <TableCell colSpan={editing ? 4 : 3} className="truncate py-2 text-xs tabular-nums text-muted-foreground">
+                  <TableCell
+                    colSpan={["perDay", "revision", "remarks"].filter(col).length + (editing ? 1 : 0)}
+                    className="truncate py-2 text-xs tabular-nums text-muted-foreground"
+                  >
                     {valueChanged ? `was ${formatDprValue(storedValue.value)}` : ""}
                   </TableCell>
                 </TableRow>
@@ -1110,24 +1171,33 @@ function BoqFigures({
   decimals,
   done,
   doneInPeriod,
+  col = () => true,
 }: {
   item: DprBoqItem | undefined;
   decimals: number;
   done: number;
   doneInPeriod: number;
+  /** Settings › Columns: whether "qty", "done" and "inPeriod" show. */
+  col?: (columnId: string) => boolean;
 }) {
   const boqQty = item?.boqQty ?? 0;
   return (
     <>
-      <TableCell className="truncate text-right text-sm tabular-nums">
-        {boqQty > 0 ? formatQtyAt(boqQty, decimals) : "—"}
-      </TableCell>
-      <TableCell className={cn("truncate text-right text-sm tabular-nums", done > 0 && "font-bold text-emerald-600")}>
-        {formatQtyAt(done, decimals)}
-      </TableCell>
-      <TableCell className={cn("truncate text-right text-sm tabular-nums", doneInPeriod > 0 && "font-bold text-emerald-600")}>
-        {formatQtyAt(doneInPeriod, decimals)}
-      </TableCell>
+      {col("qty") ? (
+        <TableCell className="truncate text-right text-sm tabular-nums">
+          {boqQty > 0 ? formatQtyAt(boqQty, decimals) : "—"}
+        </TableCell>
+      ) : null}
+      {col("done") ? (
+        <TableCell className={cn("truncate text-right text-sm tabular-nums", done > 0 && "font-bold text-emerald-600")}>
+          {formatQtyAt(done, decimals)}
+        </TableCell>
+      ) : null}
+      {col("inPeriod") ? (
+        <TableCell className={cn("truncate text-right text-sm tabular-nums", doneInPeriod > 0 && "font-bold text-emerald-600")}>
+          {formatQtyAt(doneInPeriod, decimals)}
+        </TableCell>
+      ) : null}
     </>
   );
 }

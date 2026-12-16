@@ -19,7 +19,7 @@
  * figures and counted, never given a value. The share view is unchanged when selected.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, Fragment, type ReactNode } from "react";
 import {
   IndianRupee,
   LineChart as LineChartIcon,
@@ -71,6 +71,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 
 const COLOURS = {
   light: { planned: ["#818cf8", "#4f46e5"], actual: ["#34d399", "#059669"], today: "#e11d48", elapsed: "#7c3aed" },
@@ -123,8 +124,11 @@ export function DprTrendView({
   valueTrend,
   dailyValue,
   valueToDate,
+  hiddenColumns,
   ...share
 }: ShareTrendProps & {
+  /** Settings › Columns: the columns hidden on the value table ("report-value-trend"). */
+  hiddenColumns?: DprHiddenColumns;
   /** The same buckets in money (`buildDprValueTrend`, same granularity as `points`). */
   valueTrend: DprValueTrend;
   /** The range day by day in money, for exact "to date" value figures at any granularity. */
@@ -174,6 +178,7 @@ export function DprTrendView({
           range={share.range}
           today={share.today}
           periodNoun={share.periodNoun}
+          hiddenColumns={hiddenColumns}
         />
       )}
     </div>
@@ -373,6 +378,18 @@ function Swatch({ gradient, label }: { gradient: readonly [string, string]; labe
 /** Within half a percent (or a rupee) of the planned value reads as on plan. */
 const onValuePlan = (done: number, planned: number) => done >= planned - Math.max(1, planned * 0.005);
 
+/** The value table's columns, in order (Settings › Columns: "report-value-trend"), and widths in px. */
+type ValueTrendColumn = "slNo" | "period" | "plannedValue" | "valueDone" | "cumulativePlanned" | "cumulativeDone" | "pct";
+const VALUE_TREND_COLUMNS: ReadonlyArray<{ id: ValueTrendColumn; width: number | null }> = [
+  { id: "slNo", width: 72 },
+  { id: "period", width: null },
+  { id: "plannedValue", width: 140 },
+  { id: "valueDone", width: 140 },
+  { id: "cumulativePlanned", width: 184 },
+  { id: "cumulativeDone", width: 184 },
+  { id: "pct", width: 90 },
+];
+
 /** The money view: each bucket's planned value against the value done, and the running totals. */
 function ValueTrend({
   valueTrend,
@@ -382,6 +399,7 @@ function ValueTrend({
   range,
   today,
   periodNoun,
+  hiddenColumns,
 }: {
   valueTrend: DprValueTrend;
   dailyValue: DprValueTrend;
@@ -390,7 +408,11 @@ function ValueTrend({
   range: { startDate: string; endDate: string };
   today: string;
   periodNoun: string;
+  hiddenColumns?: DprHiddenColumns;
 }) {
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-value-trend");
+  const columns = VALUE_TREND_COLUMNS.filter((column) => shownColumn(column.id));
+  const cellsOf = (cells: Record<ValueTrendColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
   const { resolvedMode } = useTheme();
   const colours = COLOURS[resolvedMode === "dark" ? "dark" : "light"];
   const { points } = valueTrend;
@@ -590,28 +612,31 @@ function ValueTrend({
         title={`Value ${by}`}
         subtitle="Planned and done in each period, with the running totals"
       >
-        {/* Fixed columns sum to 810px; the period keeps at least 160px of the minimum width. */}
-        <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[970px] table-fixed">
+        {/* The fixed columns shown; the period keeps at least 160px of the minimum width. */}
+        <Table
+          stickyHeader
+          containerClassName="max-h-[65vh]"
+          className="table-fixed"
+          style={{ minWidth: 160 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0) }}
+        >
           <colgroup>
-            <col className="w-[72px]" />
-            <col />
-            <col className="w-[140px]" />
-            <col className="w-[140px]" />
-            <col className="w-[184px]" />
-            <col className="w-[184px]" />
-            <col className="w-[90px]" />
+            {columns.map((column) => (column.width === null ? <col key={column.id} /> : <col key={column.id} style={{ width: column.width }} />))}
           </colgroup>
           <TableHeader>
             <TableRow>
-              <TableHead className="truncate">SL No</TableHead>
-              <TableHead className="truncate">Period</TableHead>
-              <TableHead className="truncate text-right">Planned value</TableHead>
-              <TableHead className="truncate text-right">Value done</TableHead>
-              <TableHead className="truncate text-right">Cumulative planned</TableHead>
-              <TableHead className="truncate text-right">Cumulative done</TableHead>
-              <TableHead className="truncate text-right" title="Cumulative done ÷ cumulative planned">
-                %
-              </TableHead>
+              {cellsOf({
+                slNo: <TableHead className="truncate">SL No</TableHead>,
+                period: <TableHead className="truncate">Period</TableHead>,
+                plannedValue: <TableHead className="truncate text-right">Planned value</TableHead>,
+                valueDone: <TableHead className="truncate text-right">Value done</TableHead>,
+                cumulativePlanned: <TableHead className="truncate text-right">Cumulative planned</TableHead>,
+                cumulativeDone: <TableHead className="truncate text-right">Cumulative done</TableHead>,
+                pct: (
+                  <TableHead className="truncate text-right" title="Cumulative done ÷ cumulative planned">
+                    %
+                  </TableHead>
+                ),
+              })}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -620,28 +645,36 @@ function ValueTrend({
               const pct = dprValuePct(point.cumulativeActualValue, point.cumulativePlannedValue);
               return (
                 <TableRow key={point.bucketStart} className={future ? "text-muted-foreground" : undefined}>
-                  <TableCell className="truncate text-sm tabular-nums text-muted-foreground">{index + 1}</TableCell>
-                  <TableCell className="truncate text-sm font-semibold" title={point.bucketStart}>
-                    {point.label}
-                    {todayBucket?.bucketStart === point.bucketStart && !ended ? (
-                      <span className="ml-1.5 text-[11px] font-bold text-muted-foreground">· today</span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm tabular-nums">
-                    {formatDprValue(point.plannedValue)}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm font-semibold tabular-nums">
-                    {future ? "—" : formatDprValue(point.actualValue)}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm tabular-nums">
-                    {formatDprValue(point.cumulativePlannedValue)}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm tabular-nums">
-                    {future ? "—" : formatDprValue(point.cumulativeActualValue)}
-                  </TableCell>
-                  <TableCell className="truncate text-right text-sm tabular-nums">
-                    {future || pct === null ? "—" : formatPct(pct)}
-                  </TableCell>
+                  {cellsOf({
+                    slNo: <TableCell className="truncate text-sm tabular-nums text-muted-foreground">{index + 1}</TableCell>,
+                    period: (
+                      <TableCell className="truncate text-sm font-semibold" title={point.bucketStart}>
+                        {point.label}
+                        {todayBucket?.bucketStart === point.bucketStart && !ended ? (
+                          <span className="ml-1.5 text-[11px] font-bold text-muted-foreground">· today</span>
+                        ) : null}
+                      </TableCell>
+                    ),
+                    plannedValue: <TableCell className="truncate text-right text-sm tabular-nums">{formatDprValue(point.plannedValue)}</TableCell>,
+                    valueDone: (
+                      <TableCell className="truncate text-right text-sm font-semibold tabular-nums">
+                        {future ? "—" : formatDprValue(point.actualValue)}
+                      </TableCell>
+                    ),
+                    cumulativePlanned: (
+                      <TableCell className="truncate text-right text-sm tabular-nums">{formatDprValue(point.cumulativePlannedValue)}</TableCell>
+                    ),
+                    cumulativeDone: (
+                      <TableCell className="truncate text-right text-sm tabular-nums">
+                        {future ? "—" : formatDprValue(point.cumulativeActualValue)}
+                      </TableCell>
+                    ),
+                    pct: (
+                      <TableCell className="truncate text-right text-sm tabular-nums">
+                        {future || pct === null ? "—" : formatPct(pct)}
+                      </TableCell>
+                    ),
+                  })}
                 </TableRow>
               );
             })}

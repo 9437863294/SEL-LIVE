@@ -13,7 +13,7 @@
  * the colour is carried by a swatch, a dot, an edge or the card itself.
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Anchor,
@@ -36,6 +36,7 @@ import {
 import { DPR_BASE_PATH, type DprScope } from "@/lib/project-management-dpr";
 import { dprShortDate } from "@/lib/project-management-dpr-plan";
 import type { DprManpowerReport, DprManpowerTradeRow } from "@/lib/project-management-dpr-reports";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import { dprHref, formatQty } from "@/components/project-management/dpr/dpr-shell";
 import {
   DprStat,
@@ -115,6 +116,7 @@ export function DprManpowerView({
   periodNoun,
   dayNoun = "working day",
   entryHref,
+  hiddenColumns,
 }: {
   report: DprManpowerReport;
   /** Every trade in the register, in colour order (`dprTradeOrder`). */
@@ -132,6 +134,11 @@ export function DprManpowerView({
   dayNoun?: string;
   /** Where a day missing its manpower is entered; the DPR's Record progress without it (Site progress passes its own). */
   entryHref?: (date: string) => string;
+  /**
+   * Settings › Columns: the columns hidden on the trades table ("report-manpower-trades"), the same
+   * setting on Reports and on Site progress › Reports. Left out, every column shows.
+   */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const { resolvedMode } = useTheme();
   const dark = resolvedMode === "dark";
@@ -206,7 +213,7 @@ export function DprManpowerView({
           ) : (
             <>
               <TradeCards rows={rows} colourOf={colourOf} />
-              <TradeTable rows={rows} total={totalManDays} colourOf={colourOf} dark={dark} />
+              <TradeTable rows={rows} total={totalManDays} colourOf={colourOf} dark={dark} hiddenColumns={hiddenColumns} />
             </>
           )}
         </DprReportCard>
@@ -306,12 +313,13 @@ function TradeCards({ rows, colourOf }: { rows: readonly DprManpowerTradeRow[]; 
 }
 
 type SortKey = "trade" | "manDays" | "days" | "peak" | "avgPerDay";
-const COLUMNS: Array<{ key: SortKey; label: string; title: string }> = [
-  { key: "trade", label: "Trade", title: "Trade" },
-  { key: "manDays", label: "Man-days", title: "Headcount summed over the days on site" },
-  { key: "days", label: "Days", title: "Dates the trade was on site" },
-  { key: "peak", label: "Peak", title: "The largest headcount on any one date" },
-  { key: "avgPerDay", label: "Avg / day", title: "Average headcount per day on site" },
+/** The trades table's columns, in order (Settings › Columns: "report-manpower-trades"), with widths in px. */
+const COLUMNS: Array<{ key: SortKey; label: string; title: string; width: number | null }> = [
+  { key: "trade", label: "Trade", title: "Trade", width: null },
+  { key: "manDays", label: "Man-days", title: "Headcount summed over the days on site", width: 112 },
+  { key: "days", label: "Days", title: "Dates the trade was on site", width: 88 },
+  { key: "peak", label: "Peak", title: "The largest headcount on any one date", width: 88 },
+  { key: "avgPerDay", label: "Avg / day", title: "Average headcount per day on site", width: 104 },
 ];
 
 function TradeTable({
@@ -319,12 +327,17 @@ function TradeTable({
   total,
   colourOf,
   dark,
+  hiddenColumns,
 }: {
   rows: readonly DprManpowerTradeRow[];
   total: number;
   colourOf: (trade: string) => TradeColour;
   dark: boolean;
+  hiddenColumns?: DprHiddenColumns;
 }) {
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-manpower-trades");
+  const columns = COLUMNS.filter((column) => shownColumn(column.key));
+  const cellsOf = (cells: Record<SortKey, ReactNode>) => columns.map((column) => <Fragment key={column.key}>{cells[column.key]}</Fragment>);
   const [sort, setSort] = useState<{ key: SortKey; direction: 1 | -1 }>({ key: "manDays", direction: -1 });
   const sorted = useMemo(() => {
     const list = [...rows];
@@ -338,17 +351,18 @@ function TradeTable({
 
   return (
     <div className="mt-3 border-t border-border/60">
-      <Table stickyHeader containerClassName="max-h-[50vh]" className="min-w-[520px] table-fixed">
+      <Table
+        stickyHeader
+        containerClassName="max-h-[50vh]"
+        className="table-fixed"
+        style={{ minWidth: 128 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0) }}
+      >
         <colgroup>
-          <col />
-          <col className="w-[112px]" />
-          <col className="w-[88px]" />
-          <col className="w-[88px]" />
-          <col className="w-[104px]" />
+          {columns.map((column) => (column.width === null ? <col key={column.key} /> : <col key={column.key} style={{ width: column.width }} />))}
         </colgroup>
         <TableHeader>
           <TableRow>
-            {COLUMNS.map((column) => {
+            {columns.map((column) => {
               const active = sort.key === column.key;
               return (
                 <TableHead
@@ -390,29 +404,37 @@ function TradeTable({
             const colour = dark ? colourOf(row.trade).dark : colourOf(row.trade).light;
             return (
               <TableRow key={row.trade}>
-                <TableCell className="truncate text-sm" style={{ boxShadow: `inset 3px 0 0 ${colour}` }} title={row.trade}>
-                  <span className="inline-flex max-w-full items-center gap-2 font-extrabold">
-                    <i className="h-[9px] w-[9px] shrink-0 rounded-full" style={{ backgroundColor: colour }} aria-hidden="true" />
-                    <span className="truncate">{row.trade}</span>
-                  </span>
-                </TableCell>
-                <TableCell className="truncate text-right text-sm font-extrabold tabular-nums">{fmt(row.manDays)}</TableCell>
-                <TableCell className="truncate text-right text-sm font-semibold tabular-nums">{row.days}</TableCell>
-                <TableCell className="truncate text-right text-sm font-semibold tabular-nums">{fmt(row.peak)}</TableCell>
-                <TableCell className="truncate text-right text-sm font-semibold tabular-nums">{avg(row.avgPerDay)}</TableCell>
+                {cellsOf({
+                  trade: (
+                    <TableCell className="truncate text-sm" style={{ boxShadow: `inset 3px 0 0 ${colour}` }} title={row.trade}>
+                      <span className="inline-flex max-w-full items-center gap-2 font-extrabold">
+                        <i className="h-[9px] w-[9px] shrink-0 rounded-full" style={{ backgroundColor: colour }} aria-hidden="true" />
+                        <span className="truncate">{row.trade}</span>
+                      </span>
+                    </TableCell>
+                  ),
+                  manDays: <TableCell className="truncate text-right text-sm font-extrabold tabular-nums">{fmt(row.manDays)}</TableCell>,
+                  days: <TableCell className="truncate text-right text-sm font-semibold tabular-nums">{row.days}</TableCell>,
+                  peak: <TableCell className="truncate text-right text-sm font-semibold tabular-nums">{fmt(row.peak)}</TableCell>,
+                  avgPerDay: <TableCell className="truncate text-right text-sm font-semibold tabular-nums">{avg(row.avgPerDay)}</TableCell>,
+                })}
               </TableRow>
             );
           })}
         </TableBody>
         <TableFooter>
           <TableRow className="bg-violet-50 font-extrabold text-violet-900 hover:bg-violet-50">
-            <TableCell className="text-sm" style={{ boxShadow: "inset 3px 0 0 #7c3aed" }}>
-              Total
-            </TableCell>
-            <TableCell className="text-right text-sm tabular-nums">{fmt(total)}</TableCell>
-            <TableCell />
-            <TableCell />
-            <TableCell />
+            {cellsOf({
+              trade: (
+                <TableCell className="text-sm" style={{ boxShadow: "inset 3px 0 0 #7c3aed" }}>
+                  Total
+                </TableCell>
+              ),
+              manDays: <TableCell className="text-right text-sm tabular-nums">{fmt(total)}</TableCell>,
+              days: <TableCell />,
+              peak: <TableCell />,
+              avgPerDay: <TableCell />,
+            })}
           </TableRow>
         </TableFooter>
       </Table>

@@ -368,7 +368,7 @@ export default function DailyProgressDashboardPage() {
               </Button>
             }
           >
-            <DprRecordingStatusTable rows={recording} mappingId={mappingId} />
+            <DprRecordingStatusTable rows={recording} mappingId={mappingId} hiddenColumns={settings.hiddenColumns} />
           </DprDashboardCard>
 
           <DprStatStrip label="Figures at a glance" columns={6}>
@@ -480,7 +480,7 @@ export default function DailyProgressDashboardPage() {
             info="What the projections ask of each BOQ line from today, day by day, in its own unit. Greyed days are non-working days in the project calendar."
             icon={ListChecks}
           >
-            <DprComingUpTable comingUp={comingUp} qty={qty} />
+            <DprComingUpTable comingUp={comingUp} qty={qty} hiddenColumns={settings.hiddenColumns} />
           </DprDashboardCard>
 
           <div className={split.length > 0 ? "grid grid-cols-1 gap-4 xl:grid-cols-2" : "space-y-4"}>
@@ -519,7 +519,7 @@ export default function DailyProgressDashboardPage() {
                 action={projectionsLink}
               />
             ) : (
-              <DprBoardTable rows={board.rows} qty={qty} rate={rate} breakdown={breakdown} />
+              <DprBoardTable rows={board.rows} qty={qty} rate={rate} breakdown={breakdown} hiddenColumns={settings.hiddenColumns} />
             )}
           </DprDashboardCard>
         </>

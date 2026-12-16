@@ -8,8 +8,10 @@
  * them, its figures rolled up from its leaves in its own unit — a 1 LOT line reads 0.4 LOT done.
  */
 
+import { Fragment, type ReactNode } from "react";
 import { CornerDownRight } from "lucide-react";
 import type { DprBoardRow, DprLineStatus } from "@/lib/project-management-dpr-plan";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import {
   arrangeByBreakdown,
   type DprBreakdown,
@@ -28,6 +30,22 @@ import {
 import { cn } from "@/lib/utils";
 
 type QtyFormatter = (value: number, unit: string) => string;
+
+/** The board's columns, in order — "dashboard-board" in Settings › Columns. */
+type BoardColumn = "slNo" | "line" | "unit" | "planToDate" | "actual" | "achievement" | "fullPlan" | "neededPerDay" | "status";
+const BOARD_COLUMNS: readonly BoardColumn[] = ["slNo", "line", "unit", "planToDate", "actual", "achievement", "fullPlan", "neededPerDay", "status"];
+/** What each column adds to the table's minimum width (all of them: the 932 px it always had). */
+const BOARD_MIN: Record<BoardColumn, number> = {
+  slNo: 72,
+  line: 200,
+  unit: 60,
+  planToDate: 100,
+  actual: 80,
+  achievement: 140,
+  fullPlan: 100,
+  neededPerDay: 100,
+  status: 80,
+};
 
 export const DPR_LINE_STATUS_BADGE: Record<DprLineStatus, { tone: StatusTone; label: string }> = {
   behind: { tone: "danger", label: "Behind" },
@@ -95,35 +113,29 @@ function BoardRow({
   qty,
   rate,
   node,
+  columns,
 }: {
   row: DprBoardRow;
   qty: QtyFormatter;
   rate: QtyFormatter;
   node: DprBreakdownNode | null;
+  columns: readonly BoardColumn[];
 }) {
   const { item } = row;
   const badge = DPR_LINE_STATUS_BADGE[row.status];
-  return (
-    <TableRow>
+  const cells: Record<BoardColumn, ReactNode> = {
+    slNo: (
       <TableCell className="truncate text-sm font-semibold tabular-nums" title={item.boqSlNo}>
         {item.boqSlNo || "—"}
       </TableCell>
-      <DescriptionCell
-        description={item.description}
-        depth={node?.depth ?? 0}
-        title={describe(node, item.description)}
-      />
-      <TableCell className="whitespace-nowrap text-sm">{item.unit || "—"}</TableCell>
-      <TableCell className="whitespace-nowrap text-right tabular-nums">
-        {qty(row.planToDate, item.unit)}
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">
-        {qty(row.actual, item.unit)}
-      </TableCell>
-      <AchievementCell pct={row.achievementPct} behind={row.status === "behind"} />
-      <TableCell className="whitespace-nowrap text-right tabular-nums">
-        {qty(row.fullPlan, item.unit)}
-      </TableCell>
+    ),
+    line: <DescriptionCell description={item.description} depth={node?.depth ?? 0} title={describe(node, item.description)} />,
+    unit: <TableCell className="whitespace-nowrap text-sm">{item.unit || "—"}</TableCell>,
+    planToDate: <TableCell className="whitespace-nowrap text-right tabular-nums">{qty(row.planToDate, item.unit)}</TableCell>,
+    actual: <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{qty(row.actual, item.unit)}</TableCell>,
+    achievement: <AchievementCell pct={row.achievementPct} behind={row.status === "behind"} />,
+    fullPlan: <TableCell className="whitespace-nowrap text-right tabular-nums">{qty(row.fullPlan, item.unit)}</TableCell>,
+    neededPerDay: (
       <TableCell className="whitespace-nowrap text-right tabular-nums">
         {row.balance <= 0 ? (
           "0"
@@ -136,9 +148,18 @@ function BoardRow({
           </>
         )}
       </TableCell>
+    ),
+    status: (
       <TableCell className="whitespace-nowrap">
         <StatusBadge status={badge.label} tone={badge.tone} />
       </TableCell>
+    ),
+  };
+  return (
+    <TableRow>
+      {columns.map((column) => (
+        <Fragment key={column}>{cells[column]}</Fragment>
+      ))}
     </TableRow>
   );
 }
@@ -148,10 +169,12 @@ function GroupRow({
   node,
   rolled,
   qty,
+  columns,
 }: {
   node: DprBreakdownNode;
   rolled: Record<string, number>;
   qty: QtyFormatter;
+  columns: readonly BoardColumn[];
 }) {
   const planToDate = rolled.planToDate ?? 0;
   const actual = rolled.actual ?? 0;
@@ -160,34 +183,41 @@ function GroupRow({
   const status: DprLineStatus =
     fullPlan <= 0 ? "unplanned" : planToDate <= 0 ? "not-due" : actual >= planToDate - 1e-9 ? "on-plan" : "behind";
   const badge = DPR_LINE_STATUS_BADGE[status];
-  return (
-    <TableRow className="bg-muted/40">
+  const cells: Record<BoardColumn, ReactNode> = {
+    slNo: (
       <TableCell className="truncate text-sm font-semibold tabular-nums" title={node.slNo}>
         {node.slNo || "—"}
       </TableCell>
+    ),
+    line: (
       <DescriptionCell
         description={node.description}
         depth={node.depth}
         title={`${describe(node, node.description)} — rolled up from its sub-items`}
         strong
       />
-      <TableCell className="whitespace-nowrap text-sm font-medium">{node.unit || "—"}</TableCell>
-      <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">
-        {qty(planToDate, node.unit)}
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
-        {qty(actual, node.unit)}
-      </TableCell>
-      <AchievementCell pct={pct} behind={status === "behind"} />
-      <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">
-        {qty(fullPlan, node.unit)}
-      </TableCell>
+    ),
+    unit: <TableCell className="whitespace-nowrap text-sm font-medium">{node.unit || "—"}</TableCell>,
+    planToDate: <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{qty(planToDate, node.unit)}</TableCell>,
+    actual: <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">{qty(actual, node.unit)}</TableCell>,
+    achievement: <AchievementCell pct={pct} behind={status === "behind"} />,
+    fullPlan: <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{qty(fullPlan, node.unit)}</TableCell>,
+    neededPerDay: (
       <TableCell className="whitespace-nowrap text-right text-muted-foreground" title="Recorded on its sub-items">
         —
       </TableCell>
+    ),
+    status: (
       <TableCell className="whitespace-nowrap">
         <StatusBadge status={badge.label} tone={badge.tone} />
       </TableCell>
+    ),
+  };
+  return (
+    <TableRow className="bg-muted/40">
+      {columns.map((column) => (
+        <Fragment key={column}>{cells[column]}</Fragment>
+      ))}
     </TableRow>
   );
 }
@@ -197,13 +227,30 @@ export function DprBoardTable({
   qty,
   rate,
   breakdown,
+  hiddenColumns,
 }: {
   rows: DprBoardRow[];
   qty: QtyFormatter;
   rate: QtyFormatter;
   /** With the work breakdown, groups show above their sub-items with rolled-up figures. */
   breakdown?: DprBreakdown;
+  /** Settings › Columns ("dashboard-board"); left out, every column shows. */
+  hiddenColumns?: DprHiddenColumns;
 }) {
+  const shown = dprColumnsShown(hiddenColumns, "dashboard-board");
+  const columns = BOARD_COLUMNS.filter(shown);
+  const minWidth = columns.reduce((sum, column) => sum + BOARD_MIN[column], 0);
+  const head: Record<BoardColumn, ReactNode> = {
+    slNo: <TableHead className="truncate">SL No</TableHead>,
+    line: <TableHead>BOQ line</TableHead>,
+    unit: <TableHead>Unit</TableHead>,
+    planToDate: <TableHead className="text-right">Plan to date</TableHead>,
+    actual: <TableHead className="text-right">Actual</TableHead>,
+    achievement: <TableHead>Achievement to date</TableHead>,
+    fullPlan: <TableHead className="text-right">Full period plan</TableHead>,
+    neededPerDay: <TableHead className="text-right">Needed per day</TableHead>,
+    status: <TableHead>Status</TableHead>,
+  };
   const tree = breakdown
     ? arrangeByBreakdown(breakdown, new Map(rows.map((row) => [row.item.id, row])), {
         planToDate: (row) => row.planToDate,
@@ -217,29 +264,15 @@ export function DprBoardTable({
 
   return (
     <div className="min-w-0 overflow-hidden rounded-lg border border-border/60">
-      <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[932px]">
+      <Table stickyHeader containerClassName="max-h-[65vh]" style={{ minWidth }}>
         <colgroup>
-          <col className="w-[72px]" />
-          <col />
-          <col />
-          <col />
-          <col />
-          <col />
-          <col />
-          <col />
-          <col />
+          {columns.map((column) => (column === "slNo" ? <col key={column} className="w-[72px]" /> : <col key={column} />))}
         </colgroup>
         <TableHeader>
           <TableRow>
-            <TableHead className="truncate">SL No</TableHead>
-            <TableHead>BOQ line</TableHead>
-            <TableHead>Unit</TableHead>
-            <TableHead className="text-right">Plan to date</TableHead>
-            <TableHead className="text-right">Actual</TableHead>
-            <TableHead>Achievement to date</TableHead>
-            <TableHead className="text-right">Full period plan</TableHead>
-            <TableHead className="text-right">Needed per day</TableHead>
-            <TableHead>Status</TableHead>
+            {columns.map((column) => (
+              <Fragment key={column}>{head[column]}</Fragment>
+            ))}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -247,16 +280,16 @@ export function DprBoardTable({
             ? [
                 ...tree.map((entry) =>
                   entry.row ? (
-                    <BoardRow key={entry.node.id} row={entry.row} qty={qty} rate={rate} node={entry.node} />
+                    <BoardRow key={entry.node.id} row={entry.row} qty={qty} rate={rate} node={entry.node} columns={columns} />
                   ) : (
-                    <GroupRow key={entry.node.id} node={entry.node} rolled={entry.rolled} qty={qty} />
+                    <GroupRow key={entry.node.id} node={entry.node} rolled={entry.rolled} qty={qty} columns={columns} />
                   ),
                 ),
                 ...strays.map((row) => (
-                  <BoardRow key={row.item.id} row={row} qty={qty} rate={rate} node={null} />
+                  <BoardRow key={row.item.id} row={row} qty={qty} rate={rate} node={null} columns={columns} />
                 )),
               ]
-            : rows.map((row) => <BoardRow key={row.item.id} row={row} qty={qty} rate={rate} node={null} />)}
+            : rows.map((row) => <BoardRow key={row.item.id} row={row} qty={qty} rate={rate} node={null} columns={columns} />)}
         </TableBody>
       </Table>
     </div>

@@ -18,12 +18,14 @@
  * from the reports view, so the table always shows what Export CSV gives.
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Search, X } from "lucide-react";
 import type { DprPeriodRow, DprScope } from "@/lib/project-management-dpr";
 import type { DprBreakdownNode } from "@/lib/project-management-dpr-breakdown";
 import { dprShortDate } from "@/lib/project-management-dpr-plan";
 import { dprPeriodRowValue, formatDprRate, formatDprValue, type DprRateLookup } from "@/lib/project-management-dpr-values";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
+import { dprColumnRuns } from "@/lib/project-management-dpr-columns-reports";
 import { dprScopeTone, formatDisplayDate, formatPct, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
 import { DprReportPill, DprReportZero, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -93,6 +95,50 @@ const describeNode = (node: DprBreakdownNode | null, fallback: string): string =
 
 const numberCell = "truncate text-right text-sm tabular-nums";
 
+/** The table's columns, in order (Settings › Columns: "report-boq-progress"), and each one's width in px. */
+type BoqColumn =
+  | "slNo"
+  | "line"
+  | "scope"
+  | "unit"
+  | "boqQty"
+  | "planned"
+  | "actual"
+  | "variance"
+  | "achievement"
+  | "status"
+  | "toDate"
+  | "boqPct"
+  | "balance"
+  | "rate"
+  | "plannedValue"
+  | "valueDone"
+  | "valueToDate"
+  | "days"
+  | "lastDay";
+
+const BOQ_COLUMNS: ReadonlyArray<{ id: BoqColumn; width: number | null }> = [
+  { id: "slNo", width: null },
+  { id: "line", width: null },
+  { id: "scope", width: 92 },
+  { id: "unit", width: 64 },
+  { id: "boqQty", width: 96 },
+  { id: "planned", width: 96 },
+  { id: "actual", width: 96 },
+  { id: "variance", width: 96 },
+  { id: "achievement", width: 88 },
+  { id: "status", width: 120 },
+  { id: "toDate", width: 96 },
+  { id: "boqPct", width: 128 },
+  { id: "balance", width: 96 },
+  { id: "rate", width: 104 },
+  { id: "plannedValue", width: 124 },
+  { id: "valueDone", width: 124 },
+  { id: "valueToDate", width: 124 },
+  { id: "days", width: 60 },
+  { id: "lastDay", width: 96 },
+];
+
 /** Work to date against the BOQ: the figure, and a thin bar beside it. */
 function BoqShare({ pct }: { pct: number | null }) {
   if (pct === null) return <span className="text-muted-foreground">—</span>;
@@ -132,6 +178,7 @@ export function DprBoqProgressTable({
   scopeOf,
   focus,
   onClearFocus,
+  hiddenColumns,
 }: {
   rows: readonly DprBoqProgressTableRow[];
   groupValues: ReadonlyMap<string, DprBoqGroupValue>;
@@ -143,6 +190,8 @@ export function DprBoqProgressTable({
   /** A finding of "Worth checking" narrowing the table to its lines. */
   focus: { title: string; ids: readonly string[] } | null;
   onClearFocus: () => void;
+  /** Settings › Columns: the columns hidden on this table ("report-boq-progress"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
   const [search, setSearch] = useState("");
   const [show, setShow] = useState<ShowFilter>("all");
@@ -218,8 +267,94 @@ export function DprBoqProgressTable({
     });
 
   const slNoWidth = dprSlNoColumnWidth(rows.map((entry) => entry.row?.boqSlNo ?? entry.node?.slNo));
+  /** The columns shown: Settings › Columns, and Scope only while every scope is shown. */
+  const columns = useMemo(() => {
+    const shownColumn = dprColumnsShown(hiddenColumns, "report-boq-progress");
+    return BOQ_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  }, [hiddenColumns, showScopes]);
   // The fixed columns, and at least 260px for the line's name.
-  const minWidth = slNoWidth + 260 + (showScopes ? 92 : 0) + 64 + 96 * 4 + 88 + 120 + 96 + 128 + 96 + 104 + 124 * 3 + 60 + 96;
+  const minWidth = slNoWidth + 260 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0);
+  /** Each column's heading. */
+  const headOf: Record<BoqColumn, ReactNode> = {
+    slNo: <TableHead className="truncate">SL No</TableHead>,
+    line: <TableHead className="truncate">BOQ line</TableHead>,
+    scope: <TableHead className="truncate">Scope</TableHead>,
+    unit: <TableHead className="truncate">Unit</TableHead>,
+    boqQty: <TableHead className="truncate text-right">BOQ qty</TableHead>,
+    planned: (
+      <TableHead className="truncate text-right" title="Projected for the period">
+        Planned
+      </TableHead>
+    ),
+    actual: (
+      <TableHead className="truncate text-right" title="Counted actual in the period">
+        Actual
+      </TableHead>
+    ),
+    variance: (
+      <TableHead className="truncate text-right" title="Actual less planned">
+        Variance
+      </TableHead>
+    ),
+    achievement: (
+      <TableHead className="truncate text-right" title="Achievement: actual ÷ planned">
+        Ach.
+      </TableHead>
+    ),
+    status: (
+      <TableHead className="truncate" title="What the period says about the line">
+        Status
+      </TableHead>
+    ),
+    toDate: (
+      <TableHead className="truncate text-right" title="Cumulative actual up to the period's end">
+        To date
+      </TableHead>
+    ),
+    boqPct: (
+      <TableHead className="truncate text-right" title="To date as a share of the BOQ quantity">
+        % of BOQ
+      </TableHead>
+    ),
+    balance: (
+      <TableHead className="truncate text-right" title="BOQ quantity less to date">
+        Balance
+      </TableHead>
+    ),
+    rate: (
+      <TableHead className="truncate text-right" title="The BOQ rate per unit">
+        Rate
+      </TableHead>
+    ),
+    plannedValue: (
+      <TableHead className="truncate text-right" title="Planned × rate">
+        Planned value
+      </TableHead>
+    ),
+    valueDone: (
+      <TableHead className="truncate text-right" title="Actual in the period × rate">
+        Value done
+      </TableHead>
+    ),
+    valueToDate: (
+      <TableHead className="truncate text-right" title="To date × rate">
+        Value to date
+      </TableHead>
+    ),
+    days: (
+      <TableHead className="truncate text-right" title="Days worked in the period">
+        Days
+      </TableHead>
+    ),
+    lastDay: (
+      <TableHead className="truncate" title="The last day worked in the period">
+        Last day
+      </TableHead>
+    ),
+  };
+  /** The cells of a row, by column, in the order shown. */
+  const cellsOf = (cells: Record<BoqColumn, ReactNode>) =>
+    columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
 
   return (
     <div>
@@ -296,75 +431,21 @@ export function DprBoqProgressTable({
       ) : (
         <Table stickyHeader containerClassName="max-h-[70vh]" className="table-fixed" style={{ minWidth }}>
           <colgroup>
-            <col style={{ width: slNoWidth }} />
-            <col />
-            {showScopes ? <col className="w-[92px]" /> : null}
-            <col className="w-[64px]" />
-            <col className="w-[96px]" />
-            <col className="w-[96px]" />
-            <col className="w-[96px]" />
-            <col className="w-[96px]" />
-            <col className="w-[88px]" />
-            <col className="w-[120px]" />
-            <col className="w-[96px]" />
-            <col className="w-[128px]" />
-            <col className="w-[96px]" />
-            <col className="w-[104px]" />
-            <col className="w-[124px]" />
-            <col className="w-[124px]" />
-            <col className="w-[124px]" />
-            <col className="w-[60px]" />
-            <col className="w-[96px]" />
+            {columns.map((column) =>
+              column.id === "slNo" ? (
+                <col key={column.id} style={{ width: slNoWidth }} />
+              ) : column.width === null ? (
+                <col key={column.id} />
+              ) : (
+                <col key={column.id} style={{ width: column.width }} />
+              ),
+            )}
           </colgroup>
           <TableHeader>
             <TableRow>
-              <TableHead className="truncate">SL No</TableHead>
-              <TableHead className="truncate">BOQ line</TableHead>
-              {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
-              <TableHead className="truncate">Unit</TableHead>
-              <TableHead className="truncate text-right">BOQ qty</TableHead>
-              <TableHead className="truncate text-right" title="Projected for the period">
-                Planned
-              </TableHead>
-              <TableHead className="truncate text-right" title="Counted actual in the period">
-                Actual
-              </TableHead>
-              <TableHead className="truncate text-right" title="Actual less planned">
-                Variance
-              </TableHead>
-              <TableHead className="truncate text-right" title="Achievement: actual ÷ planned">
-                Ach.
-              </TableHead>
-              <TableHead className="truncate" title="What the period says about the line">
-                Status
-              </TableHead>
-              <TableHead className="truncate text-right" title="Cumulative actual up to the period's end">
-                To date
-              </TableHead>
-              <TableHead className="truncate text-right" title="To date as a share of the BOQ quantity">
-                % of BOQ
-              </TableHead>
-              <TableHead className="truncate text-right" title="BOQ quantity less to date">
-                Balance
-              </TableHead>
-              <TableHead className="truncate text-right" title="The BOQ rate per unit">
-                Rate
-              </TableHead>
-              <TableHead className="truncate text-right" title="Planned × rate">
-                Planned value
-              </TableHead>
-              <TableHead className="truncate text-right" title="Actual in the period × rate">
-                Value done
-              </TableHead>
-              <TableHead className="truncate text-right" title="To date × rate">
-                Value to date
-              </TableHead>
-              <TableHead className="truncate text-right" title="Days worked in the period">
-                Days
-              </TableHead>
-              <TableHead className="truncate" title="The last day worked in the period">
-                Last day
-              </TableHead>
+              {columns.map((column) => (
+                <Fragment key={column.id}>{headOf[column.id]}</Fragment>
+              ))}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -387,9 +468,13 @@ export function DprBoqProgressTable({
                     className={cn("cursor-pointer bg-muted/40 hover:bg-muted/60")}
                     onClick={() => (filtering ? undefined : toggle(node.id))}
                   >
+                    {cellsOf({
+                      slNo: (
                     <TableCell className="truncate text-sm font-bold tabular-nums" title={node.slNo}>
                       {node.slNo || "—"}
                     </TableCell>
+                      ),
+                      line: (
                     <TableCell className="text-sm" title={`${describeNode(node, "")} — rolled up from its sub-items`}>
                       <span className="flex min-w-0 items-center gap-1" style={node.depth > 0 ? { paddingLeft: node.depth * 16 } : undefined}>
                         <button
@@ -408,37 +493,49 @@ export function DprBoqProgressTable({
                         <span className="min-w-0 truncate font-semibold">{node.description || "BOQ line"}</span>
                       </span>
                     </TableCell>
-                    {showScopes ? (
+                      ),
+                      scope: (
                       <TableCell className="py-1.5">
                         <StatusBadge status={node.scope} tone={dprScopeTone(node.scope)} />
                       </TableCell>
-                    ) : null}
+                      ),
+                      unit: (
                     <TableCell className="truncate text-sm font-medium" title={unit}>
                       {unit || "—"}
                     </TableCell>
-                    <TableCell className={cn(numberCell, "font-medium")}>{node.qty > 0 ? qty(node.qty) : "—"}</TableCell>
-                    <TableCell className={cn(numberCell, "font-medium")}>{qty(planned)}</TableCell>
-                    <TableCell className={cn(numberCell, "font-semibold")}>{qty(actual)}</TableCell>
+                      ),
+                      boqQty: <TableCell className={cn(numberCell, "font-medium")}>{node.qty > 0 ? qty(node.qty) : "—"}</TableCell>,
+                      planned: <TableCell className={cn(numberCell, "font-medium")}>{qty(planned)}</TableCell>,
+                      actual: <TableCell className={cn(numberCell, "font-semibold")}>{qty(actual)}</TableCell>,
+                      variance: (
                     <TableCell className={cn(numberCell, varianceQty < -EPSILON ? "text-rose-600" : varianceQty > EPSILON ? "text-emerald-600" : "")}>
                       {`${varianceQty > EPSILON ? "+" : ""}${qty(varianceQty)}`}
                     </TableCell>
+                      ),
+                      achievement: (
                     <TableCell className="whitespace-nowrap text-right">
                       <AchievementCell pct={planned > EPSILON ? (actual / planned) * 100 : null} />
                     </TableCell>
-                    <TableCell className="truncate text-xs text-muted-foreground">Its sub-items</TableCell>
-                    <TableCell className={cn(numberCell, "font-medium")}>{qty(cumulative)}</TableCell>
+                      ),
+                      status: <TableCell className="truncate text-xs text-muted-foreground">Its sub-items</TableCell>,
+                      toDate: <TableCell className={cn(numberCell, "font-medium")}>{qty(cumulative)}</TableCell>,
+                      boqPct: (
                     <TableCell className="text-right">
                       <BoqShare pct={node.qty > 0 ? (cumulative / node.qty) * 100 : null} />
                     </TableCell>
-                    <TableCell className={numberCell}>{node.qty > 0 ? qty(Math.max(node.qty - cumulative, 0)) : "—"}</TableCell>
+                      ),
+                      balance: <TableCell className={numberCell}>{node.qty > 0 ? qty(Math.max(node.qty - cumulative, 0)) : "—"}</TableCell>,
+                      rate: (
                     <TableCell className={cn(numberCell, "text-muted-foreground")} title="Its values are its lines' values added up">
                       —
                     </TableCell>
-                    <TableCell className={cn(numberCell, "font-medium")}>{money(value?.planned)}</TableCell>
-                    <TableCell className={cn(numberCell, "font-semibold")}>{money(value?.actual)}</TableCell>
-                    <TableCell className={cn(numberCell, "font-medium")}>{money(value?.toDate)}</TableCell>
-                    <TableCell className={cn(numberCell, "text-muted-foreground")}>—</TableCell>
-                    <TableCell className="truncate text-sm text-muted-foreground">—</TableCell>
+                      ),
+                      plannedValue: <TableCell className={cn(numberCell, "font-medium")}>{money(value?.planned)}</TableCell>,
+                      valueDone: <TableCell className={cn(numberCell, "font-semibold")}>{money(value?.actual)}</TableCell>,
+                      valueToDate: <TableCell className={cn(numberCell, "font-medium")}>{money(value?.toDate)}</TableCell>,
+                      days: <TableCell className={cn(numberCell, "text-muted-foreground")}>—</TableCell>,
+                      lastDay: <TableCell className="truncate text-sm text-muted-foreground">—</TableCell>,
+                    })}
                   </TableRow>
                 );
               }
@@ -450,66 +547,98 @@ export function DprBoqProgressTable({
               const depth = node?.depth ?? 0;
               return (
                 <TableRow key={row.id}>
+                  {cellsOf({
+                    slNo: (
                   <TableCell className="truncate text-sm font-semibold tabular-nums" title={row.boqSlNo}>
                     {row.boqSlNo || row.erpSlNo || "—"}
                   </TableCell>
+                    ),
+                    line: (
                   <TableCell className="text-sm" title={describeNode(node, row.description)}>
                     <span className="flex min-w-0 items-center gap-1" style={depth > 0 ? { paddingLeft: depth * 16 } : undefined}>
                       {depth > 0 ? <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : null}
                       <span className="min-w-0 truncate">{row.description || "BOQ line"}</span>
                     </span>
                   </TableCell>
-                  {showScopes ? (
-                    <TableCell className="py-1.5">{scope ? <StatusBadge status={scope} tone={dprScopeTone(scope)} /> : null}</TableCell>
-                  ) : null}
+                    ),
+                    scope: <TableCell className="py-1.5">{scope ? <StatusBadge status={scope} tone={dprScopeTone(scope)} /> : null}</TableCell>,
+                    unit: (
                   <TableCell className="truncate text-sm" title={row.unit}>
                     {row.unit || "—"}
                   </TableCell>
-                  <TableCell className={numberCell}>{row.boqQty > 0 ? qty(row.boqQty) : "—"}</TableCell>
-                  <TableCell className={numberCell}>{qty(row.plannedQty)}</TableCell>
-                  <TableCell className={cn(numberCell, "font-semibold", row.actualQty > EPSILON && "text-emerald-700")}>{qty(row.actualQty)}</TableCell>
+                    ),
+                    boqQty: <TableCell className={numberCell}>{row.boqQty > 0 ? qty(row.boqQty) : "—"}</TableCell>,
+                    planned: <TableCell className={numberCell}>{qty(row.plannedQty)}</TableCell>,
+                    actual: <TableCell className={cn(numberCell, "font-semibold", row.actualQty > EPSILON && "text-emerald-700")}>{qty(row.actualQty)}</TableCell>,
+                    variance: (
                   <TableCell className={cn(numberCell, row.varianceQty < -EPSILON ? "text-rose-600" : row.varianceQty > EPSILON ? "text-emerald-600" : "")}>
                     {`${row.varianceQty > EPSILON ? "+" : ""}${qty(row.varianceQty)}`}
                   </TableCell>
+                    ),
+                    achievement: (
                   <TableCell className="whitespace-nowrap text-right">
                     <AchievementCell pct={row.achievementPct} />
                   </TableCell>
+                    ),
+                    status: (
                   <TableCell className="py-1.5">
                     <DprReportPill tone={STATUS_TONE[status]}>{status}</DprReportPill>
                   </TableCell>
-                  <TableCell className={numberCell}>{qty(row.cumulativeQty)}</TableCell>
+                    ),
+                    toDate: <TableCell className={numberCell}>{qty(row.cumulativeQty)}</TableCell>,
+                    boqPct: (
                   <TableCell className="text-right">
                     <BoqShare pct={row.progressPct} />
                   </TableCell>
-                  <TableCell className={numberCell}>{row.boqQty > 0 ? qty(row.balanceQty) : "—"}</TableCell>
+                    ),
+                    balance: <TableCell className={numberCell}>{row.boqQty > 0 ? qty(row.balanceQty) : "—"}</TableCell>,
+                    rate: (
                   <TableCell className={cn(numberCell, "text-muted-foreground")} title={value.rate === null ? "This BOQ line has no rate" : undefined}>
                     {formatDprRate(value.rate)}
                   </TableCell>
-                  <TableCell className={numberCell}>{money(value.planned)}</TableCell>
-                  <TableCell className={cn(numberCell, "font-semibold")}>{money(value.actual)}</TableCell>
-                  <TableCell className={numberCell}>{money(value.toDate)}</TableCell>
-                  <TableCell className={numberCell}>{row.workedDays || "—"}</TableCell>
+                    ),
+                    plannedValue: <TableCell className={numberCell}>{money(value.planned)}</TableCell>,
+                    valueDone: <TableCell className={cn(numberCell, "font-semibold")}>{money(value.actual)}</TableCell>,
+                    valueToDate: <TableCell className={numberCell}>{money(value.toDate)}</TableCell>,
+                    days: <TableCell className={numberCell}>{row.workedDays || "—"}</TableCell>,
+                    lastDay: (
                   <TableCell className="truncate text-sm tabular-nums" title={row.lastWorkedDate ? formatDisplayDate(row.lastWorkedDate) : undefined}>
                     {row.lastWorkedDate ? dprShortDate(row.lastWorkedDate) : "—"}
                   </TableCell>
+                    ),
+                  })}
                 </TableRow>
               );
             })}
             {/* The value of the lines shown, added up. */}
             <TableRow className="border-t-2 border-border/60 bg-muted/40 font-semibold hover:bg-muted/40">
-              <TableCell colSpan={showScopes ? 13 : 12} className="text-sm font-bold">
-                Total of the lines shown
-                {totals.unpriced > 0 ? (
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">
-                    · {totals.unpriced} line{totals.unpriced === 1 ? "" : "s"} with no rate left out
-                  </span>
-                ) : null}
-              </TableCell>
-              <TableCell className={cn(numberCell, "text-muted-foreground")}>—</TableCell>
-              <TableCell className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.planned) : "—"}</TableCell>
-              <TableCell className={cn(numberCell, "font-extrabold text-emerald-700")}>{totals.priced > 0 ? formatDprValue(totals.actual) : "—"}</TableCell>
-              <TableCell className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.toDate) : "—"}</TableCell>
-              <TableCell colSpan={2} />
+              {dprColumnRuns(
+                columns.map((column) => column.id),
+                (id) => id === "rate" || id === "plannedValue" || id === "valueDone" || id === "valueToDate",
+              ).map((run, index) =>
+                !run.own ? (
+                  index === 0 ? (
+                    <TableCell key={run.id} colSpan={run.span} className="text-sm font-bold">
+                      Total of the lines shown
+                      {totals.unpriced > 0 ? (
+                        <span className="ml-2 text-xs font-normal text-muted-foreground">
+                          · {totals.unpriced} line{totals.unpriced === 1 ? "" : "s"} with no rate left out
+                        </span>
+                      ) : null}
+                    </TableCell>
+                  ) : (
+                    <TableCell key={run.id} colSpan={run.span} />
+                  )
+                ) : run.id === "rate" ? (
+                  <TableCell key={run.id} className={cn(numberCell, "text-muted-foreground")}>—</TableCell>
+                ) : run.id === "plannedValue" ? (
+                  <TableCell key={run.id} className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.planned) : "—"}</TableCell>
+                ) : run.id === "valueDone" ? (
+                  <TableCell key={run.id} className={cn(numberCell, "font-extrabold text-emerald-700")}>{totals.priced > 0 ? formatDprValue(totals.actual) : "—"}</TableCell>
+                ) : (
+                  <TableCell key={run.id} className={cn(numberCell, "font-bold")}>{totals.priced > 0 ? formatDprValue(totals.toDate) : "—"}</TableCell>
+                ),
+              )}
             </TableRow>
           </TableBody>
         </Table>

@@ -12,9 +12,10 @@
  * Props only — the figures come from `buildDprForecast`.
  */
 
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { CalendarClock } from "lucide-react";
 import type { DprForecastRow, DprForecastStatus, DprForecastSummary } from "@/lib/project-management-dpr-reports";
+import { dprColumnsShown, type DprHiddenColumns } from "@/lib/project-management-dpr-columns";
 import type { DprBoqItem } from "@/components/project-management/dpr/use-dpr-data";
 import { dprScopeTone, formatDisplayDate, formatQtyAt } from "@/components/project-management/dpr/dpr-shell";
 import {
@@ -48,6 +49,45 @@ const STATUS_TONE: Record<DprForecastStatus, "success" | "warning" | "danger" | 
   "No quantity": "neutral",
 };
 
+/** The table's columns, in order (Settings › Columns: "report-forecast"), and widths in px. */
+type ForecastColumn =
+  | "slNo"
+  | "line"
+  | "scope"
+  | "unit"
+  | "boqQty"
+  | "done"
+  | "balance"
+  | "rate"
+  | "days"
+  | "planToCome"
+  | "notPlanned"
+  | "plannedFinish"
+  | "forecastFinish"
+  | "vsPlan"
+  | "vsCompletion"
+  | "lastWorked"
+  | "status";
+const FORECAST_COLUMNS: ReadonlyArray<{ id: ForecastColumn; width: number | null }> = [
+  { id: "slNo", width: null },
+  { id: "line", width: null },
+  { id: "scope", width: 96 },
+  { id: "unit", width: 64 },
+  { id: "boqQty", width: 96 },
+  { id: "done", width: 96 },
+  { id: "balance", width: 96 },
+  { id: "rate", width: 96 },
+  { id: "days", width: 80 },
+  { id: "planToCome", width: 112 },
+  { id: "notPlanned", width: 112 },
+  { id: "plannedFinish", width: 128 },
+  { id: "forecastFinish", width: 128 },
+  { id: "vsPlan", width: 88 },
+  { id: "vsCompletion", width: 112 },
+  { id: "lastWorked", width: 120 },
+  { id: "status", width: 112 },
+];
+
 /** "+8 d" late, "−3 d" ahead, "on time". */
 const daysText = (days: number | null): string =>
   days === null ? "—" : days === 0 ? "on time" : days > 0 ? `+${days} d` : `−${Math.abs(days)} d`;
@@ -63,6 +103,7 @@ export function DprForecastView({
   onWindowDays,
   completionDate,
   today,
+  hiddenColumns,
 }: {
   rows: readonly DprForecastRow[];
   summary: DprForecastSummary;
@@ -76,7 +117,12 @@ export function DprForecastView({
   /** The project's completion date; "" without one. */
   completionDate: string;
   today: string;
+  /** Settings › Columns: the columns hidden on this table ("report-forecast"). */
+  hiddenColumns?: DprHiddenColumns;
 }) {
+  const shownColumn = dprColumnsShown(hiddenColumns, "report-forecast");
+  const columns = FORECAST_COLUMNS.filter((column) => shownColumn(column.id) && (column.id !== "scope" || showScopes));
+  const cellsOf = (cells: Record<ForecastColumn, ReactNode>) => columns.map((column) => <Fragment key={column.id}>{cells[column.id]}</Fragment>);
   const [filter, setFilter] = useState<StatusFilter>("open");
   const shown = rows.filter((row) =>
     filter === "all"
@@ -86,8 +132,8 @@ export function DprForecastView({
         : row.status === filter,
   );
   const slNoWidth = dprSlNoColumnWidth(shown.map((row) => items.get(row.boqItemId)?.boqSlNo));
-  const minWidth =
-    slNoWidth + 240 + (showScopes ? 96 : 0) + 64 + 96 * 4 + 80 + 112 * 2 + 128 * 2 + 88 + 112 + 120 + 112;
+  // The fixed columns, and at least 240px for the line.
+  const minWidth = slNoWidth + 240 + columns.reduce((sum, column) => sum + (column.width ?? 0), 0);
   const lateAgainstCompletion =
     Boolean(completionDate && summary.lastFinish && summary.lastFinish > completionDate);
 
@@ -176,65 +222,93 @@ export function DprForecastView({
         ) : (
           <Table {...TABLE_PROPS} className="table-fixed" style={{ minWidth }}>
             <colgroup>
-              <col style={{ width: slNoWidth }} />
-              <col />
-              {showScopes ? <col className="w-[96px]" /> : null}
-              <col className="w-[64px]" />
-              <col className="w-[96px]" />
-              <col className="w-[96px]" />
-              <col className="w-[96px]" />
-              <col className="w-[96px]" />
-              <col className="w-[80px]" />
-              <col className="w-[112px]" />
-              <col className="w-[112px]" />
-              <col className="w-[128px]" />
-              <col className="w-[128px]" />
-              <col className="w-[88px]" />
-              <col className="w-[112px]" />
-              <col className="w-[120px]" />
-              <col className="w-[112px]" />
+              {columns.map((column) =>
+                column.id === "slNo" ? (
+                  <col key={column.id} style={{ width: slNoWidth }} />
+                ) : column.width === null ? (
+                  <col key={column.id} />
+                ) : (
+                  <col key={column.id} style={{ width: column.width }} />
+                ),
+              )}
             </colgroup>
             <TableHeader>
               <TableRow>
+                {cellsOf({
+                  slNo: (
                 <TableHead className="truncate">SL No</TableHead>
+                  ),
+                  line: (
                 <TableHead className="truncate">BOQ line</TableHead>
-                {showScopes ? <TableHead className="truncate">Scope</TableHead> : null}
+                  ),
+                  scope: (
+                <TableHead className="truncate">Scope</TableHead>
+                  ),
+                  unit: (
                 <TableHead className="truncate">Unit</TableHead>
+                  ),
+                  boqQty: (
                 <TableHead className="truncate text-right">BOQ qty</TableHead>
+                  ),
+                  done: (
                 <TableHead className="truncate text-right" title="Counted work to date">
                   Done
                 </TableHead>
+                  ),
+                  balance: (
                 <TableHead className="truncate text-right" title="BOQ quantity less done">
                   Balance
                 </TableHead>
+                  ),
+                  rate: (
                 <TableHead className="truncate text-right" title={`Counted work in the last ${windowDays} days ÷ its working days`}>
                   Rate / day
                 </TableHead>
+                  ),
+                  days: (
                 <TableHead className="truncate text-right" title="Working days the balance needs at the recent rate">
                   Days
                 </TableHead>
+                  ),
+                  planToCome: (
                 <TableHead className="truncate text-right" title="Still planned from tomorrow on, in Projections">
                   Plan to come
                 </TableHead>
+                  ),
+                  notPlanned: (
                 <TableHead className="truncate text-right" title="Balance no projection covers yet">
                   Not planned
                 </TableHead>
+                  ),
+                  plannedFinish: (
                 <TableHead className="truncate" title="The last day its projections plan any of it">
                   Planned finish
                 </TableHead>
+                  ),
+                  forecastFinish: (
                 <TableHead className="truncate" title="When the balance would be done at the recent rate, on working days">
                   Forecast finish
                 </TableHead>
+                  ),
+                  vsPlan: (
                 <TableHead className="truncate text-right" title="Forecast against the planned finish: + late, − ahead">
                   Vs plan
                 </TableHead>
+                  ),
+                  vsCompletion: (
                 <TableHead className="truncate text-right" title="Forecast against the project's completion date: + late, − ahead">
                   Vs completion
                 </TableHead>
+                  ),
+                  lastWorked: (
                 <TableHead className="truncate" title="The last day it was worked">
                   Last worked
                 </TableHead>
+                  ),
+                  status: (
                 <TableHead className="truncate">Status</TableHead>
+                  ),
+                })}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -244,43 +318,77 @@ export function DprForecastView({
                 const qty = (value: number) => formatQtyAt(value, decimalsFor(unit));
                 return (
                   <TableRow key={row.boqItemId}>
+                    {cellsOf({
+                      slNo: (
                     <TableCell className="py-1.5">
                       <DprSlNoPill slNo={item?.boqSlNo ?? ""} seed={item?.rootBoqItemId ?? row.boqItemId} />
                     </TableCell>
+                      ),
+                      line: (
                     <TableCell className="truncate text-sm" title={item?.path ? `${item.path} › ${item.description}` : item?.description}>
                       {item?.description || "BOQ line"}
                     </TableCell>
-                    {showScopes ? (
+                      ),
+                      scope: (
                       <TableCell className="py-1.5">
                         {item ? <StatusBadge status={item.scope} tone={dprScopeTone(item.scope)} /> : null}
                       </TableCell>
-                    ) : null}
+                      ),
+                      unit: (
                     <TableCell className="truncate text-sm" title={unit}>
                       {unit || "—"}
                     </TableCell>
+                      ),
+                      boqQty: (
                     <TableCell className={numberCell}>{row.boqQty > 0 ? qty(row.boqQty) : "—"}</TableCell>
+                      ),
+                      done: (
                     <TableCell className={cn(numberCell, row.doneQty > 0 && "font-semibold text-emerald-700")}>{qty(row.doneQty)}</TableCell>
+                      ),
+                      balance: (
                     <TableCell className={cn(numberCell, "font-bold")}>{row.boqQty > 0 ? qty(row.balanceQty) : "—"}</TableCell>
+                      ),
+                      rate: (
                     <TableCell className={numberCell}>{row.ratePerDay > 0 ? formatQtyAt(row.ratePerDay, 3) : "—"}</TableCell>
+                      ),
+                      days: (
                     <TableCell className={numberCell}>{row.daysNeeded ?? "—"}</TableCell>
+                      ),
+                      planToCome: (
                     <TableCell className={numberCell}>{row.openPlanQty > 0 ? qty(row.openPlanQty) : "—"}</TableCell>
+                      ),
+                      notPlanned: (
                     <TableCell className={cn(numberCell, row.unplannedQty > 0 && row.status !== "Done" && "text-amber-700")}>
                       {row.boqQty > 0 && row.unplannedQty > 0 ? qty(row.unplannedQty) : "—"}
                     </TableCell>
+                      ),
+                      plannedFinish: (
                     <TableCell className="truncate text-sm tabular-nums">{row.plannedFinish ? formatDisplayDate(row.plannedFinish) : "—"}</TableCell>
+                      ),
+                      forecastFinish: (
                     <TableCell className="truncate text-sm font-semibold tabular-nums">
                       {row.forecastFinish ? formatDisplayDate(row.forecastFinish) : "—"}
                     </TableCell>
+                      ),
+                      vsPlan: (
                     <TableCell className={cn(numberCell, (row.vsPlanDays ?? 0) > 0 ? "text-rose-600" : (row.vsPlanDays ?? 0) < 0 ? "text-emerald-600" : "")}>
                       {daysText(row.vsPlanDays)}
                     </TableCell>
+                      ),
+                      vsCompletion: (
                     <TableCell className={cn(numberCell, (row.vsCompletionDays ?? 0) > 0 ? "font-semibold text-rose-600" : (row.vsCompletionDays ?? 0) < 0 ? "text-emerald-600" : "")}>
                       {daysText(row.vsCompletionDays)}
                     </TableCell>
+                      ),
+                      lastWorked: (
                     <TableCell className="truncate text-sm tabular-nums">{row.lastWorked ? formatDisplayDate(row.lastWorked) : "—"}</TableCell>
+                      ),
+                      status: (
                     <TableCell className="py-1.5">
                       <DprReportPill tone={STATUS_TONE[row.status]}>{row.status}</DprReportPill>
                     </TableCell>
+                      ),
+                    })}
                   </TableRow>
                 );
               })}
