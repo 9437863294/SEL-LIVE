@@ -310,3 +310,37 @@ export function attachDesignations<T extends PersonLike>(people: T[], index: Emp
     } as T;
   });
 }
+
+/**
+ * One row per person, for a picker over a list that holds duplicates.
+ *
+ * The `employees` mirror has several documents for some people (see `buildEmployeeFactsIndex`):
+ * E1100 had four on 2026-12-16, the greytHR sync's with a designation and three older copies
+ * without, and the HR replacement picker listed the same name four times. Rows that share an
+ * employee code (the number, else `employeeId`), or failing that an email, collapse into the most
+ * complete one: a designation first, then a department, then whichever has more fields filled. An id
+ * in `keep` always wins its group, so a saved record that names one of the copies still shows its
+ * choice. Order follows each person's first appearance, so a sorted list stays sorted.
+ */
+export function onePerPerson<T extends PersonLike & { id: string }>(people: T[], keep: readonly string[] = []): T[] {
+  const score = (row: T) =>
+    (keep.includes(row.id) ? 1000 : 0) +
+    (normaliseKey(row.designation) ? 100 : 0) +
+    (normaliseKey(row.department) ? 10 : 0);
+  const filled = (row: T) =>
+    Object.values(row as Record<string, unknown>).filter((value) => value !== null && value !== undefined && value !== '')
+      .length;
+
+  const chosen = new Map<string, T>();
+  for (const row of people) {
+    const code = (normaliseKey(row.employeeNo) || normaliseKey(row.employeeId)).toUpperCase();
+    const email = normaliseEmail(row.email);
+    const key = code ? `code ${code}` : email ? `email ${email}` : `id ${row.id}`;
+    const current = chosen.get(key);
+    if (!current || score(row) - score(current) > 0 || (score(row) === score(current) && filled(row) > filled(current))) {
+      // A Map keeps the position of the first insertion even when the value is replaced.
+      chosen.set(key, row);
+    }
+  }
+  return [...chosen.values()];
+}

@@ -52,7 +52,8 @@ import {
   updateRequirement,
   type RequirementInput,
 } from '@/lib/hr-requirement-service';
-import { HrAlertNotice, HrLoader, HrSection } from './hr-ui';
+import { HR_PERSON_TRIGGER, HrAlertNotice, HrLoader, HrPersonOption, HrSection } from './hr-ui';
+import { onePerPerson, personJobTitle } from '@/lib/people-directory';
 import { useEmployees, useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
 
@@ -206,7 +207,7 @@ const fromList = (value: string[] | undefined) => (value || []).join(', ');
 export default function RequirementForm({ requirementId }: { requirementId?: string }) {
   const router = useRouter();
   const { toast } = useToast();
-  const { settings, departments, projects, users, actor, loading: configLoading } = useHrConfig();
+  const { settings, departments, projects, users, employeeFacts, actor, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
   const { employees } = useEmployees(true);
   const { rows: allRequirements } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
@@ -344,9 +345,24 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   const needsJustification =
     settings.general.requireJustificationForNewPositions && HEADCOUNT_ADDING_TYPES.includes(form.requirementType);
 
+  /**
+   * The replacement picker's rows: one per employee, with greytHR's designation where the employee
+   * master has none. The master holds several documents for some people (E1100 had four), which
+   * listed the same name repeatedly; `onePerPerson` keeps the most complete, and always the one this
+   * requirement already names.
+   */
+  const replacementOptions = useMemo(
+    () =>
+      onePerPerson(employees, [form.replacementEmployeeId]).map(employee => {
+        const designation = personJobTitle(employee, employeeFacts);
+        return designation && designation !== employee.designation ? { ...employee, designation } : employee;
+      }),
+    [employees, employeeFacts, form.replacementEmployeeId],
+  );
+
   const replacementEmployee = useMemo(
-    () => employees.find(employee => employee.id === form.replacementEmployeeId) || null,
-    [employees, form.replacementEmployeeId],
+    () => replacementOptions.find(employee => employee.id === form.replacementEmployeeId) || null,
+    [replacementOptions, form.replacementEmployeeId],
   );
 
   const bandCheck = useMemo(
@@ -695,10 +711,12 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                 <div>
                   <Label className="text-xs">Requesting manager *</Label>
                   <Select value={form.requestingManagerId} onValueChange={value => set('requestingManagerId', value)}>
-                    <SelectTrigger><SelectValue placeholder="Select manager" /></SelectTrigger>
-                    <SelectContent>
+                    <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Select manager" /></SelectTrigger>
+                    <SelectContent className="max-h-72">
                       {users.map(row => (
-                        <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
+                        <SelectItem key={row.id} value={row.id} textValue={row.name}>
+                          <HrPersonOption person={row} />
+                        </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -706,11 +724,13 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                 <div>
                   <Label className="text-xs">Requirement owner (HOD)</Label>
                   <Select value={form.requirementOwnerId || 'none'} onValueChange={value => set('requirementOwnerId', value === 'none' ? '' : value)}>
-                    <SelectTrigger><SelectValue placeholder="Department HOD" /></SelectTrigger>
-                    <SelectContent>
+                    <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Department HOD" /></SelectTrigger>
+                    <SelectContent className="max-h-72">
                       <SelectItem value="none">Not specified</SelectItem>
                       {users.map(row => (
-                        <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
+                        <SelectItem key={row.id} value={row.id} textValue={row.name}>
+                          <HrPersonOption person={row} />
+                        </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -755,11 +775,11 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                     <div className="sm:col-span-2">
                       <Label className="text-xs">Employee *</Label>
                       <Select value={form.replacementEmployeeId} onValueChange={value => set('replacementEmployeeId', value)}>
-                        <SelectTrigger><SelectValue placeholder="Search the employee master" /></SelectTrigger>
+                        <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Search the employee master" /></SelectTrigger>
                         <SelectContent className="max-h-72">
-                          {employees.map(employee => (
-                            <SelectItem key={employee.id} value={employee.id}>
-                              {employee.name} · {employee.employeeNo || employee.employeeId} · {employee.designation}
+                          {replacementOptions.map(employee => (
+                            <SelectItem key={employee.id} value={employee.id} textValue={employee.name}>
+                              <HrPersonOption person={employee} />
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -881,11 +901,13 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
               <div>
                 <Label className="text-xs">Reporting to</Label>
                 <Select value={form.reportingToId || 'none'} onValueChange={value => set('reportingToId', value === 'none' ? '' : value)}>
-                  <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                  <SelectContent>
+                  <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent className="max-h-72">
                     <SelectItem value="none">Not specified</SelectItem>
                     {users.map(row => (
-                      <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
+                      <SelectItem key={row.id} value={row.id} textValue={row.name}>
+                        <HrPersonOption person={row} />
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>

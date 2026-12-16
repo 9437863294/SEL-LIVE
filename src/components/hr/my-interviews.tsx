@@ -27,6 +27,7 @@ import {
 import { HrControlError, submitInterviewFeedback } from '@/lib/hr-requirement-service';
 import { HrAlertNotice, HrEmptyState, HrField, HrLoader, HrSection, hrBadgeTone, hrDialog } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { ResumeLink } from './resume-file';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 
@@ -152,11 +153,11 @@ export default function MyInterviews() {
                 </div>
               </div>
             ) : null}
-            {candidate?.resumeUrl && (
+            {(candidate?.resumeFileId || candidate?.resumeUrl) && (
               <div className="col-span-2 lg:col-span-4">
-                <a href={candidate.resumeUrl} target="_blank" rel="noreferrer" className="text-xs font-medium text-indigo-700 underline">
+                <ResumeLink candidate={candidate} className="text-xs font-medium text-indigo-700 underline">
                   Open resume
-                </a>
+                </ResumeLink>
               </div>
             )}
           </div>

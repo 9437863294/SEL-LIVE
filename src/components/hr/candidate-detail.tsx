@@ -2,7 +2,7 @@
 
 import { useMemo } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Ban, ExternalLink, FileText, Sparkles, Star } from 'lucide-react';
+import { AlertTriangle, Ban, ExternalLink, Sparkles, Star } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -26,6 +26,7 @@ import {
   hrBadgeTone,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { ResumeLink } from './resume-file';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -101,13 +102,9 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
         }`}
         actions={
           <>
-            {candidate.resumeUrl && (
-              <Button asChild variant="outline" className="gap-2">
-                <a href={candidate.resumeUrl} target="_blank" rel="noreferrer">
-                  <FileText className="h-4 w-4" /> Resume
-                </a>
-              </Button>
-            )}
+            <ResumeLink candidate={candidate} asButton>
+              Resume
+            </ResumeLink>
             <Button asChild variant="outline">
               <Link href="/hr/candidates">Back</Link>
             </Button>

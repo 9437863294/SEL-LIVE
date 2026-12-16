@@ -9,7 +9,7 @@ import { HR_PERMISSION_MODULE } from './module-layout-shell';
 import { DEFAULT_HR_SETTINGS, type HrSettings } from '@/lib/hr-requirement';
 import { loadHrSettings, type HrActor } from '@/lib/hr-requirement-service';
 import type { Department, Employee, Project, User } from '@/lib/types';
-import { attachDesignations } from '@/lib/people-directory';
+import { EMPTY_EMPLOYEE_FACTS_INDEX, attachDesignations, type EmployeeFactsIndex } from '@/lib/people-directory';
 import { loadEmployeeFactsIndex } from '@/lib/people-directory-client';
 
 /**
@@ -31,19 +31,48 @@ export interface HrConfig {
   users: User[];
   /** userId → role name, for `resolveStageApprovers` on Role-based stages. */
   roleByUserId: Record<string, string>;
+  /**
+   * greytHR's designations, by employee code and email — for labelling employee-master rows, which
+   * are blank for most people (see src/lib/people-directory.ts). `users` already carry theirs.
+   */
+  employeeFacts: EmployeeFactsIndex;
   actor: HrActor | null;
   /** Reloads the settings document after the settings screen saves. */
   refreshSettings: () => Promise<void>;
 }
 
+/**
+ * The organisation HR records are filed under.
+ *
+ * Most `users` documents carry no `organizationId` — Create User copies the creator's, and the
+ * original accounts never had one. The server already files those people under `'default'`
+ * (access-control-server.ts, /api/hr/sla); these screens used `''` and then loaded nothing at all,
+ * so the requirement form's Department, Project and manager pickers opened empty and every save
+ * stopped at "Not signed in". Same fallback as the server, so both sides agree.
+ */
+export function hrOrganizationId(user: { organizationId?: string | null } | null | undefined): string {
+  return user ? user.organizationId || 'default' : '';
+}
+
+/** One reference read; a refusal or network failure leaves that list empty instead of all of them. */
+async function settle<T>(label: string, read: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    console.error(`[hr] Could not load ${label}`, error);
+    return fallback;
+  }
+}
+
 export function useHrConfig(): HrConfig {
   const { user } = useAuth();
-  const organizationId = user?.organizationId || '';
+  const organizationId = hrOrganizationId(user);
 
   const [settings, setSettings] = useState<HrSettings>(DEFAULT_HR_SETTINGS);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [employeeFacts, setEmployeeFacts] = useState<EmployeeFactsIndex>(EMPTY_EMPLOYEE_FACTS_INDEX);
   /**
    * `loaded` rather than `loading`, so the "no organisation yet" case is *derived* instead of being
    * pushed into state by the effect. Setting state synchronously inside an effect body causes a
@@ -62,43 +91,49 @@ export function useHrConfig(): HrConfig {
 
     let cancelled = false;
     (async () => {
-      const [hrSettings, departmentSnapshot, projectSnapshot, userSnapshot, employeeFacts] =
-        await Promise.all([
-          loadHrSettings(organizationId),
-          getDocs(collection(db, 'departments')),
-          getDocs(collection(db, 'projects')),
-          getDocs(collection(db, 'users')),
-          // The greytHR job titles these screens label people with. `roleByUserId` below stays on
-          // `role` on purpose — the approval policy matches on the permission bundle, not the title.
-          loadEmployeeFactsIndex(),
-        ]);
+      /*
+       * Settled one by one, not `Promise.all`: these are five unrelated reads, and with `all` a
+       * single refusal — the HR settings document is the one with a rule of its own — threw away the
+       * departments, projects and users that had loaded fine, leaving every picker on the screen
+       * empty with nothing said.
+       */
+      const rowsOf = async <T,>(name: string) =>
+        (await getDocs(collection(db, name))).docs.map(entry => ({ id: entry.id, ...entry.data() }) as T);
+      const [hrSettings, departmentRows, projectRows, userRows, employeeFacts] = await Promise.all([
+        settle('HR settings', loadHrSettings(organizationId), DEFAULT_HR_SETTINGS),
+        settle('departments', rowsOf<Department>('departments'), []),
+        settle('projects', rowsOf<Project>('projects'), []),
+        settle('users', rowsOf<User>('users'), []),
+        // The greytHR job titles these screens label people with. `roleByUserId` below stays on
+        // `role` on purpose — the approval policy matches on the permission bundle, not the title.
+        loadEmployeeFactsIndex(),
+      ]);
       if (cancelled) return;
 
       setSettings(hrSettings);
       setDepartments(
-        departmentSnapshot.docs
-          .map(entry => ({ id: entry.id, ...entry.data() }) as Department)
+        departmentRows
           .filter(row => row.status !== 'Inactive')
           .sort((a, b) => (a.name || '').localeCompare(b.name || '')),
       );
       setProjects(
-        projectSnapshot.docs
-          .map(entry => ({ id: entry.id, ...entry.data() }) as Project)
+        projectRows
           .filter(row => row.status !== 'Inactive')
           .sort((a, b) => (a.projectName || '').localeCompare(b.projectName || '')),
       );
       setUsers(
         attachDesignations(
-          userSnapshot.docs
-            .map(entry => ({ id: entry.id, ...entry.data() }) as User)
+          userRows
             .filter(row => row.status !== 'Inactive')
             .sort((a, b) => (a.name || '').localeCompare(b.name || '')),
           employeeFacts,
         ),
       );
+      setEmployeeFacts(employeeFacts);
       setLoaded(true);
-    })().catch(() => {
+    })().catch(error => {
       // A failed read still ends the loading state; the screens render empty rather than spinning.
+      console.error('[hr] Could not load the module reference data', error);
       if (!cancelled) setLoaded(true);
     });
 
@@ -123,7 +158,7 @@ export function useHrConfig(): HrConfig {
     };
   }, [user, organizationId]);
 
-  return { loading, settings, departments, projects, users, roleByUserId, actor, refreshSettings };
+  return { loading, settings, departments, projects, users, roleByUserId, employeeFacts, actor, refreshSettings };
 }
 
 /**
@@ -188,7 +223,7 @@ export function useEmployees(enabled = true) {
  */
 export function useHrCollection<T>(collectionName: string, enabled = true) {
   const { user } = useAuth();
-  const organizationId = user?.organizationId || '';
+  const organizationId = hrOrganizationId(user);
   const [rows, setRows] = useState<T[]>([]);
   const [loaded, setLoaded] = useState(false);
   // Derived, not set from inside the effect — see the note on `useHrConfig`.

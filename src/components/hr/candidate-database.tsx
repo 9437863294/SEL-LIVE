@@ -21,6 +21,8 @@ import {
   type RecruitmentSourceKind,
 } from '@/lib/hr-requirement';
 import { HrControlError, createCandidate, setCandidateDoNotHire } from '@/lib/hr-requirement-service';
+import type { UploadedResume } from '@/lib/hr-resume';
+import { ResumeUploadField } from './resume-file';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
   HrAlertNotice,
@@ -298,6 +300,9 @@ function AddCandidateDialog({
 }) {
   const { toast } = useToast();
   const { actor } = useHrConfig();
+  const permissions = useHrPermissions();
+  const [resume, setResume] = useState<UploadedResume | null>(null);
+  const [resumeUploading, setResumeUploading] = useState(false);
   const [form, setForm] = useState({
     name: '',
     mobile: '',
@@ -335,7 +340,10 @@ function AddCandidateDialog({
   const exactDuplicate = duplicates.find(match => match.confidence === 'exact');
 
   const submit = async () => {
-    if (!actor) return;
+    if (!actor) {
+      toast({ title: 'Not signed in', description: 'Sign in again to continue.', variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await createCandidate(
@@ -358,7 +366,8 @@ function AddCandidateDialog({
             .split(',')
             .map(entry => entry.trim())
             .filter(Boolean),
-          resumeUrl: form.resumeUrl || undefined,
+          resumeUrl: form.resumeUrl.trim() || undefined,
+          ...(resume || {}),
           source: form.source,
           sourceDetail: form.sourceDetail || undefined,
         } as never,
@@ -366,6 +375,7 @@ function AddCandidateDialog({
       );
       toast({ title: 'Candidate added', description: result.candidateNumber });
       setForm(prev => ({ ...prev, name: '', mobile: '', email: '', dateOfBirth: '', skills: '', resumeUrl: '' }));
+      setResume(null);
       onOpenChange(false);
     } catch (error) {
       toast({
@@ -477,8 +487,14 @@ function AddCandidateDialog({
               <Textarea rows={2} value={form.skills} onChange={event => set('skills', event.target.value)} />
             </div>
             <div className="sm:col-span-2">
-              <Label className="text-xs">Resume URL</Label>
-              <Input value={form.resumeUrl} onChange={event => set('resumeUrl', event.target.value)} placeholder="https://…" />
+              <ResumeUploadField
+                resume={resume}
+                onResumeChange={setResume}
+                resumeUrl={form.resumeUrl}
+                onResumeUrlChange={value => set('resumeUrl', value)}
+                canUpload={permissions.can('Upload Resume', 'Candidates')}
+                onUploadingChange={setResumeUploading}
+              />
             </div>
             <div className="sm:col-span-2">
               <Label className="text-xs">Source detail</Label>
@@ -493,8 +509,12 @@ function AddCandidateDialog({
 
         <DialogFooter className={hrDialog.footer}>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !form.name.trim() || (!form.mobile.trim() && !form.email.trim())} className="gap-2">
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Add candidate
+          <Button
+            onClick={submit}
+            disabled={saving || resumeUploading || !form.name.trim() || (!form.mobile.trim() && !form.email.trim())}
+            className="gap-2"
+          >
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />} {resumeUploading ? 'Uploading resume…' : 'Add candidate'}
           </Button>
         </DialogFooter>
       </DialogContent>

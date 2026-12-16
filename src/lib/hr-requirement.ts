@@ -437,8 +437,13 @@ export interface Candidate extends HrAuditFields {
   specialization?: string;
   skills?: string[];
 
+  /** A link to a job portal or shared drive. An uploaded resume is `resumeFileId` instead. */
   resumeUrl?: string;
+  /** An uploaded resume (src/lib/hr-resume.ts): opened through `/api/hr/resumes/[id]`. */
+  resumeFileId?: string;
   resumeFileName?: string;
+  resumeFileSize?: number;
+  resumeContentType?: string;
   documents?: HrAttachment[];
 
   source: RecruitmentSourceKind;

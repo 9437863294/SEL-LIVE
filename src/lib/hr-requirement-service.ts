@@ -1,21 +1,23 @@
 'use client';
 
 import {
-  addDoc,
   collection,
   doc,
   getDoc,
   getDocs,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
-  writeBatch,
   type Transaction,
 } from 'firebase/firestore';
+/*
+ * Every write here goes through these rather than `firebase/firestore`'s own: they drop `undefined`
+ * values first. The screens build inputs as `projectId: form.projectId || undefined` and the
+ * functions below spread those inputs into documents, so a requirement saved without a project, or
+ * a candidate added without a date of birth, failed with "Unsupported field value: undefined".
+ */
+import { addDoc, runTransaction, setDoc, updateDoc, writeBatch } from '@/lib/firestore-safe-writes';
 import { db } from '@/lib/firebase';
 import { withCreateAudit, withUpdateAudit, type AuditActor } from '@/lib/audit-fields';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';

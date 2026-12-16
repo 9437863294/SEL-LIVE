@@ -123,6 +123,17 @@ service firebase.storage {
       allow read, write: if false;
     }
 
+    // HR candidate resumes: hr-resumes/{organizationId}/{resumeId} (src/lib/hr-resume.ts).
+    //
+    // Written and read only by the server (Admin SDK): the Add candidate dialog uploads through
+    // POST /api/hr/resumes (Candidates › Upload Resume) and resumes open through
+    // GET /api/hr/resumes/[id], which checks the caller is in the HR module. A resume carries an
+    // address, a phone number and a salary history, so it is closed to clients and kept out of the
+    // catch-all below.
+    match /hr-resumes/{allPaths=**} {
+      allow read, write: if false;
+    }
+
     // Profile photos: profile-photos/{uid}/{file}, written by Settings → Profile.
     //
     // Only the owner writes their own folder (keyed by auth uid), and only a JPEG, PNG or WebP under
@@ -160,6 +171,7 @@ service firebase.storage {
         && !allPaths.matches('bill-tracking/.*')
         && !allPaths.matches('fleet/.*')
         && !allPaths.matches('master-drawing-list/.*')
+        && !allPaths.matches('hr-resumes/.*')
         && !allPaths.matches('branding/.*')
         && !allPaths.matches('profile-photos/.*')
         && !allPaths.matches('organizations/[^/]+/fixed-deposits/.*')

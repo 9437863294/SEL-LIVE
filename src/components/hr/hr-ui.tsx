@@ -7,6 +7,7 @@ import { Progress } from '@/components/ui/progress';
 import type { StatusTone } from '@/components/shared/status-badge';
 import { cn } from '@/lib/utils';
 import { hrCurrency, type RequirementPriority } from '@/lib/hr-requirement';
+import { personSubtitle, resolveDesignation, type PersonLike } from '@/lib/people-directory';
 
 /**
  * Presentation primitives shared across the HR screens.
@@ -142,6 +143,42 @@ export function HrAccessDenied({ what = 'this page' }: { what?: string }) {
     </Card>
   );
 }
+
+/**
+ * What a person picker row says: employee code, name, designation.
+ *
+ * The code first because names repeat — this tenant has "Banamali Dash" and "BANAMALI DASH" as two
+ * logins — and the code is what tells them apart. The code is the employee number ("E1597") that
+ * `attachDesignations` copies onto a user, else the record's own `employeeId`. The last part is
+ * `personSubtitle`: the greytHR designation, then the department, then the email — never the role.
+ */
+export function hrPersonParts(person: PersonLike): { code: string; name: string; detail: string } {
+  const name = (person.name || '').trim() || (person.email || '').trim() || 'Unnamed user';
+  const code = resolveDesignation(person).employeeCode || (person.employeeId || '').trim();
+  const detail = personSubtitle(person);
+  return { code, name, detail: detail === name ? '' : detail };
+}
+
+/**
+ * One line, `E1597 · A. Sridhar Patro · Site Engineer`, for a `<SelectItem>`.
+ *
+ * Inline spans, not a flex row: Radix copies the item text into the closed trigger, where a flex row
+ * would not truncate. Give the item `textValue={person.name}` so typing a letter jumps by name rather
+ * than by code, and the trigger `HR_PERSON_TRIGGER`.
+ */
+export function HrPersonOption({ person }: { person: PersonLike }) {
+  const { code, name, detail } = hrPersonParts(person);
+  return (
+    <>
+      {code && <span className="tabular-nums text-muted-foreground">{code} · </span>}
+      <span>{name}</span>
+      {detail && <span className="text-muted-foreground"> · {detail}</span>}
+    </>
+  );
+}
+
+/** For a person picker's `<SelectTrigger>`: a long line reads left-aligned and ends in "…". */
+export const HR_PERSON_TRIGGER = 'text-left [&>span]:truncate';
 
 /**
  * A labelled read-only field for the detail screens. Used instead of ad-hoc divs so a requirement's
