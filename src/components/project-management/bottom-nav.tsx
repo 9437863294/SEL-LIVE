@@ -77,7 +77,7 @@ const OWN_SHELL_ROOTS = [
   TOWER_PROGRESS_BASE_PATH,
   PM_JMC_BASE_PATH,
   ...["mvac", "indent", "rfq", "purchase-orders", "manufacturing-clearance", "inspections", "survey", "mdcc",
-    "dispatch-instructions", "grn"].map((segment) => `${BASE}/${segment}`),
+    "dispatch-instructions", "grn", "boq", "civil", "erection"].map((segment) => `${BASE}/${segment}`),
 ];
 
 const under = (pathname: string, roots: string[]) =>

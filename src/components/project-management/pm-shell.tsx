@@ -22,7 +22,7 @@
  *     cannot know its count, and a confident "0" that means "not loaded" is worse than no number.
  */
 
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, Inbox, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -426,7 +426,59 @@ type PmSidebarProps = Parameters<typeof PmSidebarRail>[0];
  */
 export function PmSidebar(props: PmSidebarProps) {
   const inModuleShell = useContext(PmInModuleShellContext);
+  const host = useContext(PmRailHostContext);
+  if (host) return <PmRailToHost host={host} {...props} />;
   return inModuleShell ? <PmViewChips {...props} /> : <PmSidebarRail {...props} />;
+}
+
+/**
+ * A screen's rail, handed to the sidebar it sits in — a Project Management sub-module's own
+ * (`PmSubmoduleShell`) — instead of drawn on the page. The sidebar lists the views under the
+ * screen's entry, puts the links' counts on the entries they lead to, and lists any link it does
+ * not already have. Nothing is drawn here.
+ */
+export interface PmHostedRail {
+  title: string;
+  views: Array<{ value: string; label: string; icon: LucideIcon; count?: number }>;
+  activeValue?: string;
+  links: Array<{ href: string; label: string; icon: LucideIcon; count?: number; disabled?: boolean }>;
+}
+
+export const PmRailHostContext = createContext<((rail: PmHostedRail | null) => void) | null>(null);
+
+function PmRailToHost({
+  host,
+  title,
+  groups,
+  footerLinks,
+  activeValue,
+}: PmSidebarProps & { host: (rail: PmHostedRail | null) => void }) {
+  const rail: PmHostedRail = {
+    title,
+    activeValue,
+    views: groups.flatMap((group) =>
+      "views" in group
+        ? group.views.map(({ value, label, icon, count }) => ({ value, label, icon, count }))
+        : [],
+    ),
+    links: [...groups.flatMap((group) => ("links" in group ? group.links : [])), ...(footerLinks ?? [])].map(
+      ({ href, label, icon, count, disabled }) => ({ href, label, icon, count, disabled }),
+    ),
+  };
+  // The rail is rebuilt every render; hand it over only when what it shows has changed.
+  const signature = JSON.stringify([
+    rail.title,
+    rail.activeValue,
+    rail.views.map((view) => [view.value, view.label, view.count]),
+    rail.links.map((link) => [link.href, link.label, link.count, link.disabled]),
+  ]);
+  useEffect(() => {
+    host(rail);
+    // `signature` stands for `rail`, which is a new object on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host, signature]);
+  useEffect(() => () => host(null), [host]);
+  return null;
 }
 
 function PmViewChips({ groups, activeValue, onChange }: PmSidebarProps) {
@@ -559,10 +611,12 @@ export function PmInModuleShell({ children }: { children: ReactNode }) {
 export function PmContent({ children, className }: { children: ReactNode; className?: string }) {
   const inModuleShell = useContext(PmInModuleShellContext);
   const rail = useContext(PmRailContext);
+  // A sidebar that takes the rail over draws it itself; the element here then renders nothing.
+  const railHosted = useContext(PmRailHostContext) !== null;
   if (inModuleShell) {
     return (
       <div className={cn("min-w-0 flex-1 pt-4", className)}>
-        {rail ? <div className="mb-3">{rail}</div> : null}
+        {rail ? railHosted ? rail : <div className="mb-3">{rail}</div> : null}
         {children}
       </div>
     );
