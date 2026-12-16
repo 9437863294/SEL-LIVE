@@ -146,8 +146,8 @@ const storedNodes = (nodes: readonly DprSiteNode[]) =>
     unit: String(node.unit ?? "").trim(),
     share: shareOf(node.share ?? null),
     order: Number.isFinite(node.order) ? node.order : index,
-    // Counted when all its sub-items are done; by share (the default) is left out.
-    ...(readDprSiteCountBy(node.countBy) === "all" ? { countBy: "all" as const } : {}),
+    // Counted when all its sub-items are done, or as parts adding up; by share (the default) is left out.
+    ...(readDprSiteCountBy(node.countBy) !== "share" ? { countBy: readDprSiteCountBy(node.countBy) } : {}),
   }));
 
 /** "1 Approach road" — an item as toasts and the log name it. */

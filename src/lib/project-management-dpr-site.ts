@@ -169,11 +169,17 @@ export interface DprSiteNode {
  *    7, half each, make 6.
  *  - **"all"**: a unit of the parent is done only when every sub-item under it has done its part
  *    for that unit — the least done of them, x at 5 and y at 7 make 5. Shares do not apply.
+ *  - **"parts"**: each sub-item IS some of the parent's units, and the parent is done as they add up
+ *    (the user, 2026-12-16: "item a qty 2, there sub item x 1 and y 1 qty — if both x and y 1 and 1
+ *    qty is done then we can [be] sure the a qty 2 is finished"). A part's quantity is how many of
+ *    the parent's units it is across the whole item, in the parent's unit — not per unit of it — and
+ *    the parts must add up to the parent (`checkDprSitePlan`). Shares do not apply.
  */
-export type DprSiteCountBy = "share" | "all";
+export type DprSiteCountBy = "share" | "all" | "parts";
 
-/** A stored counting rule: "all", or by share for anything else (absent included). */
-export const readDprSiteCountBy = (value: unknown): DprSiteCountBy => (value === "all" ? "all" : "share");
+/** A stored counting rule: "all", "parts", or by share for anything else (absent included). */
+export const readDprSiteCountBy = (value: unknown): DprSiteCountBy =>
+  value === "all" ? "all" : value === "parts" ? "parts" : "share";
 
 /** An item's breakdown for one month. */
 export interface DprSitePlan {
@@ -271,8 +277,14 @@ export interface DprSiteTreeNode extends DprSiteNode {
   ancestorIds: string[];
   /** Its unit: its own, else its parent's (the item's at the top). */
   unit: string;
-  /** In force: as typed, or 1 where a parent in its parent's unit was left blank (`qtyAuto`). */
+  /**
+   * In force, per one unit of the parent: as typed, or 1 where a parent in its parent's unit was left
+   * blank (`qtyAuto`). A part (under a parent whose parts add up) has its figure turned into this —
+   * its share of the parts' total — so every roll-up reads it as any other sub-item.
+   */
   qty: number;
+  /** Under a parent whose parts add up: the figure typed — how many of the parent's units it is. Else null. */
+  partQty: number | null;
   /** Left blank on a sub-item with sub-items of its own, in its parent's unit: it covers all of it. */
   qtyAuto: boolean;
   /** The share typed, in percent; null when left blank. */
@@ -388,17 +400,27 @@ export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = "", c
       countBy: DprSiteCountBy;
     },
   ): DprSiteTreeNode[] => {
+    const parts = parent.countBy === "parts";
     const siblings = childrenOf(parentId).map((sibling) => {
-      const unit = String(sibling.unit ?? "").trim() || parent.unit;
+      // A part is some of its parent's units: it is counted in the parent's unit.
+      const unit = parts ? parent.unit : String(sibling.unit ?? "").trim() || parent.unit;
       const typed = dprNumber(sibling.qty);
-      // A parent left blank in its parent's unit covers all of it: 1 per unit.
-      const qtyAuto = typed === 0 && byParent.has(sibling.id) && unitKey(unit) === unitKey(parent.unit);
+      // A parent left blank in its parent's unit covers all of it: 1 per unit (never a part: it must say how many).
+      const qtyAuto = !parts && typed === 0 && byParent.has(sibling.id) && unitKey(unit) === unitKey(parent.unit);
       return { node: sibling, unit, qty: qtyAuto ? 1 : typed, qtyAuto, share: typedShare(sibling.share) };
     });
+    // Parts add up: each is its figure over the parts' total, per unit of the parent and as its weight
+    // alike — so the parent's figure is the parts' figures added up, in its unit.
+    const partsTotal = parts ? siblings.reduce((total, sibling) => total + Math.max(0, sibling.qty), 0) : 0;
+    const partOf = (qty: number) => (partsTotal > 0 && qty > 0 ? qty / partsTotal : 0);
     // Counted when all are done, shares do not apply: an equal split stands in (never rolled up by).
-    const weights =
-      parent.countBy === "all" ? siblings.map(() => 1 / siblings.length) : dprSiteSiblingWeights(siblings, parent.unit);
-    return siblings.map(({ node: sibling, unit, qty, qtyAuto, share }, index) => {
+    const weights = parts
+      ? siblings.map((sibling) => partOf(sibling.qty))
+      : parent.countBy === "all"
+        ? siblings.map(() => 1 / siblings.length)
+        : dprSiteSiblingWeights(siblings, parent.unit);
+    return siblings.map(({ node: sibling, unit, qty: typedQty, qtyAuto, share }, index) => {
+      const qty = parts ? partOf(typedQty) : typedQty;
       const weight = weights[index];
       const slNo = parent.slNo ? `${parent.slNo}.${index + 1}` : String(index + 1);
       const placed: DprSiteTreeNode = {
@@ -406,6 +428,7 @@ export function buildDprSiteTree(nodes: readonly DprSiteNode[], itemUnit = "", c
         parentId: sibling.parentId ?? null,
         description: String(sibling.description ?? ""),
         qty,
+        partQty: parts ? typedQty : null,
         qtyAuto,
         unit,
         share,
@@ -567,12 +590,12 @@ export function copyDprSiteNodes(nodes: readonly DprSiteNode[], newId: () => str
       id: idFor.get(node.id)!,
       parentId: node.parentId ? (idFor.get(node.parentId) ?? null) : null,
       description: node.description,
-      // As typed: a parent left blank stays blank.
-      qty: node.qtyAuto ? 0 : node.qty,
+      // As typed: a parent left blank stays blank; a part keeps its own figure.
+      qty: node.partQty ?? (node.qtyAuto ? 0 : node.qty),
       unit: original?.unit ?? "",
       share: node.share,
       order: node.order,
-      ...(node.countBy === "all" ? { countBy: node.countBy } : {}),
+      ...(node.countBy !== "share" ? { countBy: node.countBy } : {}),
     };
   });
 }
@@ -629,6 +652,11 @@ export function checkDprSitePlan(input: {
   /** How the top sub-items make the item done, as set now and as stored (`DprSiteCountBy`). */
   countBy?: DprSiteCountBy;
   storedCountBy?: DprSiteCountBy;
+  /**
+   * The item's own quantity, where it is known — what parts that add up must come to (one with none
+   * reads as 1). Left out, the parts are not measured against it.
+   */
+  itemQty?: number;
 }): DprSiteCheck {
   const { nodes, item, month, recorded } = input;
   const target = dprNumber(input.target);
@@ -651,7 +679,14 @@ export function checkDprSitePlan(input: {
     const parentName = parent ? dprSiteNodeLabel(parent) : itemLabel;
     if (!node.description.trim()) errors.push(`${label}: describe the sub-item.`);
     if (!node.unit.trim()) errors.push(`${label}: give the unit it is measured in.`);
-    if (!(node.qty > 0)) {
+    if (node.partQty !== null) {
+      // A part: how many of its parent's units it is.
+      if (!(node.partQty > 0)) {
+        errors.push(`${label}: enter how many ${parentUnit || "units"} of ${parentName} it is, more than zero.`);
+      } else if (!fitsUnitPrecision(node.partQty, 6)) {
+        errors.push(`${label}: use at most 6 decimals for its quantity.`);
+      }
+    } else if (!(node.qty > 0)) {
       errors.push(
         !node.isLeaf && node.qty === 0
           ? // A blank parent covers all of its parent only in the same unit; in another it needs a figure.
@@ -661,8 +696,8 @@ export function checkDprSitePlan(input: {
     } else if (!node.qtyAuto && !fitsUnitPrecision(node.qty, 6)) {
       errors.push(`${label}: use at most 6 decimals for a quantity per unit.`);
     }
-    // Under a parent counted when all its sub-items are done, shares do not apply (nor show).
-    const sharesApply = (parent ? parent.countBy : tree.countBy) !== "all";
+    // Under a parent counted when all its sub-items are done, or whose parts add up, shares do not apply (nor show).
+    const sharesApply = (parent ? parent.countBy : tree.countBy) === "share";
     if (sharesApply && node.share !== null) {
       if (!Number.isFinite(node.share) || node.share <= 0 || node.share > 100) {
         errors.push(`${label}: its share of ${parentName} must be above 0 and at most 100%, or left blank.`);
@@ -724,13 +759,37 @@ export function checkDprSitePlan(input: {
     }
     if (switched.length > 0) {
       warnings.push(
-        `${andList(switched)} ${switched.length === 1 ? "is" : "are"} now counted another way (by share, or when all ${switched.length === 1 ? "its" : "their"} sub-items are done), so the work already recorded under ${switched.length === 1 ? "it" : "them"} shows a different figure there.`,
+        `${andList(switched)} ${switched.length === 1 ? "is" : "are"} now counted another way (by share, when all ${switched.length === 1 ? "its" : "their"} sub-items are done, or as parts adding up), so the work already recorded under ${switched.length === 1 ? "it" : "them"} shows a different figure there.`,
       );
     }
   }
 
   // What a parent's sub-items cannot complete, and shares that do not add up.
-  const checkLevel = (children: readonly DprSiteTreeNode[], unit: string, name: string, countBy: DprSiteCountBy) => {
+  const itemBase = input.itemQty === undefined ? null : dprNumber(input.itemQty) > 0 ? dprNumber(input.itemQty) : 1;
+  const checkLevel = (
+    children: readonly DprSiteTreeNode[],
+    unit: string,
+    name: string,
+    countBy: DprSiteCountBy,
+    /** The parent's quantity per unit of the item (1 for the item itself). */
+    perItemUnit: number,
+    isItem = false,
+  ) => {
+    // Parts add up: they must come to the parent — all of it, no more — or it is never complete, or done twice over.
+    if (countBy === "parts") {
+      if (children.length === 0 || itemBase === null) return;
+      const sum = tidy(children.reduce((total, child) => total + Math.max(0, child.partQty ?? 0), 0));
+      const whole = tidy(perItemUnit * itemBase);
+      if (sum > 0 && Math.abs(sum - whole) > 1e-6 * Math.max(1, whole)) {
+        const noQty = isItem && !(dprNumber(input.itemQty) > 0);
+        errors.push(
+          noQty
+            ? `${name} has no quantity of its own, so it reads as 1 ${unit || "unit"}, but its parts add up to ${fmtQty(sum)} ${unit || "units"}. Give it its quantity, ${fmtQty(sum)}.`
+            : `The parts of ${name} add up to ${fmtQty(sum)} ${unit || "units"}, but it is ${fmtQty(whole)} ${unit || "units"}. Make them add up to ${fmtQty(whole)}.`,
+        );
+      }
+      return;
+    }
     // Counted when all are done: each sub-item done in full completes it, and shares do not apply.
     if (children.length === 0 || countBy === "all") return;
     const typed = children.filter((child) => child.share !== null);
@@ -761,8 +820,10 @@ export function checkDprSitePlan(input: {
       );
     }
   };
-  checkLevel(tree.roots, itemUnit, itemLabel, tree.countBy);
-  for (const node of tree.ordered) if (!node.isLeaf) checkLevel(node.children, node.unit, dprSiteNodeLabel(node), node.countBy);
+  checkLevel(tree.roots, itemUnit, itemLabel, tree.countBy, 1, true);
+  for (const node of tree.ordered) {
+    if (!node.isLeaf) checkLevel(node.children, node.unit, dprSiteNodeLabel(node), node.countBy, node.perItemUnit);
+  }
 
   // A sub-item that comes to too little on the target to record: its quantity per unit, or one above
   // it, is likely wrong (a parent at 0.0001 per unit). Only the first on a branch is named.

@@ -53,7 +53,7 @@ import type { DprSiteDataState } from "@/components/project-management/dpr/use-d
 import type { DprSiteItemDeleteRequest } from "@/components/project-management/dpr/use-dpr-site-actions";
 import { dprScopeTone, formatQtyAt, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import { DprSlNoPill, dprSlNoColumnWidth } from "@/components/project-management/dpr/reports-parts";
-import { SiteAllNeededChip } from "@/components/project-management/dpr/site-sub-item-rows";
+import { SiteCountByChip } from "@/components/project-management/dpr/site-sub-item-rows";
 import { DprKpiCard, DprRowFilter, DprScopePills, DprWorkCard } from "@/components/project-management/dpr/sheet-parts";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
@@ -172,8 +172,10 @@ export function DprSiteItemsView({
   const qty = (value: number, unit: string) => formatQtyFixed(value, DPR_SITE_QTY_DECIMALS);
   /** Its parent is counted done only when all its sub-items are: no share applies. */
   const underAllNeeded = (node: DprBreakdownNode): boolean => Boolean(node.parentId && tree.allNeeded.has(node.parentId));
+  /** It is a part of its parent, whose parts add up: no share applies, and it is "1 of 2 Nos". */
+  const isPart = (node: DprBreakdownNode): boolean => Boolean(node.parentId && tree.addsUp.has(node.parentId));
   const shareText = (node: DprBreakdownNode): string =>
-    underAllNeeded(node) ? "All needed" : `${Math.round(node.weight * 10000) / 100}%`;
+    underAllNeeded(node) ? "All needed" : isPart(node) ? "Adds up" : `${Math.round(node.weight * 10000) / 100}%`;
   /** A sub-item's quantity for one unit of its parent (in the tree both are the item's share). */
   const perUnitOf = (node: DprBreakdownNode): { value: string; per: string } | null => {
     const parent = node.parentId ? tree.nodes.get(node.parentId) : null;
@@ -298,7 +300,7 @@ export function DprSiteItemsView({
           </span>
         ) : null}
         {/* Counted done only when all its sub-items are (the least done), not by share. */}
-        {tree.allNeeded.has(node.id) ? <SiteAllNeededChip /> : null}
+        {tree.allNeeded.has(node.id) ? <SiteCountByChip countBy="all" /> : tree.addsUp.has(node.id) ? <SiteCountByChip countBy="parts" /> : null}
         {link ? (
           // Its optional BOQ link, for reference: the line's SL No, the rest on hover.
           <span
@@ -319,6 +321,11 @@ export function DprSiteItemsView({
     if (node.depth === 0) {
       const own = itemById.get(node.id)?.qty ?? 0;
       return own > 0 ? `${qty(own, node.unit)} ${node.unit}` : `— ${node.unit}`;
+    }
+    if (isPart(node)) {
+      // A part: how many of its parent's units it is, out of the parent's whole.
+      const parent = node.parentId ? tree.nodes.get(node.parentId) : null;
+      return parent ? `${qty(node.qty, node.unit)} of ${qty(parent.qty, parent.unit)} ${parent.unit}` : "—";
     }
     const perUnit = perUnitOf(node);
     if (!perUnit) return "—";

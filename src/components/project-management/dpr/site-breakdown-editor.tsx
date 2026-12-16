@@ -65,7 +65,7 @@ import type { DprSiteBreakdownSaveRequest } from "@/components/project-managemen
 import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
 import { DprMessages, dprHref, dprScopeTone, formatQtyFixed } from "@/components/project-management/dpr/dpr-shell";
 import {
-  SiteAllNeededChip,
+  SiteCountByChip,
   SiteCountByToggle,
   SiteSubItemRows,
   addNodeDraft,
@@ -294,8 +294,9 @@ function BreakdownForm({
         itemDone: directEver,
         countBy,
         storedCountBy,
+        itemQty: siteItem.qty,
       }),
-    [nodes, target, item, month, settings, recordedIds, storedNodes, directEver, countBy, storedCountBy],
+    [nodes, target, item, month, settings, recordedIds, storedNodes, directEver, countBy, storedCountBy, siteItem.qty],
   );
   const dirty = nodeDraftsFingerprint(drafts) !== baseline || countBy !== storedCountBy;
   const editing = canBreakDown && dirty;
@@ -447,9 +448,9 @@ function BreakdownForm({
                   <span className="text-xs font-semibold text-muted-foreground">Item done</span>
                   <SiteCountByToggle value={countBy} onChange={setCountBy} label={itemSlNo ? `Item ${itemSlNo}` : "The item"} />
                 </span>
-              ) : countBy === "all" ? (
-                <SiteAllNeededChip />
-              ) : null
+              ) : (
+                <SiteCountByChip countBy={countBy} />
+              )
             ) : null}
           <InfoTip label="About sub-items">
             Enter each sub-item&apos;s quantity for ONE unit of its parent, not for the whole item: for a 100 m road, what 1 m
@@ -465,7 +466,7 @@ function BreakdownForm({
             lock marks a sub-item the site recorded against: it cannot be deleted, split or given another unit. Item done
             — and the same switch on a sub-item with sub-items — sets how it counts as done: By share, as above, or All
             needed: a unit is done only when every sub-item under it has done its part, so the least done counts (X done 5
-            and Y done 7, 1 of each per unit, make 5). Shares do not apply then.
+            and Y done 7, 1 of each per unit, make 5). Shares do not apply then. Parts add up: each sub-item is some of the item&apos;s units and their done adds up — a 2 Nos item with PTR-1 1 Nos and PTR-2 1 Nos is done when both are. A part&apos;s quantity is how many of its parent&apos;s units it is (not per unit), the parts must add up to the parent, and shares do not apply.
           </InfoTip>
           </span>
         }
@@ -495,6 +496,7 @@ function BreakdownForm({
                 tree={tree}
                 draftById={draftById}
                 itemUnit={unit}
+                itemQty={siteItem.qty}
                 canEdit={canBreakDown}
                 recorded={recordedIds}
                 figures={{ target, monthText, done: doneByNode }}

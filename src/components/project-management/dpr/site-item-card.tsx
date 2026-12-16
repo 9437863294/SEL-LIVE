@@ -20,7 +20,7 @@ import { dprCanonicalUnit } from "@/lib/project-management-dpr-plan";
 import type { DprSiteCountBy, DprSiteTree } from "@/lib/project-management-dpr-site";
 import { DPR_SITE_ITEM_LIMITS } from "@/lib/project-management-dpr-site-items";
 import { DprMessages } from "@/components/project-management/dpr/dpr-shell";
-import { SiteCountByToggle, SiteSubItemRows, type NodeDraft } from "@/components/project-management/dpr/site-sub-item-rows";
+import { SiteCountByToggle, SiteSubItemRows, readNodeQty, type NodeDraft } from "@/components/project-management/dpr/site-sub-item-rows";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -227,7 +227,9 @@ export function SiteItemCard({
           <span className="min-w-0 truncate text-xs text-muted-foreground">
             {tree.ordered.length === 0
               ? "None — the site records against the item"
-              : `${plural(tree.ordered.length, "sub-item")} · per 1 ${unit || "unit"} of the item`}
+              : countBy === "parts"
+                ? `${plural(tree.ordered.length, "sub-item")} · parts of the item's ${readNodeQty(values.qty) > 0 ? `${readNodeQty(values.qty)} ` : ""}${unit || "units"}`
+                : `${plural(tree.ordered.length, "sub-item")} · per 1 ${unit || "unit"} of the item`}
           </span>
           {tree.ordered.length > 0 ? (
             // How the item counts as done from its top sub-items; each sub-item with sub-items has its own.
@@ -238,7 +240,7 @@ export function SiteItemCard({
                 By share: each sub-item adds its share of the item — if 1 unit of A needs 1 of X and 1 of Y, X done 5 and Y
                 done 7 of 7 make 6 of A. All needed: a unit of A is done only when every sub-item has done its part for it,
                 so the least done counts — X done 5 and Y done 7 (or X 7 and Y 5) make 5 of A. Shares do not apply then. A
-                sub-item with sub-items of its own has the same switch on its row.
+                sub-item with sub-items of its own has the same switch on its row. Parts add up: each sub-item is some of the item&apos;s units and their done adds up — a 2 Nos item with PTR-1 1 Nos and PTR-2 1 Nos is done when both are. A part&apos;s quantity is how many of its parent&apos;s units it is (not per unit), the parts must add up to the parent, and shares do not apply.
               </InfoTip>
             </span>
           ) : null}
@@ -260,6 +262,7 @@ export function SiteItemCard({
               tree={tree}
               draftById={draftById}
               itemUnit={unit}
+              itemQty={readNodeQty(values.qty)}
               canEdit
               recorded={recorded}
               decimalsFor={decimalsFor}

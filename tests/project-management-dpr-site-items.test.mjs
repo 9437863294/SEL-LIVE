@@ -437,3 +437,90 @@ test('all needed is stored on the item\'s sub-items record and on a sub-item; an
   const tree = site.buildDprSiteTree([yNode('p', null, 'P', 1, { countBy: 'all' })], 'Nos');
   assert.equal(tree.nodes.get('p').countBy, 'share');
 });
+
+// The user, 2026-12-16: Power Transformer Foundation, 2 Nos; sub-items PTR-1 1 Nos and PTR-2 1 Nos —
+// both done means the 2 Nos are done.
+const ptrItem = { id: 'ptr', scope: 'Civil', slNo: '6', description: 'Power Transformer Foundation', unit: 'Nos', qty: 2 };
+const ptrs = [yNode('p1', null, 'PTR-1', 1, { order: 0 }), yNode('p2', null, 'PTR-2', 1, { order: 1 })];
+
+test('parts add up: each sub-item is some of the item\'s units, and their done adds up', () => {
+  assert.equal(site.readDprSiteCountBy('parts'), 'parts');
+  const tree = site.buildDprSiteTree(ptrs, 'Nos', 'parts');
+  // Each part is half the item: per unit and as its weight alike; its own figure is kept.
+  assert.deepEqual(tree.roots.map((root) => [root.qty, root.weight, root.partQty, root.unit]), [[0.5, 0.5, 1, 'Nos'], [0.5, 0.5, 1, 'Nos']]);
+  const value = (figures) => site.dprSiteItemValue(tree, (leaf) => figures[leaf.id] ?? 0);
+  assert.equal(value({ p1: 1, p2: 1 }), 2);
+  assert.equal(value({ p1: 1 }), 1);
+  assert.equal(value({}), 0);
+  // By share, the same two 1s read as 1 of the 2 — what the user saw.
+  assert.equal(site.dprSiteItemValue(site.buildDprSiteTree(ptrs, 'Nos'), (leaf) => ({ p1: 1, p2: 1 })[leaf.id]), 1);
+
+  // The register's tree: each part's scope is its own figure, and the item rolls up to their sum.
+  const register = items.buildDprSiteBreakdown([ptrItem], [{ itemId: 'ptr', countBy: 'parts', nodes: ptrs }]);
+  assert.deepEqual([...register.addsUp], ['ptr']);
+  assert.equal(register.allNeeded.size, 0);
+  assert.deepEqual(['p1', 'p2'].map((id) => register.nodes.get(id).qty), [1, 1]);
+  assert.equal(items.rollUpDprSiteFigures(register, (id) => ({ p1: 1, p2: 1 })[id] ?? 0).get('ptr'), 2);
+  assert.equal(items.rollUpDprSiteFigures(register, (id) => ({ p2: 1 })[id] ?? 0).get('ptr'), 1);
+  // Over days: the period's own figures add up.
+  assert.equal(items.rollUpDprSiteChange(register, (id) => ({ p1: 1 })[id] ?? 0, (id) => ({ p2: 1 })[id] ?? 0).get('ptr'), 1);
+
+  // Unequal parts: 3 of the item's 5 and 2 of them.
+  const uneven = site.buildDprSiteTree([yNode('a', null, 'A', 3), yNode('b', null, 'B', 2, { order: 1 })], 'Nos', 'parts');
+  assert.equal(site.dprSiteItemValue(uneven, (leaf) => ({ a: 3, b: 1 })[leaf.id] ?? 0), 4);
+
+  // A part is counted in its parent's unit, whatever was typed on it.
+  const typedUnit = site.buildDprSiteTree([yNode('a', null, 'A', 1, { unit: 'Cum' })], 'Nos', 'parts');
+  assert.equal(typedUnit.roots[0].unit, 'Nos');
+});
+
+test('parts add up on a sub-item, at any depth, under an item by share', () => {
+  // Foundations, 1 Lot: P "PTR foundations" 2 Nos per Lot, its parts PTR-1 and PTR-2.
+  const nodes = [
+    yNode('p', null, 'PTR foundations', 2, { unit: 'Nos', countBy: 'parts' }),
+    yNode('p1', 'p', 'PTR-1', 1, { order: 0 }),
+    yNode('p2', 'p', 'PTR-2', 1, { order: 1 }),
+  ];
+  const tree = site.buildDprSiteTree(nodes, 'Lot');
+  assert.deepEqual(['p1', 'p2'].map((id) => tree.nodes.get(id).perItemUnit), [1, 1]);
+  const rolled = site.dprSiteRollUp(tree, (node) => ({ p1: 1, p2: 1 })[node.id] ?? 0);
+  assert.equal(rolled.get('p'), 2);
+  assert.equal(site.dprSiteItemValue(tree, (node) => ({ p1: 1, p2: 1 })[node.id] ?? 0), 1);
+  assert.equal(site.dprSiteItemValue(tree, (node) => ({ p1: 1 })[node.id] ?? 0), 0.5);
+});
+
+test('parts add up: the check wants a figure on each part, and the parts to come to the parent', () => {
+  const base = { target: 0, item: { boqSlNo: '6', erpSlNo: '', unit: 'Nos' }, month: '2026-12', recorded: new Set(), countBy: 'parts' };
+  assert.deepEqual(site.checkDprSitePlan({ ...base, nodes: ptrs, itemQty: 2 }), { errors: [], warnings: [] });
+  // Shares typed under it do not apply, so they are not refused.
+  const withShares = ptrs.map((node) => ({ ...node, share: 150 }));
+  assert.deepEqual(site.checkDprSitePlan({ ...base, nodes: withShares, itemQty: 2 }).errors, []);
+  // Not adding up to the item.
+  const over = site.checkDprSitePlan({ ...base, nodes: ptrs, itemQty: 3 });
+  assert.ok(over.errors.some((error) => error === 'The parts of 6 add up to 2 Nos, but it is 3 Nos. Make them add up to 3.'), over.errors.join(' | '));
+  // An item with no quantity reads as 1: it is asked for its quantity.
+  const noQty = site.checkDprSitePlan({ ...base, nodes: ptrs, itemQty: 0 });
+  assert.ok(noQty.errors.some((error) => error.includes('has no quantity of its own') && error.includes('Give it its quantity, 2.')), noQty.errors.join(' | '));
+  // The item's quantity unknown: not measured.
+  assert.deepEqual(site.checkDprSitePlan({ ...base, nodes: ptrs }).errors, []);
+  // A part with no figure.
+  const blank = site.checkDprSitePlan({ ...base, nodes: [yNode('p1', null, 'PTR-1', 0), yNode('p2', null, 'PTR-2', 2, { order: 1 })], itemQty: 2 });
+  assert.ok(blank.errors.some((error) => error.startsWith('1: enter how many Nos of 6 it is')), blank.errors.join(' | '));
+
+  // On a sub-item: its parts come to its whole — 2 Nos per Lot on a 3 Lot item is 6 Nos.
+  const nested = [
+    yNode('p', null, 'PTR foundations', 2, { unit: 'Nos', countBy: 'parts' }),
+    yNode('p1', 'p', 'PTR-1', 1, { order: 0 }),
+    yNode('p2', 'p', 'PTR-2', 1, { order: 1 }),
+  ];
+  const nestedBase = { ...base, countBy: 'share', item: { boqSlNo: '6', erpSlNo: '', unit: 'Lot' } };
+  assert.deepEqual(site.checkDprSitePlan({ ...nestedBase, nodes: nested, itemQty: 1 }).errors, []);
+  assert.ok(site.checkDprSitePlan({ ...nestedBase, nodes: nested, itemQty: 3 }).errors.some((error) => error === 'The parts of 1 PTR foundations add up to 2 Nos, but it is 6 Nos. Make them add up to 6.'));
+
+  // Stored, on the item's record and on a sub-item; a switch to it with work recorded is flagged.
+  const read = items.sanitizeDprSiteItemBreakdown({ id: 'ptr', countBy: 'parts', nodes: [{ id: 'p', countBy: 'parts' }, { id: 'p1', parentId: 'p' }] });
+  assert.equal(read.countBy, 'parts');
+  assert.equal(read.nodes[0].countBy, 'parts');
+  const switched = site.checkDprSitePlan({ ...base, nodes: ptrs, stored: ptrs, storedCountBy: 'share', recorded: new Set(['p1']), itemQty: 2 });
+  assert.ok(switched.warnings.some((warning) => warning.startsWith('Item 6 is now counted another way')), switched.warnings.join(' | '));
+});

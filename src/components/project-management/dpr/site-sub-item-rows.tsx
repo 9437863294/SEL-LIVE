@@ -13,11 +13,13 @@
  *
  * A sub-item with sub-items of its own carries a switch for how they make it done (`SiteCountByToggle`;
  * the user, 2026-12-02: "for main item and sub item or sub of sub where we want"): by share, or only
- * when all of them are done — the least done. Under one counted so, the share column says "All
- * needed" instead of a share.
+ * when all of them are done — the least done; or as parts adding up (2026-12-16: an item of 2 Nos
+ * whose sub-items PTR-1 and PTR-2 are 1 Nos each, done when both are). Under one counted so, the
+ * share column says "All needed" or "Adds up" instead of a share; a part's quantity is how many of
+ * its parent's units it is ("1 of 2 Nos"), and it is counted in the parent's unit.
  */
 
-import { CornerDownRight, ListChecks, Lock, PieChart, Plus, Trash2 } from "lucide-react";
+import { CornerDownRight, ListChecks, Lock, PieChart, Plus, Puzzle, Trash2 } from "lucide-react";
 import { dprCanonicalUnit } from "@/lib/project-management-dpr-plan";
 import {
   dprSiteDescendantIds,
@@ -39,7 +41,10 @@ export interface NodeDraft {
   id: string;
   parentId: string | null;
   description: string;
-  /** Per one unit of the parent; blank on a parent in its parent's unit covers all of it. */
+  /**
+   * Per one unit of the parent; blank on a parent in its parent's unit covers all of it. Under a
+   * parent whose parts add up: how many of the parent's units it is.
+   */
   qty: string;
   /** Its own unit; blank uses the parent's. */
   unit: string;
@@ -124,8 +129,8 @@ export function savedSiteNodes(tree: DprSiteTree, draftById: ReadonlyMap<string,
       id: node.id,
       parentId: node.parentId,
       description: node.description.trim(),
-      // A parent left blank stays blank, so it keeps covering all of its parent.
-      qty: node.qtyAuto ? 0 : node.qty,
+      // A part keeps its own figure; a parent left blank stays blank, so it keeps covering all of its parent.
+      qty: node.partQty ?? (node.qtyAuto ? 0 : node.qty),
       // The unit as typed: blank keeps following the parent's.
       unit: draftById.get(node.id)?.unit.trim() ?? "",
       // The share as typed: blank keeps being worked out.
@@ -137,7 +142,7 @@ export function savedSiteNodes(tree: DprSiteTree, draftById: ReadonlyMap<string,
   });
 }
 
-/** The two ways a parent counts as done, as the switch offers them (`DprSiteCountBy`). */
+/** The three ways a parent counts as done, as the switch offers them (`DprSiteCountBy`). */
 const COUNT_BY_OPTIONS = [
   {
     value: "share",
@@ -151,11 +156,17 @@ const COUNT_BY_OPTIONS = [
     icon: ListChecks,
     title: "A unit is done only when every sub-item has done its part for it — the least done: x done 5 and y done 7 make 5",
   },
+  {
+    value: "parts",
+    label: "Parts add up",
+    icon: Puzzle,
+    title: "Each sub-item is some of its units, and their done adds up: a 2 Nos item with PTR-1 1 Nos and PTR-2 1 Nos is done when both are",
+  },
 ] as const satisfies ReadonlyArray<{ value: DprSiteCountBy; label: string; icon: typeof PieChart; title: string }>;
 
 /**
- * How an item, or a sub-item with sub-items, counts as done from them: by share, or only when all of
- * them are done (the least done). Two buttons, the one in force pressed.
+ * How an item, or a sub-item with sub-items, counts as done from them: by share, only when all of
+ * them are done (the least done), or as parts adding up. Three buttons, the one in force pressed.
  */
 export function SiteCountByToggle({
   value,
@@ -201,16 +212,24 @@ export function SiteCountByToggle({
 
 /** "All needed", where only a view is shown: a parent counted done when all its sub-items are. */
 export function SiteAllNeededChip({ className }: { className?: string }) {
+  return <SiteCountByChip countBy="all" className={className} />;
+}
+
+/** How a parent counts as done, where only a view is shown; nothing for the default, by share. */
+export function SiteCountByChip({ countBy, className }: { countBy: DprSiteCountBy; className?: string }) {
+  const option = COUNT_BY_OPTIONS.find((candidate) => candidate.value === countBy);
+  if (!option || countBy === "share") return null;
+  const Icon = option.icon;
   return (
     <span
       className={cn(
         "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-violet-50 px-1.5 py-px text-[10.5px] font-bold text-violet-700",
         className,
       )}
-      title={COUNT_BY_OPTIONS[1].title}
+      title={option.title}
     >
-      <ListChecks className="h-3 w-3" aria-hidden="true" />
-      All needed
+      <Icon className="h-3 w-3" aria-hidden="true" />
+      {option.label}
     </span>
   );
 }
@@ -223,6 +242,11 @@ export interface SiteSubItemRowsProps {
   draftById: ReadonlyMap<string, NodeDraft>;
   /** The item's unit: what a top-level sub-item's quantity is per one of. */
   itemUnit: string;
+  /**
+   * The item's quantity (0 when it has none: read as 1), for what a part is "of" — "1 of 2 Nos".
+   * Left out, a part's figure is shown in the parent's unit alone.
+   */
+  itemQty?: number;
   canEdit: boolean;
   /** Ids the site entered work against: locked (no split, no delete). */
   recorded?: ReadonlySet<string>;
@@ -252,6 +276,7 @@ export function SiteSubItemRows({
   tree,
   draftById,
   itemUnit,
+  itemQty,
   canEdit,
   recorded,
   figures,
@@ -271,14 +296,25 @@ export function SiteSubItemRows({
   /** The unit a sub-item's quantity is per one of: its parent's (the item's at the top). */
   const parentUnitOf = (parentId: string | null) => (parentId ? (tree.nodes.get(parentId)?.unit ?? itemUnit) : itemUnit);
   const name = (slNo: string) => `${labelPrefix}Sub-item ${slNo}`;
+  /** How a sub-item's parent counts as done (the item's rule at the top). */
+  const parentCountBy = (parentId: string | null) => (parentId ? tree.nodes.get(parentId)?.countBy : tree.countBy) ?? "share";
+  /** A parent's whole quantity, in its unit — what its parts add up to; null without the item's quantity. */
+  const wholeOf = (parentId: string | null): number | null => {
+    if (itemQty === undefined) return null;
+    const base = itemQty > 0 ? itemQty : 1;
+    return parentId ? (tree.nodes.get(parentId)?.perItemUnit ?? 0) * base : base;
+  };
 
   return (
     <>
       {/* One line per sub-item from xl up, where the columns fit; below that each wraps onto two. */}
       <div className="hidden items-center gap-3 border-b border-border/60 bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground xl:flex">
         <span className="min-w-0 flex-1">Sub-item</span>
-        <span className="w-44 shrink-0 text-right" title="Its quantity for one unit of its parent">
-          Per 1 unit of parent
+        <span
+          className="w-44 shrink-0 text-right"
+          title="Its quantity for one unit of its parent — or, under a parent whose parts add up, how many of the parent's units it is"
+        >
+          Quantity
         </span>
         <span className="w-24 shrink-0" title="Its own unit; blank uses its parent's">
           Unit
@@ -305,7 +341,11 @@ export function SiteSubItemRows({
           const kept = holdsProgress(node.id);
           const parentUnit = parentUnitOf(node.parentId);
           /** Its parent is counted done only when all its sub-items are: shares do not apply. */
-          const allNeeded = (node.parentId ? tree.nodes.get(node.parentId)?.countBy : tree.countBy) === "all";
+          const allNeeded = parentCountBy(node.parentId) === "all";
+          /** It is a part of its parent, whose parts add up: shares do not apply, and it is "1 of 2 Nos". */
+          const isPart = node.partQty !== null;
+          const whole = isPart ? wholeOf(node.parentId) : null;
+          const ofText = whole !== null ? `of ${formatQtyAt(whole, 3)} ${parentUnit || "units"}` : parentUnit || "units";
           /** Its share of its parent in force, typed or worked out: "33.33%". */
           const shareText = `${formatQtyAt(node.weight * 100, 2)}%`;
           const addTitle = locked
@@ -361,20 +401,30 @@ export function SiteSubItemRows({
                       onChange={(next) => onEdit(node.id, { countBy: next })}
                       label={name(node.slNo)}
                     />
-                  ) : node.countBy === "all" ? (
-                    <SiteAllNeededChip />
-                  ) : null
+                  ) : (
+                    <SiteCountByChip countBy={node.countBy} />
+                  )
                 ) : null}
               </div>
               {/* Its quantity for ONE unit of its parent — "per m" of a road, not the road's 100 m. A
                   parent left blank in its parent's unit covers all of it: 1 shows as the hint. */}
               <div
                 className="flex w-44 shrink-0 items-center gap-1.5"
-                title={node.qtyAuto ? `Left blank: it covers all of its parent — 1 per ${parentUnit || "unit"}` : undefined}
+                title={
+                  isPart
+                    ? `How many ${parentUnit || "units"} of ${node.parentId ? "the sub-item above" : "the item"} it is — its parts add up`
+                    : node.qtyAuto
+                      ? `Left blank: it covers all of its parent — 1 per ${parentUnit || "unit"}`
+                      : undefined
+                }
               >
                 {canEdit ? (
                   <Input
-                    aria-label={`${name(node.slNo)}: quantity per 1 ${parentUnit || "unit"} of its parent${node.qtyAuto ? " (blank: all of it)" : ""}`}
+                    aria-label={
+                      isPart
+                        ? `${name(node.slNo)}: how many ${parentUnit || "units"} of its parent it is`
+                        : `${name(node.slNo)}: quantity per 1 ${parentUnit || "unit"} of its parent${node.qtyAuto ? " (blank: all of it)" : ""}`
+                    }
                     inputMode="decimal"
                     placeholder={node.qtyAuto ? "1" : "0"}
                     value={draft?.qty ?? ""}
@@ -382,17 +432,31 @@ export function SiteSubItemRows({
                     onChange={(event) => onEdit(node.id, { qty: event.target.value })}
                   />
                 ) : (
-                  <span className="min-w-0 flex-1 text-right text-sm tabular-nums">{formatQtyAt(node.qty, PER_UNIT_DECIMALS)}</span>
+                  <span className="min-w-0 flex-1 text-right text-sm tabular-nums">
+                    {formatQtyAt(node.partQty ?? node.qty, PER_UNIT_DECIMALS)}
+                  </span>
                 )}
                 <span
                   className="w-[4.5rem] shrink-0 truncate text-xs text-muted-foreground"
-                  title={`Per 1 ${parentUnit || "unit"} of ${node.parentId ? "the sub-item above" : "the item"}`}
+                  title={
+                    isPart
+                      ? `Of ${node.parentId ? "the sub-item above" : "the item"}'s ${whole !== null ? `${formatQtyAt(whole, 3)} ` : ""}${parentUnit || "units"}`
+                      : `Per 1 ${parentUnit || "unit"} of ${node.parentId ? "the sub-item above" : "the item"}`
+                  }
                 >
-                  per {parentUnit || "unit"}
+                  {isPart ? ofText : `per ${parentUnit || "unit"}`}
                 </span>
               </div>
               <div className="w-24 shrink-0">
-                {canEdit ? (
+                {isPart ? (
+                  // A part is some of its parent's units: counted in the parent's unit.
+                  <span
+                    className="flex h-9 items-center truncate rounded-md border border-dashed border-border px-3 text-sm text-muted-foreground"
+                    title={`A part is counted in its parent's unit, ${parentUnit || "its unit"}`}
+                  >
+                    {parentUnit || "—"}
+                  </span>
+                ) : canEdit ? (
                   <Input
                     aria-label={`${name(node.slNo)}: its unit (blank uses ${parentUnit || "its parent's"})`}
                     placeholder={parentUnit || "Unit"}
@@ -419,7 +483,9 @@ export function SiteSubItemRows({
               <div
                 className="flex w-32 shrink-0 items-center justify-end gap-1 xl:w-24"
                 title={
-                  allNeeded
+                  isPart
+                    ? `${node.parentId ? "The sub-item above" : "The item"} is done as its parts add up, so shares do not apply.`
+                    : allNeeded
                     ? `${node.parentId ? "The sub-item above" : "The item"} is done only when all its sub-items are, so shares do not apply.`
                     : node.share === null
                       ? `Worked out: ${shareText} of ${node.parentId ? "the sub-item above" : "the item"}. Type a share to set it.`
@@ -427,7 +493,9 @@ export function SiteSubItemRows({
                 }
               >
                 <span className="mr-auto text-xs text-muted-foreground xl:hidden">Share</span>
-                {allNeeded ? (
+                {isPart ? (
+                  <span className="whitespace-nowrap text-xs font-semibold text-violet-700">Adds up</span>
+                ) : allNeeded ? (
                   <span className="whitespace-nowrap text-xs font-semibold text-violet-700">All needed</span>
                 ) : canEdit ? (
                   <Input
@@ -443,7 +511,7 @@ export function SiteSubItemRows({
                     {formatQtyAt(node.weight * 100, 2)}
                   </span>
                 )}
-                {allNeeded ? null : <span className="text-xs text-muted-foreground">%</span>}
+                {allNeeded || isPart ? null : <span className="text-xs text-muted-foreground">%</span>}
               </div>
               {figures ? (
                 <>

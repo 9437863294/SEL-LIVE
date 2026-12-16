@@ -235,6 +235,7 @@ export function DprSiteItemsAdd({
           settings,
           recorded: NO_RECORDS,
           countBy: row.countBy,
+          itemQty: readQty(row.qty),
         });
         errors.push(...itemCheck.errors, ...plan.errors);
         warnings.push(

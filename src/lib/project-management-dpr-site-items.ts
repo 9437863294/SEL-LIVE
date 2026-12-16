@@ -212,8 +212,8 @@ export function sanitizeDprSiteItemBreakdown(raw: Record<string, unknown> & { id
         unit: typeof node.unit === "string" ? node.unit : "",
         share: typeof node.share === "number" && Number.isFinite(node.share) && node.share > 0 ? node.share : null,
         order: node.order === undefined ? index : dprNumber(node.order),
-        // By share is the default, left out; only "all needed" is carried.
-        ...(readDprSiteCountBy(node.countBy) === "all" ? { countBy: "all" as const } : {}),
+        // By share is the default, left out; "all needed" and "parts add up" are carried.
+        ...(readDprSiteCountBy(node.countBy) !== "share" ? { countBy: readDprSiteCountBy(node.countBy) } : {}),
       }))
       .filter((node) => node.id),
   };
@@ -272,6 +272,12 @@ export interface DprSiteBreakdown extends DprBreakdown {
    * "all"): the least done of them. `rollUp` reads them so; every other parent goes by share.
    */
   allNeeded: ReadonlySet<string>;
+  /**
+   * Items and sub-items whose sub-items are parts adding up (`DprSiteCountBy` "parts"). They roll up
+   * by share like any other — each part's weight is its figure over the parts' total — so this is
+   * only for the screens to say so ("Adds up" in place of a share).
+   */
+  addsUp: ReadonlySet<string>;
 }
 
 const tidy = (value: number): number => Math.round(value * 1e6) / 1e6;
@@ -292,12 +298,15 @@ export function buildDprSiteBreakdown(
   const lines = sorted.map((item) => ({ ...dprSiteItemLine(item), boqQty: item.qty > 0 ? item.qty : 1 }));
   const subs: BreakdownSubItem[] = [];
   const allNeeded = new Set<string>();
+  const addsUp = new Set<string>();
   for (const item of sorted) {
     const tree = dprSiteItemTree(item, breakdowns);
     const base = item.qty > 0 ? item.qty : 1;
     if (tree.countBy === "all" && tree.roots.length > 0) allNeeded.add(item.id);
+    if (tree.countBy === "parts" && tree.roots.length > 0) addsUp.add(item.id);
     for (const node of tree.ordered) {
       if (!node.isLeaf && node.countBy === "all") allNeeded.add(node.id);
+      if (!node.isLeaf && node.countBy === "parts") addsUp.add(node.id);
       subs.push({
         id: node.id,
         boqItemId: item.id,
@@ -312,7 +321,7 @@ export function buildDprSiteBreakdown(
     }
   }
   const tree = buildBreakdown<DprScope>(lines, subs, { maxDepth: Number.POSITIVE_INFINITY });
-  if (allNeeded.size === 0) return { ...tree, allNeeded };
+  if (allNeeded.size === 0) return { ...tree, allNeeded, addsUp };
 
   // The tree's roll-up, with the least done of the sub-items where all of them are needed.
   const rollUp = (perLeaf: (leafId: string) => number): Map<string, number> => {
@@ -338,7 +347,7 @@ export function buildDprSiteBreakdown(
     for (const node of tree.ordered) if (node.depth === 0) fraction(node);
     return values;
   };
-  return { ...tree, rollUp, allNeeded };
+  return { ...tree, rollUp, allNeeded, addsUp };
 }
 
 /**

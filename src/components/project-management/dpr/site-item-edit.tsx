@@ -344,8 +344,9 @@ function EditForm({
         itemDone: directEver,
         countBy,
         storedCountBy,
+        itemQty: draft.qty,
       }),
-    [nodes, target, draft.slNo, item.slNo, unit, month, settings, recorded, storedNodes, directEver, countBy, storedCountBy],
+    [nodes, target, draft.slNo, item.slNo, unit, month, settings, recorded, storedNodes, directEver, countBy, storedCountBy, draft.qty],
   );
   /** Another item or sub-item in the scope by the name now typed (only once the name or scope changes). */
   const sameName = useMemo(() => {
