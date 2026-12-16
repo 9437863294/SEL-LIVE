@@ -19,6 +19,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -53,6 +54,13 @@ export interface DprSiteDataState {
   isLoading: boolean;
   /** A reload after a write: the records shown stay until the new ones arrive. */
   isRefreshing: boolean;
+  /**
+   * When the records shown were read (ms since the epoch); 0 before the first read. The shared copy
+   * is read once and kept while the person moves between site screens, so a screen that only reads
+   * (Reports) uses this to read again when it is stale — work submitted from another phone or PC
+   * reaches it no other way.
+   */
+  loadedAt: number;
   loadError: string;
   reload: () => Promise<void>;
 }
@@ -89,6 +97,50 @@ export function useDprSiteData(globalProjectId: string, enabled: boolean): DprSi
   return useShared && shared ? shared.state : own;
 }
 
+/** How old the shared copy may be before a reading screen reads it again (`useDprSiteRefreshWhenStale`). */
+export const DPR_SITE_STALE_MS = 30_000;
+
+/**
+ * For a screen that only reads the site's records (Reports): read the shared copy again when it is
+ * older than `staleMs` — on opening, and on coming back to the browser tab — keeping what is shown
+ * until the new records arrive. A copy read just now, or being read, is left alone. Not for a screen
+ * with typing on it: a read under someone's fingers would replace what the form was seeded from.
+ */
+export function useDprSiteRefreshWhenStale(
+  site: Pick<DprSiteDataState, "reload" | "loadedAt" | "isLoading" | "isRefreshing">,
+  staleMs = DPR_SITE_STALE_MS,
+): void {
+  const { reload, loadedAt, isLoading, isRefreshing } = site;
+  const hasRead = loadedAt > 0;
+  const latest = useRef({ loadedAt, busy: isLoading || isRefreshing });
+  /** A read this hook started and still running: set at once, so a second event in the same moment (focus and visibility together, or an effect run twice) does not read again. */
+  const inFlight = useRef(false);
+  useEffect(() => {
+    latest.current = { loadedAt, busy: isLoading || isRefreshing };
+  }, [loadedAt, isLoading, isRefreshing]);
+  const refreshIfStale = useCallback(() => {
+    const { loadedAt: readAt, busy } = latest.current;
+    if (inFlight.current || busy || !readAt || Date.now() - readAt < staleMs) return;
+    inFlight.current = true;
+    void reload().finally(() => {
+      inFlight.current = false;
+    });
+  }, [reload, staleMs]);
+  useEffect(() => {
+    refreshIfStale();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshIfStale();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+    // On opening, and again once the first read lands (a copy read just now is not stale).
+  }, [refreshIfStale, hasRead]);
+}
+
 function useDprSiteDataSource(globalProjectId: string): DprSiteDataState {
   const [items, setItems] = useState<DprSiteItem[]>([]);
   const [breakdowns, setBreakdowns] = useState<DprSiteItemBreakdown[]>([]);
@@ -97,6 +149,7 @@ function useDprSiteDataSource(globalProjectId: string): DprSiteDataState {
   /** The project the records above belong to; set even when a load fails, so no skeleton sticks. */
   const [loadedFor, setLoadedFor] = useState("");
   const [isFetching, setIsFetching] = useState(false);
+  const [loadedAt, setLoadedAt] = useState(0);
   const [loadError, setLoadError] = useState("");
 
   const reload = useCallback(async () => {
@@ -126,6 +179,7 @@ function useDprSiteDataSource(globalProjectId: string): DprSiteDataState {
           .map((entryDoc) => sanitizeDprSiteEntry({ id: entryDoc.id, ...entryDoc.data() }))
           .sort((a, b) => b.date.localeCompare(a.date) || String(a.scope).localeCompare(String(b.scope))),
       );
+      setLoadedAt(Date.now());
     } catch (error) {
       console.error("Failed to load the site progress:", error);
       setLoadError("The site progress could not be loaded.");
@@ -152,9 +206,10 @@ function useDprSiteDataSource(globalProjectId: string): DprSiteDataState {
       entries: current ? entries : [],
       isLoading: Boolean(globalProjectId) && !current,
       isRefreshing: current && isFetching,
+      loadedAt: current ? loadedAt : 0,
       loadError: current ? loadError : "",
       reload,
     }),
-    [current, items, breakdowns, targets, entries, globalProjectId, isFetching, loadError, reload],
+    [current, items, breakdowns, targets, entries, globalProjectId, isFetching, loadedAt, loadError, reload],
   );
 }

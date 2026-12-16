@@ -38,6 +38,7 @@ import {
   Download,
   LineChart as LineChartIcon,
   ListChecks,
+  RefreshCw,
   Truck,
   Users,
 } from "lucide-react";
@@ -71,7 +72,7 @@ import type { DprSiteRegister } from "@/components/project-management/dpr/use-dp
 import type { DprSiteDataState } from "@/components/project-management/dpr/use-dpr-site-data";
 import { DPR_SITE_PATHS } from "@/components/project-management/dpr/site-shared";
 import { SiteAllNeededChip } from "@/components/project-management/dpr/site-sub-item-rows";
-import { DPR_HERO_PRIMARY, DprReportsHero, type DprReportTab } from "@/components/project-management/dpr/reports-hero";
+import { DPR_HERO_PRIMARY, DPR_HERO_SECONDARY, DprReportsHero, type DprReportTab } from "@/components/project-management/dpr/reports-hero";
 import { DprManpowerView } from "@/components/project-management/dpr/reports-manpower";
 import { DprShareTrendView } from "@/components/project-management/dpr/reports-trend";
 import { DprDelaysView, DprPlantView } from "@/components/project-management/dpr/reports-plant-delays";
@@ -175,9 +176,18 @@ export interface DprSiteReportsViewProps {
   /** "2026-11-28", fixed for the life of the screen. */
   today: string;
   initialView?: DprSiteReportView;
+  /**
+   * When the records were read, and reading them again (the page's): a Refresh button in the band
+   * says when, and spins while it reads. Left out, there is none.
+   */
+  refresh?: { readAt: number; refreshing: boolean; onRefresh: () => void };
 }
 
-export function DprSiteReportsView({ register, site, mappingId, canExport, today, initialView = "progress" }: DprSiteReportsViewProps) {
+/** "12:41" — when the records were read, in the person's own clock. */
+const readTime = (at: number): string =>
+  new Date(at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+export function DprSiteReportsView({ register, site, mappingId, canExport, today, initialView = "progress", refresh }: DprSiteReportsViewProps) {
   const { projectName, settings, plan, siteTree: tree } = register;
   // Site figures: 2 decimals in every unit, so parts of a unit show (0.7 Nos, not 1).
   const decimalsFor = dprSiteQtyDecimals;
@@ -401,18 +411,41 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
         band="violet"
         inlineActions
         actions={
-          canExport ? (
-            // Icon-only on a phone, so it sits beside the title instead of on a row of its own.
-            <Button
-              onClick={downloadCsv}
-              disabled={exportRows.rows.length === 0}
-              className={cn(DPR_HERO_PRIMARY, "max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0")}
-              aria-label="Export CSV"
-              title="Export CSV"
-            >
-              <Download className="h-4 w-4 sm:mr-2" aria-hidden="true" />
-              <span className="max-sm:hidden">Export CSV</span>
-            </Button>
+          refresh || canExport ? (
+            <span className="flex items-center gap-2">
+              {refresh ? (
+                // When the site's records were read; reads them again. Icon-only on a phone.
+                <Button
+                  onClick={refresh.onRefresh}
+                  disabled={refresh.refreshing || loading}
+                  className={cn(DPR_HERO_SECONDARY, "max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0")}
+                  aria-label={refresh.readAt ? `Refresh — updated ${readTime(refresh.readAt)}` : "Refresh"}
+                  title={
+                    refresh.readAt
+                      ? `The site's entries as read at ${readTime(refresh.readAt)}. Refresh to read them again — they are also read again when this page opens or you come back to it.`
+                      : "Refresh"
+                  }
+                >
+                  <RefreshCw className={cn("h-4 w-4 sm:mr-2", refresh.refreshing && "animate-spin")} aria-hidden="true" />
+                  <span className="max-sm:hidden">
+                    {refresh.refreshing ? "Refreshing…" : refresh.readAt ? `Updated ${readTime(refresh.readAt)}` : "Refresh"}
+                  </span>
+                </Button>
+              ) : null}
+              {canExport ? (
+                // Icon-only on a phone, so it sits beside the title instead of on a row of its own.
+                <Button
+                  onClick={downloadCsv}
+                  disabled={exportRows.rows.length === 0}
+                  className={cn(DPR_HERO_PRIMARY, "max-sm:w-[var(--control-h,2.5rem)] max-sm:px-0")}
+                  aria-label="Export CSV"
+                  title="Export CSV"
+                >
+                  <Download className="h-4 w-4 sm:mr-2" aria-hidden="true" />
+                  <span className="max-sm:hidden">Export CSV</span>
+                </Button>
+              ) : null}
+            </span>
           ) : undefined
         }
       />
@@ -441,6 +474,22 @@ export function DprSiteReportsView({ register, site, mappingId, canExport, today
           </div>
         </CardContent>
       </Card>
+
+      {/* Work saved as a draft is not counted until it is submitted: say so where it would show. */}
+      {!loading && !site.loadError && recording.summary.drafts > 0 && view !== "recording" ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 sm:text-sm">
+          <span className="min-w-0 flex-1">
+            <b className="font-semibold">
+              {recording.summary.drafts} {recording.summary.drafts === 1 ? "day is a draft" : "days are drafts"}
+            </b>{" "}
+            in this period — {recording.summary.drafts === 1 ? "its" : "their"} work is not counted here until{" "}
+            {recording.summary.drafts === 1 ? "it is" : "they are"} submitted.
+          </span>
+          <Button variant="outline" size="sm" className="h-7 rounded-lg border-amber-300 bg-white px-2.5 text-xs" onClick={() => setView("recording")}>
+            See Recording
+          </Button>
+        </div>
+      ) : null}
 
       {site.loadError ? (
         <Card className="border-destructive/40">
