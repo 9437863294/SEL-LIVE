@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { OfferLetterDocument } from '@/components/hr/offer-letter';
 import type { CompanyProfile } from '@/lib/company-profile';
-import type { RenderedOfferLetter } from '@/lib/hr-offer-letter';
+import { DEFAULT_LETTER_PAGE, letterPageCss, type RenderedOfferLetter } from '@/lib/hr-offer-letter';
 
 /**
  * The candidate offer portal of spec section 30.
@@ -219,6 +219,8 @@ export default function CandidateOfferPage() {
             </CardHeader>
             <CardContent className="bg-white p-4 sm:p-8 print:p-0">
               <OfferLetterDocument letter={letter} profile={company} />
+              {/* The paper and margins HR set on the letter. */}
+              <style>{`@media print { ${letterPageCss(letter.page || DEFAULT_LETTER_PAGE)} }`}</style>
             </CardContent>
           </Card>
         )}

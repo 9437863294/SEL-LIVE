@@ -3,7 +3,13 @@
 import { Fragment } from 'react';
 import { LetterheadPage } from '@/components/shared/company-letterhead';
 import type { CompanyProfile } from '@/lib/company-profile';
-import type { LetterRun, RenderedOfferLetter } from '@/lib/hr-offer-letter';
+import {
+  DEFAULT_LETTER_PAGE,
+  LETTER_PAPER_SIZES,
+  letterPageCss,
+  type LetterRun,
+  type RenderedOfferLetter,
+} from '@/lib/hr-offer-letter';
 import { cn } from '@/lib/utils';
 
 /**
@@ -53,10 +59,11 @@ export function OfferLetterDocument({
     letter.addressStyle !== 'plain' && 'font-bold',
     letter.addressStyle === 'bold-italic' && 'italic',
   );
+  // Letters rendered before page setup existed (the portal's older responses) carry no page.
+  const page = letter.page || DEFAULT_LETTER_PAGE;
 
-  return (
-    <LetterheadPage profile={profile} className={cn('keep-light bg-white text-slate-900 print:text-black', className)}>
-      <div className="offer-letter whitespace-pre-line text-[13px] leading-relaxed">
+  const body = (
+      <div className="offer-letter whitespace-pre-line leading-relaxed" style={{ fontSize: `${page.fontSizePx}px` }}>
         <div className="mt-4 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 font-bold">
           <p>
             {letter.referenceLabel} <LetterText runs={letter.reference} />
@@ -79,7 +86,7 @@ export function OfferLetterDocument({
           </div>
         )}
 
-        {letter.title && <p className="mt-5 text-center text-sm font-bold underline underline-offset-2">{letter.title}</p>}
+        {letter.title && <p className="mt-5 text-center text-[1.08em] font-bold underline underline-offset-2">{letter.title}</p>}
 
         {letter.salutation.length > 0 && (
           <p className="mt-5">
@@ -132,6 +139,51 @@ export function OfferLetterDocument({
           )}
         </div>
       </div>
+  );
+
+  const surface = cn('keep-light bg-white text-slate-900 print:text-black', className);
+  // Off for pre-printed letterhead paper: the top margin leaves room for the printed header.
+  return page.printLetterhead ? (
+    <LetterheadPage profile={profile} className={surface}>
+      {body}
     </LetterheadPage>
+  ) : (
+    <div className={surface}>{body}</div>
+  );
+}
+
+/**
+ * The letter on a sheet of its paper — size and margins from its page setup — and the print rule
+ * that makes the printer use the same. The rule comes after the document so it outranks a custom
+ * letterhead's own page margin.
+ */
+export function LetterSheet({
+  letter,
+  profile,
+  className,
+}: {
+  letter: RenderedOfferLetter;
+  profile?: CompanyProfile;
+  className?: string;
+}) {
+  const page = letter.page || DEFAULT_LETTER_PAGE;
+  const paper = LETTER_PAPER_SIZES[page.paperSize] || LETTER_PAPER_SIZES.A4;
+  return (
+    <>
+      <div
+        className={cn(
+          'keep-light mx-auto w-full bg-white shadow-md print:m-0 print:!min-h-0 print:!max-w-none print:!p-0 print:shadow-none',
+          className,
+        )}
+        style={{
+          maxWidth: `${paper.widthMm}mm`,
+          minHeight: `${paper.heightMm}mm`,
+          padding: `${page.marginTopMm}mm ${page.marginRightMm}mm ${page.marginBottomMm}mm ${page.marginLeftMm}mm`,
+        }}
+      >
+        <OfferLetterDocument letter={letter} profile={profile} />
+      </div>
+      <style>{`@media print { ${letterPageCss(page)} }`}</style>
+    </>
   );
 }

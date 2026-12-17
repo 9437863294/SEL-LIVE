@@ -1,0 +1,144 @@
+'use client';
+
+import { Loader2, RotateCcw, Save } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
+import { InfoTip } from '@/components/shared/info-tip';
+import { DEFAULT_OFFER_EMAIL_SETTINGS, isEmailAddress, type HrOfferEmailSettings } from '@/lib/hr-offer-email';
+import { HrSection } from './hr-ui';
+import { HrTagInput } from './hr-multi-picker';
+import { OfferLetterTokenHelp } from './offer-letter-editor';
+
+function FieldLabel({ children, tip }: { children: React.ReactNode; tip?: React.ReactNode }) {
+  return (
+    <div className="flex h-4 min-w-0 items-center gap-1">
+      <Label className="truncate text-xs">{children}</Label>
+      {tip ? <InfoTip label={`About “${typeof children === 'string' ? children : 'this field'}”`}>{tip}</InfoTip> : null}
+    </div>
+  );
+}
+
+/**
+ * HR Settings › Offers › Offer email: whether the offer is emailed as it is sent, and what the email
+ * says. The email always carries the link to accept or decline (when the candidate portal is on),
+ * and the letter itself unless switched off here.
+ */
+export function OfferEmailSettingsSection({
+  value,
+  onChange,
+  canEdit,
+  saving,
+  onSave,
+}: {
+  value: HrOfferEmailSettings;
+  onChange: (value: HrOfferEmailSettings) => void;
+  canEdit: boolean;
+  saving: boolean;
+  onSave: () => void;
+}) {
+  const set = <K extends keyof HrOfferEmailSettings>(key: K, next: HrOfferEmailSettings[K]) => onChange({ ...value, [key]: next });
+  const badCc = value.cc.filter(address => !isEmailAddress(address));
+  const badReplyTo = Boolean(value.replyTo.trim()) && !isEmailAddress(value.replyTo);
+
+  return (
+    <HrSection
+      title="Offer email"
+      tip="Sent from the company mailbox (Settings › Company Profile names it). The email carries this message, the button to accept or decline, and the letter."
+      actions={
+        canEdit ? (
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() =>
+                onChange({
+                  ...value,
+                  subject: DEFAULT_OFFER_EMAIL_SETTINGS.subject,
+                  message: DEFAULT_OFFER_EMAIL_SETTINGS.message,
+                  buttonLabel: DEFAULT_OFFER_EMAIL_SETTINGS.buttonLabel,
+                })
+              }
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Shipped text
+            </Button>
+            <Button size="sm" onClick={onSave} disabled={saving || badReplyTo} className="gap-1.5">
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} Save
+            </Button>
+          </div>
+        ) : null
+      }
+    >
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
+              Email the candidate when the offer is sent
+              <InfoTip label="About emailing on send">
+                Off, the offer is only marked sent; HR emails it later with Email on the offer’s row.
+              </InfoTip>
+            </span>
+            <Switch checked={value.autoSend} disabled={!canEdit} onCheckedChange={next => set('autoSend', next)} />
+          </label>
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
+              Put the whole letter in the email
+              <InfoTip label="About the letter in the email">Off, the candidate reads the letter on the page the button opens.</InfoTip>
+            </span>
+            <Switch checked={value.includeLetter} disabled={!canEdit} onCheckedChange={next => set('includeLetter', next)} />
+          </label>
+        </div>
+
+        <div className="flex items-center gap-1 text-xs text-muted-foreground">
+          Use the letter’s {'{tokens}'} — {'{candidateName}'}, {'{designation}'}, {'{joiningDate}'}, {'{validUntil}'}… — and **bold**.
+          <OfferLetterTokenHelp />
+        </div>
+
+        <div>
+          <FieldLabel>Subject</FieldLabel>
+          <Input disabled={!canEdit} value={value.subject} onChange={event => set('subject', event.target.value)} />
+        </div>
+        <div>
+          <FieldLabel tip="Above the button. A blank line starts a new paragraph.">Message</FieldLabel>
+          <Textarea rows={8} disabled={!canEdit} value={value.message} onChange={event => set('message', event.target.value)} />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="min-w-0">
+            <FieldLabel tip="The button that opens the candidate’s offer page, where they accept or decline.">Button text</FieldLabel>
+            <Input disabled={!canEdit} value={value.buttonLabel} onChange={event => set('buttonLabel', event.target.value)} />
+          </div>
+          <div className="min-w-0">
+            <FieldLabel tip="Where the candidate’s replies go. Leave blank to use the sending mailbox.">Replies go to</FieldLabel>
+            <Input
+              type="email"
+              disabled={!canEdit}
+              value={value.replyTo}
+              placeholder="hr@company.com"
+              onChange={event => set('replyTo', event.target.value)}
+              aria-invalid={badReplyTo || undefined}
+            />
+            {badReplyTo && <p className="mt-1 text-[11px] text-rose-700">Not an email address.</p>}
+          </div>
+          <div className="min-w-0">
+            <FieldLabel tip="Copied on every offer email — HR’s own inbox, say. Press Enter after each address.">Copy to (CC)</FieldLabel>
+            <HrTagInput
+              value={value.cc}
+              onChange={next => set('cc', next.map(address => address.trim()).filter(Boolean))}
+              suggestions={[]}
+              validate={entry => (isEmailAddress(entry) ? entry.trim().toLowerCase() : null)}
+              placeholder="Add an address"
+              disabled={!canEdit}
+            />
+            {badCc.length > 0 && (
+              <p className="mt-1 text-[11px] text-rose-700">Not email addresses, and left out when saved: {badCc.join(', ')}</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </HrSection>
+  );
+}

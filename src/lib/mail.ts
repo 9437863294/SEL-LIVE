@@ -13,6 +13,8 @@ export interface SendEmailOptions {
   fromName?: string;
   fromEmail?: string;
   attachments?: any[];
+  cc?: string | string[];
+  replyTo?: string;
 }
 
 /**
@@ -27,7 +29,9 @@ export async function sendEmail(options: SendEmailOptions) {
     html,
     fromName,
     fromEmail,
-    attachments
+    attachments,
+    cc,
+    replyTo,
   } = options;
 
   // SMTP Settings from Environment
@@ -57,6 +61,8 @@ export async function sendEmail(options: SendEmailOptions) {
     const info = await transporter.sendMail({
       from: `"${fromName || defaultFromName}" <${fromEmail || defaultFromEmail}>`,
       to: Array.isArray(to) ? to.join(', ') : to,
+      ...(cc && (Array.isArray(cc) ? cc.length : cc) ? { cc: Array.isArray(cc) ? cc.join(', ') : cc } : {}),
+      ...(replyTo ? { replyTo } : {}),
       subject,
       text,
       html,

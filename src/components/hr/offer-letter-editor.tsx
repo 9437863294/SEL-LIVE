@@ -10,12 +10,19 @@ import { Textarea } from '@/components/ui/textarea';
 import { InfoTip } from '@/components/shared/info-tip';
 import {
   LETTER_DATE_STYLE_LABELS,
+  LETTER_FONT_SIZES,
+  LETTER_MARGIN_LIMIT_MM,
+  LETTER_PAPER_SIZES,
   OFFER_LETTER_TOKENS,
   type LetterAddressStyle,
   type LetterCtcPeriod,
   type LetterDateStyle,
+  type LetterPageSetup,
+  type LetterPaperSize,
   type OfferLetterTemplate,
 } from '@/lib/hr-offer-letter';
+
+type LetterTokenList = ReadonlyArray<{ token: string; meaning: string }>;
 
 /**
  * The offer letter's editors: the text (title, salutation, opening, clauses, closing, signatory,
@@ -33,14 +40,14 @@ function FieldLabel({ children, tip }: { children: React.ReactNode; tip?: React.
 }
 
 /** What the marks and tokens are, behind an (i). */
-export function OfferLetterTokenHelp() {
+export function OfferLetterTokenHelp({ tokens = OFFER_LETTER_TOKENS }: { tokens?: LetterTokenList }) {
   return (
     <InfoTip label="About the letter's tokens">
       <span className="block font-semibold">Marks</span>
       <span className="block">**bold**, *italic*, a blank line starts a new paragraph.</span>
       <span className="mt-2 block font-semibold">Tokens</span>
       <span className="block max-h-56 overflow-y-auto">
-        {OFFER_LETTER_TOKENS.map(entry => (
+        {tokens.map(entry => (
           <span key={entry.token} className="block">
             <code className="text-[11px] text-indigo-700">{`{${entry.token}}`}</code> — {entry.meaning}
           </span>
@@ -56,10 +63,13 @@ export function OfferLetterTextEditor({
   template,
   onChange,
   disabled,
+  tokens,
 }: {
   template: OfferLetterTemplate;
   onChange: (template: OfferLetterTemplate) => void;
   disabled?: boolean;
+  /** The tokens this kind of letter can name; the offer letter's when left out. */
+  tokens?: LetterTokenList;
 }) {
   const set = <K extends keyof OfferLetterTemplate>(key: K, value: OfferLetterTemplate[K]) => onChange({ ...template, [key]: value });
   const clauses = template.clauses;
@@ -77,7 +87,7 @@ export function OfferLetterTextEditor({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-1 text-xs text-muted-foreground">
-        Use {'{tokens}'} for the offer’s facts and **bold** / *italic* for emphasis. <OfferLetterTokenHelp />
+        Use {'{tokens}'} for the facts and **bold** / *italic* for emphasis. <OfferLetterTokenHelp tokens={tokens} />
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -179,6 +189,94 @@ export function OfferLetterTextEditor({
       <div>
         <FieldLabel tip="One line each, printed on the right. Leave blank for no acceptance block.">Candidate’s acceptance</FieldLabel>
         <Textarea rows={2} disabled={disabled} value={template.acceptance} onChange={event => set('acceptance', event.target.value)} />
+      </div>
+    </div>
+  );
+}
+
+const MARGINS: Array<{ key: 'marginTopMm' | 'marginRightMm' | 'marginBottomMm' | 'marginLeftMm'; label: string }> = [
+  { key: 'marginTopMm', label: 'Top' },
+  { key: 'marginBottomMm', label: 'Bottom' },
+  { key: 'marginLeftMm', label: 'Left' },
+  { key: 'marginRightMm', label: 'Right' },
+];
+
+/** Paper size, margins, text size and the letterhead switch — in HR Settings and on each letter. */
+export function LetterPageSetupEditor({
+  page,
+  onChange,
+  disabled,
+  compact,
+}: {
+  page: LetterPageSetup;
+  onChange: (page: LetterPageSetup) => void;
+  disabled?: boolean;
+  /** Narrow layout, for the letter page's Page setup menu. */
+  compact?: boolean;
+}) {
+  const set = <K extends keyof LetterPageSetup>(key: K, value: LetterPageSetup[K]) => onChange({ ...page, [key]: value });
+  return (
+    <div className="space-y-3">
+      <div className={compact ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4'}>
+        <div className={compact ? 'col-span-2 min-w-0' : 'min-w-0 sm:col-span-2'}>
+          <FieldLabel>Paper</FieldLabel>
+          <Select value={page.paperSize} disabled={disabled} onValueChange={value => set('paperSize', value as LetterPaperSize)}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {(Object.keys(LETTER_PAPER_SIZES) as LetterPaperSize[]).map(size => (
+                <SelectItem key={size} value={size}>{LETTER_PAPER_SIZES[size].label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="min-w-0">
+          <FieldLabel tip="Body text size. Smaller text fits more on a page.">Text size</FieldLabel>
+          <Select value={String(page.fontSizePx)} disabled={disabled} onValueChange={value => set('fontSizePx', Number(value))}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {LETTER_FONT_SIZES.map(size => (
+                <SelectItem key={size} value={String(size)}>{size} px{size === 13 ? ' (standard)' : ''}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="min-w-0">
+          <div className="flex h-4 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1">
+              <Label className="truncate text-xs">Print letterhead</Label>
+              <InfoTip label="About printing the letterhead">
+                Switch off to print on pre-printed letterhead paper. The company letterhead is then left out, so raise the top
+                margin to clear the printed header.
+              </InfoTip>
+            </div>
+          </div>
+          <div className="mt-1 flex h-10 items-center">
+            <Switch checked={page.printLetterhead} disabled={disabled} aria-label="Print the letterhead" onCheckedChange={value => set('printLetterhead', value)} />
+            <span className="ml-2 text-xs text-muted-foreground">{page.printLetterhead ? 'Printed' : 'Pre-printed paper'}</span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <FieldLabel tip={`Space between the paper's edge and the text, in millimetres (0 to ${LETTER_MARGIN_LIMIT_MM}).`}>Margins (mm)</FieldLabel>
+        <div className="mt-1 grid grid-cols-4 gap-2">
+          {MARGINS.map(margin => (
+            <label key={margin.key} className="block min-w-0">
+              <span className="mb-0.5 block text-[11px] text-muted-foreground">{margin.label}</span>
+              <Input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                max={LETTER_MARGIN_LIMIT_MM}
+                step={0.5}
+                disabled={disabled}
+                className="px-2 tabular-nums"
+                aria-label={`${margin.label} margin in millimetres`}
+                value={page[margin.key]}
+                onChange={event => set(margin.key, Math.min(LETTER_MARGIN_LIMIT_MM, Math.max(0, Number(event.target.value) || 0)))}
+              />
+            </label>
+          ))}
+        </div>
       </div>
     </div>
   );

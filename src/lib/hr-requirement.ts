@@ -1,6 +1,12 @@
 import type { Timestamp } from 'firebase/firestore';
 import type { HrFieldOverrides } from './hr-field-control';
-import { DEFAULT_OFFER_LETTER_TEMPLATE, type OfferLetterEdition, type OfferLetterTemplate } from './hr-offer-letter';
+import {
+  DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
+  DEFAULT_OFFER_LETTER_TEMPLATE,
+  type OfferLetterEdition,
+  type OfferLetterTemplate,
+} from './hr-offer-letter';
+import { DEFAULT_OFFER_EMAIL_SETTINGS, type HrOfferEmailSettings } from './hr-offer-email';
 import {
   APPROVAL_ACTIONS_REQUIRING_REMARKS,
   DEFAULT_APPROVAL_ACTIONS,
@@ -797,6 +803,12 @@ export interface HrOffer extends HrAuditFields {
 
   sentAt?: Timestamp | null;
   sentToEmail?: string;
+  /** The offer email (POST /api/hr/offer/email): the last delivery, or why the last attempt failed. */
+  emailSentAt?: Timestamp | null;
+  emailSentByName?: string;
+  emailCount?: number;
+  emailError?: string;
+  emailFailedAt?: Timestamp | null;
   /** Token behind the candidate's secure link (spec section 30). */
   portalToken?: string;
   portalTokenExpiresAt?: Timestamp | null;
@@ -890,6 +902,9 @@ export interface JoiningRecord extends HrAuditFields {
   confirmedBy?: string;
   confirmedByName?: string;
   confirmedAt?: Timestamp | null;
+
+  /** The appointment letter as issued (HR Settings › Appointment letter is its template). */
+  appointmentLetter?: OfferLetterEdition & { savedAt?: Timestamp | null; savedBy?: string; savedByName?: string };
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -1148,6 +1163,10 @@ export interface HrSettings {
     requireSignedCopy: boolean;
     /** The offer letter template (HR Settings › Offer letter). */
     letter: OfferLetterTemplate;
+    /** The appointment letter template (HR Settings › Appointment letter), issued from Joining. */
+    appointmentLetter: OfferLetterTemplate;
+    /** The email that takes the offer to the candidate (HR Settings › Offers › Offer email). */
+    email: HrOfferEmailSettings;
   };
   documents: {
     checklist: Array<{ documentType: string; mandatory: boolean; appliesTo?: EmploymentType[] }>;
@@ -1476,6 +1495,8 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     portalTokenValidityDays: 15,
     requireSignedCopy: false,
     letter: DEFAULT_OFFER_LETTER_TEMPLATE,
+    appointmentLetter: DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
+    email: DEFAULT_OFFER_EMAIL_SETTINGS,
   },
   documents: {
     checklist: DEFAULT_DOCUMENT_CHECKLIST,

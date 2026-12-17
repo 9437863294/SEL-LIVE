@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Check,
   FileCheck2,
+  FileSignature,
   FileText,
   Loader2,
   ShieldAlert,
@@ -108,6 +109,12 @@ export default function JoiningPanel({
   const { toast } = useToast();
   const { settings, actor, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  // The appointment letter carries the CTC: joining staff who act on the record, or salary viewers.
+  const canOpenAppointmentLetter =
+    permissions.canViewSalary ||
+    (['Confirm Joining', 'Postpone', 'Mark Not Joined', 'Manage Onboarding', 'Create Employee'] as const).some(action =>
+      permissions.can(action, 'Joining'),
+    );
   const postponeFields = useHrFormFields(settings, JOINING_POSTPONE_FORM);
   const notJoinedFields = useHrFormFields(settings, JOINING_NOT_JOINED_FORM);
   const { rows: joinings, loading } = useHrCollection<JoiningRecord>(HR_COLLECTIONS.joiningRecords);
@@ -230,12 +237,21 @@ export default function JoiningPanel({
       mobile: 'footer',
       cell: row => {
         const deleteButton = <HrDeleteButton kind="joining" id={row.id} name={row.joiningNumber || row.candidateName} />;
+        // A separate document from the offer letter, issued on joining (HR Settings › Appointment letter).
+        const appointmentButton = canOpenAppointmentLetter ? (
+          <Button asChild size="sm" variant="outline" className="gap-1" title="Appointment letter">
+            <Link href={`/hr/joining/${row.id}/print`}>
+              <FileSignature className="h-3.5 w-3.5" /> Appointment letter
+            </Link>
+          </Button>
+        ) : null;
         if (row.status === 'JOINED') {
           return (
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <Button size="sm" variant="outline" onClick={() => setChecklistFor(row)}>
                 Onboarding
               </Button>
+              {appointmentButton}
               {deleteButton}
             </div>
           );
@@ -261,6 +277,7 @@ export default function JoiningPanel({
                 <UserPlus className="h-3.5 w-3.5" /> Joined
               </Button>
             )}
+            {appointmentButton}
             {permissions.can('Postpone', 'Joining') && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

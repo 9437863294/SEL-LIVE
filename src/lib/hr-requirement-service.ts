@@ -24,6 +24,7 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotification } from '@/lib/notifications';
 import { hrFormFields } from '@/lib/hr-field-control';
 import { guardInFlight } from '@/lib/hr-in-flight';
+import { sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
 import {
   HR_DELETABLE,
   deletedWithMarker,
@@ -38,6 +39,7 @@ import {
 } from '@/lib/hr-delete';
 import { REQUIREMENT_FORM, type RequirementFieldKey } from '@/lib/hr-fields/requirement';
 import {
+  DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
   defaultOfferLetterEdition,
   formatLetterReference,
   letterFinancialYear,
@@ -173,7 +175,13 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
     approvals: { ...base.approvals, ...(saved.approvals || {}), actions: savedApprovalActions(saved.approvals) },
     sla: { ...base.sla, ...(saved.sla || {}) },
     compensation: { ...base.compensation, ...(saved.compensation || {}) },
-    offers: { ...base.offers, ...(saved.offers || {}), letter: sanitizeOfferLetterTemplate(saved.offers?.letter) },
+    offers: {
+      ...base.offers,
+      ...(saved.offers || {}),
+      letter: sanitizeOfferLetterTemplate(saved.offers?.letter),
+      appointmentLetter: sanitizeOfferLetterTemplate(saved.offers?.appointmentLetter, DEFAULT_APPOINTMENT_LETTER_TEMPLATE),
+      email: sanitizeOfferEmailSettings(saved.offers?.email),
+    },
     documents: { ...base.documents, ...(saved.documents || {}) },
     interviews: {
       ...base.interviews,
@@ -3618,7 +3626,7 @@ async function saveOfferLetterUnguarded(
   if (!clean.letterDate) clean.letterDate = todayLetterDate();
   const offerRef = doc(db, HR_COLLECTIONS.offers, offerId);
 
-  const referenceNo = await runTransaction(db, async transaction => {
+  const result = await runTransaction(db, async transaction => {
     const offerSnapshot = await transaction.get(offerRef);
     if (!offerSnapshot.exists()) throw new HrControlError('Offer not found.');
     const offer = offerSnapshot.data() as HrOffer;
@@ -3655,11 +3663,22 @@ async function saveOfferLetterUnguarded(
         { merge: true },
       );
     }
+    // The letter's joining date is the offer's: one date, so the joining screen plans for the day
+    // the letter names.
+    const joiningDate = /^\d{4}-\d{2}-\d{2}$/.test(clean.joiningDate) ? clean.joiningDate : offer.joiningDate || '';
     transaction.update(offerRef, {
-      letter: { ...clean, referenceNo: reference, savedAt: serverTimestamp(), savedBy: acting.userId, savedByName: acting.userName },
+      letter: {
+        ...clean,
+        joiningDate,
+        referenceNo: reference,
+        savedAt: serverTimestamp(),
+        savedBy: acting.userId,
+        savedByName: acting.userName,
+      },
+      ...(joiningDate && joiningDate !== offer.joiningDate ? { joiningDate } : {}),
       ...withUpdateAudit(acting),
     });
-    return reference;
+    return { reference, movedFrom: joiningDate && joiningDate !== offer.joiningDate ? offer.joiningDate || '' : null, joiningDate };
   });
 
   await logHrActivity({
@@ -3667,7 +3686,82 @@ async function saveOfferLetterUnguarded(
     entityType: 'offer',
     entityId: offerId,
     action: 'Offer letter saved',
-    summary: `Offer letter ${referenceNo} saved`,
+    summary: `Offer letter ${result.reference} saved${
+      result.movedFrom !== null ? `; joining date set to ${result.joiningDate}` : ''
+    }`,
+    ...(result.movedFrom !== null ? { oldValue: { joiningDate: result.movedFrom }, newValue: { joiningDate: result.joiningDate } } : {}),
+  });
+
+  return { referenceNo: result.reference };
+}
+
+/** Joining statuses whose appointment letter can still be saved. */
+export const APPOINTMENT_LETTER_CLOSED_STATUSES: ReadonlyArray<JoiningRecord['status']> = ['NOT_JOINED', 'OFFER_CANCELLED'];
+
+/**
+ * Saves a joining's appointment letter (HR Settings › Appointment letter is its template). The first
+ * save gives it the next number of its own series, apart from the offer letters'. It stays editable
+ * after joining — the letter is usually issued on the day — unless the candidate never joined.
+ */
+async function saveAppointmentLetterUnguarded(
+  joiningId: string,
+  edition: OfferLetterEdition,
+  actor: HrActor,
+  options: { companyShort: string },
+): Promise<{ referenceNo: string }> {
+  const acting = requireActor(actor);
+  const clean = sanitizeOfferLetterEdition(edition, DEFAULT_APPOINTMENT_LETTER_TEMPLATE);
+  if (!clean) throw new HrControlError('Nothing to save.');
+  if (!clean.letterDate) clean.letterDate = todayLetterDate();
+  const joiningRef = doc(db, HR_COLLECTIONS.joiningRecords, joiningId);
+
+  const referenceNo = await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(joiningRef);
+    if (!snapshot.exists()) throw new HrControlError('Joining record not found.');
+    const joining = snapshot.data() as JoiningRecord;
+    if (isHrDeleted(joining as { isDeleted?: boolean })) throw new HrControlError('This joining record has been deleted.');
+    if (APPOINTMENT_LETTER_CLOSED_STATUSES.includes(joining.status)) {
+      throw new HrControlError(`The candidate is marked ${hrStatusLabel(joining.status).toLowerCase()}; no appointment letter can be issued.`);
+    }
+
+    let reference = clean.referenceNo.trim();
+    if (!reference) {
+      const financialYear = letterFinancialYear(clean.letterDate);
+      const counterRef = doc(db, HR_COLLECTIONS.counters, `${acting.organizationId}__appointmentLetter__${financialYear}`);
+      const stored = await transaction.get(counterRef);
+      const sequence = Math.max(Number(stored.data()?.nextSequence) || 1, clean.template.referenceStartAt || 1);
+      reference = formatLetterReference(clean.template.referenceFormat, {
+        companyShort: options.companyShort,
+        financialYear,
+        sequence,
+        offerNumber: joining.joiningNumber,
+      });
+      transaction.set(
+        counterRef,
+        {
+          organizationId: acting.organizationId,
+          kind: 'appointmentLetter',
+          financialYear,
+          nextSequence: sequence + 1,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    transaction.update(joiningRef, {
+      appointmentLetter: { ...clean, referenceNo: reference, savedAt: serverTimestamp(), savedBy: acting.userId, savedByName: acting.userName },
+      ...withUpdateAudit(acting),
+    });
+    return reference;
+  });
+
+  await logHrActivity({
+    actor: acting,
+    entityType: 'joining',
+    entityId: joiningId,
+    action: 'Appointment letter saved',
+    summary: `Appointment letter ${referenceNo} saved`,
   });
 
   return { referenceNo };
@@ -4821,6 +4915,7 @@ export const rescheduleInterview = guardInFlight('rescheduleInterview', reschedu
 export const cancelInterview = guardInFlight('cancelInterview', cancelInterviewUnguarded);
 export const submitInterviewFeedback = guardInFlight('submitInterviewFeedback', submitInterviewFeedbackUnguarded);
 export const createSelectionProposal = guardInFlight('createSelectionProposal', createSelectionProposalUnguarded);
+export const saveAppointmentLetter = guardInFlight('saveAppointmentLetter', saveAppointmentLetterUnguarded);
 export const enterCompensation = guardInFlight('enterCompensation', enterCompensationUnguarded);
 export const actOnCompensationApproval = guardInFlight('actOnCompensationApproval', actOnCompensationApprovalUnguarded);
 export const createOffer = guardInFlight('createOffer', createOfferUnguarded);

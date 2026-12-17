@@ -5,7 +5,11 @@ import { Loader2, RotateCcw, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useCompanyProfile } from '@/hooks/use-company-profile';
 import {
+  APPOINTMENT_LETTER_TOKENS,
+  DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
+  DEFAULT_LETTER_PAGE,
   DEFAULT_OFFER_LETTER_TEMPLATE,
+  OFFER_LETTER_TOKENS,
   formatLetterReference,
   letterFinancialYear,
   renderOfferLetter,
@@ -15,12 +19,13 @@ import {
 } from '@/lib/hr-offer-letter';
 import { HrSection } from './hr-ui';
 import { OfferLetterDocument } from './offer-letter';
-import { OfferLetterFormatEditor, OfferLetterTextEditor } from './offer-letter-editor';
+import { LetterPageSetupEditor, OfferLetterFormatEditor, OfferLetterTextEditor } from './offer-letter-editor';
 
 /**
- * HR Settings › Offer letter: the template every offer's letter starts from, with a live preview on
- * sample figures. The letterhead itself (logo, address, certification marks) is the company's, from
- * Settings › Company Profile, so every document of the company carries the same one.
+ * HR Settings › Offer letter and › Appointment letter: the template every such letter starts from,
+ * with its page setup and a live preview on sample figures. The letterhead itself (logo, address,
+ * certification marks) is the company's, from Settings › Company Profile, so every document of the
+ * company carries the same one.
  */
 export function HrOfferLetterSettings({
   template,
@@ -28,14 +33,19 @@ export function HrOfferLetterSettings({
   canEdit,
   saving,
   onSave,
+  kind = 'offer',
 }: {
   template: OfferLetterTemplate;
   onChange: (template: OfferLetterTemplate) => void;
   canEdit: boolean;
   saving: boolean;
   onSave: () => void;
+  kind?: 'offer' | 'appointment';
 }) {
   const { profile } = useCompanyProfile();
+  const appointment = kind === 'appointment';
+  const shippedTemplate = appointment ? DEFAULT_APPOINTMENT_LETTER_TEMPLATE : DEFAULT_OFFER_LETTER_TEMPLATE;
+  const noun = appointment ? 'appointment letter' : 'offer’s letter';
 
   const preview = useMemo(() => {
     const letterDate = todayLetterDate();
@@ -59,6 +69,10 @@ export function HrOfferLetterSettings({
       probationMonths: 6,
       companyName: profile.legalName,
       companyShort: profile.shortName,
+      employeeCode: 'EMP0123',
+      offerReferenceNo: `${profile.shortName || 'SEL'}/${letterFinancialYear(letterDate)}/HR/424`,
+      offerLetterDate: letterDate,
+      joiningNumber: 'HR-JN-0000-00001',
     };
     return renderOfferLetter(facts, {
       referenceNo: formatLetterReference(template.referenceFormat, {
@@ -68,6 +82,7 @@ export function HrOfferLetterSettings({
         offerNumber: facts.offerNumber,
       }),
       letterDate,
+      joiningDate: '',
       candidateTitle: 'Mr',
       candidateAddress: 'House / street\nTown, District, State, PIN',
       workLocation: 'Site Office',
@@ -87,15 +102,37 @@ export function HrOfferLetterSettings({
       <div className="min-w-0 space-y-3">
         <HrSection
           title="Numbering and format"
-          tip="Each offer's letter gets the next reference number of its financial year when it is first saved, or when the offer is sent."
+          tip={
+            appointment
+              ? 'Each appointment letter gets the next number of its own series (apart from the offer letters) when it is first saved. In the format, {offerNumber} stands for the joining number.'
+              : "Each offer's letter gets the next reference number of its financial year when it is first saved, or when the offer is sent."
+          }
           actions={saveButton}
         >
           <OfferLetterFormatEditor template={template} onChange={onChange} disabled={!canEdit} />
         </HrSection>
 
         <HrSection
+          title="Page setup"
+          tip={`The paper, margins and text size every ${noun} starts with. One letter's page setup can still be changed from its own page.`}
+          actions={
+            canEdit ? (
+              <Button size="sm" variant="ghost" className="h-7 gap-1.5" onClick={() => onChange({ ...template, page: DEFAULT_LETTER_PAGE })}>
+                <RotateCcw className="h-3.5 w-3.5" /> Standard
+              </Button>
+            ) : null
+          }
+        >
+          <LetterPageSetupEditor page={template.page} onChange={page => onChange({ ...template, page })} disabled={!canEdit} />
+        </HrSection>
+
+        <HrSection
           title="Letter text"
-          tip="Every offer's letter starts from this text. HR can still change one offer's letter before it is sent, without touching this template."
+          tip={
+            appointment
+              ? 'Every appointment letter starts from this text. HR can still change one letter from the joining screen without touching this template.'
+              : "Every offer's letter starts from this text. HR can still change one offer's letter before it is sent, without touching this template."
+          }
           actions={
             canEdit ? (
               <div className="flex gap-2">
@@ -105,7 +142,7 @@ export function HrOfferLetterSettings({
                   className="gap-1.5"
                   // The wording only: the numbering and format above stay as HR set them.
                   onClick={() => {
-                    const shipped = DEFAULT_OFFER_LETTER_TEMPLATE;
+                    const shipped = shippedTemplate;
                     onChange({
                       ...template,
                       title: shipped.title,
@@ -127,7 +164,12 @@ export function HrOfferLetterSettings({
             ) : null
           }
         >
-          <OfferLetterTextEditor template={template} onChange={onChange} disabled={!canEdit} />
+          <OfferLetterTextEditor
+            template={template}
+            onChange={onChange}
+            disabled={!canEdit}
+            tokens={appointment ? APPOINTMENT_LETTER_TOKENS : OFFER_LETTER_TOKENS}
+          />
         </HrSection>
       </div>
 

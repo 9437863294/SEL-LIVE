@@ -12,16 +12,8 @@ import {
   type HrSettings,
 } from '@/lib/hr-requirement';
 import { getCompanyProfile } from '@/lib/company-profile-server';
-import {
-  defaultOfferLetterEdition,
-  offerLetterFacts,
-  renderOfferLetter,
-  sanitizeOfferLetterEdition,
-  sanitizeOfferLetterTemplate,
-  todayLetterDate,
-  type OfferLetterCandidate,
-  type RenderedOfferLetter,
-} from '@/lib/hr-offer-letter';
+import type { RenderedOfferLetter } from '@/lib/hr-offer-letter';
+import { loadIssuedOfferLetter } from '@/lib/hr-offer-server';
 
 /**
  * The candidate offer portal's server side (spec section 30).
@@ -72,18 +64,7 @@ async function candidateLetter(
   offer: HrOffer & { id: string },
 ): Promise<RenderedOfferLetter | null> {
   try {
-    const [settingsSnapshot, candidateSnapshot, company] = await Promise.all([
-      db.collection(HR_COLLECTIONS.settings).doc(offer.organizationId || 'default').get(),
-      db.collection(HR_COLLECTIONS.candidates).doc(offer.candidateId).get(),
-      getCompanyProfile(),
-    ]);
-    const candidate = (candidateSnapshot.exists ? candidateSnapshot.data() : null) as OfferLetterCandidate | null;
-    const settings = (settingsSnapshot.exists ? settingsSnapshot.data() : null) as Partial<HrSettings> | null;
-    const sentOn = offer.sentAt?.toDate?.();
-    const edition =
-      sanitizeOfferLetterEdition(offer.letter) ??
-      defaultOfferLetterEdition(sanitizeOfferLetterTemplate(settings?.offers?.letter), offer, candidate, todayLetterDate(sentOn || new Date()));
-    return renderOfferLetter(offerLetterFacts(offer, candidate, company), edition);
+    return (await loadIssuedOfferLetter(db, offer)).letter;
   } catch (error) {
     // The offer itself still shows; only the letter is missing.
     console.error('[hr/offer] could not render the letter', error);

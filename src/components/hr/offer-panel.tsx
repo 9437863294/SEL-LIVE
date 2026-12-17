@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Check, Clock, Copy, FileSignature, FileText, Loader2, Send, ThumbsDown, X } from 'lucide-react';
+import { Check, Clock, Copy, FileSignature, FileText, Loader2, Mail, MailWarning, Send, ThumbsDown, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -33,6 +33,8 @@ import {
   type HrActor,
 } from '@/lib/hr-requirement-service';
 import { OFFER_ACCEPTANCE_FORM, OFFER_DECLINE_FORM, OFFER_FORM, OFFER_WITHDRAWAL_FORM } from '@/lib/hr-fields/offer';
+import { requestOfferEmail } from '@/lib/hr-offer-email-client';
+import { cn } from '@/lib/utils';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import {
@@ -109,6 +111,7 @@ export default function OfferPanel({
   const [acceptFor, setAcceptFor] = useState<HrOffer | null>(null);
   const [rejectFor, setRejectFor] = useState<HrOffer | null>(null);
   const [withdrawFor, setWithdrawFor] = useState<HrOffer | null>(null);
+  const [emailFor, setEmailFor] = useState<HrOffer | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const scoped = useMemo(
@@ -146,6 +149,43 @@ export default function OfferPanel({
     } finally {
       setBusyId(null);
     }
+  };
+
+  /**
+   * Sends the offer (fixes the letter, mints the candidate's link), then emails it to the candidate
+   * unless HR Settings › Offers › Offer email says to wait. A failed email leaves the offer sent and
+   * says so; Email on the row tries again.
+   */
+  const sendAndEmail = async (row: HrOffer) => {
+    if (!actor) return;
+    setBusyId(row.id);
+    try {
+      await sendOffer(row.id, actor, { companyShort: profile.shortName });
+    } catch (error) {
+      toast({
+        title: 'Offer not sent',
+        description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
+        variant: 'destructive',
+      });
+      setBusyId(null);
+      return;
+    }
+    if (settings.offers.email?.autoSend === false) {
+      setBusyId(null);
+      toast({ title: 'Offer sent', description: 'Email it to the candidate with Email on the offer, or copy their link.' });
+      return;
+    }
+    const outcome = await requestOfferEmail(row.id);
+    setBusyId(null);
+    toast(
+      outcome.sent
+        ? { title: 'Offer sent', description: `Emailed to ${outcome.to}.` }
+        : {
+            title: 'Offer sent, but the email was not delivered',
+            description: `${outcome.error} Use Email on the offer to try again.`,
+            variant: 'destructive',
+          },
+    );
   };
 
   const columns: Array<HrListColumn<HrOffer>> = [
@@ -234,7 +274,7 @@ export default function OfferPanel({
         }
         if (row.status === 'APPROVED' && permissions.can('Send', 'Offers')) {
           actions.push(
-            <Button key="send" size="sm" className="gap-1" onClick={() => run(row.id, () => sendOffer(row.id, actor!, { companyShort: profile.shortName }), 'Offer sent to the candidate')}>
+            <Button key="send" size="sm" className="gap-1" onClick={() => void sendAndEmail(row)}>
               <Send className="h-3.5 w-3.5" /> Send
             </Button>,
           );
@@ -264,7 +304,24 @@ export default function OfferPanel({
             </Link>
           </Button>,
         );
-        if (row.status === 'SENT' && row.portalToken) {
+        // The offer email: sent with the offer, again from here — or retried when it failed.
+        if (['SENT', 'VIEWED', 'ACCEPTED'].includes(row.status) && row.portalToken && permissions.can('Send', 'Offers')) {
+          const failed = Boolean(row.emailError);
+          actions.push(
+            <Button
+              key="email"
+              size="sm"
+              variant="outline"
+              className={cn('gap-1', failed && 'border-rose-200 text-rose-700 hover:text-rose-800')}
+              title={failed ? `Last attempt failed: ${row.emailError}` : row.emailSentAt ? `Emailed to ${row.sentToEmail || 'the candidate'}` : 'Not emailed yet'}
+              onClick={() => setEmailFor(row)}
+            >
+              {failed ? <MailWarning className="h-3.5 w-3.5" /> : <Mail className="h-3.5 w-3.5" />}
+              {failed ? 'Email failed' : row.emailSentAt ? 'Resend' : 'Email'}
+            </Button>,
+          );
+        }
+        if (['SENT', 'VIEWED'].includes(row.status) && row.portalToken) {
           actions.push(
             <Button
               key="link"
@@ -344,6 +401,15 @@ export default function OfferPanel({
       />
 
       <AcceptOfferDialog offer={acceptFor} settings={settings} actor={actor} onClose={() => setAcceptFor(null)} />
+
+      {emailFor && (
+        <EmailOfferDialog
+          key={emailFor.id}
+          offer={emailFor}
+          fallbackEmail={candidates.find(row => row.id === emailFor.candidateId)?.email || ''}
+          onClose={() => setEmailFor(null)}
+        />
+      )}
 
       <ReasonDialog
         open={Boolean(rejectFor)}
@@ -671,4 +737,66 @@ export function OfferCountBadge({ offers }: { offers: HrOffer[] }) {
   const live = offers.filter(offer => ['SENT', 'VIEWED'].includes(offer.status)).length;
   if (live === 0) return null;
   return <Badge variant="neutral" className="ml-1 tabular-nums">{live}</Badge>;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Offer email
+ * ---------------------------------------------------------------------------------------------- */
+
+function EmailOfferDialog({ offer, fallbackEmail, onClose }: { offer: HrOffer; fallbackEmail: string; onClose: () => void }) {
+  const { toast } = useToast();
+  const [to, setTo] = useState(() => offer.sentToEmail || offer.candidateEmail || fallbackEmail);
+  const [sending, setSending] = useState(false);
+  const lastSent = offer.emailSentAt?.toDate?.();
+
+  const send = async () => {
+    setSending(true);
+    const outcome = await requestOfferEmail(offer.id, to.trim());
+    setSending(false);
+    if (outcome.sent) {
+      toast({ title: 'Offer emailed', description: `Sent to ${outcome.to}.` });
+      onClose();
+    } else {
+      toast({ title: 'Email not delivered', description: outcome.error, variant: 'destructive' });
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={open => !open && onClose()}>
+      <DialogContent className={hrDialog.content}>
+        <DialogHeader className={hrDialog.header}>
+          <DialogTitle>Email the offer</DialogTitle>
+          <DialogDescription>
+            {offer.candidateName} · {offer.offerNumber}
+          </DialogDescription>
+        </DialogHeader>
+        <div className={hrDialog.body}>
+          {offer.emailError ? (
+            <HrAlertNotice tone="rose" title="The last attempt failed">
+              {offer.emailError}
+            </HrAlertNotice>
+          ) : lastSent ? (
+            <HrAlertNotice tone="emerald" title="Already emailed">
+              Sent to {offer.sentToEmail || 'the candidate'} on{' '}
+              {lastSent.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              {offer.emailSentByName ? ` by ${offer.emailSentByName}` : ''}. Sending again sends the same offer and link.
+            </HrAlertNotice>
+          ) : null}
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">Candidate’s email</label>
+            <Input type="email" inputMode="email" autoFocus value={to} onChange={event => setTo(event.target.value)} placeholder="name@example.com" />
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              The email carries HR’s message, the link to accept or decline, and the letter. Its wording is in HR Settings › Offers.
+            </p>
+          </div>
+        </div>
+        <DialogFooter className={hrDialog.footer}>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={() => void send()} disabled={sending || !to.trim()} className="gap-2">
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Send email
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }

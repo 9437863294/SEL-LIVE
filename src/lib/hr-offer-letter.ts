@@ -1,6 +1,7 @@
 /**
- * The offer letter: an editable template (HR Settings › Offer letter), the facts of one offer, and
- * the letter they make.
+ * The offer letter and the appointment letter: an editable template each (HR Settings › Offer letter
+ * and › Appointment letter), the facts of one offer or joining, and the letter they make. Both are
+ * the same kind of document, so one engine draws them; each template carries its own page setup.
  *
  * Dependency-free, like `hr-policy.ts`, because the same letter is drawn in three places — the HR
  * print page, the settings preview and the candidate's portal (rendered on the server) — and must
@@ -29,6 +30,68 @@ export const LETTER_DATE_STYLE_LABELS: Record<LetterDateStyle, string> = {
   long: '11 November 2026',
   numeric: '11/11/2026',
 };
+
+export type LetterPaperSize = 'A4' | 'Letter' | 'Legal';
+
+export const LETTER_PAPER_SIZES: Record<LetterPaperSize, { label: string; widthMm: number; heightMm: number }> = {
+  A4: { label: 'A4 — 210 × 297 mm', widthMm: 210, heightMm: 297 },
+  Letter: { label: 'Letter — 8.5 × 11 in', widthMm: 215.9, heightMm: 279.4 },
+  Legal: { label: 'Legal — 8.5 × 14 in', widthMm: 215.9, heightMm: 355.6 },
+};
+
+/** How the letter sits on paper. */
+export interface LetterPageSetup {
+  paperSize: LetterPaperSize;
+  marginTopMm: number;
+  marginRightMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  /** Body text size, in px on screen (the same in print). */
+  fontSizePx: number;
+  /** Off for pre-printed letterhead paper: the company letterhead is left out; set the top margin to clear it. */
+  printLetterhead: boolean;
+}
+
+export const LETTER_MARGIN_LIMIT_MM = 60;
+export const LETTER_FONT_SIZES = [11, 12, 13, 14, 15, 16] as const;
+
+export const DEFAULT_LETTER_PAGE: LetterPageSetup = {
+  paperSize: 'A4',
+  marginTopMm: 12,
+  marginRightMm: 15,
+  marginBottomMm: 12,
+  marginLeftMm: 15,
+  fontSizePx: 13,
+  printLetterhead: true,
+};
+
+export function sanitizeLetterPage(raw: unknown, base: LetterPageSetup = DEFAULT_LETTER_PAGE): LetterPageSetup {
+  const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof LetterPageSetup, unknown>>;
+  const margin = (value: unknown, fallback: number) => {
+    const number = Number(value);
+    return value !== undefined && value !== null && value !== '' && Number.isFinite(number)
+      ? Math.min(LETTER_MARGIN_LIMIT_MM, Math.max(0, Math.round(number * 10) / 10))
+      : fallback;
+  };
+  const size = Number(source.fontSizePx);
+  return {
+    paperSize: (Object.keys(LETTER_PAPER_SIZES) as LetterPaperSize[]).includes(source.paperSize as LetterPaperSize)
+      ? (source.paperSize as LetterPaperSize)
+      : base.paperSize,
+    marginTopMm: margin(source.marginTopMm, base.marginTopMm),
+    marginRightMm: margin(source.marginRightMm, base.marginRightMm),
+    marginBottomMm: margin(source.marginBottomMm, base.marginBottomMm),
+    marginLeftMm: margin(source.marginLeftMm, base.marginLeftMm),
+    fontSizePx: Number.isFinite(size) && size >= 10 && size <= 18 ? Math.round(size) : base.fontSizePx,
+    printLetterhead: typeof source.printLetterhead === 'boolean' ? source.printLetterhead : base.printLetterhead,
+  };
+}
+
+/** The print rule for a page setup: paper size and margins. */
+export function letterPageCss(page: LetterPageSetup): string {
+  const paper = LETTER_PAPER_SIZES[page.paperSize] || LETTER_PAPER_SIZES.A4;
+  return `@page { size: ${paper.widthMm}mm ${paper.heightMm}mm; margin: ${page.marginTopMm}mm ${page.marginRightMm}mm ${page.marginBottomMm}mm ${page.marginLeftMm}mm; }`;
+}
 
 export interface OfferLetterClause {
   id: string;
@@ -64,6 +127,8 @@ export interface OfferLetterTemplate {
   acceptance: string;
   /** Whether {ctcAmount} / {ctcInWords} / {ctcPeriod} speak of the monthly or the annual CTC. */
   ctcPeriod: LetterCtcPeriod;
+  /** Paper size, margins, text size and whether the letterhead prints. */
+  page: LetterPageSetup;
 }
 
 /** The facts a letter can name, with what each means — the settings screen lists these. */
@@ -96,6 +161,19 @@ export const OFFER_LETTER_TOKENS: Array<{ token: string; meaning: string }> = [
   { token: 'companyNameUpper', meaning: 'Company name in capitals' },
   { token: 'companyShort', meaning: 'Company short name' },
   { token: 'offerNumber', meaning: 'The offer’s HR number' },
+];
+
+/** The appointment letter names everything an offer letter can, and the joining's own facts. */
+export const APPOINTMENT_LETTER_TOKENS: Array<{ token: string; meaning: string }> = [
+  ...OFFER_LETTER_TOKENS.map(entry =>
+    entry.token === 'joiningDate'
+      ? { token: 'joiningDate', meaning: 'Date of joining — the actual date once joining is confirmed' }
+      : entry,
+  ),
+  { token: 'employeeCode', meaning: 'Employee code, once the employee is created' },
+  { token: 'offerReferenceNo', meaning: 'The offer letter’s reference number' },
+  { token: 'offerLetterDate', meaning: 'The offer letter’s date' },
+  { token: 'joiningNumber', meaning: 'The joining’s HR number' },
 ];
 
 const clause = (id: string, text: string): OfferLetterClause => ({ id, text, enabled: true });
@@ -145,13 +223,36 @@ export const DEFAULT_OFFER_LETTER_TEMPLATE: OfferLetterTemplate = {
   signatoryTitle: 'Authorized Signatory',
   acceptance: 'Received & Accepted\nSignature of Employee',
   ctcPeriod: 'monthly',
+  page: DEFAULT_LETTER_PAGE,
+};
+
+/**
+ * As shipped: an appointment letter in the same house style, issued on joining. It refers back to
+ * the offer letter, and carries the offer letter's terms plus probation. HR rewrites it freely in
+ * HR Settings › Appointment letter.
+ */
+export const DEFAULT_APPOINTMENT_LETTER_TEMPLATE: OfferLetterTemplate = {
+  ...DEFAULT_OFFER_LETTER_TEMPLATE,
+  referenceFormat: '{companyShort}/{fy}/HR/APT/{seq}',
+  title: 'Appointment Letter',
+  opening:
+    'With reference to our Offer Letter No. **{offerReferenceNo}** dated **{offerLetterDate}** and your acceptance of the same, ' +
+    'the Management is pleased to appoint you as **“{designation}”** in our company with effect from **{joiningDate}**, ' +
+    'at our **{workLocation}**, on the following terms and conditions until further orders: -',
+  clauses: [
+    clause('probation', 'You will be on probation for a period of **{probationMonths}** months from the date of joining. On satisfactory completion of the probation your services will be confirmed in writing; until then they may be terminated without notice.'),
+    clause('employee-code', 'Your Employee Code is **{employeeCode}**. Please quote it in all your correspondence with the company.'),
+    ...DEFAULT_OFFER_LETTER_TEMPLATE.clauses,
+  ],
+  closing:
+    'We welcome you to our Company and trust your association with us will be for a longer period.\n\n' +
+    'Please sign and return the duplicate copy of this letter as a token of your acceptance of the above terms and conditions.',
 };
 
 const DATE_STYLES = Object.keys(LETTER_DATE_STYLE_LABELS) as LetterDateStyle[];
 
 /** A stored template, possibly partial or from an older version, made whole and safe. */
-export function sanitizeOfferLetterTemplate(raw: unknown): OfferLetterTemplate {
-  const base = DEFAULT_OFFER_LETTER_TEMPLATE;
+export function sanitizeOfferLetterTemplate(raw: unknown, base: OfferLetterTemplate = DEFAULT_OFFER_LETTER_TEMPLATE): OfferLetterTemplate {
   const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof OfferLetterTemplate, unknown>>;
   const text = (value: unknown, fallback: string, max = 6000) => (typeof value === 'string' ? value.slice(0, max) : fallback);
   const flag = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
@@ -193,6 +294,7 @@ export function sanitizeOfferLetterTemplate(raw: unknown): OfferLetterTemplate {
     signatoryTitle: text(source.signatoryTitle, base.signatoryTitle, 200),
     acceptance: text(source.acceptance, base.acceptance, 400),
     ctcPeriod: pick(source.ctcPeriod, ['monthly', 'annual'] as const, base.ctcPeriod),
+    page: sanitizeLetterPage(source.page, base.page),
   };
 }
 
@@ -208,6 +310,11 @@ export interface OfferLetterEdition {
   referenceNo: string;
   /** YYYY-MM-DD. */
   letterDate: string;
+  /**
+   * YYYY-MM-DD — the date of joining the letter states, which is not the letter's own date. Starts
+   * from the offer's (or the joining's) date; saving an offer letter also moves the offer's date.
+   */
+  joiningDate: string;
   candidateTitle: string;
   candidateAddress: string;
   workLocation: string;
@@ -236,6 +343,11 @@ export interface OfferLetterFacts {
   probationMonths: number | null;
   companyName: string;
   companyShort: string;
+  /** Appointment letters: the employee code, the offer letter's reference and date (YYYY-MM-DD), the joining's number. */
+  employeeCode?: string;
+  offerReferenceNo?: string;
+  offerLetterDate?: string;
+  joiningNumber?: string;
 }
 
 /** The parts of an offer record a letter reads (structural, so this file imports nothing). */
@@ -307,6 +419,7 @@ export function defaultOfferLetterEdition(
   return {
     referenceNo: '',
     letterDate,
+    joiningDate: offer.joiningDate || '',
     candidateTitle: defaultCandidateTitle(candidate?.gender),
     candidateAddress: candidate?.address || '',
     workLocation: offer.location || offer.projectName || '',
@@ -316,18 +429,19 @@ export function defaultOfferLetterEdition(
 }
 
 /** A saved edition made whole (older or partial records), or null when there is none. */
-export function sanitizeOfferLetterEdition(raw: unknown): OfferLetterEdition | null {
+export function sanitizeOfferLetterEdition(raw: unknown, base: OfferLetterTemplate = DEFAULT_OFFER_LETTER_TEMPLATE): OfferLetterEdition | null {
   if (!raw || typeof raw !== 'object') return null;
   const source = raw as Partial<Record<keyof OfferLetterEdition, unknown>>;
   const text = (value: unknown, max = 2000) => (typeof value === 'string' ? value.slice(0, max) : '');
   return {
     referenceNo: text(source.referenceNo, 120),
     letterDate: text(source.letterDate, 10),
+    joiningDate: text(source.joiningDate, 10),
     candidateTitle: text(source.candidateTitle, 20),
     candidateAddress: text(source.candidateAddress),
     workLocation: text(source.workLocation, 300),
     reportingTo: text(source.reportingTo, 300),
-    template: sanitizeOfferLetterTemplate(source.template),
+    template: sanitizeOfferLetterTemplate(source.template, base),
   };
 }
 
@@ -557,6 +671,7 @@ export interface RenderedOfferLetter {
   signatoryName: string;
   signatoryTitle: string;
   acceptance: string[];
+  page: LetterPageSetup;
 }
 
 const plain = (value: string | number | null | undefined): LetterRun[] => {
@@ -589,7 +704,8 @@ export function offerLetterTokens(facts: OfferLetterFacts, edition: OfferLetterE
     project: plain(facts.project),
     workLocation: plain(edition.workLocation),
     reportingTo: plain(edition.reportingTo),
-    joiningDate: date(facts.joiningDate, template.joiningDateStyle),
+    // The letter's own joining date when HR set one, else the offer's or joining's.
+    joiningDate: date(edition.joiningDate || facts.joiningDate, template.joiningDateStyle),
     validUntil: date(facts.validUntil, template.letterDateStyle),
     ctcAmount: plain(amount ? indianAmount(amount) : ''),
     ctcInWords: plain(amount ? indianNumberWords(amount) : ''),
@@ -605,6 +721,10 @@ export function offerLetterTokens(facts: OfferLetterFacts, edition: OfferLetterE
     companyNameUpper: plain((facts.companyName || '').toUpperCase()),
     companyShort: plain(facts.companyShort),
     offerNumber: plain(facts.offerNumber),
+    employeeCode: plain(facts.employeeCode),
+    offerReferenceNo: plain(facts.offerReferenceNo),
+    offerLetterDate: date(facts.offerLetterDate || '', template.letterDateStyle),
+    joiningNumber: plain(facts.joiningNumber),
   };
 }
 
@@ -649,6 +769,7 @@ export function renderOfferLetter(facts: OfferLetterFacts, edition: OfferLetterE
       .split(/\r?\n/)
       .map(line => line.trim())
       .filter(Boolean),
+    page: sanitizeLetterPage(template.page),
   };
 }
 

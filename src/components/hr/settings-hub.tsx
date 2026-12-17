@@ -23,6 +23,7 @@ import { useHrConfig, useHrPermissions } from './use-hr-config';
 import { HR_APPROVAL_SETTINGS_PATHS, HrApprovalSettings } from './settings-approvals';
 import { HrFieldControlSettings } from './settings-field-control';
 import { HrOfferLetterSettings } from './settings-offer-letter';
+import { OfferEmailSettingsSection } from './settings-offer-email';
 import { HrInterviewOfficeHubSettings } from './settings-interview-office-hub';
 import { HrMastersSettings } from './settings-masters';
 import { HrDeletedRecords } from './settings-deleted-records';
@@ -56,7 +57,7 @@ import { PageHeader } from '@/components/shared/page-header';
 type SectionKey = keyof HrSettings;
 
 const TABS = [
-  'general', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'documents', 'interviews', 'referrals', 'notifications', 'deleted',
+  'general', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'appointment', 'documents', 'interviews', 'referrals', 'notifications', 'deleted',
 ] as const;
 type TabKey = (typeof TABS)[number];
 
@@ -141,6 +142,7 @@ export default function HrSettingsHub() {
           <TabsTrigger value="sla">SLA &amp; escalation</TabsTrigger>
           <TabsTrigger value="offers">Offers</TabsTrigger>
           <TabsTrigger value="letter">Offer letter</TabsTrigger>
+          <TabsTrigger value="appointment">Appointment letter</TabsTrigger>
           <TabsTrigger value="documents">Documents</TabsTrigger>
           <TabsTrigger value="interviews">Interviews</TabsTrigger>
           <TabsTrigger value="referrals">Referrals</TabsTrigger>
@@ -548,6 +550,16 @@ export default function HrSettingsHub() {
               ))}
             </div>
           </HrSection>
+
+          <div className="mt-3">
+            <OfferEmailSettingsSection
+              value={draft.offers.email}
+              onChange={email => setDraft(prev => ({ ...prev, offers: { ...prev.offers, email } }))}
+              canEdit={canEdit}
+              saving={savingSection === 'offerEmail'}
+              onSave={() => persist('offerEmail', { offers: { email: draft.offers.email } }, ['offers.email'], 'Offer email')}
+            />
+          </div>
         </TabsContent>
 
         {/* ── Offer letter ── */}
@@ -558,6 +570,25 @@ export default function HrSettingsHub() {
             canEdit={canEdit}
             saving={savingSection === 'letter'}
             onSave={() => persist('letter', { offers: { letter: draft.offers.letter } }, ['offers.letter'], 'Offer letter')}
+          />
+        </TabsContent>
+
+        {/* ── Appointment letter ── */}
+        <TabsContent value="appointment">
+          <HrOfferLetterSettings
+            kind="appointment"
+            template={draft.offers.appointmentLetter}
+            onChange={appointmentLetter => setDraft(prev => ({ ...prev, offers: { ...prev.offers, appointmentLetter } }))}
+            canEdit={canEdit}
+            saving={savingSection === 'appointment'}
+            onSave={() =>
+              persist(
+                'appointment',
+                { offers: { appointmentLetter: draft.offers.appointmentLetter } },
+                ['offers.appointmentLetter'],
+                'Appointment letter',
+              )
+            }
           />
         </TabsContent>
 
