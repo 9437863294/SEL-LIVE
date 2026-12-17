@@ -198,9 +198,59 @@ export const INTERVIEW_ROUNDS: InterviewRound[] = [
   'HR Round', 'Technical Round', 'Project Head Round', 'Functional Round', 'Director Round', 'Final Round',
 ];
 
-export type InterviewMode = 'In Person' | 'Video' | 'Telephonic' | 'Walk-in';
+export type InterviewMode = 'In Person' | 'Video' | 'Hybrid' | 'Telephonic' | 'Walk-in';
 
-export const INTERVIEW_MODES: InterviewMode[] = ['In Person', 'Video', 'Telephonic', 'Walk-in'];
+export const INTERVIEW_MODES: InterviewMode[] = ['In Person', 'Video', 'Hybrid', 'Telephonic', 'Walk-in'];
+
+/** What each mode means, in the words the office uses. */
+export const INTERVIEW_MODE_LABELS: Record<InterviewMode, string> = {
+  'In Person': 'At office',
+  Video: 'Remote',
+  Hybrid: 'Both — at office and remote',
+  Telephonic: 'Remote, by phone',
+  'Walk-in': 'Walk-in at office',
+};
+
+/**
+ * The three ways to hold an interview the schedule form offers: at the office (offline), remotely
+ * (online, with a video link) or both (the candidate or part of the panel joins by video). Phone and
+ * walk-in stay valid on older interviews and are shown in words there.
+ */
+export const INTERVIEW_MODE_CHOICES: Array<{ mode: InterviewMode; title: string; detail: string }> = [
+  { mode: 'In Person', title: 'At office', detail: 'Offline, at the venue' },
+  { mode: 'Video', title: 'Remote', detail: 'Online, by video link' },
+  { mode: 'Hybrid', title: 'Both', detail: 'At office, plus a video link' },
+];
+
+/** The Office Hub meeting mode an interview runs in: a venue, a video link, or both. */
+export function interviewMeetingMode(mode: InterviewMode | string): 'Online' | 'Offline' | 'Hybrid' {
+  if (mode === 'Video' || mode === 'Telephonic') return 'Online';
+  if (mode === 'Hybrid') return 'Hybrid';
+  return 'Offline';
+}
+
+/** Whether an interview in this mode has a place people come to. */
+export const interviewHasVenue = (mode: InterviewMode | string) => interviewMeetingMode(mode) !== 'Online';
+
+/** Whether an interview in this mode has a video link (a phone interview has neither). */
+export const interviewHasVideo = (mode: InterviewMode | string) => interviewMeetingMode(mode) !== 'Offline' && mode !== 'Telephonic';
+
+/**
+ * An interview's `scheduledAt` (`YYYY-MM-DDTHH:mm`, from a datetime-local input) as the date and the
+ * start and end times a meeting needs. The end is clamped to 23:59 rather than rolling into the next
+ * day, which a calendar meeting cannot do. Null for a value that is not a date and time.
+ */
+export function interviewMeetingSlot(
+  scheduledAt: string,
+  durationMinutes: number | undefined,
+): { date: string; startTime: string; endTime: string } | null {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec((scheduledAt || '').trim());
+  if (!match) return null;
+  const start = Number(match[2]) * 60 + Number(match[3]);
+  const end = Math.min(start + Math.max(5, Math.round(Number(durationMinutes) || 45)), 23 * 60 + 59);
+  const clock = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  return { date: match[1], startTime: clock(start), endTime: clock(end) };
+}
 
 /** Hold reasons (spec section 42). */
 export type RequirementHoldReason =
@@ -1309,6 +1359,30 @@ export const APPROVAL_ACTIONS_REQUIRING_REMARKS: ApprovalAction[] = [
   'Reject', 'Send Back', 'Request Clarification', 'Approve With Condition',
 ];
 
+/**
+ * What HR can offer an approver besides Approve, in the order the inbox shows them. Approve itself
+ * is not optional: a chain whose approvers cannot approve can never finish.
+ */
+export const OPTIONAL_APPROVAL_ACTIONS: ApprovalAction[] = [
+  'Approve With Condition', 'Send Back', 'Request Clarification', 'Delegate', 'Forward', 'Reject',
+];
+
+/** As shipped. Forward is off because it moves the stage exactly as Delegate does. */
+export const DEFAULT_APPROVAL_ACTIONS: ApprovalAction[] = [
+  'Approve With Condition', 'Send Back', 'Request Clarification', 'Delegate', 'Reject',
+];
+
+/** Whether HR lets approvers use `action`. `enabled` is `settings.approvals.actions`. */
+export function approvalActionAllowed(action: ApprovalAction, enabled: ApprovalAction[] | undefined | null): boolean {
+  if (action === 'Approve') return true;
+  return (enabled ?? DEFAULT_APPROVAL_ACTIONS).includes(action);
+}
+
+/** Whether `action` needs a written reason. `configured` is `settings.approvals.remarksRequiredFor`. */
+export function approvalActionNeedsRemarks(action: ApprovalAction, configured: ApprovalAction[] | undefined | null): boolean {
+  return (configured ?? APPROVAL_ACTIONS_REQUIRING_REMARKS).includes(action);
+}
+
 /* ------------------------------------------------------------------------------------------------
  * SLA and escalation (spec sections 40, 41, 42)
  * ---------------------------------------------------------------------------------------------- */
@@ -2181,6 +2255,11 @@ export function canReleaseOffer(input: {
   bandMax?: number;
   compensationApprovalStatus?: CompensationApprovalStatus;
   tolerancePercent?: number;
+  /**
+   * `settings.compensation.approvalEnabled`. Off, the band no longer blocks an offer; a decision
+   * already pending, rejected or approved at a figure still stands.
+   */
+  compensationApprovalEnabled?: boolean;
 }): { allowed: boolean; reason: string } {
   const proposed = roundMoney(input.proposedCtc);
   if (proposed <= 0) return { allowed: false, reason: 'Enter the offered CTC.' };
@@ -2203,6 +2282,8 @@ export function canReleaseOffer(input: {
     }
     return { allowed: true, reason: '' };
   }
+
+  if (input.compensationApprovalEnabled === false) return { allowed: true, reason: '' };
 
   const band = evaluateCtcAgainstBand({
     proposedCtc: proposed,

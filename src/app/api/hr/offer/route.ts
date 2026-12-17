@@ -11,6 +11,17 @@ import {
   type HrOffer,
   type HrSettings,
 } from '@/lib/hr-requirement';
+import { getCompanyProfile } from '@/lib/company-profile-server';
+import {
+  defaultOfferLetterEdition,
+  offerLetterFacts,
+  renderOfferLetter,
+  sanitizeOfferLetterEdition,
+  sanitizeOfferLetterTemplate,
+  todayLetterDate,
+  type OfferLetterCandidate,
+  type RenderedOfferLetter,
+} from '@/lib/hr-offer-letter';
 
 /**
  * The candidate offer portal's server side (spec section 30).
@@ -51,6 +62,35 @@ function candidateView(offer: HrOffer & { id: string }) {
   };
 }
 
+/**
+ * The offer letter as the candidate sees it: the one HR saved (every sent offer has one — sending
+ * fixes it), else the template's letter for offers sent before letters existed. Rendered here so the
+ * page receives text runs, never the template or the internal record.
+ */
+async function candidateLetter(
+  db: ReturnType<typeof getFirebaseAdminFirestore>,
+  offer: HrOffer & { id: string },
+): Promise<RenderedOfferLetter | null> {
+  try {
+    const [settingsSnapshot, candidateSnapshot, company] = await Promise.all([
+      db.collection(HR_COLLECTIONS.settings).doc(offer.organizationId || 'default').get(),
+      db.collection(HR_COLLECTIONS.candidates).doc(offer.candidateId).get(),
+      getCompanyProfile(),
+    ]);
+    const candidate = (candidateSnapshot.exists ? candidateSnapshot.data() : null) as OfferLetterCandidate | null;
+    const settings = (settingsSnapshot.exists ? settingsSnapshot.data() : null) as Partial<HrSettings> | null;
+    const sentOn = offer.sentAt?.toDate?.();
+    const edition =
+      sanitizeOfferLetterEdition(offer.letter) ??
+      defaultOfferLetterEdition(sanitizeOfferLetterTemplate(settings?.offers?.letter), offer, candidate, todayLetterDate(sentOn || new Date()));
+    return renderOfferLetter(offerLetterFacts(offer, candidate, company), edition);
+  } catch (error) {
+    // The offer itself still shows; only the letter is missing.
+    console.error('[hr/offer] could not render the letter', error);
+    return null;
+  }
+}
+
 async function findByToken(token: string) {
   const db = getFirebaseAdminFirestore();
   const snapshot = await db
@@ -85,8 +125,12 @@ export async function GET(request: Request) {
     await ref.update({ status: 'VIEWED', viewedAt: FieldValue.serverTimestamp() });
   }
 
+  const [letter, company] = await Promise.all([candidateLetter(found.db, offer), getCompanyProfile()]);
+
   return NextResponse.json({
     offer: candidateView(offer),
+    letter,
+    company: letter ? company : null,
     canRespond: LIVE_OFFER_STATUSES.includes(offer.status) && offer.status !== 'ACCEPTED' && !validity.expired,
     validity,
   });

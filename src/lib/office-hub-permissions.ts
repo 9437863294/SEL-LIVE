@@ -684,3 +684,14 @@ export function isManualMeetingStatusChangeAllowed(
   if (to === 'Draft') return false;
   return true;
 }
+
+/**
+ * A meeting HR raised for an interview (`hrInterviewId`) may be run by anyone who manages interviews
+ * in HR — Interviews › Schedule, Reschedule or Cancel — whether or not they hold an Office Hub grant.
+ * Being able to schedule the interview is the authority over its meeting; firestore.rules says the
+ * same (`ohHrInterviewMeeting`).
+ */
+export function managesHrInterviewMeeting(meeting: { hrInterviewId?: string | null }, subject: PermissionSubject): boolean {
+  if (!meeting.hrInterviewId) return false;
+  return ['Schedule', 'Reschedule', 'Cancel'].some((action) => hasPermission(subject, 'HR & Recruitment.Interviews', action));
+}

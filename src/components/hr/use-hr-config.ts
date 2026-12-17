@@ -221,26 +221,30 @@ export function useEmployees(enabled = true) {
  * One listener per collection per screen. The screens then filter and aggregate in memory, which is
  * what lets the register carry eleven independent filters without a composite index per combination.
  */
-export function useHrCollection<T>(collectionName: string, enabled = true) {
+export function useHrCollection<T>(collectionName: string, enabled = true, options: { includeDeleted?: boolean } = {}) {
   const { user } = useAuth();
   const organizationId = hrOrganizationId(user);
   const [rows, setRows] = useState<T[]>([]);
   const [loaded, setLoaded] = useState(false);
   // Derived, not set from inside the effect — see the note on `useHrConfig`.
   const loading = enabled && Boolean(organizationId) && !loaded;
+  const includeDeleted = Boolean(options.includeDeleted);
 
   useEffect(() => {
     if (!enabled || !organizationId) return;
     const stop = onSnapshot(
       query(collection(db, collectionName), where('organizationId', '==', organizationId)),
       snapshot => {
-        setRows(snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as T));
+        const all = snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as unknown as T & { isDeleted?: boolean });
+        // A deleted record (src/lib/hr-delete.ts) is gone from every screen, its counts and its
+        // reports alike; only the recycle bin asks for them.
+        setRows(includeDeleted ? all : all.filter(row => row.isDeleted !== true));
         setLoaded(true);
       },
       () => setLoaded(true),
     );
     return stop;
-  }, [collectionName, organizationId, enabled]);
+  }, [collectionName, organizationId, enabled, includeDeleted]);
 
   return { rows, loading };
 }

@@ -122,6 +122,8 @@ export async function GET(request: Request) {
   const requirementSnapshot = await db.collection(HR_COLLECTIONS.requirements).get();
   for (const doc of requirementSnapshot.docs) {
     const requirement = { id: doc.id, ...doc.data() } as HrRequirement;
+    // A deleted requirement (src/lib/hr-delete.ts) is not chased.
+    if ((requirement as { isDeleted?: boolean }).isDeleted === true) continue;
     if (!isOpenRequirementStatus(requirement.status)) continue;
     const organizationId = requirement.organizationId || 'default';
     const settings = await loadSettings(organizationId);
@@ -205,6 +207,7 @@ export async function GET(request: Request) {
 
   for (const doc of liveOffers.docs) {
     const offer = { id: doc.id, ...doc.data() } as HrOffer;
+    if ((offer as { isDeleted?: boolean }).isDeleted === true) continue;
     if (!offer.validUntil || offer.validUntil >= today) continue;
     await doc.ref.update({ status: 'EXPIRED', expiredAt: FieldValue.serverTimestamp(), portalToken: '' });
     offersExpired += 1;
@@ -234,6 +237,7 @@ export async function GET(request: Request) {
 
   for (const doc of pendingJoinings.docs) {
     const joining = { id: doc.id, ...doc.data() } as JoiningRecord;
+    if ((joining as { isDeleted?: boolean }).isDeleted === true) continue;
     const organizationId = joining.organizationId || 'default';
     const settings = await loadSettings(organizationId);
     const joiningDate = joining.revisedJoiningDate || joining.plannedJoiningDate;

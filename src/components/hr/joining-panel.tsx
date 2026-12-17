@@ -19,16 +19,17 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { InfoTip } from '@/components/shared/info-tip';
 import {
   HR_COLLECTIONS,
   dueJoiningReminders,
   summarizeDocumentChecklist,
   type Candidate,
   type DocumentVerificationStatus,
+  type HrSettings,
   type JoiningRecord,
   type PreJoiningDocument,
   hrStatusLabel,
@@ -41,7 +42,17 @@ import {
   recordDocumentUpload,
   updateOnboardingStep,
   verifyDocument,
+  type HrActor,
 } from '@/lib/hr-requirement-service';
+import {
+  DOCUMENT_ATTACH_FORM,
+  DOCUMENT_VERIFICATION_FORM,
+  JOINING_CONFIRM_FORM,
+  JOINING_NOT_JOINED_FORM,
+  JOINING_POSTPONE_FORM,
+  ONBOARDING_FORM,
+} from '@/lib/hr-fields/joining';
+import { HrControlledField, useHrFormFields } from './hr-fields';
 import {
   HrAlertNotice,
   HrDataList,
@@ -56,6 +67,7 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { ReasonDialog } from './interview-panel';
+import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -94,8 +106,10 @@ export default function JoiningPanel({
   embedded?: boolean;
 }) {
   const { toast } = useToast();
-  const { actor, loading: configLoading } = useHrConfig();
+  const { settings, actor, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const postponeFields = useHrFormFields(settings, JOINING_POSTPONE_FORM);
+  const notJoinedFields = useHrFormFields(settings, JOINING_NOT_JOINED_FORM);
   const { rows: joinings, loading } = useHrCollection<JoiningRecord>(HR_COLLECTIONS.joiningRecords);
   const { rows: documents } = useHrCollection<PreJoiningDocument>(HR_COLLECTIONS.preJoining);
   const { rows: candidates } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
@@ -215,17 +229,24 @@ export default function JoiningPanel({
       header: 'Actions',
       mobile: 'footer',
       cell: row => {
+        const deleteButton = <HrDeleteButton kind="joining" id={row.id} name={row.joiningNumber || row.candidateName} />;
         if (row.status === 'JOINED') {
           return (
             <div className="flex gap-1.5">
               <Button size="sm" variant="outline" onClick={() => setChecklistFor(row)}>
                 Onboarding
               </Button>
+              {deleteButton}
             </div>
           );
         }
         if (['NOT_JOINED', 'OFFER_CANCELLED'].includes(row.status)) {
-          return <span className="text-xs text-muted-foreground">{row.notJoinedReason || '—'}</span>;
+          return (
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-muted-foreground">{row.notJoinedReason || '—'}</span>
+              {deleteButton}
+            </div>
+          );
         }
         return (
           <div className="flex flex-wrap gap-1.5">
@@ -258,6 +279,7 @@ export default function JoiningPanel({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
+            {deleteButton}
           </div>
         );
       },
@@ -324,11 +346,13 @@ export default function JoiningPanel({
         </div>
       </TableCard>
 
-      <ChecklistDialog record={checklistFor} onClose={() => setChecklistFor(null)} />
+      <ChecklistDialog record={checklistFor} settings={settings} actor={actor} onClose={() => setChecklistFor(null)} />
 
       <ConfirmJoiningDialog
         record={confirmFor}
         candidate={candidates.find(row => row.id === confirmFor?.candidateId) || null}
+        settings={settings}
+        actor={actor}
         onClose={() => setConfirmFor(null)}
       />
 
@@ -337,7 +361,8 @@ export default function JoiningPanel({
         title="Postpone joining"
         description={postponeFor ? `${postponeFor.candidateName} · currently ${postponeFor.revisedJoiningDate || postponeFor.plannedJoiningDate}` : ''}
         withDate
-        reasonLabel="Reason for postponing"
+        dateField={postponeFields.field('revisedJoiningDate')}
+        reasonField={postponeFields.field('reason')}
         confirmLabel="Postpone"
         onClose={() => setPostponeFor(null)}
         onConfirm={async (reason, dateValue) => {
@@ -360,7 +385,7 @@ export default function JoiningPanel({
         open={Boolean(notJoinedFor)}
         title={notJoinedFor?.outcome === 'NOT_JOINED' ? 'Candidate did not join' : 'Cancel the offer'}
         description={notJoinedFor ? notJoinedFor.record.candidateName : ''}
-        reasonLabel="Reason"
+        reasonField={notJoinedFields.field('reason')}
         confirmLabel="Confirm"
         destructive
         onClose={() => setNotJoinedFor(null)}
@@ -387,10 +412,24 @@ export default function JoiningPanel({
  * Document checklist and verification (spec sections 31, 32)
  * ---------------------------------------------------------------------------------------------- */
 
-function ChecklistDialog({ record, onClose }: { record: JoiningRecord | null; onClose: () => void }) {
+function ChecklistDialog({
+  record,
+  settings,
+  actor,
+  onClose,
+}: {
+  record: JoiningRecord | null;
+  /** Passed down rather than read again: each `useHrConfig` call reloads the reference data. */
+  settings: HrSettings;
+  actor: HrActor | null;
+  onClose: () => void;
+}) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const attachFields = useHrFormFields(settings, DOCUMENT_ATTACH_FORM);
+  const verificationFields = useHrFormFields(settings, DOCUMENT_VERIFICATION_FORM);
+  const onboardingFields = useHrFormFields(settings, ONBOARDING_FORM);
+  const onboardingSteps = ONBOARDING_STEPS.filter(step => onboardingFields.shows(step.key));
   const { rows: documents } = useHrCollection<PreJoiningDocument>(HR_COLLECTIONS.preJoining);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [uploadFor, setUploadFor] = useState<PreJoiningDocument | null>(null);
@@ -447,29 +486,33 @@ function ChecklistDialog({ record, onClose }: { record: JoiningRecord | null; on
             }
           />
 
-          {record.status === 'JOINED' && (
+          {record.status === 'JOINED' && onboardingSteps.length > 0 && (
             <HrSection title="Onboarding" description="Spec section 36 — the triggers that follow joining.">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {ONBOARDING_STEPS.map(step => {
+                {onboardingSteps.map(step => {
                   const done = Boolean(record.onboarding?.[step.key]);
+                  const setting = onboardingFields.field(step.key);
                   return (
-                    <label key={step.key} className="flex items-center gap-2 rounded-md border border-slate-200 px-2.5 py-2">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4"
-                        checked={done}
-                        disabled={!permissions.can('Manage Onboarding', 'Joining')}
-                        onChange={async event => {
-                          if (!actor) return;
-                          try {
-                            await updateOnboardingStep(record.id, step.key, event.target.checked, actor);
-                          } catch {
-                            toast({ title: 'Could not update the step', variant: 'destructive' });
-                          }
-                        }}
-                      />
-                      <span className={`text-sm ${done ? 'text-slate-500 line-through' : 'text-slate-700'}`}>{step.label}</span>
-                    </label>
+                    <div key={step.key} className="flex min-w-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 py-2">
+                      <label className="flex min-w-0 flex-1 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4"
+                          checked={done}
+                          disabled={!permissions.can('Manage Onboarding', 'Joining')}
+                          onChange={async event => {
+                            if (!actor) return;
+                            try {
+                              await updateOnboardingStep(record.id, step.key, event.target.checked, actor);
+                            } catch {
+                              toast({ title: 'Could not update the step', variant: 'destructive' });
+                            }
+                          }}
+                        />
+                        <span className={`text-sm ${done ? 'text-slate-500 line-through' : 'text-slate-700'}`}>{setting.label}</span>
+                      </label>
+                      {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
+                    </div>
                   );
                 })}
               </div>
@@ -557,7 +600,7 @@ function ChecklistDialog({ record, onClose }: { record: JoiningRecord | null; on
         <ReasonDialog
           open={Boolean(uploadFor)}
           title={`Attach ${uploadFor?.documentType || 'document'}`}
-          reasonLabel="Document URL"
+          reasonField={attachFields.field('fileUrl')}
           placeholder="https://…"
           confirmLabel="Attach"
           onClose={() => setUploadFor(null)}
@@ -580,7 +623,7 @@ function ChecklistDialog({ record, onClose }: { record: JoiningRecord | null; on
         <ReasonDialog
           open={Boolean(verifyFor)}
           title={verifyFor ? `${verifyFor.document.documentType} — ${verifyFor.status.replace(/_/g, ' ').toLowerCase()}` : ''}
-          reasonLabel="Remarks to the candidate"
+          reasonField={verificationFields.field('remarks')}
           placeholder="e.g. Relieving letter is unclear; please upload a readable copy."
           confirmLabel="Save"
           destructive={verifyFor?.status === 'REJECTED'}
@@ -616,15 +659,19 @@ function ChecklistDialog({ record, onClose }: { record: JoiningRecord | null; on
 function ConfirmJoiningDialog({
   record,
   candidate,
+  settings,
+  actor,
   onClose,
 }: {
   record: JoiningRecord | null;
   candidate: Candidate | null;
+  settings: HrSettings;
+  actor: HrActor | null;
   onClose: () => void;
 }) {
   const { toast } = useToast();
-  const { settings, actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, JOINING_CONFIRM_FORM);
   const { rows: documents } = useHrCollection<PreJoiningDocument>(HR_COLLECTIONS.preJoining);
   const [actualJoiningDate, setActualJoiningDate] = useState('');
   const [employeeCode, setEmployeeCode] = useState('');
@@ -648,9 +695,23 @@ function ConfirmJoiningDialog({
   if (!record) return null;
 
   const blocked = settings.documents.blockJoiningOnPendingDocuments && !summary.readyForJoining;
+  const extrasShown = (['bankAccount', 'ifsc', 'pan', 'uan', 'address'] as const).some(key => fields.shows(key));
 
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({
+      employeeCode,
+      bankAccount,
+      ifsc,
+      // The candidate's own PAN is used when none is typed, so it counts as filled in.
+      pan: pan || candidate?.pan || '',
+      uan,
+      address,
+    });
+    if (gap) {
+      toast({ title: 'Could not confirm the joining', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await confirmJoining(
@@ -731,55 +792,55 @@ function ConfirmJoiningDialog({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <Label className="text-xs">Actual joining date *</Label>
+            <HrControlledField setting={fields.field('actualJoiningDate')}>
               <Input
                 type="date"
                 value={actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate}
                 onChange={event => setActualJoiningDate(event.target.value)}
               />
-            </div>
-            <div>
-              <Label className="text-xs">Employee code</Label>
+            </HrControlledField>
+            <HrControlledField
+              setting={fields.field('employeeCode')}
+              tip="Leave blank to allocate the next code automatically."
+            >
               <Input
                 value={employeeCode}
                 onChange={event => setEmployeeCode(event.target.value)}
                 placeholder={`Auto — ${settings.general.employeeCodePrefix}${settings.general.employeeCodeStart}`}
               />
-              <p className="mt-1 text-[11px] text-muted-foreground">Leave blank to allocate the next code automatically.</p>
-            </div>
+            </HrControlledField>
           </div>
 
           {/* The gaps the candidate master cannot fill (spec section 35). */}
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">Missing employee information</p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <Label className="text-xs">Bank account number</Label>
-                <Input value={bankAccount} onChange={event => setBankAccount(event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">IFSC</Label>
-                <Input value={ifsc} onChange={event => setIfsc(event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">PAN</Label>
-                <Input
-                  value={pan}
-                  onChange={event => setPan(event.target.value.toUpperCase())}
-                  placeholder={candidate?.pan || 'ABCDE1234F'}
-                />
-              </div>
-              <div>
-                <Label className="text-xs">UAN</Label>
-                <Input value={uan} onChange={event => setUan(event.target.value)} />
-              </div>
-              <div className="sm:col-span-2">
-                <Label className="text-xs">Address</Label>
-                <Textarea rows={2} value={address} onChange={event => setAddress(event.target.value)} />
+          {extrasShown && (
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">Missing employee information</p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <HrControlledField setting={fields.field('bankAccount')}>
+                  <Input value={bankAccount} onChange={event => setBankAccount(event.target.value)} />
+                </HrControlledField>
+                <HrControlledField setting={fields.field('ifsc')}>
+                  <Input value={ifsc} onChange={event => setIfsc(event.target.value)} />
+                </HrControlledField>
+                <HrControlledField
+                  setting={fields.field('pan')}
+                  tip={candidate?.pan ? 'Left blank, the PAN on the candidate record is used.' : undefined}
+                >
+                  <Input
+                    value={pan}
+                    onChange={event => setPan(event.target.value.toUpperCase())}
+                    placeholder={candidate?.pan || 'ABCDE1234F'}
+                  />
+                </HrControlledField>
+                <HrControlledField setting={fields.field('uan')}>
+                  <Input value={uan} onChange={event => setUan(event.target.value)} />
+                </HrControlledField>
+                <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
+                  <Textarea rows={2} value={address} onChange={event => setAddress(event.target.value)} />
+                </HrControlledField>
               </div>
             </div>
-          </div>
+          )}
         </div>
 
         <DialogFooter className={hrDialog.footer}>

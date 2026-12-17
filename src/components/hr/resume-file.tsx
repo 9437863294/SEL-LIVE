@@ -165,6 +165,7 @@ export function ResumeUploadField({
   onResumeUrlChange,
   canUpload,
   onUploadingChange,
+  label,
 }: {
   resume: UploadedResume | null;
   onResumeChange: (resume: UploadedResume | null) => void;
@@ -172,6 +173,8 @@ export function ResumeUploadField({
   onResumeUrlChange: (url: string) => void;
   canUpload: boolean;
   onUploadingChange?: (uploading: boolean) => void;
+  /** Replaces the built-in "Resume" / "Resume link" label, e.g. with the field as HR named it. */
+  label?: React.ReactNode;
 }) {
   const { toast } = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -205,7 +208,7 @@ export function ResumeUploadField({
 
   const linkField = (
     <div>
-      {!canUpload && <Label className="text-xs">Resume link</Label>}
+      {!canUpload && (label ?? <Label className="text-xs">Resume link</Label>)}
       <div className="relative">
         <Link2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -222,7 +225,7 @@ export function ResumeUploadField({
 
   return (
     <div className="space-y-2">
-      <Label className="text-xs">Resume</Label>
+      {label ?? <Label className="text-xs">Resume</Label>}
       <input
         ref={inputRef}
         type="file"

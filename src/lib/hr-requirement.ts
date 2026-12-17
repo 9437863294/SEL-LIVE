@@ -1,7 +1,12 @@
 import type { Timestamp } from 'firebase/firestore';
+import type { HrFieldOverrides } from './hr-field-control';
+import { DEFAULT_OFFER_LETTER_TEMPLATE, type OfferLetterEdition, type OfferLetterTemplate } from './hr-offer-letter';
 import {
+  APPROVAL_ACTIONS_REQUIRING_REMARKS,
+  DEFAULT_APPROVAL_ACTIONS,
   DEFAULT_ESCALATION_LADDER,
   DEFAULT_SLA_TARGETS,
+  type ApprovalAction,
   type ApplicationStage,
   type CompensationApprovalStatus,
   type DocumentVerificationStatus,
@@ -422,6 +427,8 @@ export interface Candidate extends HrAuditFields {
   gender?: string;
   /** Collected late, at pre-joining; used for duplicate detection when present (§20). */
   pan?: string;
+  /** Postal address, for the offer letter's To-block. */
+  address?: string;
 
   currentCompany?: string;
   currentDesignation?: string;
@@ -566,8 +573,14 @@ export interface Interview extends HrAuditFields {
   mode: InterviewMode;
   scheduledAt: string;
   durationMinutes?: number;
+  /** The venue, for in-person, walk-in and hybrid interviews. */
   location?: string;
+  /** The video link: typed, or the Google Meet link Office Hub created. */
   meetingLink?: string;
+  /** The Office Hub meeting raised for this interview (src/lib/hr-interview-meeting.ts). */
+  officeHubMeetingId?: string | null;
+  /** Why the Office Hub meeting could not be created or updated, when it could not. */
+  officeHubError?: string | null;
 
   interviewerIds: string[];
   interviewerNames?: string[];
@@ -667,6 +680,18 @@ export interface SelectionProposal extends HrAuditFields {
   rejectionReason?: string;
 }
 
+/**
+ * The people an approval chain resolves against, copied from the requirement when the approval is
+ * raised. Nulls rather than missing keys, because Firestore refuses `undefined`.
+ */
+export interface HrApproverContextSnapshot {
+  departmentId: string | null;
+  projectId: string | null;
+  departmentHodId: string | null;
+  projectHeadId: string | null;
+  requestingManagerId: string | null;
+}
+
 export interface CompensationApproval extends HrAuditFields {
   id: string;
   organizationId: string;
@@ -686,6 +711,8 @@ export interface CompensationApproval extends HrAuditFields {
   currentStageKey?: HrApprovalStageKey | null;
   currentStageLabel?: string;
   pendingApproverIds?: string[];
+  /** The requirement's people, kept so later stages resolve the same way the first did. */
+  approverContext?: HrApproverContextSnapshot;
   status: CompensationApprovalStatus;
   approvedCtc?: number;
   decidedAt?: Timestamp | null;
@@ -735,11 +762,21 @@ export interface HrOffer extends HrAuditFields {
   templateId?: string;
   letterHtml?: string;
   letterUrl?: string;
+  /**
+   * The offer letter as HR set it (src/lib/hr-offer-letter.ts), with a copy of the template as it was.
+   * Saved from the letter page, or on sending; fixed once the offer is sent.
+   */
+  letter?: OfferLetterEdition & { savedAt?: Timestamp | null; savedBy?: string; savedByName?: string };
 
   status: OfferStatus;
   /** Approval chain for the letter itself, where the organisation requires one (§29). */
   approvalStages?: HrApprovalStage[];
   approvalStageIndex?: number;
+  /** The stage now waiting, when the offer is pending approval. */
+  currentApprovalStage?: HrApprovalStageKey | null;
+  currentApprovalStageLabel?: string;
+  /** The requirement's people, kept so later stages resolve the same way the first did. */
+  approverContext?: HrApproverContextSnapshot;
   pendingApproverIds?: string[];
   approvedBy?: string;
   approvedByName?: string;
@@ -991,6 +1028,40 @@ export interface HrEscalationLog {
  * Settings (spec section 58)
  * ---------------------------------------------------------------------------------------------- */
 
+/**
+ * How interviews become Office Hub meetings: in person (a venue), online (a Google Meet link) or
+ * hybrid (both), with the panel as participants and the candidate invited as a guest.
+ */
+export interface HrInterviewOfficeHubSettings {
+  /** Create an Office Hub meeting for each interview (the schedule form can still opt one out). */
+  enabled: boolean;
+  /** For online and hybrid interviews with no link typed, have Office Hub create a Google Meet link. */
+  createMeetLink: boolean;
+  /** Put the candidate on the meeting as a guest, by email, so they get the invitation and the link. */
+  inviteCandidate: boolean;
+  /** Email the invitation (Google Calendar's, or Office Hub's own) to the panel and the candidate. */
+  emailInvitations: boolean;
+  /** Who may join the video call: only those invited, or anyone with the link. */
+  joinAccess: 'invited' | 'open';
+  /** Reminders to the panel, in minutes before the interview. */
+  reminderOffsets: number[];
+  /** The Office Hub meeting type interviews are filed under. */
+  meetingType: string;
+  /** Filled in as the venue of a new in-person or hybrid interview. */
+  defaultVenue: string;
+}
+
+export const DEFAULT_INTERVIEW_OFFICE_HUB_SETTINGS: HrInterviewOfficeHubSettings = {
+  enabled: true,
+  createMeetLink: true,
+  inviteCandidate: true,
+  emailInvitations: true,
+  joinAccess: 'invited',
+  reminderOffsets: [1440, 60],
+  meetingType: 'Interview',
+  defaultVenue: '',
+};
+
 export interface HrSettings {
   organizationId: string;
   general: {
@@ -1014,6 +1085,11 @@ export interface HrSettings {
   };
   approvals: {
     /**
+     * Requirement approval on or off. Off, a submitted requirement is approved on the spot and goes
+     * straight to recruiter assignment; requirements already waiting keep their approvers.
+     */
+    enabled: boolean;
+    /**
      * The approval matrix of sections 12 and 13. Held in the settings document rather than its own
      * collection because it is read on every submission and edited rarely, and one document read
      * beats a query per requirement.
@@ -1023,8 +1099,10 @@ export interface HrSettings {
     fallbackStages: HrApprovalStage[];
     /** A stage's default turnaround in business hours, for deadline calculation. */
     defaultStageTatHours: number;
-    allowDelegation: boolean;
-    allowForward: boolean;
+    /** What an approver may do besides Approve (spec section 14). */
+    actions: ApprovalAction[];
+    /** Actions that cannot be recorded without a reason. */
+    remarksRequiredFor: ApprovalAction[];
     /** Whether the requesting manager's own stage is skipped when they raised it themselves. */
     skipSelfApproval: boolean;
   };
@@ -1036,6 +1114,11 @@ export interface HrSettings {
     escalationEnabled: boolean;
   };
   compensation: {
+    /**
+     * Compensation approval on or off. Off, a proposal above the band is still flagged, but it is
+     * approved at the proposed CTC and the offer can go out up to that figure.
+     */
+    approvalEnabled: boolean;
     /** Percentage above the band a recruiter may offer without routing an approval (§9). */
     tolerancePercent: number;
     /** Stages the compensation approval walks when the tolerance is breached (§28). */
@@ -1050,6 +1133,8 @@ export interface HrSettings {
     enableCandidatePortal: boolean;
     portalTokenValidityDays: number;
     requireSignedCopy: boolean;
+    /** The offer letter template (HR Settings › Offer letter). */
+    letter: OfferLetterTemplate;
   };
   documents: {
     checklist: Array<{ documentType: string; mandatory: boolean; appliesTo?: EmploymentType[] }>;
@@ -1058,6 +1143,8 @@ export interface HrSettings {
     blockJoiningOnPendingDocuments: boolean;
   };
   interviews: {
+    /** Office Hub meetings for interviews (HR Settings › Interviews). */
+    officeHub: HrInterviewOfficeHubSettings;
     rounds: InterviewRound[];
     /** Whether the author may correct their own submitted feedback (control rule 63.6). */
     allowAuthorFeedbackRevision: boolean;
@@ -1114,6 +1201,11 @@ export interface HrSettings {
     talentPoolCategories: string[];
     ctcBands: Array<{ grade: string; min: number; max: number }>;
   };
+  /**
+   * Field control: HR's choices for every form's fields (shown, required, label, help), keyed by
+   * form then field. Only changes are stored; see `src/lib/hr-field-control.ts`.
+   */
+  fields: HrFieldOverrides;
 }
 
 /** Section 48's pool categories, as shipped. */
@@ -1128,6 +1220,71 @@ export const DEFAULT_TALENT_POOL_CATEGORIES = [
   'HR',
   'Administration',
   'Testing & Commissioning',
+  'Design & Engineering',
+  'Planning & Billing',
+  'Quality (QA/QC)',
+  'Procurement & Stores',
+  'Survey',
+  'Site Supervision',
+  'Skilled Workmen',
+];
+
+/**
+ * The masters as shipped — an EHV transmission and substation EPC organisation's usual lists, so the
+ * pickers work before anyone opens HR Settings › Masters. Every list is HR's to change there; a list
+ * never saved, or saved empty, falls back to these (`loadHrSettings`).
+ *
+ * Grades: T trainee · W workmen (W1 skilled, W2 semi-skilled, W3 unskilled) · S staff/supervisory ·
+ * E engineers/executives · M management (M1 assistant manager … M7 director).
+ */
+export const DEFAULT_GRADES = [
+  'T1', 'W3', 'W2', 'W1', 'S1', 'S2', 'S3', 'E1', 'E2', 'E3', 'E4', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7',
+];
+
+/** General manager and above route through the senior-management approval rule. */
+export const DEFAULT_SENIOR_MANAGEMENT_GRADES = ['M5', 'M6', 'M7'];
+
+export const DEFAULT_DESIGNATIONS = [
+  // Project leadership
+  'Project Director', 'Project Manager', 'Deputy Project Manager', 'Construction Manager', 'Site In-charge',
+  'Site Supervisor (Project)',
+  // Engineering on site
+  'Senior Engineer (Electrical)', 'Site Engineer (Electrical)', 'Senior Engineer (Civil)', 'Site Engineer (Civil)',
+  'Testing & Commissioning Engineer', 'Protection Engineer', 'SCADA Engineer', 'Graduate Engineer Trainee',
+  'Diploma Engineer Trainee',
+  // Design, planning and commercial
+  'Design Engineer (Electrical)', 'Design Engineer (Civil / Structural)', 'Draughtsman (AutoCAD)', 'Planning Manager',
+  'Planning Engineer', 'Billing Engineer', 'Estimation & Tendering Engineer', 'Contracts Manager', 'Commercial Manager',
+  // Quality, safety and survey
+  'QA/QC Manager', 'QA/QC Engineer', 'HSE Manager', 'Safety Officer', 'Safety Supervisor', 'Surveyor',
+  // Supervision and trades
+  'Supervisor (Erection)', 'Supervisor (Stringing)', 'Supervisor (Civil)', 'Foreman', 'Line Foreman', 'Electrician',
+  'Lineman', 'Fitter', 'Welder', 'Crane Operator', 'Driver', 'Helper',
+  // Stores, procurement and support
+  'Store In-charge', 'Store Keeper', 'Procurement Manager', 'Purchase Executive', 'Liaison Officer',
+  'Accounts Manager', 'Accountant', 'Accounts Executive', 'HR Manager', 'HR Executive', 'Admin Executive',
+  'IT Executive', 'Office Assistant', 'Security Guard',
+];
+
+export const DEFAULT_QUALIFICATIONS = [
+  '10th (Matriculation)', '12th (Intermediate)', 'ITI (Electrician)', 'ITI (Wireman)', 'ITI (Fitter)', 'ITI (Welder)',
+  'Diploma in Electrical Engineering', 'Diploma in Civil Engineering', 'Diploma in Mechanical Engineering',
+  'B.E. / B.Tech (Electrical)', 'B.E. / B.Tech (Electrical & Electronics)', 'B.E. / B.Tech (Civil)',
+  'B.E. / B.Tech (Mechanical)', 'M.E. / M.Tech (Power Systems)', 'M.E. / M.Tech (Structural)', 'B.Sc', 'M.Sc', 'B.Com',
+  'M.Com', 'B.A.', 'M.A.', 'BBA', 'BCA', 'MCA', 'MBA (HR)', 'MBA (Finance)', 'MBA (Operations)', 'PG Diploma in HR / MSW',
+  'CA', 'CMA', 'NEBOSH / Diploma in Industrial Safety', 'Any Graduate', 'Any Postgraduate',
+];
+
+export const DEFAULT_SKILLS = [
+  'EHV Transmission Line Construction', 'Tower Erection', 'Conductor Stringing', 'Tower Foundation', 'Route & Check Survey',
+  'Tower Spotting (PLS-CADD)', 'Right of Way (RoW) Handling', 'Substation Construction (AIS)', 'GIS Substation',
+  'Switchyard Erection', 'Transformer Erection & Testing', 'Testing & Commissioning', 'Protection & Relay Testing',
+  'SCADA & Automation', 'Cable Laying & Jointing', 'Earthing Systems', 'Civil Works Supervision', 'Concrete Works',
+  'Steel Structure Erection', 'AutoCAD', 'STAAD Pro', 'Primavera P6', 'MS Project', 'Billing & Measurement',
+  'Quantity Surveying', 'Estimation & Tendering', 'QA/QC Inspection', 'HSE / Safety Management', 'Work Permit System',
+  'Material Management', 'Vendor Management', 'Liaison with Utilities', 'Client Coordination', 'Labour Management',
+  'Tally ERP', 'SAP', 'GST Compliance', 'MS Excel', 'Payroll & Statutory Compliance', 'Recruitment', 'Crane Operation',
+  'Driving (HMV / LMV)', 'Electrical Wiring', 'Welding', 'Fitting',
 ];
 
 /** Section 31's checklist, as shipped. Organisations edit it in settings. */
@@ -1278,11 +1435,12 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     employeeCodeWidth: 5,
   },
   approvals: {
+    enabled: true,
     rules: DEFAULT_HR_APPROVAL_RULES,
     fallbackStages: DEFAULT_FALLBACK_APPROVAL_STAGES,
     defaultStageTatHours: 24,
-    allowDelegation: true,
-    allowForward: true,
+    actions: DEFAULT_APPROVAL_ACTIONS,
+    remarksRequiredFor: APPROVAL_ACTIONS_REQUIRING_REMARKS,
     skipSelfApproval: true,
   },
   sla: {
@@ -1292,6 +1450,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     escalationEnabled: true,
   },
   compensation: {
+    approvalEnabled: true,
     tolerancePercent: 0,
     approvalStages: DEFAULT_COMPENSATION_APPROVAL_STAGES,
     requireApprovalForBelowBand: false,
@@ -1303,6 +1462,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     enableCandidatePortal: true,
     portalTokenValidityDays: 15,
     requireSignedCopy: false,
+    letter: DEFAULT_OFFER_LETTER_TEMPLATE,
   },
   documents: {
     checklist: DEFAULT_DOCUMENT_CHECKLIST,
@@ -1310,6 +1470,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     blockJoiningOnPendingDocuments: false,
   },
   interviews: {
+    officeHub: DEFAULT_INTERVIEW_OFFICE_HUB_SETTINGS,
     rounds: ['HR Round', 'Technical Round', 'Project Head Round', 'Final Round'],
     allowAuthorFeedbackRevision: false,
     requireCommentsOnRejection: true,
@@ -1344,14 +1505,15 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     rewardAfterDays: 180,
   },
   masters: {
-    grades: [],
-    seniorManagementGrades: [],
-    designations: [],
-    qualifications: [],
-    skills: [],
+    grades: DEFAULT_GRADES,
+    seniorManagementGrades: DEFAULT_SENIOR_MANAGEMENT_GRADES,
+    designations: DEFAULT_DESIGNATIONS,
+    qualifications: DEFAULT_QUALIFICATIONS,
+    skills: DEFAULT_SKILLS,
     talentPoolCategories: DEFAULT_TALENT_POOL_CATEGORIES,
     ctcBands: [],
   },
+  fields: {},
 };
 
 /**

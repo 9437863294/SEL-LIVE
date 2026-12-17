@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Activity,
   AlertTriangle,
@@ -33,12 +34,12 @@ import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/shared/page-header';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import {
+  HR_APPROVAL_STAGE_LABELS,
   HR_COLLECTIONS,
   RECRUITMENT_COST_HEADS,
   REQUIREMENT_HOLD_REASONS,
@@ -78,6 +79,17 @@ import {
   updateRequirement,
 } from '@/lib/hr-requirement-service';
 import {
+  ASSIGN_RECRUITER_FORM,
+  JOB_DESCRIPTION_FORM,
+  RECRUITMENT_COST_FORM,
+  REQUIREMENT_CANCEL_FORM,
+  REQUIREMENT_CLOSE_FORM,
+  REQUIREMENT_HOLD_FORM,
+} from '@/lib/hr-fields/requirement-actions';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
+import {
+  HrCellLink,
   HrAlertNotice,
   HrDataList,
   HrEmptyState,
@@ -117,6 +129,7 @@ import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config'
 
 export default function RequirementWorkspace({ requirementId }: { requirementId: string }) {
   const { toast } = useToast();
+  const router = useRouter();
   const { settings, users, actor, departments, projects, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
 
@@ -267,11 +280,14 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
     ? Math.max(0, dayDifference(requirement.createdAt.toDate(), new Date()))
     : 0;
 
-  const run = async (work: () => Promise<unknown>, success: string) => {
+  const run = async <T,>(
+    work: () => Promise<T>,
+    success: string | ((result: T) => { title: string; description?: string }),
+  ) => {
     setBusy(true);
     try {
-      await work();
-      toast({ title: success });
+      const result = await work();
+      toast(typeof success === 'string' ? { title: success } : success(result));
     } catch (error) {
       toast({
         title: 'Action failed',
@@ -382,7 +398,14 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                               requestingManagerId: requirement.requestingManagerId,
                               roleByUserId: Object.fromEntries(users.map(row => [row.id, row.role || ''])),
                             }),
-                          'Submitted for approval',
+                          // With approvals switched off the service approves on the spot.
+                          result =>
+                            result.status === 'RECRUITER_ASSIGNMENT_PENDING'
+                              ? {
+                                  title: 'Submitted and approved',
+                                  description: 'Approvals are switched off in HR Settings, so it can go straight to a recruiter.',
+                                }
+                              : { title: 'Submitted for approval' },
                         )
                       }
                     >
@@ -433,6 +456,14 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                   <Ban className="h-3.5 w-3.5" /> Cancel
                 </Button>
               )}
+
+              <HrDeleteButton
+                kind="requirement"
+                id={requirementId}
+                name={requirement.requirementNumber}
+                variant="text"
+                onDeleted={() => router.push('/hr/requirements')}
+              />
             </>
         }
       />
@@ -679,9 +710,9 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                   header: 'Candidate',
                   mobile: 'title',
                   cell: row => (
-                    <Link href={`/hr/candidates/${row.candidateId}`} className="font-medium text-slate-800 hover:text-indigo-700 hover:underline">
+                    <HrCellLink href={`/hr/candidates/${row.candidateId}`} className="font-medium text-slate-800 hover:text-indigo-700 hover:underline">
                       {row.candidateName}
-                    </Link>
+                    </HrCellLink>
                   ),
                 },
                 { header: 'Mobile', className: 'hidden lg:table-cell', cell: row => row.candidateMobile || '—' },
@@ -701,6 +732,20 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                     </StatusBadge>
                   ),
                 },
+                // Only for those who may delete: a footer column makes every phone card a plain
+                // card (the name cell stays a link), and an empty one would draw a bare divider.
+                ...(permissions.can('Delete', 'Pipeline')
+                  ? [
+                      {
+                        header: 'Actions',
+                        mobile: 'footer' as const,
+                        className: 'w-10',
+                        cell: (row: CandidateApplication) => (
+                          <HrDeleteButton kind="application" id={row.id} name={row.candidateName} />
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
               cardHref={row => `/hr/candidates/${row.candidateId}`}
               empty={
@@ -820,7 +865,7 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-slate-800">
-                          {stage.label || stage.key.replace(/_/g, ' ')}
+                          {stage.label || HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key.replace(/_/g, ' ')}
                         </p>
                         <p className="truncate text-[11px] text-muted-foreground">
                           {decision
@@ -844,12 +889,19 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                 })}
               </div>
             ) : (
+              /* No chain: not submitted yet, or approved on submission while approvals were off. */
               <p className="py-4 text-center text-sm text-muted-foreground">
-                No approval chain yet — it is resolved when the requirement is submitted.
+                {requirement.approvalRuleName === 'Approvals switched off'
+                  ? 'Approved on submission — approvals were switched off.'
+                  : !['DRAFT', 'REJECTED'].includes(requirement.status)
+                    ? 'No approval chain was recorded for this requirement.'
+                    : settings.approvals.enabled === false
+                      ? 'Approvals are switched off in HR Settings, so it is approved as soon as it is submitted.'
+                      : 'No approval chain yet — it is resolved when the requirement is submitted.'}
               </p>
             )}
 
-            {requirement.approvalRuleName && (
+            {requirement.approvalRuleName && Boolean(requirement.approvalStages?.length) && (
               <p className="text-xs text-muted-foreground">
                 Routed by <span className="font-medium text-slate-700">{requirement.approvalRuleName}</span>.
               </p>
@@ -908,6 +960,22 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                 { header: 'Invoice', className: 'hidden lg:table-cell', cell: row => row.invoiceRef || '—' },
                 { header: 'Remarks', className: 'hidden xl:table-cell', cell: row => row.remarks || '—' },
                 { header: 'Amount', align: 'right', cell: row => <Money value={row.amount} exact /> },
+                ...(permissions.can('Delete', 'Recruitment Cost')
+                  ? [
+                      {
+                        header: 'Actions',
+                        mobile: 'footer' as const,
+                        className: 'w-10',
+                        cell: (row: RecruitmentCost) => (
+                          <HrDeleteButton
+                            kind="cost"
+                            id={row.id}
+                            name={`${row.head} · ${hrCurrency(row.amount)}`}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
               empty={<HrEmptyState icon={CircleDollarSign} title="No costs recorded" description="Agency fees, portal spend, travel and medical costs go here." />}
             />
@@ -972,8 +1040,9 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
 
 function JobDescriptionTab({ requirement }: { requirement: HrRequirement }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const { settings, actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, JOB_DESCRIPTION_FORM);
   const [purpose, setPurpose] = useState('');
   const [responsibilities, setResponsibilities] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1004,6 +1073,11 @@ function JobDescriptionTab({ requirement }: { requirement: HrRequirement }) {
 
   const save = async () => {
     if (!actor) return;
+    const gap = fields.missing({ purpose, responsibilities });
+    if (gap) {
+      toast({ title: 'Could not save the job description', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setBusy(true);
     try {
       await logHrActivity({
@@ -1034,20 +1108,17 @@ function JobDescriptionTab({ requirement }: { requirement: HrRequirement }) {
       }
     >
       <div className="space-y-3">
-        <div>
-          <Label className="text-xs">From the requirement</Label>
+        <HrControlledField setting={fields.field('generated')}>
           <pre className="mt-1 whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
             {generated}
           </pre>
-        </div>
-        <div>
-          <Label className="text-xs">Purpose of the role</Label>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('purpose')}>
           <Textarea rows={3} value={purpose} onChange={event => setPurpose(event.target.value)} />
-        </div>
-        <div>
-          <Label className="text-xs">Key responsibilities (one per line)</Label>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('responsibilities')} tip="One per line.">
           <Textarea rows={6} value={responsibilities} onChange={event => setResponsibilities(event.target.value)} />
-        </div>
+        </HrControlledField>
       </div>
     </HrSection>
   );
@@ -1070,6 +1141,7 @@ function AssignRecruiterDialog({
 }) {
   const { toast } = useToast();
   const { settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, ASSIGN_RECRUITER_FORM);
   const [primary, setPrimary] = useState(requirement.primaryRecruiterId || '');
   const [secondary, setSecondary] = useState(requirement.secondaryRecruiterId || '');
   const [targetDate, setTargetDate] = useState(requirement.targetClosureDate || '');
@@ -1090,6 +1162,11 @@ function AssignRecruiterDialog({
 
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({ secondaryRecruiterId: secondary, targetClosureDate: targetDate });
+    if (gap) {
+      toast({ title: 'Could not assign', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await assignRecruiter(
@@ -1125,8 +1202,7 @@ function AssignRecruiterDialog({
         </DialogHeader>
 
         <div className={hrDialog.body}>
-          <div>
-            <Label className="text-xs">Primary recruiter *</Label>
+          <HrControlledField setting={fields.field('primaryRecruiterId')}>
             <Select value={primary} onValueChange={setPrimary}>
               <SelectTrigger><SelectValue placeholder="Select recruiter" /></SelectTrigger>
               <SelectContent className="max-h-64">
@@ -1135,9 +1211,8 @@ function AssignRecruiterDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Secondary recruiter</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('secondaryRecruiterId')}>
             <Select value={secondary || 'none'} onValueChange={value => setSecondary(value === 'none' ? '' : value)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent className="max-h-64">
@@ -1147,11 +1222,10 @@ function AssignRecruiterDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Target closure date</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('targetClosureDate')}>
             <Input type="date" value={targetDate} onChange={event => setTargetDate(event.target.value)} />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
@@ -1168,6 +1242,7 @@ function AssignRecruiterDialog({
 function HoldDialog({ open, requirementId, onClose }: { open: boolean; requirementId: string; onClose: () => void }) {
   const { toast } = useToast();
   const { settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, REQUIREMENT_HOLD_FORM);
   const [reason, setReason] = useState<RequirementHoldReason | ''>('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
@@ -1176,6 +1251,11 @@ function HoldDialog({ open, requirementId, onClose }: { open: boolean; requireme
 
   const submit = async () => {
     if (!actor || !reason) return;
+    const gap = fields.missing({ remarks });
+    if (gap) {
+      toast({ title: 'Could not hold', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await holdRequirement(requirementId, { reason, remarks }, actor);
@@ -1204,8 +1284,7 @@ function HoldDialog({ open, requirementId, onClose }: { open: boolean; requireme
         </DialogHeader>
 
         <div className={hrDialog.body}>
-          <div>
-            <Label className="text-xs">Hold reason *</Label>
+          <HrControlledField setting={fields.field('reason')}>
             <Select value={reason} onValueChange={value => setReason(value as RequirementHoldReason)}>
               <SelectTrigger><SelectValue placeholder="Select a reason" /></SelectTrigger>
               <SelectContent>
@@ -1214,11 +1293,10 @@ function HoldDialog({ open, requirementId, onClose }: { open: boolean; requireme
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Remarks</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('remarks')}>
             <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
@@ -1244,7 +1322,8 @@ function CloseDialog({
   onClose: () => void;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const { settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, REQUIREMENT_CLOSE_FORM);
   const [closureType, setClosureType] = useState<'Fully Filled' | 'Partially Filled'>(
     closure.canCloseFullyFilled ? 'Fully Filled' : 'Partially Filled',
   );
@@ -1253,8 +1332,18 @@ function CloseDialog({
 
   if (!open) return null;
 
+  // A partial closure always asks for its reason (the service refuses one without); HR's choice for
+  // the field applies to fully filled closures.
+  const partial = closureType === 'Partially Filled';
+  const reasonSetting = partial ? { ...fields.field('reason'), visible: true, required: true } : fields.field('reason');
+
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({ closureType, reason });
+    if (gap) {
+      toast({ title: 'Could not close', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await closeRequirement(requirement.id, { closureType, reason }, actor);
@@ -1299,8 +1388,7 @@ function CloseDialog({
             </HrAlertNotice>
           )}
 
-          <div>
-            <Label className="text-xs">Closure type *</Label>
+          <HrControlledField setting={fields.field('closureType')}>
             <Select value={closureType} onValueChange={value => setClosureType(value as typeof closureType)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -1310,24 +1398,23 @@ function CloseDialog({
                 <SelectItem value="Partially Filled">Close partially filled</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </HrControlledField>
 
-          <div>
-            <Label className="text-xs">Reason {closureType === 'Partially Filled' ? '*' : ''}</Label>
+          <HrControlledField setting={reasonSetting}>
             <Textarea
               rows={3}
               value={reason}
               onChange={event => setReason(event.target.value)}
-              placeholder={closureType === 'Partially Filled' ? 'Mandatory for a partial closure' : 'Optional'}
+              placeholder={partial ? 'Mandatory for a partial closure' : reasonSetting.required ? undefined : 'Optional'}
             />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button
             onClick={submit}
-            disabled={saving || closure.blockers.length > 0 || (closureType === 'Partially Filled' && !reason.trim())}
+            disabled={saving || closure.blockers.length > 0 || (partial && !reason.trim())}
             className="gap-2"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />} Close
@@ -1350,7 +1437,8 @@ function CancelDialog({
   onClose: () => void;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const { settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, REQUIREMENT_CANCEL_FORM);
   const [positions, setPositions] = useState(String(balance));
   const [disposition, setDisposition] = useState<'Talent Pool' | 'Rejected' | 'Leave As Is'>('Talent Pool');
   const [reason, setReason] = useState('');
@@ -1358,15 +1446,23 @@ function CancelDialog({
 
   if (!open) return null;
 
-  const partial = Number(positions) < balance;
+  // Hidden, the count is not asked and every unfilled position is cancelled.
+  const askPositions = fields.shows('positionsCancelled');
+  const cancelCount = askPositions ? Number(positions) || balance : balance;
+  const partial = cancelCount < balance;
 
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({ positionsCancelled: positions, candidateDisposition: disposition });
+    if (gap) {
+      toast({ title: 'Could not cancel', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await cancelRequirement(
         requirement.id,
-        { reason, positionsCancelled: Number(positions) || balance, candidateDisposition: disposition },
+        { reason, positionsCancelled: cancelCount, candidateDisposition: disposition },
         actor,
       );
       toast({
@@ -1398,8 +1494,7 @@ function CancelDialog({
         </DialogHeader>
 
         <div className={hrDialog.body}>
-          <div>
-            <Label className="text-xs">Positions to cancel *</Label>
+          <HrControlledField setting={fields.field('positionsCancelled')}>
             <Input
               type="number"
               inputMode="decimal"
@@ -1412,11 +1507,13 @@ function CancelDialog({
               {balance} unfilled {balance === 1 ? 'position' : 'positions'} can be cancelled.
               {partial && ' Cancelling some leaves the requirement open for the rest.'}
             </p>
-          </div>
+          </HrControlledField>
 
           {!partial && (
-            <div>
-              <Label className="text-xs">What happens to the candidates</Label>
+            <HrControlledField
+              setting={fields.field('candidateDisposition')}
+              tip="The talent pool is the fairer default — the candidate did nothing wrong."
+            >
               <Select value={disposition} onValueChange={value => setDisposition(value as typeof disposition)}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -1425,16 +1522,12 @@ function CancelDialog({
                   <SelectItem value="Leave As Is">Leave them as they are</SelectItem>
                 </SelectContent>
               </Select>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                The talent pool is the fairer default — the candidate did nothing wrong.
-              </p>
-            </div>
+            </HrControlledField>
           )}
 
-          <div>
-            <Label className="text-xs">Cancellation reason *</Label>
+          <HrControlledField setting={fields.field('reason')}>
             <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
@@ -1451,7 +1544,8 @@ function CancelDialog({
 
 function CostDialog({ open, requirement, onClose }: { open: boolean; requirement: HrRequirement; onClose: () => void }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const { settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, RECRUITMENT_COST_FORM);
   const [head, setHead] = useState<RecruitmentCostHead>('Agency Fee');
   const [amount, setAmount] = useState('');
   const [incurredOn, setIncurredOn] = useState(new Date().toISOString().slice(0, 10));
@@ -1463,6 +1557,11 @@ function CostDialog({ open, requirement, onClose }: { open: boolean; requirement
 
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({ head, incurredOn, invoiceRef, remarks });
+    if (gap) {
+      toast({ title: 'Could not record the cost', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await recordRecruitmentCost(
@@ -1502,8 +1601,7 @@ function CostDialog({ open, requirement, onClose }: { open: boolean; requirement
         </DialogHeader>
 
         <div className={hrDialog.bodyGrid}>
-          <div>
-            <Label className="text-xs">Cost head *</Label>
+          <HrControlledField setting={fields.field('head')}>
             <Select value={head} onValueChange={value => setHead(value as RecruitmentCostHead)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -1512,23 +1610,19 @@ function CostDialog({ open, requirement, onClose }: { open: boolean; requirement
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Amount *</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('amount')}>
             <Input type="number" inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Incurred on</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('incurredOn')}>
             <Input type="date" value={incurredOn} onChange={event => setIncurredOn(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Invoice reference</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('invoiceRef')}>
             <Input value={invoiceRef} onChange={event => setInvoiceRef(event.target.value)} />
-          </div>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Remarks</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('remarks')} className="sm:col-span-2">
             <Textarea rows={2} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>

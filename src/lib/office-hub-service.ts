@@ -71,6 +71,7 @@ import {
   type AttendanceStatus,
   type CalendarView,
   type InvitationResponse,
+  type MeetingGuest,
   type MeetingJoinAccess,
   type MeetingStatus,
   type MomStage,
@@ -200,6 +201,19 @@ function clean<T extends Record<string, unknown>>(value: T): T {
     if (entry !== undefined) output[key] = entry;
   }
   return output as T;
+}
+
+/** Outside guests kept only when they have an email, trimmed and de-duplicated by address. */
+function cleanGuests(guests: readonly MeetingGuest[] | null | undefined): MeetingGuest[] {
+  const seen = new Set<string>();
+  const result: MeetingGuest[] = [];
+  for (const guest of guests ?? []) {
+    const email = (guest?.email || '').trim();
+    if (!email || !email.includes('@') || seen.has(email.toLowerCase())) continue;
+    seen.add(email.toLowerCase());
+    result.push({ name: (guest.name || '').trim() || email, email });
+  }
+  return result;
 }
 
 /**
@@ -910,6 +924,11 @@ export interface CreateMeetingInput {
   emailInvitations?: boolean | null;
   /** The organizer's answer to "who can join?". */
   joinAccess?: MeetingJoinAccess | null;
+  /** People from outside the company, invited by email (see `OfficeHubMeeting.externalGuests`). */
+  externalGuests?: MeetingGuest[] | null;
+  /** The HR interview this meeting is for, when HR raised it. */
+  hrInterviewId?: string | null;
+  hrInterviewRef?: string | null;
 }
 
 export interface CreateMeetingResult {
@@ -998,6 +1017,9 @@ export async function createMeeting(
     tags: input.tags ?? [],
     emailInvitations: input.emailInvitations ?? null,
     joinAccess: input.joinAccess ?? null,
+    externalGuests: cleanGuests(input.externalGuests),
+    hrInterviewId: input.hrInterviewId ?? null,
+    hrInterviewRef: input.hrInterviewRef ?? null,
     isDeleted: false,
     organizationId: actor.organizationId ?? null,
   });
@@ -1367,6 +1389,9 @@ export async function updateMeeting(
 
   const update: Record<string, unknown> = clean({ ...patch });
   delete update.selection;
+  // Guests are kept whole and clean, like at creation; a changed list re-invites through Google.
+  const guestsChanged = patch.externalGuests !== undefined;
+  if (guestsChanged) update.externalGuests = cleanGuests(patch.externalGuests);
 
   if (timingChanged) {
     const instants = meetingInstants({
@@ -1439,7 +1464,8 @@ export async function updateMeeting(
    * email to every participant each time somebody fixed a typo in the notes — which is exactly the
    * behaviour that trains people to ignore calendar invitations.
    */
-  const eventChanged = rescheduled || Boolean(patch.selection) || patch.title != null || patch.description != null;
+  const eventChanged =
+    rescheduled || Boolean(patch.selection) || guestsChanged || patch.title != null || patch.description != null;
   // "Who can join" is a setting on the Meet itself, not on the event: changing only that must not
   // patch the event, which would email every guest about a change they cannot see.
   const accessChanged = patch.joinAccess != null && patch.joinAccess !== existing.joinAccess;

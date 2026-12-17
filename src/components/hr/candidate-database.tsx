@@ -2,13 +2,12 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Ban, Download, Loader2, Plus, ShieldAlert, Sparkles, Users } from 'lucide-react';
+import { Ban, Briefcase, Download, FileText, GraduationCap, IndianRupee, Loader2, Megaphone, Plus, ShieldAlert, Sparkles, User, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -18,11 +17,18 @@ import {
   findDuplicateCandidates,
   type Candidate,
   type CandidateApplication,
+  type HrSettings,
   type RecruitmentSourceKind,
 } from '@/lib/hr-requirement';
 import { HrControlError, createCandidate, setCandidateDoNotHire } from '@/lib/hr-requirement-service';
+import { CANDIDATE_DO_NOT_HIRE_FORM, CANDIDATE_FORM } from '@/lib/hr-fields/candidate';
+import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import type { UploadedResume } from '@/lib/hr-resume';
 import { ResumeUploadField } from './resume-file';
+import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
+import { HrFormSection, HrAdornedInput } from './hr-form-kit';
+import { FormDialog } from '@/components/shared/form-dialog';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
   HrAlertNotice,
@@ -51,7 +57,7 @@ import { TableCard } from '@/components/shared/table-card';
  */
 
 export default function CandidateDatabase() {
-  const { loading: configLoading } = useHrConfig();
+  const { settings, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
   const { rows: candidates, loading } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
   const { rows: applications } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
@@ -170,6 +176,7 @@ export default function CandidateDatabase() {
               {row.doNotHire ? 'Clear flag' : <ShieldAlert className="h-3.5 w-3.5" />}
             </Button>
           )}
+          <HrDeleteButton kind="candidate" id={row.id} name={row.name} />
         </div>
       ),
     },
@@ -278,9 +285,9 @@ export default function CandidateDatabase() {
         </div>
       </TableCard>
 
-      <AddCandidateDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} />
+      <AddCandidateDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} settings={settings} />
 
-      <DoNotHireDialog candidate={flagFor} onClose={() => setFlagFor(null)} />
+      <DoNotHireDialog candidate={flagFor} onClose={() => setFlagFor(null)} settings={settings} />
     </div>
   );
 }
@@ -289,18 +296,26 @@ export default function CandidateDatabase() {
  * Add a candidate, with duplicate detection (spec sections 19, 20)
  * ---------------------------------------------------------------------------------------------- */
 
-function AddCandidateDialog({
+const REACHABLE_TIP = 'A candidate needs a mobile number or an email address: fill in at least one.';
+
+export function AddCandidateDialog({
   open,
   onOpenChange,
   candidates,
+  settings,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   candidates: Candidate[];
+  settings: HrSettings;
 }) {
   const { toast } = useToast();
   const { actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, CANDIDATE_FORM);
+  // createCandidate refuses a candidate with neither a mobile nor an email, so Mobile stays on the
+  // form when HR hides both.
+  const showMobile = fields.shows('mobile') || !fields.shows('email');
   const [resume, setResume] = useState<UploadedResume | null>(null);
   const [resumeUploading, setResumeUploading] = useState(false);
   const [form, setForm] = useState({
@@ -311,6 +326,7 @@ function AddCandidateDialog({
     currentCompany: '',
     currentDesignation: '',
     currentLocation: '',
+    address: '',
     totalExperienceYears: '',
     relevantExperienceYears: '',
     currentCtc: '',
@@ -344,6 +360,33 @@ function AddCandidateDialog({
       toast({ title: 'Not signed in', description: 'Sign in again to continue.', variant: 'destructive' });
       return;
     }
+    const skills = form.skills
+      .split(',')
+      .map(entry => entry.trim())
+      .filter(Boolean);
+    const gap = fields.missing({
+      mobile: form.mobile,
+      email: form.email,
+      dateOfBirth: form.dateOfBirth,
+      currentCompany: form.currentCompany,
+      currentDesignation: form.currentDesignation,
+      currentLocation: form.currentLocation,
+      address: form.address,
+      source: form.source,
+      totalExperienceYears: form.totalExperienceYears,
+      relevantExperienceYears: form.relevantExperienceYears,
+      currentCtc: form.currentCtc,
+      expectedCtc: form.expectedCtc,
+      noticePeriodDays: form.noticePeriodDays,
+      qualification: form.qualification,
+      skills,
+      resume: resume ?? form.resumeUrl,
+      sourceDetail: form.sourceDetail,
+    });
+    if (gap) {
+      toast({ title: 'Could not add the candidate', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await createCandidate(
@@ -355,6 +398,7 @@ function AddCandidateDialog({
           currentCompany: form.currentCompany || undefined,
           currentDesignation: form.currentDesignation || undefined,
           currentLocation: form.currentLocation || undefined,
+          address: form.address.trim() || undefined,
           totalExperienceYears: Number(form.totalExperienceYears) || undefined,
           relevantExperienceYears: Number(form.relevantExperienceYears) || undefined,
           currentCtc: Number(form.currentCtc) || undefined,
@@ -362,10 +406,7 @@ function AddCandidateDialog({
           noticePeriodDays: Number(form.noticePeriodDays) || undefined,
           qualification: form.qualification || undefined,
           specialization: form.specialization || undefined,
-          skills: form.skills
-            .split(',')
-            .map(entry => entry.trim())
-            .filter(Boolean),
+          skills,
           resumeUrl: form.resumeUrl.trim() || undefined,
           ...(resume || {}),
           source: form.source,
@@ -388,143 +429,175 @@ function AddCandidateDialog({
     }
   };
 
+  // Sections whose every field is switched off in Settings › Form fields are left out whole.
+  const anyShown = (...keys: Parameters<typeof fields.shows>[0][]) => keys.some(key => fields.shows(key));
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Add candidate</DialogTitle>
-          <DialogDescription>One profile per person — they can then apply to any requirement.</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {duplicates.length > 0 && (
-            <HrAlertNotice tone={exactDuplicate ? 'rose' : 'amber'} title={exactDuplicate ? 'Candidate already exists' : 'Possible match'}>
-              <div className="space-y-1">
-                {duplicates.slice(0, 3).map(match => (
-                  <p key={match.candidate.id}>
-                    <Link href={`/hr/candidates/${match.candidate.id}`} className="font-semibold underline">
-                      {match.candidate.name}
-                    </Link>{' '}
-                    — matched on {match.matchedOn.join(', ')}
-                    {match.candidate.lastRejectionReason ? ` · previously rejected: ${match.candidate.lastRejectionReason}` : ''}
-                  </p>
-                ))}
-                <p className="pt-1 text-[11px]">
-                  {exactDuplicate
-                    ? 'Use the existing profile so their interview history is not lost.'
-                    : 'A shared name and date of birth may be a different person — check before adding.'}
-                </p>
-              </div>
-            </HrAlertNotice>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <Label className="text-xs">Name *</Label>
-              <Input value={form.name} onChange={event => set('name', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Mobile *</Label>
-              <Input value={form.mobile} onChange={event => set('mobile', event.target.value)} placeholder="10 digits" />
-            </div>
-            <div>
-              <Label className="text-xs">Email</Label>
-              <Input type="email" value={form.email} onChange={event => set('email', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Date of birth</Label>
-              <Input type="date" value={form.dateOfBirth} onChange={event => set('dateOfBirth', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Current company</Label>
-              <Input value={form.currentCompany} onChange={event => set('currentCompany', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Current designation</Label>
-              <Input value={form.currentDesignation} onChange={event => set('currentDesignation', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Current location</Label>
-              <Input value={form.currentLocation} onChange={event => set('currentLocation', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Source *</Label>
-              <Select value={form.source} onValueChange={value => set('source', value as RecruitmentSourceKind)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent className="max-h-64">
-                  {RECRUITMENT_SOURCES.map(value => (
-                    <SelectItem key={value} value={value}>{value}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label className="text-xs">Total experience (years)</Label>
-              <Input type="number" inputMode="decimal" value={form.totalExperienceYears} onChange={event => set('totalExperienceYears', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Relevant experience (years)</Label>
-              <Input type="number" inputMode="decimal" value={form.relevantExperienceYears} onChange={event => set('relevantExperienceYears', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Current CTC</Label>
-              <Input type="number" inputMode="decimal" value={form.currentCtc} onChange={event => set('currentCtc', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Expected CTC</Label>
-              <Input type="number" inputMode="decimal" value={form.expectedCtc} onChange={event => set('expectedCtc', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Notice period (days)</Label>
-              <Input type="number" inputMode="decimal" value={form.noticePeriodDays} onChange={event => set('noticePeriodDays', event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Qualification</Label>
-              <Input value={form.qualification} onChange={event => set('qualification', event.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Skills (comma separated)</Label>
-              <Textarea rows={2} value={form.skills} onChange={event => set('skills', event.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <ResumeUploadField
-                resume={resume}
-                onResumeChange={setResume}
-                resumeUrl={form.resumeUrl}
-                onResumeUrlChange={value => set('resumeUrl', value)}
-                canUpload={permissions.can('Upload Resume', 'Candidates')}
-                onUploadingChange={setResumeUploading}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Source detail</Label>
-              <Input
-                value={form.sourceDetail}
-                onChange={event => set('sourceDetail', event.target.value)}
-                placeholder="Agency name, portal, referrer…"
-              />
-            </div>
+    <FormDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      size="xl"
+      title="Add candidate"
+      description="One profile per person — they can then be put forward for any requirement."
+      onSubmit={() => submit()}
+      submitting={saving}
+      submitDisabled={resumeUploading || !form.name.trim() || (!form.mobile.trim() && !form.email.trim())}
+      submitLabel={resumeUploading ? 'Uploading resume…' : 'Add candidate'}
+      bodyClassName="space-y-3"
+    >
+      {duplicates.length > 0 && (
+        <HrAlertNotice tone={exactDuplicate ? 'rose' : 'amber'} title={exactDuplicate ? 'Candidate already exists' : 'Possible match'}>
+          <div className="space-y-1">
+            {duplicates.slice(0, 3).map(match => (
+              <p key={match.candidate.id}>
+                <Link href={`/hr/candidates/${match.candidate.id}`} className="font-semibold underline">
+                  {match.candidate.name}
+                </Link>{' '}
+                — matched on {match.matchedOn.join(', ')}
+                {match.candidate.lastRejectionReason ? ` · previously rejected: ${match.candidate.lastRejectionReason}` : ''}
+              </p>
+            ))}
+            <p className="pt-1 text-[11px]">
+              {exactDuplicate
+                ? 'Use the existing profile so their interview history is not lost.'
+                : 'A shared name and date of birth may be a different person — check before adding.'}
+            </p>
           </div>
-        </div>
+        </HrAlertNotice>
+      )}
 
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button
-            onClick={submit}
-            disabled={saving || resumeUploading || !form.name.trim() || (!form.mobile.trim() && !form.email.trim())}
-            className="gap-2"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} {resumeUploading ? 'Uploading resume…' : 'Add candidate'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <HrFormSection icon={User} title="Contact" tip={REACHABLE_TIP}>
+        <HrControlledField setting={fields.field('name')} className="sm:col-span-2">
+          <Input value={form.name} onChange={event => set('name', event.target.value)} placeholder="Full name, as on their documents" />
+        </HrControlledField>
+        {showMobile && (
+          <div className="min-w-0">
+            <HrFieldLabel setting={fields.field('mobile')} />
+            <HrAdornedInput
+              prefix="+91"
+              inputMode="tel"
+              value={form.mobile}
+              onChange={event => set('mobile', event.target.value)}
+              placeholder="10-digit mobile"
+            />
+          </div>
+        )}
+        <HrControlledField setting={fields.field('email')}>
+          <Input type="email" value={form.email} onChange={event => set('email', event.target.value)} placeholder="name@example.com" />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('dateOfBirth')}>
+          <Input type="date" value={form.dateOfBirth} onChange={event => set('dateOfBirth', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
+          <Textarea rows={2} value={form.address} onChange={event => set('address', event.target.value)} placeholder="House / street, town, district, state, PIN" />
+        </HrControlledField>
+      </HrFormSection>
+
+      <HrFormSection
+        icon={Briefcase}
+        title="Current job"
+        hidden={!anyShown('currentCompany', 'currentDesignation', 'currentLocation', 'noticePeriodDays')}
+      >
+        <HrControlledField setting={fields.field('currentCompany')}>
+          <Input value={form.currentCompany} onChange={event => set('currentCompany', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('currentDesignation')}>
+          <HrSuggestInput
+            value={form.currentDesignation}
+            onChange={value => set('currentDesignation', value)}
+            suggestions={settings.masters.designations}
+            placeholder="Pick or type"
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('currentLocation')}>
+          <Input value={form.currentLocation} onChange={event => set('currentLocation', event.target.value)} placeholder="Town / city" />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('noticePeriodDays')}>
+          <HrAdornedInput suffix="days" type="number" inputMode="numeric" value={form.noticePeriodDays} onChange={event => set('noticePeriodDays', event.target.value)} />
+        </HrControlledField>
+      </HrFormSection>
+
+      <HrFormSection
+        icon={IndianRupee}
+        title="Experience & pay"
+        hidden={!anyShown('totalExperienceYears', 'relevantExperienceYears', 'currentCtc', 'expectedCtc')}
+      >
+        <HrControlledField setting={fields.field('totalExperienceYears')}>
+          <HrAdornedInput suffix="yrs" type="number" inputMode="decimal" value={form.totalExperienceYears} onChange={event => set('totalExperienceYears', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('relevantExperienceYears')}>
+          <HrAdornedInput suffix="yrs" type="number" inputMode="decimal" value={form.relevantExperienceYears} onChange={event => set('relevantExperienceYears', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('currentCtc')}>
+          <HrAdornedInput prefix="₹" suffix="a year" type="number" inputMode="numeric" value={form.currentCtc} onChange={event => set('currentCtc', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('expectedCtc')}>
+          <HrAdornedInput prefix="₹" suffix="a year" type="number" inputMode="numeric" value={form.expectedCtc} onChange={event => set('expectedCtc', event.target.value)} />
+        </HrControlledField>
+      </HrFormSection>
+
+      <HrFormSection icon={GraduationCap} title="Qualification & skills" hidden={!anyShown('qualification', 'skills')}>
+        <HrControlledField setting={fields.field('qualification')} className="sm:col-span-2">
+          <HrSuggestInput
+            value={form.qualification}
+            onChange={value => set('qualification', value)}
+            suggestions={settings.masters.qualifications}
+            placeholder="Pick or type a qualification"
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('skills')} className="sm:col-span-2">
+          <HrTagInput
+            value={form.skills.split(',').map(entry => entry.trim()).filter(Boolean)}
+            onChange={list => set('skills', list.join(', '))}
+            suggestions={settings.masters.skills}
+            placeholder="Type a skill and press Enter…"
+          />
+        </HrControlledField>
+      </HrFormSection>
+
+      <HrFormSection icon={FileText} title="Resume" hidden={!fields.shows('resume')} columns={1}>
+        <ResumeUploadField
+          resume={resume}
+          onResumeChange={setResume}
+          resumeUrl={form.resumeUrl}
+          onResumeUrlChange={value => set('resumeUrl', value)}
+          canUpload={permissions.can('Upload Resume', 'Candidates')}
+          onUploadingChange={setResumeUploading}
+          label={<HrFieldLabel setting={fields.field('resume')} />}
+        />
+      </HrFormSection>
+
+      <HrFormSection icon={Megaphone} title="Source" hidden={!anyShown('source', 'sourceDetail')}>
+        <HrControlledField setting={fields.field('source')}>
+          <Select value={form.source} onValueChange={value => set('source', value as RecruitmentSourceKind)}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent className="max-h-64">
+              {RECRUITMENT_SOURCES.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('sourceDetail')}>
+          <Input value={form.sourceDetail} onChange={event => set('sourceDetail', event.target.value)} placeholder="Agency, portal or referrer" />
+        </HrControlledField>
+      </HrFormSection>
+    </FormDialog>
   );
 }
 
-function DoNotHireDialog({ candidate, onClose }: { candidate: Candidate | null; onClose: () => void }) {
+function DoNotHireDialog({
+  candidate,
+  onClose,
+  settings,
+}: {
+  candidate: Candidate | null;
+  onClose: () => void;
+  settings: HrSettings;
+}) {
   const { toast } = useToast();
   const { actor } = useHrConfig();
+  const fields = useHrFormFields(settings, CANDIDATE_DO_NOT_HIRE_FORM);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -564,19 +637,17 @@ function DoNotHireDialog({ candidate, onClose }: { candidate: Candidate | null; 
               {candidate.doNotHireReason}
             </HrAlertNotice>
           )}
-          <div>
-            <Label className="text-xs">Reason *</Label>
+          <HrControlledField
+            setting={fields.field('reason')}
+            tip="Recorded against your name in the activity log. A flag with no stated reason is not defensible if it is ever questioned."
+          >
             <Textarea
               rows={3}
               value={reason}
               onChange={event => setReason(event.target.value)}
               placeholder={clearing ? 'Why the flag no longer applies' : 'The specific, documented reason'}
             />
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Recorded against your name in the activity log. A flag with no stated reason is not
-              defensible if it is ever questioned.
-            </p>
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>

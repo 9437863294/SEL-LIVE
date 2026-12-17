@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { Loader2, ShieldAlert } from 'lucide-react';
+import { InfoTip } from '@/components/shared/info-tip';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import type { StatusTone } from '@/components/shared/status-badge';
@@ -196,12 +197,15 @@ export function HrField({ label, children, className }: { label: string; childre
 export function HrSection({
   title,
   description,
+  tip,
   actions,
   children,
   className,
 }: {
   title: string;
   description?: string;
+  /** An explanation behind an (i) beside the title, instead of an open description line. */
+  tip?: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
@@ -211,7 +215,10 @@ export function HrSection({
       <CardHeader className="flex-row items-start justify-between gap-3 space-y-0 border-b border-slate-100 px-4 py-3">
         <div className="min-w-0">
           {/* The standard section-heading scale (CardTitle's default). */}
-          <CardTitle>{title}</CardTitle>
+          <div className="flex items-center gap-1.5">
+            <CardTitle>{title}</CardTitle>
+            {tip ? <InfoTip label={`About “${title}”`}>{tip}</InfoTip> : null}
+          </div>
           {description && <CardDescription className="text-xs sm:text-[13px]">{description}</CardDescription>}
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}

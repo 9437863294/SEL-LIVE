@@ -1336,6 +1336,13 @@ export async function syncMeetingToGoogle(input: {
       attendanceRole: typeof data.attendanceRole === 'string' ? data.attendanceRole : null,
     };
   });
+  // Outside guests (an interview's candidate): on the event too, so Google sends them the
+  // invitation and lets them into a Meet that only invited people may enter.
+  for (const guest of Array.isArray(meeting.externalGuests) ? meeting.externalGuests : []) {
+    if (guest && typeof guest.email === 'string' && guest.email.includes('@')) {
+      attendees.push({ email: guest.email, name: typeof guest.name === 'string' ? guest.name : null, attendanceRole: 'Required' });
+    }
+  }
 
   const eventInput: GoogleEventInput = {
     meeting,

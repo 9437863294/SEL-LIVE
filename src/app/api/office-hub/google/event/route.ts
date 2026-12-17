@@ -7,6 +7,7 @@ import type { OfficeHubMeeting } from '@/lib/office-hub-model';
 import {
   canEditMeeting,
   isMeetingOrganizer,
+  managesHrInterviewMeeting,
   resolveOfficeHubCapabilities,
 } from '@/lib/office-hub-permissions';
 import {
@@ -105,7 +106,8 @@ async function handle(request: Request, intent: 'save' | 'cancel') {
        * So the question asked is the one that actually matters: may this person act on this
        * meeting? A completed or cancelled meeting can still need its calendar entry cleaned up.
        */
-      const mayWithdraw = isMeetingOrganizer(meeting, viewer) || capabilities.canCancelAnyMeeting;
+      const mayWithdraw =
+        isMeetingOrganizer(meeting, viewer) || capabilities.canCancelAnyMeeting || managesHrInterviewMeeting(meeting, context.access);
       if (!mayWithdraw) {
         return NextResponse.json(
           { error: 'Only the organizer can withdraw this meeting’s calendar invitation.' },
@@ -114,7 +116,8 @@ async function handle(request: Request, intent: 'save' | 'cancel') {
       }
     } else {
       const verdict = canEditMeeting(meeting, viewer, capabilities);
-      if (!verdict.allowed) {
+      // A meeting HR raised for an interview also answers to whoever manages interviews in HR.
+      if (!verdict.allowed && !managesHrInterviewMeeting(meeting, context.access)) {
         return NextResponse.json({ error: verdict.reason ?? 'Not permitted.' }, { status: 403 });
       }
     }

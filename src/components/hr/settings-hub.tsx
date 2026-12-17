@@ -1,38 +1,50 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { Loader2, Plus, Save, Trash2 } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import {
-  DEFAULT_HR_APPROVAL_RULES,
-  EMPLOYMENT_TYPES,
   HR_APPROVAL_STAGE_LABELS,
   INTERVIEW_ROUNDS,
   REQUIREMENT_PRIORITIES,
-  REQUIREMENT_TYPES,
-  type HrApprovalRule,
   type HrSettings,
 } from '@/lib/hr-requirement';
-import { HrControlError, saveHrSettings } from '@/lib/hr-requirement-service';
+import { compactHrFieldOverrides } from '@/lib/hr-field-control';
+import { HR_FORMS } from '@/lib/hr-fields';
+import { HrControlError, saveHrSettings, type HrSettingsPatch } from '@/lib/hr-requirement-service';
 import { HrAccessDenied, HrAlertNotice, HrLoader, HrSection } from './hr-ui';
 import { useHrConfig, useHrPermissions } from './use-hr-config';
+import { HR_APPROVAL_SETTINGS_PATHS, HrApprovalSettings } from './settings-approvals';
+import { HrFieldControlSettings } from './settings-field-control';
+import { HrOfferLetterSettings } from './settings-offer-letter';
+import { HrInterviewOfficeHubSettings } from './settings-interview-office-hub';
+import { HrMastersSettings } from './settings-masters';
+import { HrDeletedRecords } from './settings-deleted-records';
+import { HrChipToggle, HrTagInput } from './hr-multi-picker';
+
+/** Who an escalation level can notify, in words. */
+const ESCALATION_AUDIENCES = [
+  { value: 'RECRUITER', label: 'Recruiter' },
+  { value: 'REQUESTING_MANAGER', label: 'Requesting manager' },
+  { value: 'DEPARTMENT_HOD', label: 'Department head' },
+  { value: 'HR_MANAGER', label: 'HR manager' },
+  { value: 'HR_HEAD', label: 'HR head' },
+  { value: 'DIRECTOR', label: 'Director' },
+] as const;
 import { PageHeader } from '@/components/shared/page-header';
-import { StatusBadge } from '@/components/shared/status-badge';
 
 /**
  * HR settings, spec section 58.
  *
  * Everything the module's behaviour depends on is configurable from here rather than hard-coded:
- * the masters, the approval matrix of sections 12–13, the CTC tolerance that decides when a
+ * the masters, every approval (on/off, chains and who approves each stage — settings-approvals.tsx),
+ * every form's fields (settings-field-control.tsx), the CTC tolerance that decides when a
  * compensation approval is raised, the SLA targets and escalation ladder, the document checklist and
  * the notification events.
  *
@@ -43,25 +55,47 @@ import { StatusBadge } from '@/components/shared/status-badge';
 
 type SectionKey = keyof HrSettings;
 
+const TABS = [
+  'general', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'documents', 'interviews', 'referrals', 'notifications', 'deleted',
+] as const;
+type TabKey = (typeof TABS)[number];
+
+/** A link such as /hr/settings#approvals (the service's error messages point here) opens that tab. */
+function tabFromHash(): TabKey {
+  if (typeof window === 'undefined') return 'general';
+  const fromHash = window.location.hash.replace('#', '') as TabKey;
+  return TABS.includes(fromHash) ? fromHash : 'general';
+}
+
 export default function HrSettingsHub() {
   const { toast } = useToast();
-  const { settings, actor, loading, refreshSettings } = useHrConfig();
+  const { settings, actor, loading, refreshSettings, users, departments, projects } = useHrConfig();
   const permissions = useHrPermissions();
 
   const [draft, setDraft] = useState<HrSettings>(settings);
-  const [savingSection, setSavingSection] = useState<SectionKey | null>(null);
+  const [savingSection, setSavingSection] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabKey>(tabFromHash);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
 
+  const changeTab = (value: string) => {
+    setTab(value as TabKey);
+    window.history.replaceState(null, '', `#${value}`);
+  };
+
   const canEdit = permissions.can('Edit', 'Settings');
 
-  const save = async (section: SectionKey, label: string) => {
+  const save = (section: SectionKey, label: string) =>
+    persist(section, { [section]: draft[section] } as HrSettingsPatch, [section], label);
+
+  /** Writes `paths` from `patch` (whole), then reloads, under the saving marker `key`. */
+  const persist = async (key: string, patch: HrSettingsPatch, paths: string[], label: string) => {
     if (!actor) return;
-    setSavingSection(section);
+    setSavingSection(key);
     try {
-      await saveHrSettings(actor.organizationId, { [section]: draft[section] } as Partial<HrSettings>, actor);
+      await saveHrSettings(actor.organizationId, patch, actor, paths);
       await refreshSettings();
       toast({ title: `${label} saved` });
     } catch (error) {
@@ -82,23 +116,12 @@ export default function HrSettingsHub() {
       </Button>
     ) : null;
 
-  /** Comma-separated text ↔ string[], for the master lists. */
-  const listField = (value: string[]) => value.join(', ');
-  const parseList = (value: string) =>
-    value
-      .split(',')
-      .map(entry => entry.trim())
-      .filter(Boolean);
-
   if (loading) return <HrLoader label="Loading settings…" />;
   if (!permissions.can('View', 'Settings')) return <HrAccessDenied what="HR settings" />;
 
   return (
     <div>
-      <PageHeader
-        title="HR Settings"
-        description="Spec section 58 — masters, approval matrix, CTC rules, SLA and escalation, checklists and notifications."
-      />
+      <PageHeader title="HR Settings" />
 
       {!canEdit && (
         <div className="mb-3">
@@ -108,18 +131,21 @@ export default function HrSettingsHub() {
         </div>
       )}
 
-      <Tabs defaultValue="general">
+      <Tabs value={tab} onValueChange={changeTab}>
         <TabsList className="mb-3 w-full justify-start overflow-x-auto">
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="masters">Masters</TabsTrigger>
-          <TabsTrigger value="approvals">Approval matrix</TabsTrigger>
+          <TabsTrigger value="approvals">Approvals</TabsTrigger>
+          <TabsTrigger value="fields">Form fields</TabsTrigger>
           <TabsTrigger value="compensation">CTC rules</TabsTrigger>
           <TabsTrigger value="sla">SLA &amp; escalation</TabsTrigger>
           <TabsTrigger value="offers">Offers</TabsTrigger>
+          <TabsTrigger value="letter">Offer letter</TabsTrigger>
           <TabsTrigger value="documents">Documents</TabsTrigger>
           <TabsTrigger value="interviews">Interviews</TabsTrigger>
           <TabsTrigger value="referrals">Referrals</TabsTrigger>
           <TabsTrigger value="notifications">Notifications</TabsTrigger>
+          <TabsTrigger value="deleted">Deleted records</TabsTrigger>
         </TabsList>
 
         {/* ── General ── */}
@@ -220,211 +246,57 @@ export default function HrSettingsHub() {
 
         {/* ── Masters ── */}
         <TabsContent value="masters">
-          <HrSection
-            title="Masters"
-            description="Grades, designations, qualifications, skills and talent-pool categories."
-            actions={<SaveButton section="masters" label="Masters" />}
-          >
-            {/*
-              Stated up front because it is the first thing someone looks for here and does not find.
-              Department and project are app-wide records shared with Payroll, Attendance and the
-              project modules; a second copy kept in HR would drift from them.
-            */}
-            <div className="mb-4">
-              <HrAlertNotice tone="blue" title="Department, project and location are global">
-                HR reads them from the app-wide records, so they stay the same everywhere. Maintain
-                them in{' '}
-                <Link href="/settings/department" className="font-semibold underline">
-                  Settings → Manage Department
-                </Link>{' '}
-                and{' '}
-                <Link href="/settings/project" className="font-semibold underline">
-                  Settings → Manage Project
-                </Link>
-                . A requirement&apos;s location follows the project it is raised against.
-              </HrAlertNotice>
-            </div>
-
-            <div className="space-y-3">
-              {(
-                [
-                  ['grades', 'Grades', 'e.g. M1, M2, M3, E1, S1'],
-                  ['seniorManagementGrades', 'Senior management grades', 'These route through the senior-management approval chain (spec section 13).'],
-                  ['designations', 'Designations', ''],
-                  ['qualifications', 'Qualifications', ''],
-                  ['skills', 'Skills', 'Offered as suggestions on the requirement wizard.'],
-                  ['talentPoolCategories', 'Talent pool categories', ''],
-                ] as const
-              ).map(([key, label, hint]) => (
-                <div key={key}>
-                  <Label className="text-xs">{label}</Label>
-                  <Textarea
-                    rows={2}
-                    disabled={!canEdit}
-                    value={listField(draft.masters[key] as string[])}
-                    onChange={event =>
-                      setDraft(prev => ({ ...prev, masters: { ...prev.masters, [key]: parseList(event.target.value) } }))
-                    }
-                    placeholder="Comma separated"
-                  />
-                  {hint && <p className="mt-1 text-[11px] text-muted-foreground">{hint}</p>}
-                </div>
-              ))}
-
-              {/* CTC bands per grade — what section 9's band check reads. */}
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <Label className="text-xs">CTC bands by grade</Label>
-                  {canEdit && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="gap-1.5"
-                      onClick={() =>
-                        setDraft(prev => ({
-                          ...prev,
-                          masters: { ...prev.masters, ctcBands: [...prev.masters.ctcBands, { grade: '', min: 0, max: 0 }] },
-                        }))
-                      }
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Add band
-                    </Button>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  {draft.masters.ctcBands.map((band, index) => (
-                    <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                      <Input
-                        disabled={!canEdit}
-                        placeholder="Grade"
-                        value={band.grade}
-                        onChange={event =>
-                          setDraft(prev => {
-                            const bands = [...prev.masters.ctcBands];
-                            bands[index] = { ...bands[index], grade: event.target.value };
-                            return { ...prev, masters: { ...prev.masters, ctcBands: bands } };
-                          })
-                        }
-                      />
-                      <Input
-                        type="number"
-                        inputMode="decimal"
-                        disabled={!canEdit}
-                        placeholder="Minimum"
-                        value={band.min || ''}
-                        onChange={event =>
-                          setDraft(prev => {
-                            const bands = [...prev.masters.ctcBands];
-                            bands[index] = { ...bands[index], min: Number(event.target.value) || 0 };
-                            return { ...prev, masters: { ...prev.masters, ctcBands: bands } };
-                          })
-                        }
-                      />
-                      <Input
-                        type="number"
-                        inputMode="decimal"
-                        disabled={!canEdit}
-                        placeholder="Maximum"
-                        value={band.max || ''}
-                        onChange={event =>
-                          setDraft(prev => {
-                            const bands = [...prev.masters.ctcBands];
-                            bands[index] = { ...bands[index], max: Number(event.target.value) || 0 };
-                            return { ...prev, masters: { ...prev.masters, ctcBands: bands } };
-                          })
-                        }
-                      />
-                      {canEdit && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="text-rose-700"
-                          onClick={() =>
-                            setDraft(prev => ({
-                              ...prev,
-                              masters: { ...prev.masters, ctcBands: prev.masters.ctcBands.filter((_, i) => i !== index) },
-                            }))
-                          }
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                  {draft.masters.ctcBands.length === 0 && (
-                    <p className="text-xs text-muted-foreground">
-                      With no bands configured, no requirement or offer is checked against a salary ceiling.
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          </HrSection>
+          <HrMastersSettings
+            masters={draft.masters}
+            onChange={masters => setDraft(prev => ({ ...prev, masters }))}
+            canEdit={canEdit}
+            saving={savingSection === 'masters'}
+            onSave={() => save('masters', 'Masters')}
+          />
         </TabsContent>
 
-        {/* ── Approval matrix ── */}
+        {/* ── Approvals ── */}
         <TabsContent value="approvals">
-          <HrSection
-            title="Approval matrix"
-            description="Spec sections 12 and 13. The most specific matching rule wins, so order does not decide the outcome."
-            actions={<SaveButton section="approvals" label="Approval matrix" />}
-          >
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <Label className="text-xs">Default stage turnaround (business hours)</Label>
-                  <Input
-                    type="number"
-                    inputMode="decimal"
-                    disabled={!canEdit}
-                    value={draft.approvals.defaultStageTatHours}
-                    onChange={event =>
-                      setDraft(prev => ({
-                        ...prev,
-                        approvals: { ...prev.approvals, defaultStageTatHours: Number(event.target.value) || 24 },
-                      }))
-                    }
-                  />
-                </div>
-              </div>
-            </div>
+          <HrApprovalSettings
+            draft={draft}
+            setDraft={setDraft}
+            canEdit={canEdit}
+            saving={savingSection === 'approvals'}
+            users={users}
+            departments={departments}
+            projects={projects}
+            onSave={() =>
+              persist(
+                'approvals',
+                {
+                  approvals: draft.approvals,
+                  compensation: {
+                    approvalEnabled: draft.compensation.approvalEnabled !== false,
+                    approvalStages: draft.compensation.approvalStages || [],
+                  },
+                  offers: {
+                    requireOfferApproval: Boolean(draft.offers.requireOfferApproval),
+                    approvalStages: draft.offers.approvalStages || [],
+                  },
+                },
+                HR_APPROVAL_SETTINGS_PATHS,
+                'Approval settings',
+              )
+            }
+          />
+        </TabsContent>
 
-            <div className="mb-3 space-y-2">
-              {(
-                [
-                  ['skipSelfApproval', 'Skip a stage when its only approver raised the request'],
-                  ['allowDelegation', 'Allow an approver to delegate their stage'],
-                  ['allowForward', 'Allow an approver to forward for advice'],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-                  <span className="text-sm text-slate-800">{label}</span>
-                  <Switch
-                    checked={Boolean(draft.approvals[key])}
-                    disabled={!canEdit}
-                    onCheckedChange={value => setDraft(prev => ({ ...prev, approvals: { ...prev.approvals, [key]: value } }))}
-                  />
-                </label>
-              ))}
-            </div>
-
-            <RuleEditor
-              rules={draft.approvals.rules || []}
-              canEdit={canEdit}
-              onChange={rules => setDraft(prev => ({ ...prev, approvals: { ...prev.approvals, rules } }))}
-            />
-
-            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-xs font-medium text-slate-700">Fallback chain</p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
-                Used when no rule matches, so a submitted requirement is never left with nobody to approve it:{' '}
-                {(draft.approvals.fallbackStages || [])
-                  .map(stage => HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key)
-                  .join(' → ') || 'not configured'}
-                .
-              </p>
-            </div>
-          </HrSection>
+        {/* ── Form fields ── */}
+        <TabsContent value="fields">
+          <HrFieldControlSettings
+            overrides={draft.fields || {}}
+            onChange={fields => setDraft(prev => ({ ...prev, fields }))}
+            canEdit={canEdit}
+            saving={savingSection === 'fields'}
+            onSave={() =>
+              persist('fields', { fields: compactHrFieldOverrides(HR_FORMS, draft.fields || {}) }, ['fields'], 'Form fields')
+            }
+          />
         </TabsContent>
 
         {/* ── Compensation ── */}
@@ -473,11 +345,18 @@ export default function HrSettingsHub() {
             </label>
 
             <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-xs font-medium text-slate-700">Compensation approval chain</p>
+              <p className="text-xs font-medium text-slate-700">
+                Compensation approval is {draft.compensation.approvalEnabled === false ? 'switched off' : 'on'}
+              </p>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
-                {(draft.compensation.approvalStages || [])
-                  .map(stage => HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key)
-                  .join(' → ') || 'not configured'}
+                {draft.compensation.approvalEnabled === false
+                  ? 'Selections outside the band are flagged but not routed. '
+                  : `${(draft.compensation.approvalStages || [])
+                      .map(stage => stage.label || HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key)
+                      .join(' → ') || 'No stages'}. `}
+                <button type="button" className="font-semibold text-indigo-700 underline" onClick={() => changeTab('approvals')}>
+                  Change it under Approvals
+                </button>
               </p>
             </div>
           </HrSection>
@@ -573,17 +452,15 @@ export default function HrSettingsHub() {
                         })
                       }
                     />
-                    <Input
+                    <HrChipToggle
+                      className="self-center"
                       disabled={!canEdit}
-                      value={level.notify.join(', ')}
-                      placeholder="RECRUITER, HR_MANAGER, HR_HEAD, DEPARTMENT_HOD, DIRECTOR"
-                      onChange={event =>
+                      options={ESCALATION_AUDIENCES.map(entry => ({ value: entry.value, label: entry.label }))}
+                      value={level.notify as string[]}
+                      onChange={notify =>
                         setDraft(prev => {
                           const ladder = [...prev.sla.escalationLadder];
-                          ladder[index] = {
-                            ...ladder[index],
-                            notify: parseList(event.target.value.toUpperCase()) as typeof level.notify,
-                          };
+                          ladder[index] = { ...ladder[index], notify: notify as typeof level.notify };
                           return { ...prev, sla: { ...prev.sla, escalationLadder: ladder } };
                         })
                       }
@@ -656,7 +533,6 @@ export default function HrSettingsHub() {
             <div className="mt-3 space-y-2">
               {(
                 [
-                  ['requireOfferApproval', 'Offers need approval before they can be sent'],
                   ['enableCandidatePortal', 'Give candidates a secure link to accept online'],
                   ['requireSignedCopy', 'Require a signed copy before recording an acceptance'],
                 ] as const
@@ -672,6 +548,17 @@ export default function HrSettingsHub() {
               ))}
             </div>
           </HrSection>
+        </TabsContent>
+
+        {/* ── Offer letter ── */}
+        <TabsContent value="letter">
+          <HrOfferLetterSettings
+            template={draft.offers.letter}
+            onChange={letter => setDraft(prev => ({ ...prev, offers: { ...prev.offers, letter } }))}
+            canEdit={canEdit}
+            saving={savingSection === 'letter'}
+            onSave={() => persist('letter', { offers: { letter: draft.offers.letter } }, ['offers.letter'], 'Offer letter')}
+          />
         </TabsContent>
 
         {/* ── Documents ── */}
@@ -699,17 +586,21 @@ export default function HrSettingsHub() {
 
             <div className="mb-3">
               <Label className="text-xs">Reminder days before joining</Label>
-              <Input
+              <HrTagInput
                 disabled={!canEdit}
-                value={draft.documents.reminderDays.join(', ')}
-                onChange={event =>
+                value={draft.documents.reminderDays.map(String)}
+                suggestions={['30', '14', '7', '5', '3', '2', '1', '0']}
+                placeholder="Days before joining, then Enter"
+                validate={entry => {
+                  const days = Math.round(Number(entry));
+                  return Number.isFinite(days) && days >= 0 && days <= 365 ? String(days) : null;
+                }}
+                onChange={days =>
                   setDraft(prev => ({
                     ...prev,
                     documents: {
                       ...prev.documents,
-                      reminderDays: parseList(event.target.value)
-                        .map(Number)
-                        .filter(value => Number.isFinite(value)),
+                      reminderDays: days.map(Number).sort((a, b) => b - a),
                     },
                   }))
                 }
@@ -799,7 +690,13 @@ export default function HrSettingsHub() {
         </TabsContent>
 
         {/* ── Interviews ── */}
-        <TabsContent value="interviews">
+        <TabsContent value="interviews" className="space-y-3">
+          <HrInterviewOfficeHubSettings
+            value={draft.interviews.officeHub}
+            onChange={officeHub => setDraft(prev => ({ ...prev, interviews: { ...prev.interviews, officeHub } }))}
+            canEdit={canEdit}
+            actions={<SaveButton section="interviews" label="Interview settings" />}
+          />
           <HrSection
             title="Interview settings"
             description="Spec sections 24 to 26."
@@ -807,23 +704,13 @@ export default function HrSettingsHub() {
           >
             <div className="mb-3">
               <Label className="text-xs">Interview rounds in use</Label>
-              <Textarea
-                rows={2}
+              <HrChipToggle
+                className="mt-1"
                 disabled={!canEdit}
-                value={draft.interviews.rounds.join(', ')}
-                onChange={event =>
-                  setDraft(prev => ({
-                    ...prev,
-                    interviews: {
-                      ...prev.interviews,
-                      rounds: parseList(event.target.value) as typeof prev.interviews.rounds,
-                    },
-                  }))
-                }
+                options={INTERVIEW_ROUNDS.map(round => ({ value: round, label: round }))}
+                value={draft.interviews.rounds}
+                onChange={rounds => setDraft(prev => ({ ...prev, interviews: { ...prev.interviews, rounds } }))}
               />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Available: {INTERVIEW_ROUNDS.join(', ')}.
-              </p>
             </div>
 
             <div className="mb-3">
@@ -952,109 +839,11 @@ export default function HrSettingsHub() {
             </div>
           </HrSection>
         </TabsContent>
+        {/* ── Deleted records ── */}
+        <TabsContent value="deleted">
+          <HrDeletedRecords actor={actor} />
+        </TabsContent>
       </Tabs>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------------------------------------
- * Approval rule editor (spec sections 12, 13)
- * ---------------------------------------------------------------------------------------------- */
-
-function RuleEditor({
-  rules,
-  canEdit,
-  onChange,
-}: {
-  rules: HrApprovalRule[];
-  canEdit: boolean;
-  onChange: (rules: HrApprovalRule[]) => void;
-}) {
-  const update = (index: number, patch: Partial<HrApprovalRule>) => {
-    const next = [...rules];
-    next[index] = { ...next[index], ...patch };
-    onChange(next);
-  };
-
-  const conditionSummary = (rule: HrApprovalRule) => {
-    const when = rule.when || {};
-    const parts: string[] = [];
-    if (when.requirementTypes?.length) parts.push(when.requirementTypes.join(' / '));
-    if (when.employmentTypes?.length) parts.push(when.employmentTypes.join(' / '));
-    if (when.priorities?.length) parts.push(`priority ${when.priorities.join(' / ')}`);
-    if (when.grades?.length) parts.push(`grade ${when.grades.join(' / ')}`);
-    if (when.seniorManagement !== undefined) parts.push(when.seniorManagement ? 'senior management' : 'not senior management');
-    if (when.salaryIncrease !== undefined) parts.push(when.salaryIncrease ? 'with salary increase' : 'no salary increase');
-    if (when.ctcAboveBand !== undefined) parts.push(when.ctcAboveBand ? 'CTC above band' : 'CTC within band');
-    if (when.withinManpowerPlan !== undefined) parts.push(when.withinManpowerPlan ? 'within plan' : 'outside plan');
-    if (when.aboveSanctionedStrength !== undefined) {
-      parts.push(when.aboveSanctionedStrength ? 'above sanctioned strength' : 'within sanctioned strength');
-    }
-    if (when.minPositions !== undefined) parts.push(`${when.minPositions}+ positions`);
-    if (when.minAnnualCost !== undefined) parts.push(`annual cost ≥ ${when.minAnnualCost}`);
-    return parts.length ? parts.join(', ') : 'matches everything';
-  };
-
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <Label className="text-xs">Rules ({rules.length})</Label>
-        {canEdit && rules.length === 0 && (
-          <Button size="sm" variant="outline" onClick={() => onChange(DEFAULT_HR_APPROVAL_RULES)}>
-            Load the default matrix
-          </Button>
-        )}
-      </div>
-
-      {rules.map((rule, index) => (
-        <div key={rule.id || index} className="rounded-lg border border-slate-200 bg-white p-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="truncate text-sm font-medium text-slate-800">{rule.name}</p>
-                {rule.fastTrack && (
-                  <Badge variant="danger">fast track</Badge>
-                )}
-                {rule.active === false && <StatusBadge status="inactive" tone="neutral">inactive</StatusBadge>}
-              </div>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">When: {conditionSummary(rule)}</p>
-              <p className="mt-0.5 text-[11px] text-slate-600">
-                {(rule.stages || []).map(stage => HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key).join(' → ')}
-              </p>
-            </div>
-
-            {canEdit && (
-              <div className="flex shrink-0 items-center gap-2">
-                <Switch
-                  checked={rule.active !== false}
-                  onCheckedChange={value => update(index, { active: value })}
-                />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="text-rose-700"
-                  onClick={() => onChange(rules.filter((_, i) => i !== index))}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
-      ))}
-
-      {rules.length === 0 && (
-        <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-muted-foreground">
-          No rules configured. Every submitted requirement will use the fallback chain below.
-        </p>
-      )}
-
-      <p className="text-[11px] text-muted-foreground">
-        Rules cover the conditions of spec section 13 — requirement type, employment type, priority, grade,
-        senior management, salary increase, CTC above band, within or above the sanctioned plan, position count
-        and annual cost. Editing a rule&apos;s conditions and stages in place is planned; for now, load the
-        default matrix and switch off what does not apply.
-      </p>
     </div>
   );
 }

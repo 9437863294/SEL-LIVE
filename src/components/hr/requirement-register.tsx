@@ -20,6 +20,7 @@ import {
 } from '@/lib/hr-requirement';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
+  HrCellLink,
   HrDataList,
   HrEmptyState,
   HrFillBar,
@@ -29,6 +30,7 @@ import {
   hrSlaLabel,
   type HrListColumn,
 } from './hr-ui';
+import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -196,9 +198,9 @@ export default function RequirementRegister({
       header: 'Requirement',
       mobile: 'title',
       cell: row => (
-        <Link href={`/hr/requirements/${row.id}`} className="font-medium text-indigo-700 hover:underline">
+        <HrCellLink href={`/hr/requirements/${row.id}`} className="font-medium text-indigo-700 hover:underline">
           {row.requirementNumber}
-        </Link>
+        </HrCellLink>
       ),
     },
     {
@@ -273,6 +275,20 @@ export default function RequirementRegister({
         </StatusBadge>
       ),
     },
+    // Only for those who may delete: a footer column makes every phone card a plain card (the
+    // requirement number stays a link), and an empty one would draw a bare divider under each.
+    ...(permissions.can('Delete', 'Requirements')
+      ? [
+          {
+            header: 'Actions',
+            mobile: 'footer' as const,
+            className: 'w-10',
+            cell: (row: (typeof filtered)[number]) => (
+              <HrDeleteButton kind="requirement" id={row.id} name={row.requirementNumber} />
+            ),
+          },
+        ]
+      : []),
   ];
 
   const activeFilterCount = [departmentId, projectId, statusFilter, priority, requirementType, recruiterId].filter(

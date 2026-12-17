@@ -22,10 +22,37 @@ import { db } from '@/lib/firebase';
 import { withCreateAudit, withUpdateAudit, type AuditActor } from '@/lib/audit-fields';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotification } from '@/lib/notifications';
+import { hrFormFields } from '@/lib/hr-field-control';
+import { guardInFlight } from '@/lib/hr-in-flight';
 import {
+  HR_DELETABLE,
+  deletedWithMarker,
+  hrDeleteBlocker,
+  isFinishedApplication,
+  hrRecordRef,
+  hrRestoreBlocker,
+  isHrDeleted,
+  liveHrRecords,
+  type HrDeletableKind,
+  type HrDeleteRelated,
+} from '@/lib/hr-delete';
+import { REQUIREMENT_FORM, type RequirementFieldKey } from '@/lib/hr-fields/requirement';
+import {
+  defaultOfferLetterEdition,
+  formatLetterReference,
+  letterFinancialYear,
+  sanitizeOfferLetterEdition,
+  sanitizeOfferLetterTemplate,
+  todayLetterDate,
+  type OfferLetterEdition,
+} from '@/lib/hr-offer-letter';
+import {
+  DEFAULT_APPROVAL_ACTIONS,
   DEFAULT_HR_SETTINGS,
   HR_COLLECTIONS,
   annualManpowerCost,
+  approvalActionAllowed,
+  approvalActionNeedsRemarks,
   canReleaseOffer,
   canReviseFeedback,
   ctcIncreasePercent,
@@ -60,6 +87,7 @@ import {
   type CompensationApproval,
   type DocumentVerificationStatus,
   type HrApprovalStage,
+  type HrApproverContextSnapshot,
   type HrEntityType,
   type HrOffer,
   type HrRequirement,
@@ -120,6 +148,7 @@ const requireActor = (actor: HrActor | null | undefined): HrActor => {
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
+
 /* ------------------------------------------------------------------------------------------------
  * Settings
  * ---------------------------------------------------------------------------------------------- */
@@ -140,28 +169,72 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
     ...saved,
     organizationId,
     general: { ...base.general, ...(saved.general || {}) },
-    approvals: { ...base.approvals, ...(saved.approvals || {}) },
+    approvals: { ...base.approvals, ...(saved.approvals || {}), actions: savedApprovalActions(saved.approvals) },
     sla: { ...base.sla, ...(saved.sla || {}) },
     compensation: { ...base.compensation, ...(saved.compensation || {}) },
-    offers: { ...base.offers, ...(saved.offers || {}) },
+    offers: { ...base.offers, ...(saved.offers || {}), letter: sanitizeOfferLetterTemplate(saved.offers?.letter) },
     documents: { ...base.documents, ...(saved.documents || {}) },
-    interviews: { ...base.interviews, ...(saved.interviews || {}) },
+    interviews: {
+      ...base.interviews,
+      ...(saved.interviews || {}),
+      officeHub: { ...base.interviews.officeHub, ...(saved.interviews?.officeHub || {}) },
+    },
     notifications: { ...base.notifications, ...(saved.notifications || {}) },
     referrals: { ...base.referrals, ...(saved.referrals || {}) },
-    masters: { ...base.masters, ...(saved.masters || {}) },
+    masters: mastersOverDefaults(base.masters, saved.masters),
+    fields: { ...(saved.fields || {}) },
   };
 }
 
+/**
+ * The masters, each list falling back to the shipped one when it was never saved or saved empty —
+ * an empty grade or designation list leaves every picker in the module with nothing to offer. CTC
+ * bands have no shipped values (they are the organisation's money), so they are taken as saved.
+ */
+function mastersOverDefaults(base: HrSettings['masters'], saved: Partial<HrSettings['masters']> | undefined): HrSettings['masters'] {
+  const merged = { ...base, ...(saved || {}) };
+  const lists = ['grades', 'seniorManagementGrades', 'designations', 'qualifications', 'skills', 'talentPoolCategories'] as const;
+  for (const key of lists) {
+    const value = saved?.[key];
+    merged[key] = Array.isArray(value) && value.length > 0 ? value : base[key];
+  }
+  merged.ctcBands = Array.isArray(saved?.ctcBands) ? saved.ctcBands : base.ctcBands;
+  return merged;
+}
+
+/**
+ * The approver actions HR allows. A document saved before `actions` existed carried two switches,
+ * `allowDelegation` and `allowForward`; a switched-off one is honoured rather than silently undone.
+ */
+function savedApprovalActions(saved: Partial<HrSettings['approvals']> | undefined): ApprovalAction[] {
+  if (Array.isArray(saved?.actions)) return saved.actions;
+  const legacy = (saved || {}) as { allowDelegation?: boolean; allowForward?: boolean };
+  return DEFAULT_APPROVAL_ACTIONS.filter(action => !(action === 'Delegate' && legacy.allowDelegation === false))
+    .filter(action => !(action === 'Forward' && legacy.allowForward === false));
+}
+
+/** A settings save: whole sections, or single keys inside one (`{ compensation: { approvalEnabled } }`). */
+export type HrSettingsPatch = { [Section in keyof HrSettings]?: HrSettings[Section] extends object ? Partial<HrSettings[Section]> : HrSettings[Section] };
+
+/**
+ * Saves part of the HR settings.
+ *
+ * Each path in `paths` is written whole — `'approvals'` replaces the section, `'compensation.approvalStages'`
+ * replaces that one key — and everything not named is left as it is. Whole, not deep-merged: a merge
+ * keeps keys the screen has removed, so a field override HR reset, or a stage HR deleted from a
+ * map, would come back on the next load. By default every section in the patch is written whole.
+ */
 export async function saveHrSettings(
   organizationId: string,
-  patch: Partial<HrSettings>,
+  patch: HrSettingsPatch,
   actor: HrActor,
+  paths: string[] = Object.keys(patch),
 ): Promise<void> {
   const acting = requireActor(actor);
   await setDoc(
     doc(db, HR_COLLECTIONS.settings, organizationId),
     { ...patch, organizationId, ...withUpdateAudit(acting) },
-    { merge: true },
+    { mergeFields: [...paths, 'organizationId', 'updatedBy', 'updatedByName', 'updatedAt'] },
   );
   await logHrActivity({
     actor: acting,
@@ -371,7 +444,7 @@ const ESCALATION_ROLES: Record<string, string[]> = {
 
 const docsFor = async <T>(collectionName: string, organizationId: string): Promise<T[]> => {
   const snapshot = await getDocs(query(collection(db, collectionName), where('organizationId', '==', organizationId)));
-  return snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as T);
+  return liveHrRecords(snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as unknown as T & { isDeleted?: boolean }));
 };
 
 export const loadRequirements = (organizationId: string) => docsFor<HrRequirement>(HR_COLLECTIONS.requirements, organizationId);
@@ -387,14 +460,14 @@ export async function loadApplicationsForRequirement(requirementId: string): Pro
   const snapshot = await getDocs(
     query(collection(db, HR_COLLECTIONS.applications), where('requirementId', '==', requirementId)),
   );
-  return snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as CandidateApplication);
+  return liveHrRecords(snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as CandidateApplication & { isDeleted?: boolean }));
 }
 
 export async function loadApplicationsForCandidate(candidateId: string): Promise<CandidateApplication[]> {
   const snapshot = await getDocs(
     query(collection(db, HR_COLLECTIONS.applications), where('candidateId', '==', candidateId)),
   );
-  return snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as CandidateApplication);
+  return liveHrRecords(snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as CandidateApplication & { isDeleted?: boolean }));
 }
 
 export async function loadRequirementActivity(requirementId: string) {
@@ -426,20 +499,69 @@ export type RequirementInput = Omit<
   | 'updatedByName'
 >;
 
+/**
+ * The requirement's values under the wizard's field keys, for the field-control check.
+ *
+ * Numeric fields are left out on purpose: the wizard sends a blank number as 0 or nothing, so the
+ * service cannot tell "left blank" from "0" — the wizard checks those itself, from what was typed.
+ */
+function requirementFieldValues(input: RequirementInput): Partial<Record<RequirementFieldKey, unknown>> {
+  const replacement = REPLACEMENT_REQUIREMENT_TYPES.includes(input.requirementType);
+  const skills = input.skills;
+  const why = input.justification;
+  return {
+    projectId: input.projectId,
+    siteName: input.siteName,
+    location: input.location,
+    requestingManagerId: input.requestingManagerId,
+    requirementOwnerId: input.requirementOwnerId,
+    ...(replacement
+      ? { requirementReason: input.requirementReason, replacementLastWorkingDate: input.replacement?.lastWorkingDate }
+      : {}),
+    grade: input.grade,
+    reportingToId: input.reportingToId,
+    requiredJoiningDate: input.requiredJoiningDate,
+    shift: input.shift,
+    travelRequirement: input.travelRequirement,
+    qualification: input.qualification,
+    specialization: input.specialization,
+    primarySkills: skills?.primarySkills,
+    secondarySkills: skills?.secondarySkills,
+    mandatorySkills: skills?.mandatorySkills,
+    preferredSkills: skills?.preferredSkills,
+    domain: skills?.domain,
+    industryExperience: skills?.industryExperience,
+    projectExperience: skills?.projectExperience,
+    certifications: skills?.certifications,
+    softwareKnowledge: skills?.softwareKnowledge,
+    equipmentExperience: skills?.equipmentExperience,
+    costCentre: input.budget?.costCentre,
+    businessJustification: why?.businessJustification,
+    currentWorkload: why?.currentWorkload,
+    projectRequirement: why?.projectRequirement,
+    clientRequirement: why?.clientRequirement,
+    whyExistingManpowerInsufficient: why?.whyExistingManpowerInsufficient,
+    impactIfVacant: why?.impactIfVacant,
+    notes: input.notes,
+  };
+}
+
+/**
+ * The checks every requirement save passes. What is mandatory beyond the locked fields is HR's call
+ * (Settings › Form fields), read from the same settings the wizard renders from.
+ */
 function validateRequirementInput(input: RequirementInput, settings: HrSettings) {
+  const fields = hrFormFields(settings.fields, REQUIREMENT_FORM);
+
   if (!input.departmentId) throw new HrControlError('Select the department raising this requirement.');
   if (!input.designation?.trim()) throw new HrControlError('Select the designation.');
-  if (!input.jobTitle?.trim()) throw new HrControlError('Enter the job title.');
-  if (!input.grade?.trim()) throw new HrControlError('Select the grade.');
   if (!input.requestedQuantity || input.requestedQuantity < 1) {
     throw new HrControlError('Enter how many positions are required.');
   }
-  if (!input.employmentType) throw new HrControlError('Select the employment type.');
-  if (!input.requiredJoiningDate) throw new HrControlError('Enter the required joining date.');
-  if (!input.qualification?.trim()) throw new HrControlError('Enter the minimum qualification.');
-  if (input.minExperienceYears === undefined || input.minExperienceYears === null) {
-    throw new HrControlError('Enter the minimum experience required.');
-  }
+
+  const gap = fields.missing(requirementFieldValues(input));
+  if (gap) throw new HrControlError(`${gap} is required.`);
+
   if (
     input.maxExperienceYears !== undefined &&
     Number(input.maxExperienceYears) > 0 &&
@@ -453,8 +575,8 @@ function validateRequirementInput(input: RequirementInput, settings: HrSettings)
     throw new HrControlError('Select the employee being replaced.');
   }
 
-  // Spec section 10 — headcount-adding requirements owe a justification.
-  if (settings.general.requireJustificationForNewPositions) {
+  // Spec section 10 — headcount-adding requirements owe a justification, unless HR hid the field.
+  if (settings.general.requireJustificationForNewPositions && fields.shows('businessJustification')) {
     const adding = ['New Position', 'Additional Manpower', 'Expansion', 'Management Requirement'];
     if (adding.includes(input.requirementType) && !input.justification?.businessJustification?.trim()) {
       throw new HrControlError('A business justification is required for a new position.');
@@ -478,7 +600,7 @@ function validateRequirementInput(input: RequirementInput, settings: HrSettings)
  * gathering attachments and approvals off-system — an EPC requisition routinely gets discussed
  * before it is submitted, and a draft nobody can refer to gets re-created instead of finished.
  */
-export async function createRequirement(
+async function createRequirementUnguarded(
   input: RequirementInput,
   actor: HrActor,
 ): Promise<{ id: string; requirementNumber: string }> {
@@ -552,7 +674,7 @@ export async function createRequirement(
  * frozen (control rule 63.3): scope comes down through cancelling positions or partial closure, so
  * that "what was approved" stays answerable for the rest of the requirement's life.
  */
-export async function updateRequirement(
+async function updateRequirementUnguarded(
   requirementId: string,
   patch: Partial<RequirementInput>,
   actor: HrActor,
@@ -650,8 +772,8 @@ export async function evaluateAgainstManpowerPlan(
 
   const snapshot = await getDocs(query(collection(db, HR_COLLECTIONS.manpowerPlans), ...constraints));
   const plans = snapshot.docs
-    .map(entry => ({ id: entry.id, ...entry.data() }) as { id: string; approvedStrength?: number; existingStrength?: number; status?: string })
-    .filter(plan => plan.status !== 'Closed');
+    .map(entry => ({ id: entry.id, ...entry.data() }) as { id: string; approvedStrength?: number; existingStrength?: number; status?: string; isDeleted?: boolean })
+    .filter(plan => plan.status !== 'Closed' && !isHrDeleted(plan));
 
   if (plans.length === 0) {
     // No plan row for this designation: the requirement is by definition not covered by a sanction,
@@ -675,6 +797,98 @@ export async function evaluateAgainstManpowerPlan(
 
 function stageLabel(stage: HrApprovalStage): string {
   return stage.label || HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key;
+}
+
+/**
+ * Fills in `roleByUserId` when a chain has a role stage and the caller sent none.
+ *
+ * Role stages resolve against everyone's role, and only some screens pass that map. Without it a
+ * role stage silently resolved to nobody: every compensation approval failed with "no approver is
+ * configured", and every offer approval fell through to whoever held Offers › Approve.
+ */
+async function withRoleDirectory<T extends StageApproverContext>(context: T, stages: HrApprovalStage[]): Promise<T> {
+  if (context.roleByUserId && Object.keys(context.roleByUserId).length > 0) return context;
+  if (!stages.some(stage => stage.assignmentType === 'Role-based')) return context;
+  const snapshot = await getDocs(collection(db, 'users'));
+  const roleByUserId: Record<string, string> = {};
+  snapshot.forEach(entry => {
+    const data = entry.data() as { role?: string; status?: string };
+    if (data.status !== 'Inactive' && data.role) roleByUserId[entry.id] = data.role;
+  });
+  return { ...context, roleByUserId };
+}
+
+/** The requirement's people, for stages that go to its manager, department head or project head. */
+function approverSnapshotFor(
+  requirement: Pick<HrRequirement, 'departmentId' | 'projectId' | 'departmentHodId' | 'projectHeadId' | 'requestingManagerId'> | null,
+): HrApproverContextSnapshot {
+  return {
+    departmentId: requirement?.departmentId || null,
+    projectId: requirement?.projectId || null,
+    departmentHodId: requirement?.departmentHodId || null,
+    projectHeadId: requirement?.projectHeadId || null,
+    requestingManagerId: requirement?.requestingManagerId || null,
+  };
+}
+
+/** A stored snapshot plus whatever the caller knows, as `resolveStageApprovers` reads it. */
+function contextFromSnapshot(snapshot: HrApproverContextSnapshot | undefined, extra: StageApproverContext = {}): StageApproverContext {
+  return {
+    ...extra,
+    departmentId: snapshot?.departmentId || extra.departmentId,
+    projectId: snapshot?.projectId || extra.projectId,
+    departmentHodId: extra.departmentHodId || snapshot?.departmentHodId || undefined,
+    projectHeadId: extra.projectHeadId || snapshot?.projectHeadId || undefined,
+    requestingManagerId: extra.requestingManagerId || snapshot?.requestingManagerId || undefined,
+  };
+}
+
+/**
+ * The next stage, from `fromIndex`, that has someone to decide it.
+ *
+ * An optional stage nobody resolves to is skipped. A mandatory one is a configuration gap: with
+ * `onGap: 'throw'` it stops the step with a message pointing at the settings (compensation, where
+ * money is at stake); with `onGap: 'open'` the stage waits with no named approver, which the offer
+ * rules hand to holders of Offers › Approve.
+ */
+function nextStageWithApprovers(
+  stages: HrApprovalStage[],
+  fromIndex: number,
+  context: StageApproverContext,
+  options: { what: string; onGap: 'throw' | 'open' },
+): { index: number; stage: HrApprovalStage; approvers: string[] } | null {
+  for (let index = fromIndex; index < stages.length; index += 1) {
+    const stage = stages[index];
+    const approvers = resolveStageApprovers(stage, context);
+    if (approvers.length > 0) return { index, stage, approvers };
+    if (stage.optional) continue;
+    if (options.onGap === 'open') return { index, stage, approvers: [] };
+    throw new HrControlError(
+      `Nobody is set to approve the “${stageLabel(stage)}” stage of ${options.what}. Set an approver in HR Settings › Approvals.`,
+    );
+  }
+  return null;
+}
+
+/** What a requirement gains when its last approval lands: the SLA clock starts (spec section 40). */
+function approvalCompletionPatch(requirement: HrRequirement, settings: HrSettings): Record<string, unknown> {
+  // The SLA clock starts at approval, not at creation: holding a recruiter to time that ran while
+  // Finance deliberated is what discredits SLA reporting.
+  const targetDays =
+    requirement.slaTargetDays || settings.sla.targets[requirement.priority] || settings.sla.targets.Normal;
+  const patch: Record<string, unknown> = {
+    approvedAt: serverTimestamp(),
+    slaStartedAt: serverTimestamp(),
+    slaTargetDays: targetDays,
+    slaState: 'On track',
+    slaConsumedPercent: 0,
+  };
+  if (!requirement.targetClosureDate) {
+    const target = new Date();
+    target.setDate(target.getDate() + targetDays);
+    patch.targetClosureDate = target.toISOString().slice(0, 10);
+  }
+  return patch;
 }
 
 /**
@@ -712,7 +926,7 @@ async function advanceApprovalStage(
       const unfiltered = resolveStageApprovers(stage, context);
       if (unfiltered.length === 0) {
         throw new HrControlError(
-          `No approver is configured for the "${stageLabel(stage)}" stage. Ask HR to complete the approval matrix.`,
+          `Nobody is set to approve the “${stageLabel(stage)}” stage. Set an approver in HR Settings › Approvals, or mark the stage optional.`,
         );
       }
       // Every resolvable approver was the requester themselves; there is nobody else to ask, so the
@@ -740,7 +954,7 @@ async function advanceApprovalStage(
  * requisition mid-flight, leaving approvers who had already signed off on a chain that no longer
  * contains them.
  */
-export async function submitRequirement(
+async function submitRequirementUnguarded(
   requirementId: string,
   actor: HrActor,
   context: ApprovalResolutionContext = {},
@@ -766,27 +980,45 @@ export async function submitRequirement(
     );
   }
 
+  if (settings.approvals.enabled === false) {
+    return approveOnSubmission(requirement, settings, acting);
+  }
+
   const chain = resolveRequirementApprovalChain(
     approvalContextFor(requirement, settings, planFacts),
     settings.approvals.rules || [],
     settings.approvals.fallbackStages,
   );
   if (chain.stages.length === 0) {
-    throw new HrControlError('No approval chain is configured. Ask HR to set up the approval matrix.');
+    throw new HrControlError('No approval chain is set. Add one in HR Settings › Approvals, or switch requirement approval off.');
   }
 
   const withChain: HrRequirement = { ...requirement, approvalStages: chain.stages };
-  const next = await advanceApprovalStage(withChain, 0, settings, {
-    ...context,
-    departmentId: requirement.departmentId,
-    projectId: requirement.projectId,
-    departmentHodId: context.departmentHodId || requirement.departmentHodId,
-    projectHeadId: context.projectHeadId || requirement.projectHeadId,
-    requestingManagerId: context.requestingManagerId || requirement.requestingManagerId,
-  });
+  const next = await advanceApprovalStage(
+    withChain,
+    0,
+    settings,
+    await withRoleDirectory(
+      {
+        ...context,
+        departmentId: requirement.departmentId,
+        projectId: requirement.projectId,
+        departmentHodId: context.departmentHodId || requirement.departmentHodId,
+        projectHeadId: context.projectHeadId || requirement.projectHeadId,
+        requestingManagerId: context.requestingManagerId || requirement.requestingManagerId,
+      },
+      chain.stages,
+    ),
+  );
+
+  // Every stage skipped (optional with nobody to ask, or only the requester): approved now, and
+  // the SLA starts, exactly as if the last approver had just signed.
+  const approvedNow = next.status === 'APPROVED';
+  const status: RequirementStatus = approvedNow ? 'RECRUITER_ASSIGNMENT_PENDING' : next.status;
 
   await updateDoc(doc(db, HR_COLLECTIONS.requirements, requirementId), {
-    status: next.status,
+    status,
+    ...(approvedNow ? approvalCompletionPatch(requirement, settings) : {}),
     approvalRuleId: chain.ruleId,
     approvalRuleName: chain.ruleName,
     approvalStages: chain.stages,
@@ -809,25 +1041,90 @@ export async function submitRequirement(
     summary: `Submitted ${requirement.requirementNumber} — ${chain.ruleName}${
       chain.matchedOn.length ? ` (${chain.matchedOn.join(', ')})` : ''
     }`,
-    newValue: { status: next.status, stage: next.stageLabelText, approvers: next.pendingApproverIds },
+    newValue: { status, stage: next.stageLabelText, approvers: next.pendingApproverIds },
+  });
+
+  if (approvedNow) {
+    await notifyHr({
+      event: 'requirementApproved',
+      settings,
+      organizationId: acting.organizationId,
+      recipients: { userIds: [requirement.requestingManagerId, requirement.departmentHodId], roles: ['HR Manager', 'HR Head'] },
+      title: `Requirement approved: ${requirement.requirementNumber}`,
+      body: `${requirement.requestedQuantity} × ${requirement.designation} is approved and needs a recruiter.`,
+      link: `/hr/requirements/${requirementId}`,
+      itemId: requirementId,
+      itemRef: requirement.requirementNumber,
+    });
+  } else {
+    await notifyHr({
+      event: 'approvalRequested',
+      settings,
+      organizationId: acting.organizationId,
+      recipients: { userIds: next.pendingApproverIds },
+      title: `Approval needed: ${requirement.requirementNumber}`,
+      body: `${requirement.requestedQuantity} × ${requirement.designation} for ${requirement.departmentName}${
+        requirement.projectName ? ` (${requirement.projectName})` : ''
+      }, raised by ${requirement.requestingManagerName}.`,
+      link: `/hr/approvals`,
+      itemId: requirementId,
+      itemRef: requirement.requirementNumber,
+      severity: requirement.priority === 'Critical' ? 'CRITICAL' : 'INFO',
+    });
+  }
+
+  return { status, pendingApproverIds: next.pendingApproverIds, stageLabel: next.stageLabelText };
+}
+
+/**
+ * Submission with requirement approval switched off (Settings › Approvals): the requirement is
+ * approved on the spot and goes to recruiter assignment, with the trail saying why nobody signed it.
+ */
+async function approveOnSubmission(
+  requirement: HrRequirement,
+  settings: HrSettings,
+  acting: HrActor,
+): Promise<{ status: RequirementStatus; pendingApproverIds: string[]; stageLabel: string }> {
+  const status: RequirementStatus = 'RECRUITER_ASSIGNMENT_PENDING';
+  await updateDoc(doc(db, HR_COLLECTIONS.requirements, requirement.id), {
+    status,
+    approvalRuleId: null,
+    approvalRuleName: 'Approvals switched off',
+    approvalStages: [],
+    approvalStageIndex: 0,
+    currentApprovalStage: null,
+    currentApprovalStageLabel: '',
+    pendingApproverIds: [],
+    fastTrack: false,
+    submittedAt: serverTimestamp(),
+    rejectionReason: '',
+    ...approvalCompletionPatch(requirement, settings),
+    ...withUpdateAudit(acting),
+  });
+
+  await logHrActivity({
+    actor: acting,
+    entityType: 'requirement',
+    entityId: requirement.id,
+    requirementId: requirement.id,
+    action: 'Approved on submission',
+    summary: `Submitted ${requirement.requirementNumber} — approved at once, because requirement approval is switched off in HR Settings`,
+    newValue: { status },
   });
 
   await notifyHr({
-    event: 'approvalRequested',
+    event: 'requirementApproved',
     settings,
     organizationId: acting.organizationId,
-    recipients: { userIds: next.pendingApproverIds },
-    title: `Approval needed: ${requirement.requirementNumber}`,
-    body: `${requirement.requestedQuantity} × ${requirement.designation} for ${requirement.departmentName}${
-      requirement.projectName ? ` (${requirement.projectName})` : ''
-    }, raised by ${requirement.requestingManagerName}.`,
-    link: `/hr/approvals`,
-    itemId: requirementId,
+    recipients: { userIds: [requirement.requestingManagerId, requirement.departmentHodId], roles: ['HR Manager', 'HR Head'] },
+    title: `Requirement approved: ${requirement.requirementNumber}`,
+    body: `${requirement.requestedQuantity} × ${requirement.designation} is approved and needs a recruiter.`,
+    link: `/hr/requirements/${requirement.id}`,
+    itemId: requirement.id,
     itemRef: requirement.requirementNumber,
-    severity: requirement.priority === 'Critical' ? 'CRITICAL' : 'INFO',
   });
 
-  return { status: next.status, pendingApproverIds: next.pendingApproverIds, stageLabel: next.stageLabelText };
+  return { status, pendingApproverIds: [], stageLabel: '' };
 }
 
 /**
@@ -841,7 +1138,7 @@ export async function submitRequirement(
  * requirement whose quantity or CTC changed after the HOD signed off must not keep that signature.
  * "Request clarification" leaves the stage where it is: the approver still has to decide.
  */
-export async function actOnRequirement(
+async function actOnRequirementUnguarded(
   requirementId: string,
   action: ApprovalAction,
   actor: HrActor,
@@ -874,11 +1171,17 @@ export async function actOnRequirement(
     throw new HrControlError('This approval is not assigned to you.');
   }
 
-  if (
-    (['Reject', 'Send Back', 'Request Clarification', 'Approve With Condition'] as ApprovalAction[]).includes(action) &&
-    !options.remarks?.trim()
-  ) {
+  const settings = await loadHrSettings(acting.organizationId);
+
+  // Which actions an approver has, and which need a reason, are HR's settings (Settings › Approvals).
+  if (!approvalActionAllowed(action, settings.approvals.actions)) {
+    throw new HrControlError(`“${action}” is switched off for approvers in HR Settings.`);
+  }
+  if (approvalActionNeedsRemarks(action, settings.approvals.remarksRequiredFor) && !options.remarks?.trim()) {
     throw new HrControlError('Enter a reason for this action.');
+  }
+  if (action === 'Approve With Condition' && !options.condition?.trim()) {
+    throw new HrControlError('Enter the condition you are approving with.');
   }
   if (action === 'Forward' || action === 'Delegate') {
     if (!options.forwardToUserId) throw new HrControlError('Select the person to forward this to.');
@@ -886,8 +1189,6 @@ export async function actOnRequirement(
       throw new HrControlError('This requirement has no approval chain to forward within.');
     }
   }
-
-  const settings = await loadHrSettings(acting.organizationId);
 
   await addDoc(collection(db, HR_COLLECTIONS.requirementApprovals), {
     organizationId: acting.organizationId,
@@ -907,14 +1208,17 @@ export async function actOnRequirement(
     ...withCreateAudit(acting),
   });
 
-  const resolutionContext: ApprovalResolutionContext = {
-    ...(options.context || {}),
-    departmentId: requirement.departmentId,
-    projectId: requirement.projectId,
-    departmentHodId: options.context?.departmentHodId || requirement.departmentHodId,
-    projectHeadId: options.context?.projectHeadId || requirement.projectHeadId,
-    requestingManagerId: options.context?.requestingManagerId || requirement.requestingManagerId,
-  };
+  const resolutionContext: ApprovalResolutionContext = await withRoleDirectory(
+    {
+      ...(options.context || {}),
+      departmentId: requirement.departmentId,
+      projectId: requirement.projectId,
+      departmentHodId: options.context?.departmentHodId || requirement.departmentHodId,
+      projectHeadId: options.context?.projectHeadId || requirement.projectHeadId,
+      requestingManagerId: options.context?.requestingManagerId || requirement.requestingManagerId,
+    },
+    stages.slice(stageIndex + 1),
+  );
 
   let patch: Record<string, unknown>;
   let outcome: { status: RequirementStatus; stageLabel: string; pendingApproverIds: string[] };
@@ -988,24 +1292,7 @@ export async function actOnRequirement(
         pendingApproverIds: next.pendingApproverIds,
       };
 
-      if (approved) {
-        // The SLA clock starts at approval, not at creation (spec section 40): holding a recruiter
-        // to time that ran while Finance deliberated is what discredits SLA reporting.
-        const targetDays =
-          requirement.slaTargetDays ||
-          settings.sla.targets[requirement.priority] ||
-          settings.sla.targets.Normal;
-        patch.approvedAt = serverTimestamp();
-        patch.slaStartedAt = serverTimestamp();
-        patch.slaTargetDays = targetDays;
-        patch.slaState = 'On track';
-        patch.slaConsumedPercent = 0;
-        if (!requirement.targetClosureDate) {
-          const target = new Date();
-          target.setDate(target.getDate() + targetDays);
-          patch.targetClosureDate = target.toISOString().slice(0, 10);
-        }
-      }
+      if (approved) Object.assign(patch, approvalCompletionPatch(requirement, settings));
 
       outcome = {
         status: patch.status as RequirementStatus,
@@ -1107,7 +1394,7 @@ export async function actOnRequirement(
 }
 
 /** Assigns recruiters and a target closure date (spec section 15). */
-export async function assignRecruiter(
+async function assignRecruiterUnguarded(
   requirementId: string,
   input: {
     primaryRecruiterId: string;
@@ -1170,7 +1457,7 @@ export async function assignRecruiter(
  * Hold, cancel, close, reopen (spec sections 38, 42, 43, 44)
  * ---------------------------------------------------------------------------------------------- */
 
-export async function holdRequirement(
+async function holdRequirementUnguarded(
   requirementId: string,
   input: { reason: RequirementHoldReason; remarks?: string },
   actor: HrActor,
@@ -1210,7 +1497,7 @@ export async function holdRequirement(
  * held more than once and only the record of each interval survives — a single `heldAt` cannot tell
  * you about the fortnight it spent on hold two months ago.
  */
-export async function resumeRequirement(requirementId: string, actor: HrActor): Promise<void> {
+async function resumeRequirementUnguarded(requirementId: string, actor: HrActor): Promise<void> {
   const acting = requireActor(actor);
   const requirement = await loadRequirement(requirementId);
   if (!requirement) throw new HrControlError('Requirement not found.');
@@ -1262,7 +1549,7 @@ export async function resumeRequirement(requirementId: string, actor: HrActor): 
  * applications are moved to the talent pool by default rather than rejected — a candidate who did
  * nothing wrong should not carry a rejection because a project slipped.
  */
-export async function cancelRequirement(
+async function cancelRequirementUnguarded(
   requirementId: string,
   input: {
     reason: string;
@@ -1370,7 +1657,7 @@ export async function cancelRequirement(
 }
 
 /** Closes a requirement (spec section 38). */
-export async function closeRequirement(
+async function closeRequirementUnguarded(
   requirementId: string,
   input: { closureType: 'Fully Filled' | 'Partially Filled'; reason?: string },
   actor: HrActor,
@@ -1440,7 +1727,7 @@ export async function closeRequirement(
  * that a position resigned out of six months after it was filled still traces back to the original
  * sanction instead of appearing as fresh headcount.
  */
-export async function createReplacementRequirement(
+async function createReplacementRequirementUnguarded(
   originalRequirementId: string,
   input: {
     quantity: number;
@@ -1511,7 +1798,7 @@ export async function createReplacementRequirement(
 }
 
 /** Generates a set of draft requirements from a manpower template (spec sections 50, 51). */
-export async function generateRequirementsFromTemplate(
+async function generateRequirementsFromTemplateUnguarded(
   input: {
     templateId: string;
     projectId: string;
@@ -1598,8 +1885,8 @@ export async function refreshRequirementCounters(requirementId: string): Promise
     getDocs(query(collection(db, HR_COLLECTIONS.joiningRecords), where('requirementId', '==', requirementId))),
   ]);
 
-  const offers = offerSnapshot.docs.map(entry => entry.data() as HrOffer);
-  const joinings = joiningSnapshot.docs.map(entry => entry.data() as JoiningRecord);
+  const offers = liveHrRecords(offerSnapshot.docs.map(entry => entry.data() as HrOffer & { isDeleted?: boolean }));
+  const joinings = liveHrRecords(joiningSnapshot.docs.map(entry => entry.data() as JoiningRecord & { isDeleted?: boolean }));
 
   const atStage = (stages: ApplicationStage[]) => applications.filter(app => stages.includes(app.stage)).length;
   const joinedCount = joinings.filter(row => row.status === 'JOINED').length;
@@ -1779,7 +2066,7 @@ export type CandidateInput = Omit<
  * a candidate needs a name and at least one reachable identifier, or the master fills up with rows
  * nobody can match against or ring.
  */
-export async function createCandidate(input: CandidateInput, actor: HrActor): Promise<{ id: string; candidateNumber: string }> {
+async function createCandidateUnguarded(input: CandidateInput, actor: HrActor): Promise<{ id: string; candidateNumber: string }> {
   const acting = requireActor(actor);
   if (!input.name?.trim()) throw new HrControlError("Enter the candidate's name.");
   if (!input.mobile?.trim() && !input.email?.trim()) {
@@ -1825,7 +2112,7 @@ export async function updateCandidate(candidateId: string, patch: Partial<Candid
  * A reason is mandatory in both directions. An unexplained flag on a person's record is indefensible
  * if it is ever questioned, and an unexplained *removal* is how a flag that mattered disappears.
  */
-export async function setCandidateDoNotHire(
+async function setCandidateDoNotHireUnguarded(
   candidateId: string,
   input: { doNotHire: boolean; reason: string },
   actor: HrActor,
@@ -1852,7 +2139,7 @@ export async function setCandidateDoNotHire(
 }
 
 /** Adds a candidate to a talent-pool category (spec section 48). */
-export async function addToTalentPool(
+async function addToTalentPoolUnguarded(
   input: { candidateId: string; candidateName: string; category: string; reason?: string; sourceRequirementId?: string },
   actor: HrActor,
 ): Promise<string> {
@@ -1900,7 +2187,7 @@ export async function addToTalentPool(
  * hold two live applications against one requirement — the second is the accident that makes a
  * pipeline count meaningless.
  */
-export async function createApplication(
+async function createApplicationUnguarded(
   input: {
     requirementId: string;
     candidateId: string;
@@ -1919,8 +2206,10 @@ export async function createApplication(
     loadRequirement(input.requirementId),
     getDoc(doc(db, HR_COLLECTIONS.candidates, input.candidateId)),
   ]);
-  if (!requirement) throw new HrControlError('Requirement not found.');
-  if (!candidateSnapshot.exists()) throw new HrControlError('Candidate not found.');
+  if (!requirement || isHrDeleted(requirement as { isDeleted?: boolean })) throw new HrControlError('Requirement not found.');
+  if (!candidateSnapshot.exists() || isHrDeleted(candidateSnapshot.data() as { isDeleted?: boolean })) {
+    throw new HrControlError('Candidate not found.');
+  }
   const candidate = { id: candidateSnapshot.id, ...candidateSnapshot.data() } as Candidate;
 
   if (!isRecruitingStatus(requirement.status)) {
@@ -2008,7 +2297,7 @@ export async function createApplication(
 }
 
 /** Moves an application between pipeline stages (spec section 22). */
-export async function moveApplicationStage(
+async function moveApplicationStageUnguarded(
   applicationId: string,
   to: ApplicationStage,
   actor: HrActor,
@@ -2081,7 +2370,7 @@ export async function moveApplicationStage(
 }
 
 /** Records an HR screening decision and moves the application accordingly (spec section 23). */
-export async function recordScreening(
+async function recordScreeningUnguarded(
   applicationId: string,
   input: Omit<ScreeningRecord, 'screenedBy' | 'screenedByName' | 'screenedAt'> & { result: ScreeningResult },
   actor: HrActor,
@@ -2125,7 +2414,7 @@ export async function recordScreening(
  * Interviews (spec sections 24–26)
  * ---------------------------------------------------------------------------------------------- */
 
-export async function scheduleInterview(
+async function scheduleInterviewUnguarded(
   input: {
     applicationId: string;
     round: Interview['round'];
@@ -2137,9 +2426,11 @@ export async function scheduleInterview(
     meetingLink?: string;
     interviewerIds: string[];
     interviewerNames?: string[];
+    /** Raise an Office Hub meeting for it; defaults to HR Settings › Interviews. */
+    addToOfficeHub?: boolean;
   },
   actor: HrActor,
-): Promise<{ id: string; interviewNumber: string }> {
+): Promise<{ id: string; interviewNumber: string; officeHubMeetingId: string | null; warnings: string[] }> {
   const acting = requireActor(actor);
   if (!input.interviewerIds?.length) throw new HrControlError('Select at least one interviewer.');
   if (!input.scheduledAt) throw new HrControlError('Pick the interview date and time.');
@@ -2208,7 +2499,51 @@ export async function scheduleInterview(
   });
 
   const settings = await loadHrSettings(acting.organizationId);
-  await notifyHr({
+
+  /*
+   * The interview's Office Hub meeting: in person, online (with a Meet link) or hybrid, the panel as
+   * participants and the candidate as a guest. A meeting that cannot be raised is a warning — the
+   * interview above is already scheduled and stays so.
+   */
+  const warnings: string[] = [];
+  let officeHubMeetingId: string | null = null;
+  if (input.addToOfficeHub ?? settings.interviews.officeHub.enabled) {
+    const candidateSnapshot = await getDoc(doc(db, HR_COLLECTIONS.candidates, application.candidateId)).catch(() => null);
+    const candidateEmail = candidateSnapshot?.exists() ? (candidateSnapshot.data() as Candidate).email || '' : '';
+    const { createInterviewMeeting } = await import('@/lib/hr-interview-meeting');
+    const outcome = await createInterviewMeeting(
+      {
+        id: ref.id,
+        interviewNumber,
+        candidateName: application.candidateName,
+        designation: application.designation || '',
+        requirementNumber: application.requirementNumber,
+        round: input.round,
+        mode: input.mode,
+        scheduledAt: input.scheduledAt,
+        durationMinutes: input.durationMinutes || 45,
+        location: input.location || '',
+        meetingLink: input.meetingLink || '',
+        interviewerIds: input.interviewerIds,
+      },
+      settings,
+      acting,
+      { candidateEmail },
+    );
+    officeHubMeetingId = outcome.meetingId;
+    warnings.push(...outcome.warnings);
+    if (outcome.error) warnings.push(`No Office Hub meeting: ${outcome.error}`);
+    await updateDoc(doc(db, HR_COLLECTIONS.interviews, ref.id), {
+      officeHubMeetingId: outcome.meetingId,
+      officeHubError: outcome.error,
+      meetingLink: outcome.meetingLink,
+      ...withUpdateAudit(acting),
+    }).catch(error => warnings.push(`The interview could not be linked to its Office Hub meeting: ${error instanceof Error ? error.message : error}`));
+  }
+
+  // The panel hears from Office Hub when it raised the meeting (with the link and the calendar
+  // entry); otherwise from HR, as before.
+  if (!officeHubMeetingId) await notifyHr({
     event: 'interviewScheduled',
     settings,
     organizationId: acting.organizationId,
@@ -2221,15 +2556,16 @@ export async function scheduleInterview(
   });
 
   await refreshRequirementCounters(application.requirementId);
-  return { id: ref.id, interviewNumber };
+  return { id: ref.id, interviewNumber, officeHubMeetingId, warnings };
 }
 
-export async function rescheduleInterview(
+async function rescheduleInterviewUnguarded(
   interviewId: string,
   input: { scheduledAt: string; reason: string },
   actor: HrActor,
-): Promise<void> {
+): Promise<{ warnings: string[] }> {
   const acting = requireActor(actor);
+  if (!input.scheduledAt?.trim()) throw new HrControlError('Enter the new interview date and time.');
   if (!input.reason?.trim()) throw new HrControlError('Enter a reason for rescheduling.');
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.interviews, interviewId));
   if (!snapshot.exists()) throw new HrControlError('Interview not found.');
@@ -2252,9 +2588,28 @@ export async function rescheduleInterview(
     summary: `${interview.round} for ${interview.candidateName} moved to ${input.scheduledAt}`,
     remarks: input.reason,
   });
+
+  // Its Office Hub meeting moves too; the panel and the candidate are told the new time.
+  const warnings: string[] = [];
+  if (interview.officeHubMeetingId) {
+    const { rescheduleInterviewMeeting } = await import('@/lib/hr-interview-meeting');
+    const outcome = await rescheduleInterviewMeeting(
+      interview.officeHubMeetingId,
+      { scheduledAt: input.scheduledAt, durationMinutes: interview.durationMinutes, reason: input.reason },
+      acting,
+    );
+    warnings.push(...outcome.warnings);
+    if (outcome.error) warnings.push(`The Office Hub meeting was not moved: ${outcome.error}`);
+    await updateDoc(doc(db, HR_COLLECTIONS.interviews, interviewId), {
+      officeHubError: outcome.error,
+      ...(outcome.meetingLink ? { meetingLink: outcome.meetingLink } : {}),
+      ...withUpdateAudit(acting),
+    }).catch(() => undefined);
+  }
+  return { warnings };
 }
 
-export async function cancelInterview(interviewId: string, reason: string, actor: HrActor): Promise<void> {
+async function cancelInterviewUnguarded(interviewId: string, reason: string, actor: HrActor): Promise<{ warnings: string[] }> {
   const acting = requireActor(actor);
   if (!reason?.trim()) throw new HrControlError('Enter a reason for cancelling.');
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.interviews, interviewId));
@@ -2276,6 +2631,16 @@ export async function cancelInterview(interviewId: string, reason: string, actor
     summary: `${interview.round} for ${interview.candidateName} cancelled`,
     remarks: reason,
   });
+
+  // Its Office Hub meeting is cancelled too, and the calendar invitations withdrawn.
+  const warnings: string[] = [];
+  if (interview.officeHubMeetingId) {
+    const { cancelInterviewMeeting } = await import('@/lib/hr-interview-meeting');
+    const outcome = await cancelInterviewMeeting(interview.officeHubMeetingId, reason, acting);
+    warnings.push(...outcome.warnings);
+    if (outcome.error) warnings.push(`The Office Hub meeting was not cancelled: ${outcome.error}`);
+  }
+  return { warnings };
 }
 
 /**
@@ -2286,7 +2651,7 @@ export async function cancelInterview(interviewId: string, reason: string, actor
  * so. The original is never overwritten, so a panel's objection cannot be edited away after a
  * selection decision goes the other way.
  */
-export async function submitInterviewFeedback(
+async function submitInterviewFeedbackUnguarded(
   input: {
     interviewId: string;
     ratings: InterviewRatings;
@@ -2442,7 +2807,7 @@ export async function recomputeInterviewSummary(interviewId: string): Promise<vo
  * is marked NOT_REQUIRED rather than left blank, so the offer gate has a definite answer instead of
  * an absent one.
  */
-export async function createSelectionProposal(
+async function createSelectionProposalUnguarded(
   input: {
     applicationId: string;
     proposedCtc: number;
@@ -2480,8 +2845,29 @@ export async function createSelectionProposal(
     bandMax,
     tolerancePercent: settings.compensation.tolerancePercent,
   });
-  const requiresApproval =
+  const outsideBand =
     evaluation.requiresApproval || (settings.compensation.requireApprovalForBelowBand && evaluation.severity === 'Below band');
+  // Compensation approval switched off (Settings › Approvals): the variance is still recorded and
+  // flagged, but the proposal is approved at the proposed figure.
+  const requiresApproval = settings.compensation.approvalEnabled !== false && outsideBand;
+
+  // Checked before anything is written, so a chain nobody can approve stops the selection instead
+  // of leaving a proposal waiting on an approval that was never raised.
+  if (requiresApproval) {
+    const stages = settings.compensation.approvalStages || [];
+    if (stages.length === 0) {
+      throw new HrControlError('No compensation approval chain is set. Add one in HR Settings › Approvals, or switch compensation approval off.');
+    }
+    const first = nextStageWithApprovers(
+      stages,
+      0,
+      await withRoleDirectory(contextFromSnapshot(approverSnapshotFor(requirement)), stages),
+      { what: 'compensation approval', onGap: 'throw' },
+    );
+    if (!first) {
+      throw new HrControlError('Nobody is set to approve compensation. Set an approver in HR Settings › Approvals.');
+    }
+  }
 
   const proposalNumber = await allocateHrNumber(acting.organizationId, 'selection');
   const ref = await addDoc(collection(db, HR_COLLECTIONS.selectionProposals), {
@@ -2548,7 +2934,11 @@ export async function createSelectionProposal(
     requirementId: requirement.id,
     action: 'Candidate selected',
     summary: `${application.candidateName} selected at ${hrCurrency(input.proposedCtc)}${
-      requiresApproval ? ' — compensation approval required' : ''
+      requiresApproval
+        ? ' — compensation approval required'
+        : outsideBand
+          ? ` — ${evaluation.severity.toLowerCase()}; compensation approval is switched off`
+          : ''
     }`,
     newValue: { proposedCtc: input.proposedCtc, variancePercent: evaluation.variancePercent },
   });
@@ -2581,21 +2971,31 @@ export async function raiseCompensationApproval(
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.selectionProposals, selectionProposalId));
   if (!snapshot.exists()) throw new HrControlError('Selection proposal not found.');
   const proposal = { id: snapshot.id, ...snapshot.data() } as SelectionProposal;
-  const settings = await loadHrSettings(acting.organizationId);
+  const [settings, requirement] = await Promise.all([
+    loadHrSettings(acting.organizationId),
+    loadRequirement(proposal.requirementId),
+  ]);
 
   const stages = settings.compensation.approvalStages || [];
-  if (stages.length === 0) throw new HrControlError('No compensation approval chain is configured.');
-
-  const resolutionContext: StageApproverContext = {
-    ...context,
-    departmentId: proposal.departmentId,
-    projectId: proposal.projectId,
-  };
-  const firstIndex = stages.findIndex(stage => resolveStageApprovers(stage, resolutionContext).length > 0);
-  if (firstIndex < 0) {
-    throw new HrControlError('No approver is configured for compensation approval. Ask HR to complete the settings.');
+  if (stages.length === 0) {
+    throw new HrControlError('No compensation approval chain is set. Add one in HR Settings › Approvals.');
   }
-  const stage = stages[firstIndex];
+
+  const approverContext = approverSnapshotFor(
+    requirement || {
+      departmentId: proposal.departmentId || '',
+      projectId: proposal.projectId,
+      departmentHodId: undefined,
+      projectHeadId: undefined,
+      requestingManagerId: '',
+    },
+  );
+  const resolutionContext = await withRoleDirectory(contextFromSnapshot(approverContext, context), stages);
+  const first = nextStageWithApprovers(stages, 0, resolutionContext, { what: 'compensation approval', onGap: 'throw' });
+  if (!first) {
+    throw new HrControlError('Nobody is set to approve compensation. Set an approver in HR Settings › Approvals.');
+  }
+  const { index: firstIndex, stage, approvers } = first;
 
   const ref = await addDoc(collection(db, HR_COLLECTIONS.compensationApprovals), {
     organizationId: acting.organizationId,
@@ -2611,7 +3011,8 @@ export async function raiseCompensationApproval(
     stageIndex: firstIndex,
     currentStageKey: stage.key,
     currentStageLabel: stageLabel(stage),
-    pendingApproverIds: resolveStageApprovers(stage, resolutionContext),
+    pendingApproverIds: approvers,
+    approverContext,
     status: 'PENDING',
     ...withCreateAudit(acting),
   });
@@ -2636,7 +3037,7 @@ export async function raiseCompensationApproval(
     event: 'compensationApprovalRequired',
     settings,
     organizationId: acting.organizationId,
-    recipients: { userIds: resolveStageApprovers(stage, resolutionContext) },
+    recipients: { userIds: approvers },
     title: `Compensation approval: ${proposal.candidateName}`,
     body: `${proposal.designation} at ${hrCurrency(proposal.proposedCtc)}, ${
       proposal.ctcVariancePercent || 0
@@ -2651,7 +3052,7 @@ export async function raiseCompensationApproval(
 }
 
 /** Records a decision on a compensation approval (spec section 28). */
-export async function actOnCompensationApproval(
+async function actOnCompensationApprovalUnguarded(
   approvalId: string,
   action: 'Approve' | 'Reject',
   actor: HrActor,
@@ -2705,22 +3106,26 @@ export async function actOnCompensationApproval(
   }
 
   const stages = approval.stages || [];
-  const resolutionContext: StageApproverContext = { ...(options.context || {}) };
-  let nextIndex = -1;
-  for (let index = (approval.stageIndex ?? 0) + 1; index < stages.length; index += 1) {
-    if (resolveStageApprovers(stages[index], resolutionContext).length > 0) {
-      nextIndex = index;
-      break;
-    }
-  }
+  // Later stages resolve against the same people the first did; approvals raised before the
+  // snapshot was stored fall back to the requirement as it is now.
+  const snapshotForStages =
+    approval.approverContext || approverSnapshotFor(await loadRequirement(approval.requirementId));
+  const resolutionContext = await withRoleDirectory(
+    contextFromSnapshot(snapshotForStages, options.context || {}),
+    stages.slice((approval.stageIndex ?? 0) + 1),
+  );
+  const next = nextStageWithApprovers(stages, (approval.stageIndex ?? 0) + 1, resolutionContext, {
+    what: 'compensation approval',
+    onGap: 'throw',
+  });
 
-  if (nextIndex >= 0) {
-    const stage = stages[nextIndex];
+  if (next) {
+    const { index: nextIndex, stage, approvers: nextApprovers } = next;
     await updateDoc(doc(db, HR_COLLECTIONS.compensationApprovals, approvalId), {
       stageIndex: nextIndex,
       currentStageKey: stage.key,
       currentStageLabel: stageLabel(stage),
-      pendingApproverIds: resolveStageApprovers(stage, resolutionContext),
+      pendingApproverIds: nextApprovers,
       approvedCtc,
       ...withUpdateAudit(acting),
     });
@@ -2737,7 +3142,7 @@ export async function actOnCompensationApproval(
       event: 'compensationApprovalRequired',
       settings: await loadHrSettings(acting.organizationId),
       organizationId: acting.organizationId,
-      recipients: { userIds: resolveStageApprovers(stage, resolutionContext) },
+      recipients: { userIds: nextApprovers },
       title: `Compensation approval: ${approval.candidateName}`,
       body: `${approval.currentStageLabel} has cleared ${hrCurrency(approvedCtc)}; it now needs your decision.`,
       link: '/hr/selection',
@@ -2810,7 +3215,7 @@ function offerPortalToken(): string {
  * one mistake in this module that costs real money every month for years, and the screen that
  * disables the button is not the thing that can be relied on.
  */
-export async function createOffer(
+async function createOfferUnguarded(
   input: {
     selectionProposalId: string;
     offeredCtc: number;
@@ -2848,6 +3253,7 @@ export async function createOffer(
     bandMax: proposal.bandMax,
     compensationApprovalStatus: proposal.compensationApprovalStatus,
     tolerancePercent: settings.compensation.tolerancePercent,
+    compensationApprovalEnabled: settings.compensation.approvalEnabled !== false,
   });
   if (!gate.allowed) throw new HrControlError(gate.reason);
   if (!input.joiningDate) throw new HrControlError('Enter the joining date.');
@@ -2861,11 +3267,25 @@ export async function createOffer(
     })();
 
   const financialYear = financialYearForHrDate();
-  const requireApproval = settings.offers.requireOfferApproval;
-  const approvalStages = requireApproval ? settings.offers.approvalStages || [] : [];
-  const pendingApproverIds = requireApproval
-    ? approvalStages.flatMap(stage => resolveStageApprovers(stage, { departmentId: requirement.departmentId, projectId: requirement.projectId }))
-    : [];
+  /*
+   * Offer approval walks its stages in order, like the other chains. A stage nobody resolves to
+   * waits with no named approver, and the offer rules give it to holders of Offers › Approve — the
+   * behaviour offers had before stages could name people, so an incomplete chain never blocks one.
+   */
+  const configuredStages = settings.offers.approvalStages || [];
+  const approverContext = approverSnapshotFor(requirement);
+  const firstStage = settings.offers.requireOfferApproval
+    ? nextStageWithApprovers(
+        configuredStages,
+        0,
+        await withRoleDirectory(contextFromSnapshot(approverContext), configuredStages),
+        { what: 'offer approval', onGap: 'open' },
+      )
+    : null;
+  // Approval on but every stage optional and empty: nothing to wait for.
+  const requireApproval = Boolean(firstStage) || (settings.offers.requireOfferApproval && configuredStages.length === 0);
+  const approvalStages = requireApproval ? configuredStages : [];
+  const pendingApproverIds = firstStage?.approvers || [];
 
   const created = await runTransaction(db, async transaction => {
     const offerNumber = await nextHrNumber(transaction, { organizationId: acting.organizationId, kind: 'offer', financialYear });
@@ -2905,7 +3325,10 @@ export async function createOffer(
       letterHtml: input.letterHtml || '',
       status: (requireApproval ? 'PENDING_APPROVAL' : 'APPROVED') satisfies HrOffer['status'],
       approvalStages,
-      approvalStageIndex: 0,
+      approvalStageIndex: firstStage?.index ?? 0,
+      currentApprovalStage: firstStage?.stage.key ?? null,
+      currentApprovalStageLabel: firstStage ? stageLabel(firstStage.stage) : '',
+      approverContext,
       pendingApproverIds,
       ...withCreateAudit(acting),
     });
@@ -2930,10 +3353,34 @@ export async function createOffer(
     summary: `${created.offerNumber} for ${proposal.candidateName} at ${hrCurrency(input.offeredCtc)}, joining ${input.joiningDate}`,
   });
 
+  if (firstStage && firstStage.approvers.length > 0) {
+    await notifyHr({
+      event: 'approvalRequested',
+      settings,
+      organizationId: acting.organizationId,
+      recipients: { userIds: firstStage.approvers },
+      title: `Offer approval: ${proposal.candidateName}`,
+      body: `${created.offerNumber} for ${proposal.designation} at ${hrCurrency(input.offeredCtc)} needs your approval (${stageLabel(firstStage.stage)}).`,
+      link: '/hr/offers',
+      itemId: created.id,
+      itemRef: created.offerNumber,
+    });
+  }
+
   return created;
 }
 
-export async function approveOffer(offerId: string, actor: HrActor, remarks?: string): Promise<void> {
+/**
+ * Approves the offer's current stage; the offer moves to the next stage, or becomes APPROVED after
+ * the last one. Being named on the stage is the authority; a stage that names nobody is open to
+ * holders of Offers › Approve (the screen and the rules check that permission).
+ */
+async function approveOfferUnguarded(
+  offerId: string,
+  actor: HrActor,
+  remarks?: string,
+  context: StageApproverContext = {},
+): Promise<{ status: HrOffer['status']; stageLabel: string }> {
   const acting = requireActor(actor);
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.offers, offerId));
   if (!snapshot.exists()) throw new HrControlError('Offer not found.');
@@ -2941,6 +3388,56 @@ export async function approveOffer(offerId: string, actor: HrActor, remarks?: st
   if (offer.status !== 'PENDING_APPROVAL') throw new HrControlError('This offer is not awaiting approval.');
   if ((offer.pendingApproverIds || []).length > 0 && !offer.pendingApproverIds!.includes(acting.userId)) {
     throw new HrControlError('This offer approval is not assigned to you.');
+  }
+
+  const stages = offer.approvalStages || [];
+  const fromIndex = (offer.approvalStageIndex ?? 0) + 1;
+  const laterStages = stages.slice(fromIndex);
+  const next =
+    laterStages.length > 0
+      ? nextStageWithApprovers(
+          stages,
+          fromIndex,
+          await withRoleDirectory(
+            contextFromSnapshot(offer.approverContext || approverSnapshotFor(await loadRequirement(offer.requirementId)), context),
+            laterStages,
+          ),
+          { what: 'offer approval', onGap: 'open' },
+        )
+      : null;
+  const passedLabel = offer.currentApprovalStageLabel || (stages[offer.approvalStageIndex ?? 0] ? stageLabel(stages[offer.approvalStageIndex ?? 0]) : '');
+
+  if (next) {
+    await updateDoc(doc(db, HR_COLLECTIONS.offers, offerId), {
+      approvalStageIndex: next.index,
+      currentApprovalStage: next.stage.key,
+      currentApprovalStageLabel: stageLabel(next.stage),
+      pendingApproverIds: next.approvers,
+      ...withUpdateAudit(acting),
+    });
+    await logHrActivity({
+      actor: acting,
+      entityType: 'offer',
+      entityId: offerId,
+      requirementId: offer.requirementId,
+      action: 'Offer approved at stage',
+      summary: `${offer.offerNumber}: ${passedLabel || 'stage'} approved; now with ${stageLabel(next.stage)}`,
+      remarks,
+    });
+    if (next.approvers.length > 0) {
+      await notifyHr({
+        event: 'approvalRequested',
+        settings: await loadHrSettings(acting.organizationId),
+        organizationId: acting.organizationId,
+        recipients: { userIds: next.approvers },
+        title: `Offer approval: ${offer.candidateName}`,
+        body: `${offer.offerNumber} for ${offer.designation} has reached ${stageLabel(next.stage)} and needs your approval.`,
+        link: '/hr/offers',
+        itemId: offerId,
+        itemRef: offer.offerNumber,
+      });
+    }
+    return { status: 'PENDING_APPROVAL', stageLabel: stageLabel(next.stage) };
   }
 
   await updateDoc(doc(db, HR_COLLECTIONS.offers, offerId), {
@@ -2974,6 +3471,84 @@ export async function approveOffer(offerId: string, actor: HrActor, remarks?: st
     itemId: offerId,
     itemRef: offer.offerNumber,
   });
+
+  return { status: 'APPROVED', stageLabel: '' };
+}
+
+/** Statuses in which an offer's letter may still be changed: once the candidate has it, it is fixed. */
+export const OFFER_LETTER_EDITABLE_STATUSES: HrOffer['status'][] = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'];
+
+/**
+ * Saves an offer's letter. A blank reference number is allocated from the offer-letter series of the
+ * letter's financial year — `{org}__offerLetter__{fy}`, starting at the template's start number, so a
+ * series kept by hand can carry on — in the same transaction as the save, so two letters saved at
+ * once cannot share a number.
+ */
+async function saveOfferLetterUnguarded(
+  offerId: string,
+  edition: OfferLetterEdition,
+  actor: HrActor,
+  options: { companyShort: string },
+): Promise<{ referenceNo: string }> {
+  const acting = requireActor(actor);
+  const clean = sanitizeOfferLetterEdition(edition);
+  if (!clean) throw new HrControlError('Nothing to save.');
+  if (!clean.letterDate) clean.letterDate = todayLetterDate();
+  const offerRef = doc(db, HR_COLLECTIONS.offers, offerId);
+
+  const referenceNo = await runTransaction(db, async transaction => {
+    const offerSnapshot = await transaction.get(offerRef);
+    if (!offerSnapshot.exists()) throw new HrControlError('Offer not found.');
+    const offer = offerSnapshot.data() as HrOffer;
+    if (!OFFER_LETTER_EDITABLE_STATUSES.includes(offer.status)) {
+      throw new HrControlError('This offer has gone to the candidate; its letter can no longer be changed.');
+    }
+
+    let reference = clean.referenceNo.trim();
+    let counter: { ref: ReturnType<typeof doc>; next: number; financialYear: string } | null = null;
+    if (!reference) {
+      const financialYear = letterFinancialYear(clean.letterDate);
+      const counterRef = doc(db, HR_COLLECTIONS.counters, `${acting.organizationId}__offerLetter__${financialYear}`);
+      const stored = await transaction.get(counterRef);
+      const sequence = Math.max(Number(stored.data()?.nextSequence) || 1, clean.template.referenceStartAt || 1);
+      reference = formatLetterReference(clean.template.referenceFormat, {
+        companyShort: options.companyShort,
+        financialYear,
+        sequence,
+        offerNumber: offer.offerNumber,
+      });
+      counter = { ref: counterRef, next: sequence + 1, financialYear };
+    }
+
+    if (counter) {
+      transaction.set(
+        counter.ref,
+        {
+          organizationId: acting.organizationId,
+          kind: 'offerLetter',
+          financialYear: counter.financialYear,
+          nextSequence: counter.next,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+    transaction.update(offerRef, {
+      letter: { ...clean, referenceNo: reference, savedAt: serverTimestamp(), savedBy: acting.userId, savedByName: acting.userName },
+      ...withUpdateAudit(acting),
+    });
+    return reference;
+  });
+
+  await logHrActivity({
+    actor: acting,
+    entityType: 'offer',
+    entityId: offerId,
+    action: 'Offer letter saved',
+    summary: `Offer letter ${referenceNo} saved`,
+  });
+
+  return { referenceNo };
 }
 
 /**
@@ -2982,10 +3557,11 @@ export async function approveOffer(offerId: string, actor: HrActor, remarks?: st
  * Mints the portal token here rather than at creation, so a draft offer that is revised or abandoned
  * never leaves a live acceptance link behind it (spec section 30).
  */
-export async function sendOffer(
+async function sendOfferUnguarded(
   offerId: string,
   actor: HrActor,
-  options: { toEmail?: string; letterUrl?: string } = {},
+  /** `companyShort` (Settings › Company Profile) numbers a letter that was never saved. */
+  options: { toEmail?: string; letterUrl?: string; companyShort?: string } = {},
 ): Promise<{ portalToken: string }> {
   const acting = requireActor(actor);
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.offers, offerId));
@@ -2994,6 +3570,20 @@ export async function sendOffer(
   if (offer.status !== 'APPROVED') throw new HrControlError('Only an approved offer can be sent.');
 
   const settings = await loadHrSettings(acting.organizationId);
+
+  // The letter the candidate receives is fixed at sending: an offer sent without HR opening its
+  // letter gets the template's letter now, numbered, so the portal never shows an unnumbered draft.
+  if (!offer.letter) {
+    const candidateSnapshot = await getDoc(doc(db, HR_COLLECTIONS.candidates, offer.candidateId));
+    const candidate = candidateSnapshot.exists() ? (candidateSnapshot.data() as Candidate) : null;
+    await saveOfferLetter(
+      offerId,
+      defaultOfferLetterEdition(settings.offers.letter, offer, candidate, todayLetterDate()),
+      acting,
+      { companyShort: options.companyShort || '' },
+    );
+  }
+
   const token = offerPortalToken();
   const expires = new Date();
   expires.setDate(expires.getDate() + (settings.offers.portalTokenValidityDays || 15));
@@ -3035,7 +3625,7 @@ export async function sendOffer(
  * an accepted offer with no checklist behind it is how a candidate arrives on their first day with
  * nothing collected. The joining record is the thing that will later create the employee (§35).
  */
-export async function acceptOffer(
+async function acceptOfferUnguarded(
   offerId: string,
   input: { declaration?: string; signedOfferUrl?: string; acceptanceIp?: string; joiningDate?: string },
   actor: HrActor,
@@ -3147,7 +3737,7 @@ export async function acceptOffer(
   return { joiningRecordId, documentsCreated };
 }
 
-export async function rejectOffer(offerId: string, reason: string, actor: HrActor): Promise<void> {
+async function rejectOfferUnguarded(offerId: string, reason: string, actor: HrActor): Promise<void> {
   const acting = requireActor(actor);
   if (!reason?.trim()) throw new HrControlError('Enter the reason the offer was declined.');
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.offers, offerId));
@@ -3202,7 +3792,7 @@ export async function rejectOffer(offerId: string, reason: string, actor: HrActo
   await refreshRequirementCounters(offer.requirementId);
 }
 
-export async function withdrawOffer(offerId: string, reason: string, actor: HrActor): Promise<void> {
+async function withdrawOfferUnguarded(offerId: string, reason: string, actor: HrActor): Promise<void> {
   const acting = requireActor(actor);
   if (!reason?.trim()) throw new HrControlError('Enter the reason for withdrawing the offer.');
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.offers, offerId));
@@ -3273,7 +3863,7 @@ export async function generatePreJoiningChecklist(
   return applicable.length;
 }
 
-export async function recordDocumentUpload(
+async function recordDocumentUploadUnguarded(
   documentId: string,
   input: { fileUrl: string; fileName?: string },
   actor: HrActor,
@@ -3298,7 +3888,7 @@ export async function recordDocumentUpload(
 }
 
 /** Verifies, rejects or waives a checklist item (spec section 32). */
-export async function verifyDocument(
+async function verifyDocumentUnguarded(
   documentId: string,
   input: { status: Extract<DocumentVerificationStatus, 'VERIFIED' | 'REJECTED' | 'REUPLOAD_REQUIRED' | 'WAIVED' | 'UNDER_VERIFICATION'>; remarks?: string },
   actor: HrActor,
@@ -3384,7 +3974,7 @@ export async function refreshJoiningDocumentState(joiningRecordId: string): Prom
  * Control rule 63.7: exactly one candidate becomes exactly one employee here, which is what keeps
  * headcount and the employee master from drifting apart.
  */
-export async function confirmJoining(
+async function confirmJoiningUnguarded(
   joiningRecordId: string,
   input: {
     actualJoiningDate: string;
@@ -3564,7 +4154,7 @@ export async function confirmJoining(
   return result;
 }
 
-export async function postponeJoining(
+async function postponeJoiningUnguarded(
   joiningRecordId: string,
   input: { revisedJoiningDate: string; reason: string },
   actor: HrActor,
@@ -3599,7 +4189,7 @@ export async function postponeJoining(
 }
 
 /** Records a no-show or a cancelled joining (spec section 34). */
-export async function markNotJoined(
+async function markNotJoinedUnguarded(
   joiningRecordId: string,
   input: { reason: string; outcome: 'NOT_JOINED' | 'OFFER_CANCELLED' },
   actor: HrActor,
@@ -3689,7 +4279,7 @@ export async function updateOnboardingStep(
  * Referrals, agencies and costs (spec sections 46, 47, 52)
  * ---------------------------------------------------------------------------------------------- */
 
-export async function submitReferral(
+async function submitReferralUnguarded(
   input: {
     requirementId?: string;
     requirementNumber?: string;
@@ -3732,7 +4322,7 @@ export async function submitReferral(
   return { id: ref.id, referralNumber };
 }
 
-export async function recordRecruitmentCost(
+async function recordRecruitmentCostUnguarded(
   input: {
     requirementId?: string;
     requirementNumber?: string;
@@ -3848,7 +4438,7 @@ export async function expireStaleOffers(organizationId: string, actor: HrActor):
  * Manpower plan maintenance (spec section 4)
  * ---------------------------------------------------------------------------------------------- */
 
-export async function upsertManpowerPlan(
+async function upsertManpowerPlanUnguarded(
   input: {
     id?: string;
     financialYear: string;
@@ -3910,3 +4500,220 @@ export async function upsertManpowerPlan(
 /** The annual manpower cost of a requirement, for the approval screen (spec section 14). */
 export const requirementAnnualCost = (requirement: Pick<HrRequirement, 'budget' | 'requestedQuantity'>) =>
   annualManpowerCost({ expectedCtc: requirement.budget?.expectedCtc, quantity: requirement.requestedQuantity });
+
+/* ------------------------------------------------------------------------------------------------
+ * Delete and restore (src/lib/hr-delete.ts)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** The activity trail's entity for a deleted record (a talent-pool entry is the candidate's, a cost the requirement's). */
+function deletedEntityType(kind: HrDeletableKind): HrEntityType {
+  if (kind === 'talentPool') return 'candidate';
+  if (kind === 'cost') return 'requirement';
+  return kind;
+}
+
+/**
+ * What goes with a deleted requirement or candidate: finished pipeline entries (rejected, withdrawn…)
+ * and, for a candidate, their talent-pool entries — records nobody could reach once the parent is
+ * gone. Each is marked `deletedWith` so restoring the parent brings exactly these back.
+ */
+async function deleteWith(kind: HrDeletableKind, id: string, deletion: Record<string, unknown>): Promise<void> {
+  if (kind !== 'requirement' && kind !== 'candidate') return;
+  const marker = { ...deletion, deletedWith: deletedWithMarker(kind, id) };
+  const field = kind === 'requirement' ? 'requirementId' : 'candidateId';
+  const applications = await getDocs(query(collection(db, HR_COLLECTIONS.applications), where(field, '==', id)));
+  const writes = applications.docs
+    .filter(entry => !isHrDeleted(entry.data() as { isDeleted?: boolean }) && isFinishedApplication(entry.data() as { stage?: string }))
+    .map(entry => updateDoc(entry.ref, marker));
+  if (kind === 'candidate') {
+    const pool = await getDocs(query(collection(db, HR_COLLECTIONS.talentPool), where('candidateId', '==', id)));
+    writes.push(...pool.docs.filter(entry => !isHrDeleted(entry.data() as { isDeleted?: boolean })).map(entry => updateDoc(entry.ref, marker)));
+  }
+  await Promise.all(writes);
+}
+
+/** Brings back what was deleted with a requirement or candidate (and only that). */
+async function restoreWith(kind: HrDeletableKind, id: string, restoration: Record<string, unknown>): Promise<void> {
+  if (kind !== 'requirement' && kind !== 'candidate') return;
+  const marker = deletedWithMarker(kind, id);
+  const collections = kind === 'candidate' ? [HR_COLLECTIONS.applications, HR_COLLECTIONS.talentPool] : [HR_COLLECTIONS.applications];
+  const snapshots = await Promise.all(collections.map(name => getDocs(query(collection(db, name), where('deletedWith', '==', marker)))));
+  await Promise.all(snapshots.flatMap(snapshot => snapshot.docs.map(entry => updateDoc(entry.ref, restoration))));
+}
+
+/** The candidate's "in the talent pool" badge, kept in step with their live pool entries. */
+async function syncTalentPoolFlag(candidateId: string, acting: HrActor): Promise<void> {
+  const pool = await getDocs(query(collection(db, HR_COLLECTIONS.talentPool), where('candidateId', '==', candidateId)));
+  const live = pool.docs.map(entry => entry.data() as { category?: string; isDeleted?: boolean }).filter(row => !isHrDeleted(row));
+  await updateDoc(doc(db, HR_COLLECTIONS.candidates, candidateId), {
+    inTalentPool: live.length > 0,
+    talentPoolCategories: Array.from(new Set(live.map(row => row.category).filter((category): category is string => Boolean(category)))),
+    ...withUpdateAudit(acting),
+  }).catch(() => undefined);
+}
+
+/** What depends on a record, for `hrDeleteBlocker`. */
+async function deleteRelated(kind: HrDeletableKind, id: string): Promise<HrDeleteRelated> {
+  const rows = async (collectionName: string, field: string) =>
+    (await getDocs(query(collection(db, collectionName), where(field, '==', id)))).docs.map(entry => entry.data() as Record<string, unknown>);
+  switch (kind) {
+    case 'requirement':
+      return { applications: await rows(HR_COLLECTIONS.applications, 'requirementId') };
+    case 'candidate':
+      return { applications: await rows(HR_COLLECTIONS.applications, 'candidateId') };
+    case 'application': {
+      const [interviews, selections, offers, joinings] = await Promise.all([
+        rows(HR_COLLECTIONS.interviews, 'applicationId'),
+        rows(HR_COLLECTIONS.selectionProposals, 'applicationId'),
+        rows(HR_COLLECTIONS.offers, 'applicationId'),
+        rows(HR_COLLECTIONS.joiningRecords, 'applicationId'),
+      ]);
+      return { interviews, selections, offers, joinings };
+    }
+    case 'selection':
+      return { offers: await rows(HR_COLLECTIONS.offers, 'selectionProposalId') };
+    case 'offer':
+      return { joinings: await rows(HR_COLLECTIONS.joiningRecords, 'offerId') };
+    default:
+      return {};
+  }
+}
+
+/**
+ * Deletes an HR record — softly: it is marked deleted with who, when and why, disappears from every
+ * list, and can be restored from HR Settings › Deleted records. Refused while something still
+ * depends on it (`hrDeleteBlocker` says what to do first). The page's Delete permission is checked
+ * by the screens and by firestore.rules.
+ */
+async function deleteHrRecordUnguarded(kind: HrDeletableKind, id: string, actor: HrActor, reason?: string): Promise<void> {
+  const acting = requireActor(actor);
+  const spec = HR_DELETABLE[kind];
+  const ref = doc(db, spec.collection, id);
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) throw new HrControlError(`${spec.label} not found.`);
+  const record = snapshot.data() as Record<string, unknown> & { isDeleted?: boolean; requirementId?: string; status?: string };
+  if (isHrDeleted(record)) return;
+
+  const blocker = hrDeleteBlocker(kind, record, await deleteRelated(kind, id));
+  if (blocker) throw new HrControlError(blocker);
+
+  const deletion = {
+    isDeleted: true,
+    deletedAt: serverTimestamp(),
+    deletedBy: acting.userId,
+    deletedByName: acting.userName,
+    deleteReason: (reason || '').trim(),
+    ...withUpdateAudit(acting),
+  };
+  await updateDoc(ref, deletion);
+  await deleteWith(kind, id, deletion);
+  if (kind === 'talentPool' && typeof record.candidateId === 'string') await syncTalentPoolFlag(record.candidateId, acting);
+
+  await logHrActivity({
+    actor: acting,
+    entityType: deletedEntityType(kind),
+    entityId: id,
+    requirementId: typeof record.requirementId === 'string' ? record.requirementId : kind === 'requirement' ? id : undefined,
+    action: 'Deleted',
+    summary: `${spec.label} ${hrRecordRef(kind, record)} deleted`,
+    remarks: reason,
+  });
+
+  // A pipeline entry, offer or joining record counted towards its requirement's figures.
+  if (['application', 'offer', 'joining'].includes(kind) && typeof record.requirementId === 'string') {
+    await refreshRequirementCounters(record.requirementId).catch(() => null);
+  }
+}
+
+/** Brings a deleted record back, once anything it belongs to is back too. */
+async function restoreHrRecordUnguarded(kind: HrDeletableKind, id: string, actor: HrActor): Promise<void> {
+  const acting = requireActor(actor);
+  const spec = HR_DELETABLE[kind];
+  const ref = doc(db, spec.collection, id);
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) throw new HrControlError(`${spec.label} not found.`);
+  const record = snapshot.data() as Record<string, unknown> & { requirementId?: string; candidateId?: string; applicationId?: string; isDeleted?: boolean };
+  if (!isHrDeleted(record)) return;
+
+  const parent = async (collectionName: string, parentId: unknown) =>
+    typeof parentId === 'string' && parentId
+      ? ((await getDoc(doc(db, collectionName, parentId))).data() as { isDeleted?: boolean } | undefined) ?? null
+      : null;
+  const blocker = hrRestoreBlocker(kind, {
+    requirement: kind === 'application' ? await parent(HR_COLLECTIONS.requirements, record.requirementId) : null,
+    candidate: kind === 'application' ? await parent(HR_COLLECTIONS.candidates, record.candidateId) : null,
+    application: ['interview', 'selection', 'offer', 'joining'].includes(kind) ? await parent(HR_COLLECTIONS.applications, record.applicationId) : null,
+  });
+  if (blocker) throw new HrControlError(blocker);
+
+  const restoration = {
+    isDeleted: false,
+    deletedAt: null,
+    deletedBy: null,
+    deletedByName: null,
+    deleteReason: '',
+    deletedWith: null,
+    ...withUpdateAudit(acting),
+  };
+  await updateDoc(ref, restoration);
+  await restoreWith(kind, id, restoration);
+  if (kind === 'talentPool' && typeof record.candidateId === 'string') await syncTalentPoolFlag(record.candidateId, acting);
+
+  await logHrActivity({
+    actor: acting,
+    entityType: deletedEntityType(kind),
+    entityId: id,
+    requirementId: typeof record.requirementId === 'string' ? record.requirementId : kind === 'requirement' ? id : undefined,
+    action: 'Restored',
+    summary: `${spec.label} ${hrRecordRef(kind, record)} restored`,
+  });
+
+  if (['application', 'offer', 'joining'].includes(kind) && typeof record.requirementId === 'string') {
+    await refreshRequirementCounters(record.requirementId).catch(() => null);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * The guarded entry points (see `guardInFlight`): what the screens call.
+ * ---------------------------------------------------------------------------------------------- */
+
+export const createRequirement = guardInFlight('createRequirement', createRequirementUnguarded);
+export const updateRequirement = guardInFlight('updateRequirement', updateRequirementUnguarded);
+export const submitRequirement = guardInFlight('submitRequirement', submitRequirementUnguarded);
+export const actOnRequirement = guardInFlight('actOnRequirement', actOnRequirementUnguarded);
+export const assignRecruiter = guardInFlight('assignRecruiter', assignRecruiterUnguarded);
+export const holdRequirement = guardInFlight('holdRequirement', holdRequirementUnguarded);
+export const resumeRequirement = guardInFlight('resumeRequirement', resumeRequirementUnguarded);
+export const cancelRequirement = guardInFlight('cancelRequirement', cancelRequirementUnguarded);
+export const closeRequirement = guardInFlight('closeRequirement', closeRequirementUnguarded);
+export const createReplacementRequirement = guardInFlight('createReplacementRequirement', createReplacementRequirementUnguarded);
+export const generateRequirementsFromTemplate = guardInFlight('generateRequirementsFromTemplate', generateRequirementsFromTemplateUnguarded);
+export const createCandidate = guardInFlight('createCandidate', createCandidateUnguarded);
+export const setCandidateDoNotHire = guardInFlight('setCandidateDoNotHire', setCandidateDoNotHireUnguarded);
+export const addToTalentPool = guardInFlight('addToTalentPool', addToTalentPoolUnguarded);
+export const createApplication = guardInFlight('createApplication', createApplicationUnguarded);
+export const moveApplicationStage = guardInFlight('moveApplicationStage', moveApplicationStageUnguarded);
+export const recordScreening = guardInFlight('recordScreening', recordScreeningUnguarded);
+export const scheduleInterview = guardInFlight('scheduleInterview', scheduleInterviewUnguarded);
+export const rescheduleInterview = guardInFlight('rescheduleInterview', rescheduleInterviewUnguarded);
+export const cancelInterview = guardInFlight('cancelInterview', cancelInterviewUnguarded);
+export const submitInterviewFeedback = guardInFlight('submitInterviewFeedback', submitInterviewFeedbackUnguarded);
+export const createSelectionProposal = guardInFlight('createSelectionProposal', createSelectionProposalUnguarded);
+export const actOnCompensationApproval = guardInFlight('actOnCompensationApproval', actOnCompensationApprovalUnguarded);
+export const createOffer = guardInFlight('createOffer', createOfferUnguarded);
+export const approveOffer = guardInFlight('approveOffer', approveOfferUnguarded);
+export const sendOffer = guardInFlight('sendOffer', sendOfferUnguarded);
+export const acceptOffer = guardInFlight('acceptOffer', acceptOfferUnguarded);
+export const rejectOffer = guardInFlight('rejectOffer', rejectOfferUnguarded);
+export const withdrawOffer = guardInFlight('withdrawOffer', withdrawOfferUnguarded);
+export const saveOfferLetter = guardInFlight('saveOfferLetter', saveOfferLetterUnguarded);
+export const recordDocumentUpload = guardInFlight('recordDocumentUpload', recordDocumentUploadUnguarded);
+export const verifyDocument = guardInFlight('verifyDocument', verifyDocumentUnguarded);
+export const confirmJoining = guardInFlight('confirmJoining', confirmJoiningUnguarded);
+export const postponeJoining = guardInFlight('postponeJoining', postponeJoiningUnguarded);
+export const markNotJoined = guardInFlight('markNotJoined', markNotJoinedUnguarded);
+export const submitReferral = guardInFlight('submitReferral', submitReferralUnguarded);
+export const recordRecruitmentCost = guardInFlight('recordRecruitmentCost', recordRecruitmentCostUnguarded);
+export const upsertManpowerPlan = guardInFlight('upsertManpowerPlan', upsertManpowerPlanUnguarded);
+export const deleteHrRecord = guardInFlight('deleteHrRecord', deleteHrRecordUnguarded);
+export const restoreHrRecord = guardInFlight('restoreHrRecord', restoreHrRecordUnguarded);

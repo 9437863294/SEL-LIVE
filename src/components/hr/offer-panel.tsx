@@ -2,14 +2,14 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Check, Clock, Copy, FileSignature, Loader2, Send, ThumbsDown, X } from 'lucide-react';
+import { Check, Clock, Copy, FileSignature, FileText, Loader2, Send, ThumbsDown, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { useCompanyProfile } from '@/hooks/use-company-profile';
 import {
   HR_COLLECTIONS,
   canReleaseOffer,
@@ -18,6 +18,7 @@ import {
   type Candidate,
   type HrOffer,
   type HrRequirement,
+  type HrSettings,
   type SelectionProposal,
   hrStatusLabel,
 } from '@/lib/hr-requirement';
@@ -29,7 +30,11 @@ import {
   rejectOffer,
   sendOffer,
   withdrawOffer,
+  type HrActor,
 } from '@/lib/hr-requirement-service';
+import { OFFER_ACCEPTANCE_FORM, OFFER_DECLINE_FORM, OFFER_FORM, OFFER_WITHDRAWAL_FORM } from '@/lib/hr-fields/offer';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import {
   HrAlertNotice,
   HrDataList,
@@ -61,6 +66,23 @@ import { TableCard } from '@/components/shared/table-card';
  * verbal acceptance and a portal acceptance produce the same joining record and checklist.
  */
 
+/** The approval stage an offer is waiting on, when the service has recorded one. */
+function offerStageLabel(offer: HrOffer): string {
+  return (offer.currentApprovalStageLabel || '').trim();
+}
+
+/**
+ * The toast line after an approval. Approving may only clear the current stage, so the title never
+ * claims the offer is approved; this says where it went, when `approveOffer` reports it.
+ */
+function describeOfferApproval(result: unknown): string | undefined {
+  const outcome = result as { status?: string; stageLabel?: string } | null | undefined;
+  if (!outcome || typeof outcome !== 'object') return undefined;
+  if (outcome.status === 'APPROVED') return 'The offer is approved and can be sent.';
+  if (outcome.stageLabel) return `Now with ${outcome.stageLabel}.`;
+  return undefined;
+}
+
 export default function OfferPanel({
   requirementId,
   preselectProposalId,
@@ -71,8 +93,11 @@ export default function OfferPanel({
   embedded?: boolean;
 }) {
   const { toast } = useToast();
-  const { actor, loading: configLoading } = useHrConfig();
+  const { settings, actor, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const { profile } = useCompanyProfile();
+  const declineFields = useHrFormFields(settings, OFFER_DECLINE_FORM);
+  const withdrawalFields = useHrFormFields(settings, OFFER_WITHDRAWAL_FORM);
   const { rows: offers, loading } = useHrCollection<HrOffer>(HR_COLLECTIONS.offers);
   const { rows: proposals } = useHrCollection<SelectionProposal>(HR_COLLECTIONS.selectionProposals);
   const { rows: candidates } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
@@ -102,11 +127,16 @@ export default function OfferPanel({
       .filter(proposal => proposal.status === 'APPROVED' && !withOffer.has(proposal.id));
   }, [proposals, offers, requirementId]);
 
-  const run = async (offerId: string, work: () => Promise<unknown>, success: string) => {
+  const run = async (
+    offerId: string,
+    work: () => Promise<unknown>,
+    success: string,
+    describe?: (result: unknown) => string | undefined,
+  ) => {
     setBusyId(offerId);
     try {
-      await work();
-      toast({ title: success });
+      const result = await work();
+      toast({ title: success, description: describe?.(result) });
     } catch (error) {
       toast({
         title: 'Action failed',
@@ -162,11 +192,16 @@ export default function OfferPanel({
     {
       header: 'Status',
       mobile: 'aside',
-      cell: row => (
-        <StatusBadge status={row.status} tone={hrBadgeTone(row.status)}>
-          {hrStatusLabel(row.status)}
-        </StatusBadge>
-      ),
+      cell: row => {
+        // An offer awaiting approval walks its stages one by one; say which one it is with.
+        const stageLabel = row.status === 'PENDING_APPROVAL' ? offerStageLabel(row) : '';
+        return (
+          <StatusBadge status={row.status} tone={hrBadgeTone(row.status)}>
+            {hrStatusLabel(row.status)}
+            {stageLabel ? ` · ${stageLabel}` : ''}
+          </StatusBadge>
+        );
+      },
     },
     {
       header: 'Actions',
@@ -176,16 +211,30 @@ export default function OfferPanel({
 
         const actions: React.ReactNode[] = [];
 
-        if (row.status === 'PENDING_APPROVAL' && permissions.can('Approve', 'Offers')) {
+        /*
+         * Being named on the current stage is the authority to approve it; no role permission is
+         * asked of them. An offer with nobody named falls back to the Approve permission.
+         */
+        const assignedApprovers = row.pendingApproverIds || [];
+        const mayApprove =
+          assignedApprovers.length > 0
+            ? Boolean(actor?.userId) && assignedApprovers.includes(actor?.userId || '')
+            : permissions.can('Approve', 'Offers');
+        if (row.status === 'PENDING_APPROVAL' && mayApprove) {
           actions.push(
-            <Button key="approve" size="sm" className="gap-1" onClick={() => run(row.id, () => approveOffer(row.id, actor!), 'Offer approved')}>
+            <Button
+              key="approve"
+              size="sm"
+              className="gap-1"
+              onClick={() => run(row.id, () => approveOffer(row.id, actor!), 'Approval recorded', describeOfferApproval)}
+            >
               <Check className="h-3.5 w-3.5" /> Approve
             </Button>,
           );
         }
         if (row.status === 'APPROVED' && permissions.can('Send', 'Offers')) {
           actions.push(
-            <Button key="send" size="sm" className="gap-1" onClick={() => run(row.id, () => sendOffer(row.id, actor!), 'Offer sent to the candidate')}>
+            <Button key="send" size="sm" className="gap-1" onClick={() => run(row.id, () => sendOffer(row.id, actor!, { companyShort: profile.shortName }), 'Offer sent to the candidate')}>
               <Send className="h-3.5 w-3.5" /> Send
             </Button>,
           );
@@ -207,6 +256,14 @@ export default function OfferPanel({
             </Button>,
           );
         }
+        // The letter, on the letterhead: edited and numbered before sending, read-only after.
+        actions.push(
+          <Button key="letter" asChild size="sm" variant="outline" className="gap-1">
+            <Link href={`/hr/offers/${row.id}/print`}>
+              <FileText className="h-3.5 w-3.5" /> Letter
+            </Link>
+          </Button>,
+        );
         if (row.status === 'SENT' && row.portalToken) {
           actions.push(
             <Button
@@ -224,6 +281,7 @@ export default function OfferPanel({
             </Button>,
           );
         }
+        actions.push(<HrDeleteButton key="delete" kind="offer" id={row.id} name={row.offerNumber} />);
 
         return actions.length ? <div className="flex flex-wrap gap-1.5">{actions}</div> : <span className="text-xs text-muted-foreground">—</span>;
       },
@@ -280,16 +338,18 @@ export default function OfferPanel({
         proposal={createFor}
         requirement={requirements.find(row => row.id === createFor?.requirementId) || null}
         candidate={candidates.find(row => row.id === createFor?.candidateId) || null}
+        settings={settings}
+        actor={actor}
         onClose={() => setCreateFor(null)}
       />
 
-      <AcceptOfferDialog offer={acceptFor} onClose={() => setAcceptFor(null)} />
+      <AcceptOfferDialog offer={acceptFor} settings={settings} actor={actor} onClose={() => setAcceptFor(null)} />
 
       <ReasonDialog
         open={Boolean(rejectFor)}
         title="Candidate declined the offer"
         description={rejectFor ? `${rejectFor.candidateName} · ${rejectFor.offerNumber}` : ''}
-        reasonLabel="Reason given by the candidate"
+        reasonField={declineFields.field('reason')}
         placeholder="e.g. counter-offer from current employer"
         confirmLabel="Record decline"
         destructive
@@ -306,7 +366,7 @@ export default function OfferPanel({
         open={Boolean(withdrawFor)}
         title="Withdraw offer"
         description={withdrawFor ? `${withdrawFor.candidateName} · ${withdrawFor.offerNumber}` : ''}
-        reasonLabel="Reason for withdrawal"
+        reasonField={withdrawalFields.field('reason')}
         confirmLabel="Withdraw offer"
         destructive
         onClose={() => setWithdrawFor(null)}
@@ -329,16 +389,21 @@ function CreateOfferDialog({
   proposal,
   requirement,
   candidate,
+  settings,
+  actor,
   onClose,
 }: {
   proposal: SelectionProposal | null;
   requirement: HrRequirement | null;
   candidate: Candidate | null;
+  /** Passed down rather than read again: each `useHrConfig` call reloads the reference data. */
+  settings: HrSettings;
+  actor: HrActor | null;
   onClose: () => void;
 }) {
   const { toast } = useToast();
-  const { settings, actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, OFFER_FORM);
   const [offeredCtc, setOfferedCtc] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
   const [validUntil, setValidUntil] = useState('');
@@ -358,13 +423,20 @@ function CreateOfferDialog({
             bandMax: proposal.bandMax,
             compensationApprovalStatus: proposal.compensationApprovalStatus,
             tolerancePercent: settings.compensation.tolerancePercent,
+            // Off, the band no longer blocks the offer; a decision already taken still stands.
+            compensationApprovalEnabled: settings.compensation.approvalEnabled !== false,
           })
         : { allowed: false, reason: '' },
-    [proposal, ctcValue, settings.compensation.tolerancePercent],
+    [proposal, ctcValue, settings.compensation.tolerancePercent, settings.compensation.approvalEnabled],
   );
 
   const submit = async () => {
     if (!actor || !proposal) return;
+    const gap = fields.missing({ validUntil, probationMonths, joiningBonus, employmentConditions });
+    if (gap) {
+      toast({ title: 'Could not create the offer', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await createOffer(
@@ -427,8 +499,7 @@ function CreateOfferDialog({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <Label className="text-xs">Offered CTC (annual) *</Label>
+            <HrControlledField setting={fields.field('offeredCtc')} tip="Left blank, the approved CTC is offered.">
               <Input
                 type="number"
                 inputMode="decimal"
@@ -436,34 +507,29 @@ function CreateOfferDialog({
                 onChange={event => setOfferedCtc(event.target.value)}
                 placeholder={String(proposal.approvedCtc || proposal.proposedCtc || '')}
               />
-            </div>
-            <div>
-              <Label className="text-xs">Joining date *</Label>
+            </HrControlledField>
+            <HrControlledField setting={fields.field('joiningDate')}>
               <Input
                 type="date"
                 value={joiningDate || proposal.proposedJoiningDate || ''}
                 onChange={event => setJoiningDate(event.target.value)}
               />
-            </div>
-            <div>
-              <Label className="text-xs">Valid until</Label>
+            </HrControlledField>
+            <HrControlledField
+              setting={fields.field('validUntil')}
+              tip={`Defaults to ${settings.offers.defaultValidityDays} days from today.`}
+            >
               <Input type="date" value={validUntil} onChange={event => setValidUntil(event.target.value)} />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Defaults to {settings.offers.defaultValidityDays} days from today.
-              </p>
-            </div>
-            <div>
-              <Label className="text-xs">Probation (months)</Label>
+            </HrControlledField>
+            <HrControlledField setting={fields.field('probationMonths')}>
               <Input type="number" inputMode="decimal" value={probationMonths} onChange={event => setProbationMonths(event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Joining bonus</Label>
+            </HrControlledField>
+            <HrControlledField setting={fields.field('joiningBonus')}>
               <Input type="number" inputMode="decimal" value={joiningBonus} onChange={event => setJoiningBonus(event.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Employment conditions</Label>
+            </HrControlledField>
+            <HrControlledField setting={fields.field('employmentConditions')} className="sm:col-span-2">
               <Textarea rows={3} value={employmentConditions} onChange={event => setEmploymentConditions(event.target.value)} />
-            </div>
+            </HrControlledField>
           </div>
 
           {!gate.allowed && gate.reason && (
@@ -493,9 +559,19 @@ function CreateOfferDialog({
  * Record an acceptance (spec sections 30, 31)
  * ---------------------------------------------------------------------------------------------- */
 
-function AcceptOfferDialog({ offer, onClose }: { offer: HrOffer | null; onClose: () => void }) {
+function AcceptOfferDialog({
+  offer,
+  settings,
+  actor,
+  onClose,
+}: {
+  offer: HrOffer | null;
+  settings: HrSettings;
+  actor: HrActor | null;
+  onClose: () => void;
+}) {
   const { toast } = useToast();
-  const { settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, OFFER_ACCEPTANCE_FORM);
   const [joiningDate, setJoiningDate] = useState('');
   const [declaration, setDeclaration] = useState('');
   const [signedOfferUrl, setSignedOfferUrl] = useState('');
@@ -503,8 +579,18 @@ function AcceptOfferDialog({ offer, onClose }: { offer: HrOffer | null; onClose:
 
   if (!offer) return null;
 
+  // While Offer settings demand a signed copy the service refuses an acceptance without one.
+  const signedCopySetting = settings.offers.requireSignedCopy
+    ? { ...fields.field('signedOfferUrl'), visible: true, required: true }
+    : fields.field('signedOfferUrl');
+
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({ joiningDate: joiningDate || offer.joiningDate, declaration, signedOfferUrl });
+    if (gap) {
+      toast({ title: 'Could not record the acceptance', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await acceptOffer(
@@ -542,23 +628,20 @@ function AcceptOfferDialog({ offer, onClose }: { offer: HrOffer | null; onClose:
         </DialogHeader>
 
         <div className={hrDialog.body}>
-          <div>
-            <Label className="text-xs">Confirmed joining date</Label>
+          <HrControlledField setting={fields.field('joiningDate')}>
             <Input type="date" value={joiningDate || offer.joiningDate} onChange={event => setJoiningDate(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Acceptance declaration</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('declaration')}>
             <Textarea
               rows={2}
               value={declaration}
               onChange={event => setDeclaration(event.target.value)}
               placeholder="How the acceptance was received — email, signed copy, verbal confirmation"
             />
-          </div>
-          <div>
-            <Label className="text-xs">Signed offer copy URL {settings.offers.requireSignedCopy && '*'}</Label>
+          </HrControlledField>
+          <HrControlledField setting={signedCopySetting}>
             <Input value={signedOfferUrl} onChange={event => setSignedOfferUrl(event.target.value)} placeholder="https://…" />
-          </div>
+          </HrControlledField>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-muted-foreground">
             <p className="font-medium text-slate-700">What happens next</p>
             <p className="mt-1">

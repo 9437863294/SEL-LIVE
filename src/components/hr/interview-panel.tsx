@@ -2,21 +2,31 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { CalendarCheck, CalendarPlus, Loader2, Video, X } from 'lucide-react';
+import { CalendarCheck, CalendarClock, CalendarPlus, Loader2, UserCheck, Users, Video, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { cn } from '@/lib/utils';
+import { useAuthorization } from '@/hooks/useAuthorization';
+import { FormDialog } from '@/components/shared/form-dialog';
+import type { PersonLike } from '@/lib/people-directory';
+import { HrFormSection, HrPeoplePicker } from './hr-form-kit';
 import {
   HR_COLLECTIONS,
-  INTERVIEW_MODES,
+  INTERVIEW_MODE_CHOICES,
+  INTERVIEW_MODE_LABELS,
   INTERVIEW_ROUNDS,
+  interviewHasVenue,
+  interviewHasVideo,
   PIPELINE_STAGES,
   type CandidateApplication,
   type HrRequirement,
+  type HrSettings,
   type Interview,
   type InterviewMode,
   type InterviewRound,
@@ -27,7 +37,10 @@ import {
   cancelInterview,
   rescheduleInterview,
   scheduleInterview,
+  type HrActor,
 } from '@/lib/hr-requirement-service';
+import type { HrFieldSetting } from '@/lib/hr-field-control';
+import { INTERVIEW_CANCEL_FORM, INTERVIEW_RESCHEDULE_FORM, INTERVIEW_SCHEDULE_FORM } from '@/lib/hr-fields/interview';
 import {
   HrDataList,
   HrEmptyState,
@@ -36,6 +49,8 @@ import {
   hrDialog,
   type HrListColumn,
 } from './hr-ui';
+import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -67,8 +82,13 @@ export default function InterviewPanel({
   embedded?: boolean;
 }) {
   const { toast } = useToast();
-  const { users, actor, loading: configLoading } = useHrConfig();
+  const { users, actor, settings, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const { can } = useAuthorization();
+  // The Office Hub link only for those Office Hub will let in.
+  const canOpenOfficeHub = can('View Module', 'Office Hub') || can('View', 'Office Hub.Meetings') || can('View All', 'Office Hub.Meetings');
+  const rescheduleFields = useHrFormFields(settings, INTERVIEW_RESCHEDULE_FORM);
+  const cancelFields = useHrFormFields(settings, INTERVIEW_CANCEL_FORM);
   const { rows: interviews, loading } = useHrCollection<Interview>(HR_COLLECTIONS.interviews);
   const { rows: applications } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
   const { rows: requirements } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
@@ -165,7 +185,15 @@ export default function InterviewPanel({
       mobile: 'footer',
       cell: row => {
         const live = ['SCHEDULED', 'RESCHEDULED'].includes(row.status);
-        if (!live) return <span className="text-xs text-muted-foreground">—</span>;
+        if (!live) {
+          // Delete is the only action left once an interview is over; without it, a dash.
+          if (!permissions.can('Delete', 'Interviews')) return <span className="text-xs text-muted-foreground">—</span>;
+          return (
+            <div className="flex gap-1.5">
+              <HrDeleteButton kind="interview" id={row.id} name={row.interviewNumber} />
+            </div>
+          );
+        }
         return (
           <div className="flex gap-1.5">
             {row.meetingLink && (
@@ -174,6 +202,18 @@ export default function InterviewPanel({
                   <Video className="h-3.5 w-3.5" /> Join
                 </a>
               </Button>
+            )}
+            {row.officeHubMeetingId && canOpenOfficeHub && (
+              <Button asChild size="sm" variant="ghost" className="gap-1" title="Open the Office Hub meeting">
+                <Link href={`/office-hub/meetings/${row.officeHubMeetingId}`}>
+                  <CalendarCheck className="h-3.5 w-3.5" /> Office Hub
+                </Link>
+              </Button>
+            )}
+            {!row.officeHubMeetingId && row.officeHubError && (
+              <span className="self-center text-[11px] font-medium text-amber-700" title={row.officeHubError}>
+                No Office Hub meeting
+              </span>
             )}
             {permissions.can('Reschedule', 'Interviews') && (
               <Button size="sm" variant="outline" onClick={() => setRescheduleFor(row)}>
@@ -185,6 +225,7 @@ export default function InterviewPanel({
                 <X className="h-3.5 w-3.5" />
               </Button>
             )}
+            <HrDeleteButton kind="interview" id={row.id} name={row.interviewNumber} />
           </div>
         );
       },
@@ -268,6 +309,8 @@ export default function InterviewPanel({
         applications={applications}
         requirements={requirements}
         users={users}
+        actor={actor}
+        settings={settings}
       />
 
       {/* Reschedule and cancel both demand a reason, so the interview history explains itself. */}
@@ -276,13 +319,18 @@ export default function InterviewPanel({
         title="Reschedule interview"
         description={rescheduleFor ? `${rescheduleFor.round} for ${rescheduleFor.candidateName}` : ''}
         withDateTime
+        dateField={rescheduleFields.field('scheduledAt')}
+        reasonField={rescheduleFields.field('reason')}
         confirmLabel="Reschedule"
         onClose={() => setRescheduleFor(null)}
         onConfirm={async (reason, scheduledAt) => {
           if (!actor || !rescheduleFor) return;
           try {
-            await rescheduleInterview(rescheduleFor.id, { scheduledAt: scheduledAt || '', reason }, actor);
-            toast({ title: 'Interview rescheduled' });
+            const { warnings } = await rescheduleInterview(rescheduleFor.id, { scheduledAt: scheduledAt || '', reason }, actor);
+            toast({
+              title: 'Interview rescheduled',
+              description: warnings.length ? warnings.join(' ') : rescheduleFor.officeHubMeetingId ? 'Its Office Hub meeting moved too.' : undefined,
+            });
             setRescheduleFor(null);
           } catch (error) {
             toast({
@@ -300,12 +348,16 @@ export default function InterviewPanel({
         description={cancelFor ? `${cancelFor.round} for ${cancelFor.candidateName}` : ''}
         confirmLabel="Cancel interview"
         destructive
+        reasonField={cancelFields.field('reason')}
         onClose={() => setCancelFor(null)}
         onConfirm={async reason => {
           if (!actor || !cancelFor) return;
           try {
-            await cancelInterview(cancelFor.id, reason, actor);
-            toast({ title: 'Interview cancelled' });
+            const { warnings } = await cancelInterview(cancelFor.id, reason, actor);
+            toast({
+              title: 'Interview cancelled',
+              description: warnings.length ? warnings.join(' ') : cancelFor.officeHubMeetingId ? 'Its Office Hub meeting was cancelled too.' : undefined,
+            });
             setCancelFor(null);
           } catch (error) {
             toast({
@@ -324,31 +376,41 @@ export default function InterviewPanel({
  * Schedule an interview (spec section 24)
  * ---------------------------------------------------------------------------------------------- */
 
-function ScheduleDialog({
+export function ScheduleDialog({
   open,
   onOpenChange,
   requirementId,
   applications,
   requirements,
   users,
+  actor,
+  settings,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   requirementId?: string;
   applications: CandidateApplication[];
   requirements: HrRequirement[];
-  users: Array<{ id: string; name: string }>;
+  users: Array<PersonLike & { id: string; name: string }>;
+  actor: HrActor | null;
+  settings: HrSettings;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const fields = useHrFormFields(settings, INTERVIEW_SCHEDULE_FORM);
   const [applicationId, setApplicationId] = useState('');
   const [round, setRound] = useState<InterviewRound>('HR Round');
   const [mode, setMode] = useState<InterviewMode>('In Person');
   const [scheduledAt, setScheduledAt] = useState('');
   const [durationMinutes, setDurationMinutes] = useState('45');
-  const [location, setLocation] = useState('');
+  const officeHub = settings.interviews.officeHub;
+  const [location, setLocation] = useState(officeHub.defaultVenue || '');
   const [meetingLink, setMeetingLink] = useState('');
+  const [addToOfficeHub, setAddToOfficeHub] = useState(officeHub.enabled);
   const [interviewerIds, setInterviewerIds] = useState<string[]>([]);
+  const hasVenue = interviewHasVenue(mode);
+  const hasVideo = interviewHasVideo(mode);
+  // Online or hybrid, going to Office Hub, with Meet links on: a blank link is filled in for them.
+  const meetLinkMade = hasVideo && officeHub.enabled && addToOfficeHub && officeHub.createMeetLink;
   const [saving, setSaving] = useState(false);
 
   /**
@@ -366,28 +428,48 @@ function ScheduleDialog({
       .sort((a, b) => (a.candidateName || '').localeCompare(b.candidateName || ''));
   }, [applications, requirementId]);
 
-  const toggleInterviewer = (userId: string) =>
-    setInterviewerIds(current => (current.includes(userId) ? current.filter(id => id !== userId) : [...current, userId]));
-
   const submit = async () => {
     if (!actor) return;
+    // The venue and the link are asked by mode, so only what is on screen is checked — and not the
+    // link when Office Hub is about to make one.
+    const gap = fields.missing({
+      round,
+      mode,
+      durationMinutes,
+      ...(hasVenue ? { location } : {}),
+      ...(hasVideo && !meetLinkMade ? { meetingLink } : {}),
+    });
+    if (gap) {
+      toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
-      await scheduleInterview(
+      const result = await scheduleInterview(
         {
           applicationId,
           round,
           mode,
           scheduledAt,
           durationMinutes: Number(durationMinutes) || 45,
-          location,
-          meetingLink,
+          location: hasVenue ? location : '',
+          meetingLink: hasVideo ? meetingLink : '',
           interviewerIds,
           interviewerNames: interviewerIds.map(id => users.find(row => row.id === id)?.name || 'Interviewer'),
+          addToOfficeHub: officeHub.enabled && addToOfficeHub,
         },
         actor,
       );
-      toast({ title: 'Interview scheduled', description: 'The panel has been notified.' });
+      toast({
+        title: 'Interview scheduled',
+        description: [
+          result.officeHubMeetingId
+            ? 'Added to Office Hub: the panel has its invitation and calendar entry'
+            : 'The panel has been notified',
+          ...result.warnings,
+        ].join('. '),
+        variant: result.warnings.length && !result.officeHubMeetingId && addToOfficeHub ? 'destructive' : undefined,
+      });
       setApplicationId('');
       setInterviewerIds([]);
       setScheduledAt('');
@@ -403,103 +485,162 @@ function ScheduleDialog({
     }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Schedule interview</DialogTitle>
-          <DialogDescription>Spec section 24 — candidate, round, panel, mode and time.</DialogDescription>
-        </DialogHeader>
+  const durationOptions = Array.from(new Set(['15', '30', '45', '60', '90', '120', durationMinutes].filter(Boolean))).sort(
+    (a, b) => Number(a) - Number(b),
+  );
 
-        <div className={hrDialog.bodyGrid}>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Candidate *</Label>
+  return (
+    <FormDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      size="lg"
+      title="Schedule interview"
+      description="Who is interviewed, when and where, and who sits on the panel."
+      onSubmit={() => submit()}
+      submitting={saving}
+      submitDisabled={!applicationId || interviewerIds.length === 0 || !scheduledAt}
+      submitLabel="Schedule interview"
+      bodyClassName="space-y-3"
+    >
+      <HrFormSection icon={Users} title="Candidate" columns={1}>
+        {eligible.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center">
+            <p className="text-sm font-medium text-slate-700">Nobody is ready for an interview yet</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              A candidate is listed here once they are at Screening or Shortlisted, or already in interviews.
+            </p>
+            <Button asChild size="sm" variant="outline" className="mt-2">
+              <Link href="/hr/pipeline">Open the pipeline</Link>
+            </Button>
+          </div>
+        ) : (
+          <HrControlledField setting={fields.field('applicationId')}>
             <Select value={applicationId} onValueChange={setApplicationId}>
-              <SelectTrigger>
-                <SelectValue placeholder={eligible.length ? 'Select a shortlisted candidate' : 'No candidates are ready for interview'} />
+              <SelectTrigger className="text-left [&>span]:truncate">
+                <SelectValue placeholder={`Choose one of ${eligible.length} candidate${eligible.length === 1 ? '' : 's'}`} />
               </SelectTrigger>
-              <SelectContent className="max-h-64">
+              <SelectContent className="max-h-72">
                 {eligible.map(application => {
                   const requirement = requirements.find(row => row.id === application.requirementId);
                   return (
-                    <SelectItem key={application.id} value={application.id}>
-                      {application.candidateName} · {requirement?.requirementNumber || application.requirementNumber} ·{' '}
-                      {application.stage.replace(/_/g, ' ').toLowerCase()}
+                    <SelectItem key={application.id} value={application.id} textValue={application.candidateName}>
+                      <span className="font-medium">{application.candidateName}</span>
+                      <span className="text-muted-foreground">
+                        {' '}· {requirement?.requirementNumber || application.requirementNumber} · {hrStatusLabel(application.stage)}
+                      </span>
                     </SelectItem>
                   );
                 })}
               </SelectContent>
             </Select>
-          </div>
+          </HrControlledField>
+        )}
+      </HrFormSection>
 
-          <div>
-            <Label className="text-xs">Round *</Label>
-            <Select value={round} onValueChange={value => setRound(value as InterviewRound)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {INTERVIEW_ROUNDS.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+      <HrFormSection icon={CalendarClock} title="When & where">
+        <HrControlledField setting={fields.field('mode')} className="sm:col-span-2">
+          <div role="radiogroup" aria-label="Where the interview is held" className="mt-1 grid grid-cols-3 gap-2">
+            {INTERVIEW_MODE_CHOICES.map(choice => {
+              const on = mode === choice.mode;
+              return (
+                <button
+                  key={choice.mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => setMode(choice.mode)}
+                  className={cn(
+                    'min-w-0 rounded-lg border px-2.5 py-2 text-left transition-colors',
+                    on ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 bg-white hover:border-indigo-300',
+                  )}
+                >
+                  <span className="block truncate text-sm font-semibold text-slate-800">{choice.title}</span>
+                  <span className="block truncate text-[11px] text-muted-foreground">{choice.detail}</span>
+                </button>
+              );
+            })}
           </div>
-          <div>
-            <Label className="text-xs">Mode *</Label>
-            <Select value={mode} onValueChange={value => setMode(value as InterviewMode)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {INTERVIEW_MODES.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Date &amp; time *</Label>
-            <Input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Duration (minutes)</Label>
-            <Input type="number" inputMode="decimal" value={durationMinutes} onChange={event => setDurationMinutes(event.target.value)} />
-          </div>
-          {mode === 'Video' ? (
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Meeting link</Label>
-              <Input value={meetingLink} onChange={event => setMeetingLink(event.target.value)} placeholder="https://…" />
-            </div>
-          ) : (
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Location</Label>
-              <Input value={location} onChange={event => setLocation(event.target.value)} placeholder="Office / site / room" />
-            </div>
+          {!INTERVIEW_MODE_CHOICES.some(choice => choice.mode === mode) && (
+            <p className="mt-1 text-[11px] text-muted-foreground">Now: {INTERVIEW_MODE_LABELS[mode]}</p>
           )}
+        </HrControlledField>
 
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Panel * ({interviewerIds.length} selected)</Label>
-            <div className="mt-1 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
-              {users.map(row => (
-                <label key={row.id} className="flex items-center gap-2 rounded px-1 py-0.5 hover:bg-slate-50">
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4"
-                    checked={interviewerIds.includes(row.id)}
-                    onChange={() => toggleInterviewer(row.id)}
-                  />
-                  <span className="text-sm">{row.name}</span>
-                </label>
+        <HrControlledField setting={fields.field('round')}>
+          <Select value={round} onValueChange={value => setRound(value as InterviewRound)}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {INTERVIEW_ROUNDS.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
               ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('durationMinutes')}>
+          <Select value={durationMinutes} onValueChange={setDurationMinutes}>
+            <SelectTrigger><SelectValue placeholder="Duration" /></SelectTrigger>
+            <SelectContent>
+              {durationOptions.map(value => (
+                <SelectItem key={value} value={value}>
+                  {Number(value) >= 60 && Number(value) % 60 === 0
+                    ? `${Number(value) / 60} hour${Number(value) === 60 ? '' : 's'}`
+                    : `${value} minutes`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('scheduledAt')} className="sm:col-span-2">
+          <Input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} />
+        </HrControlledField>
+        {hasVenue && (
+          <HrControlledField setting={fields.field('location')} className="sm:col-span-2">
+            <Input value={location} onChange={event => setLocation(event.target.value)} placeholder="Office, site or room" />
+          </HrControlledField>
+        )}
+        {hasVideo && (
+          <HrControlledField
+            setting={meetLinkMade ? { ...fields.field('meetingLink'), required: false } : fields.field('meetingLink')}
+            className="sm:col-span-2"
+            tip="Leave it blank and Office Hub creates a Google Meet link when the interview is added to Office Hub."
+          >
+            <Input
+              value={meetingLink}
+              onChange={event => setMeetingLink(event.target.value)}
+              placeholder={meetLinkMade ? 'Leave blank — a Google Meet link is created' : 'https://…'}
+            />
+          </HrControlledField>
+        )}
+        {officeHub.enabled && fields.shows('addToOfficeHub') && (
+          <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2.5 sm:col-span-2">
+            <div className="min-w-0">
+              <HrFieldLabel
+                setting={fields.field('addToOfficeHub')}
+                tip="The panel get an Office Hub invitation, reminders and a calendar entry; the candidate is invited by email when HR Settings › Interviews says so."
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {addToOfficeHub
+                  ? hasVenue && hasVideo
+                    ? 'At the office, with a video link for whoever joins remotely'
+                    : hasVideo
+                      ? 'Online, with a video link'
+                      : mode === 'Telephonic'
+                        ? 'Remote, by phone'
+                        : 'In person, at the venue'
+                  : 'Not added to Office Hub'}
+              </p>
             </div>
+            <Switch checked={addToOfficeHub} onCheckedChange={setAddToOfficeHub} aria-label="Add to Office Hub" />
           </div>
-        </div>
+        )}
+      </HrFormSection>
 
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !applicationId || interviewerIds.length === 0 || !scheduledAt} className="gap-2">
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Schedule
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <HrFormSection icon={UserCheck} title={`Panel${interviewerIds.length ? ` · ${interviewerIds.length} chosen` : ''}`} columns={1}>
+        <div className="min-w-0">
+          <HrFieldLabel setting={fields.field('interviewerIds')} className="mb-1" />
+          <HrPeoplePicker people={users} value={interviewerIds} onChange={setInterviewerIds} emptyText="Choose at least one interviewer." />
+        </div>
+      </HrFormSection>
+    </FormDialog>
   );
 }
 
@@ -508,6 +649,10 @@ function ScheduleDialog({
  *
  * Exported because the workspace's hold, cancel and closure actions need exactly the same thing,
  * and four near-identical dialogs is four places for the "reason is mandatory" rule to be forgotten.
+ *
+ * Field control: pass `reasonField` / `dateField` (from `useHrFormFields(...).field(key)`) and that
+ * field's label, (i) help, visibility and "required" follow Settings › Form fields instead of
+ * `reasonLabel` / `optional`. Without them the dialog behaves as it always has.
  */
 export function ReasonDialog({
   open,
@@ -520,6 +665,8 @@ export function ReasonDialog({
   reasonLabel = 'Reason',
   placeholder,
   optional = false,
+  reasonField,
+  dateField,
   onClose,
   onConfirm,
 }: {
@@ -533,6 +680,10 @@ export function ReasonDialog({
   reasonLabel?: string;
   placeholder?: string;
   optional?: boolean;
+  /** HR's setting for the reason box; overrides `reasonLabel` and `optional`. */
+  reasonField?: HrFieldSetting;
+  /** HR's setting for the date box shown by `withDateTime` / `withDate`. */
+  dateField?: HrFieldSetting;
   onClose: () => void;
   onConfirm: (reason: string, dateValue?: string) => Promise<void> | void;
 }) {
@@ -541,6 +692,11 @@ export function ReasonDialog({
   const [saving, setSaving] = useState(false);
 
   if (!open) return null;
+
+  const showDate = (withDateTime || withDate) && (dateField ? dateField.visible : true);
+  const dateRequired = dateField ? dateField.required : true;
+  const showReason = reasonField ? reasonField.visible : true;
+  const reasonRequired = reasonField ? reasonField.required : !optional;
 
   const submit = async () => {
     setSaving(true);
@@ -561,31 +717,43 @@ export function ReasonDialog({
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
 
-        <div className={hrDialog.body}>
-          {(withDateTime || withDate) && (
-            <div>
-              <Label className="text-xs">{withDateTime ? 'New date & time *' : 'Date *'}</Label>
-              <Input
-                type={withDateTime ? 'datetime-local' : 'date'}
-                value={dateValue}
-                onChange={event => setDateValue(event.target.value)}
-              />
-            </div>
-          )}
-          <div>
-            <Label className="text-xs">
-              {reasonLabel} {optional ? '' : '*'}
-            </Label>
-            <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder={placeholder} />
+        {(showDate || showReason) && (
+          <div className={hrDialog.body}>
+            {showDate && (
+              <div>
+                {dateField ? (
+                  <HrFieldLabel setting={dateField} />
+                ) : (
+                  <Label className="text-xs">{withDateTime ? 'New date & time *' : 'Date *'}</Label>
+                )}
+                <Input
+                  type={withDateTime ? 'datetime-local' : 'date'}
+                  value={dateValue}
+                  onChange={event => setDateValue(event.target.value)}
+                />
+              </div>
+            )}
+            {showReason && (
+              <div>
+                {reasonField ? (
+                  <HrFieldLabel setting={reasonField} />
+                ) : (
+                  <Label className="text-xs">
+                    {reasonLabel} {optional ? '' : '*'}
+                  </Label>
+                )}
+                <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder={placeholder} />
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
         <DialogFooter className={hrDialog.footer}>
           <Button variant="outline" onClick={onClose}>Close</Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={submit}
-            disabled={saving || (!optional && !reason.trim()) || ((withDateTime || withDate) && !dateValue)}
+            disabled={saving || (showReason && reasonRequired && !reason.trim()) || (showDate && dateRequired && !dateValue)}
             className="gap-2"
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} {confirmLabel}

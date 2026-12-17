@@ -17,11 +17,16 @@ import {
   matchTalentPool,
   type Candidate,
   type HrRequirement,
+  type HrSettings,
   type TalentPoolEntry,
 } from '@/lib/hr-requirement';
 import { HrControlError, addToTalentPool, createApplication } from '@/lib/hr-requirement-service';
+import { TALENT_POOL_ADD_FORM } from '@/lib/hr-fields/talent-pool';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
+  HrCellLink,
   HrDataList,
   HrEmptyState,
   HrLoader,
@@ -129,9 +134,9 @@ export default function TalentPool() {
       header: 'Candidate',
       mobile: 'title',
       cell: row => (
-        <Link href={`/hr/candidates/${row.candidateId}`} className="font-medium text-slate-800 hover:text-indigo-700 hover:underline">
+        <HrCellLink href={`/hr/candidates/${row.candidateId}`} className="font-medium text-slate-800 hover:text-indigo-700 hover:underline">
           {row.candidateName}
-        </Link>
+        </HrCellLink>
       ),
     },
     { header: 'Category', mobile: 'aside', cell: row => <Badge variant="outline">{row.category}</Badge> },
@@ -156,6 +161,18 @@ export default function TalentPool() {
     },
     { header: 'Why in the pool', className: 'hidden lg:table-cell', cell: row => row.addedReason || '—' },
     { header: 'Added', cell: row => row.addedAt?.toDate?.().toLocaleDateString('en-IN') || '—' },
+    // Only for those who may remove: a footer column makes every phone card a plain card (the name
+    // stays a link), and an empty one would draw a bare divider under each.
+    ...(permissions.can('Remove', 'Talent Pool') || permissions.can('Delete', 'Talent Pool')
+      ? [
+          {
+            header: 'Actions',
+            mobile: 'footer' as const,
+            className: 'w-10',
+            cell: (row: TalentPoolEntry) => <HrDeleteButton kind="talentPool" id={row.id} name={row.candidateName} />,
+          },
+        ]
+      : []),
   ];
 
   if (loading || configLoading) return <HrLoader label="Loading the talent pool…" />;
@@ -320,7 +337,7 @@ export default function TalentPool() {
         </div>
       </TableCard>
 
-      <AddToPoolDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} categories={categories} />
+      <AddToPoolDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} categories={categories} settings={settings} />
     </div>
   );
 }
@@ -330,14 +347,17 @@ function AddToPoolDialog({
   onOpenChange,
   candidates,
   categories,
+  settings,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   candidates: Candidate[];
   categories: string[];
+  settings: HrSettings;
 }) {
   const { toast } = useToast();
   const { actor } = useHrConfig();
+  const fields = useHrFormFields(settings, TALENT_POOL_ADD_FORM);
   const [candidateId, setCandidateId] = useState('');
   const [category, setCategory] = useState('');
   const [reason, setReason] = useState('');
@@ -356,6 +376,11 @@ function AddToPoolDialog({
     if (!actor) return;
     const candidate = candidates.find(row => row.id === candidateId);
     if (!candidate) return;
+    const gap = fields.missing({ reason });
+    if (gap) {
+      toast({ title: 'Could not add', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await addToTalentPool({ candidateId, candidateName: candidate.name, category, reason }, actor);
@@ -387,8 +412,7 @@ function AddToPoolDialog({
             <Label className="text-xs">Search candidates</Label>
             <Input value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, mobile, designation" />
           </div>
-          <div>
-            <Label className="text-xs">Candidate *</Label>
+          <HrControlledField setting={fields.field('candidateId')}>
             <Select value={candidateId} onValueChange={setCandidateId}>
               <SelectTrigger><SelectValue placeholder="Select candidate" /></SelectTrigger>
               <SelectContent className="max-h-64">
@@ -400,9 +424,8 @@ function AddToPoolDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Category *</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('category')}>
             <Select value={category} onValueChange={setCategory}>
               <SelectTrigger><SelectValue placeholder="Select category" /></SelectTrigger>
               <SelectContent className="max-h-64">
@@ -411,11 +434,10 @@ function AddToPoolDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Why they are worth keeping</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('reason')}>
             <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Strong 220KV substation background; role went to a stronger candidate." />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>

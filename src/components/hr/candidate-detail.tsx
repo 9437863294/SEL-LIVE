@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { AlertTriangle, Ban, ExternalLink, Sparkles, Star } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,6 +28,7 @@ import {
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { ResumeLink } from './resume-file';
+import { HrDeleteButton } from './hr-delete-button';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -46,6 +48,7 @@ import { TableCard } from '@/components/shared/table-card';
 export default function CandidateDetail({ candidateId }: { candidateId: string }) {
   const { loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const router = useRouter();
   const { rows: candidates, loading } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
   const { rows: applications } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
   const { rows: interviews } = useHrCollection<Interview>(HR_COLLECTIONS.interviews);
@@ -108,6 +111,7 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
             <Button asChild variant="outline">
               <Link href="/hr/candidates">Back</Link>
             </Button>
+            <HrDeleteButton kind="candidate" id={candidate.id} name={candidate.name} variant="text" onDeleted={() => router.push('/hr/candidates')} />
           </>
         }
       />

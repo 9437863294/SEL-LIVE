@@ -52,6 +52,7 @@ import {
 } from './office-hub';
 import {
   DEFAULT_OFFICE_HUB_SETTINGS,
+  type MeetingGuest,
   type OfficeHubActionItem,
   type OfficeHubDecision,
   type OfficeHubMeeting,
@@ -287,7 +288,10 @@ export async function sendMeetingInvitationEmails(input: {
     .filter((row): row is { userId: string; name?: string; email?: string | null } =>
       Boolean(row.userId) && row.userId !== input.actorUserId && !already.has(row.userId!),
     );
-  if (!targets.length) return { sent: 0, notes: [] };
+  const guests = (meeting.externalGuests ?? []).filter(
+    (guest) => guest?.email && !(meeting.guestInvitationsSentTo ?? []).includes(guest.email.toLowerCase()),
+  );
+  if (!targets.length && !guests.length) return { sent: 0, notes: [] };
 
   const preferences = new PreferenceCache(db, settings);
   await preferences.load(targets.map((row) => row.userId));
@@ -345,12 +349,137 @@ export async function sendMeetingInvitationEmails(input: {
       .catch((error) => console.error('[office-hub] Could not record who was emailed', error));
   }
 
-  const notes: string[] = [];
+  const guestOutcome = await emailGuests(provider, meeting, guests, 'invitation', null);
+  if (guestOutcome.sentTo.length) {
+    await meetingRef
+      .set({ guestInvitationsSentTo: FieldValue.arrayUnion(...guestOutcome.sentTo) }, { merge: true })
+      .catch((error) => console.error('[office-hub] Could not record which guests were emailed', error));
+  }
+
+  const notes: string[] = [...guestOutcome.notes];
   if (failed.length) notes.push(`The invitation email could not be sent to ${nameList(failed)}. They were still notified in SEL Live.`);
   if (noAddress.length) notes.push(`No email address is on file for ${nameList(noAddress)}, so they were notified in SEL Live only.`);
   if (optedOut.length) notes.push(`${nameList(optedOut)} turned off Office Hub emails, so they were notified in SEL Live only.`);
 
-  return { sent: sentTo.length, notes };
+  return { sent: sentTo.length + guestOutcome.sentTo.length, notes };
+}
+
+/* ── Outside guests ───────────────────────────────────────────────────────────────────────────── */
+
+const escapeHtml = (value: string): string =>
+  value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] as string);
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** "Thursday, 11 Nov 2026" from YYYY-MM-DD, without a time zone shifting the day. */
+function guestDate(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  if (!match) return iso || '';
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return `${WEEKDAYS[date.getUTCDay()]}, ${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+}
+
+type GuestEmailKind = 'invitation' | 'changed' | 'cancelled';
+
+/**
+ * The email an outside guest gets. Unlike a participant's, it carries no link into SEL Live — the
+ * guest has no login — but the joining link and the place themselves, so it is enough on its own.
+ */
+function renderGuestEmail(meeting: OfficeHubMeeting, guestName: string, kind: GuestEmailKind, reason: string | null) {
+  const title = meeting.title || 'Meeting';
+  const when = `${guestDate(meeting.date)}, ${meeting.startTime}–${meeting.endTime} (${meeting.timeZone})`;
+  const joinUrl = meeting.googleMeetUrl || meeting.meetingUrl || '';
+  const place = [meeting.room, meeting.location, meeting.address].map((part) => (part || '').trim()).filter(Boolean).join(', ');
+  const rows: Array<[string, string]> = [['When', when]];
+  if (meeting.mode !== 'Online') rows.push(['Venue', place || 'To be confirmed']);
+  if (meeting.mode !== 'Offline') rows.push(['Join online', joinUrl || 'The link will follow']);
+  rows.push(['Contact', meeting.organizerName || '']);
+
+  const intro =
+    kind === 'cancelled'
+      ? `The meeting below, set for ${when}, will no longer take place.`
+      : kind === 'changed'
+        ? 'The meeting below has moved. The new details are:'
+        : 'You are invited to the meeting below.';
+  const subject =
+    kind === 'cancelled' ? `Cancelled: ${title}` : kind === 'changed' ? `Rescheduled: ${title} — ${guestDate(meeting.date)}` : `Invitation: ${title} — ${guestDate(meeting.date)}`;
+
+  const table =
+    kind === 'cancelled'
+      ? ''
+      : `<table style="border-collapse:collapse;margin:12px 0">${rows
+          .map(
+            ([label, value]) =>
+              `<tr><td style="padding:4px 12px 4px 0;color:#6b7280;vertical-align:top">${escapeHtml(label)}</td><td style="padding:4px 0">${
+                label === 'Join online' && joinUrl ? `<a href="${escapeHtml(joinUrl)}">${escapeHtml(joinUrl)}</a>` : escapeHtml(value)
+              }</td></tr>`,
+          )
+          .join('')}</table>`;
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;line-height:1.5">
+<p style="margin:0 0 12px">Dear ${escapeHtml(guestName)},</p>
+<p style="margin:0 0 4px"><strong>${escapeHtml(title)}</strong></p>
+<p style="margin:0">${escapeHtml(intro)}</p>${table}${reason ? `<p style="margin:8px 0 0;color:#6b7280">Reason: ${escapeHtml(reason)}</p>` : ''}
+</div>`;
+  const text = [
+    `Dear ${guestName},`,
+    '',
+    title,
+    intro,
+    ...(kind === 'cancelled' ? [] : rows.map(([label, value]) => `${label}: ${value}`)),
+    ...(reason ? ['', `Reason: ${reason}`] : []),
+  ].join('\n');
+  return { subject, html, text };
+}
+
+async function emailGuests(
+  provider: { send: (message: { to: string[]; subject: string; html: string; text: string }) => Promise<{ ok: boolean }> },
+  meeting: OfficeHubMeeting,
+  guests: readonly MeetingGuest[],
+  kind: GuestEmailKind,
+  reason: string | null,
+): Promise<{ sentTo: string[]; notes: string[] }> {
+  const sentTo: string[] = [];
+  const failed: string[] = [];
+  for (const guest of guests) {
+    const rendered = renderGuestEmail(meeting, guest.name || guest.email, kind, reason);
+    const outcome = await provider.send({ to: [guest.email], subject: rendered.subject, html: rendered.html, text: rendered.text }).catch(() => ({ ok: false }));
+    if (outcome.ok) sentTo.push(guest.email.toLowerCase());
+    else failed.push(guest.name || guest.email);
+  }
+  return { sentTo, notes: failed.length ? [`The email to ${nameList(failed)} could not be sent.`] : [] };
+}
+
+/**
+ * Tell a meeting's outside guests that it moved or was cancelled — for a meeting with no Google
+ * Calendar event, since Google updates the guests of its own events. Only for a meeting whose
+ * organizer chose to email invitations, and only to guests who were told about it to begin with.
+ */
+export async function sendMeetingGuestUpdate(input: {
+  meetingId: string;
+  kind: 'changed' | 'cancelled';
+  reason?: string | null;
+}): Promise<MeetingInvitationEmailResult> {
+  const db = getFirebaseAdminFirestore();
+  const meetingRef = db.collection(OFFICE_HUB_COLLECTIONS.meetings).doc(input.meetingId);
+  const snapshot = await meetingRef.get();
+  if (!snapshot.exists) return { sent: 0, notes: ['That meeting no longer exists.'] };
+  const meeting = { ...(snapshot.data() as object), id: snapshot.id } as OfficeHubMeeting;
+  if (meeting.emailInvitations !== true || meeting.googleEventId) return { sent: 0, notes: [] };
+
+  const told = new Set(meeting.guestInvitationsSentTo ?? []);
+  const guests = (meeting.externalGuests ?? []).filter((guest) => guest?.email && told.has(guest.email.toLowerCase()));
+  if (!guests.length) return { sent: 0, notes: [] };
+
+  const settings = await loadSettings(db);
+  if (!settings.emailNotificationsEnabled) return { sent: 0, notes: ['Office Hub email is switched off, so the guests were not emailed.'] };
+  await ensureEmailProvider();
+  const { getEmailProvider } = await import('./office-hub-integrations');
+  const provider = getEmailProvider();
+  if (!provider) return { sent: 0, notes: ['Email is not set up on this server, so the guests were not emailed.'] };
+
+  const outcome = await emailGuests(provider, meeting, guests, input.kind, input.reason ?? null);
+  return { sent: outcome.sentTo.length, notes: outcome.notes };
 }
 
 export interface SweepResult {

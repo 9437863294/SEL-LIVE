@@ -6,7 +6,6 @@ import { Download, Loader2, Pencil, Plus, Target } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -20,7 +19,10 @@ import {
   type HrRequirement,
 } from '@/lib/hr-requirement';
 import { HrControlError, upsertManpowerPlan } from '@/lib/hr-requirement-service';
+import { MANPOWER_PLAN_FORM } from '@/lib/hr-fields/manpower';
 import { exportRowsToExcel } from '@/lib/report-excel';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import {
   HrDataList,
   HrEmptyState,
@@ -31,6 +33,7 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { HrSuggestInput } from './hr-multi-picker';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
@@ -194,14 +197,22 @@ export default function ManpowerPlanning() {
     {
       header: 'Actions',
       mobile: 'footer',
-      cell: row =>
-        permissions.can('Edit', 'Manpower Planning') ? (
-          <Button size="sm" variant="outline" className="gap-1" onClick={() => setEditing(row)}>
-            <Pencil className="h-3.5 w-3.5" /> Edit
-          </Button>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        ),
+      cell: row => {
+        const canEdit = permissions.can('Edit', 'Manpower Planning');
+        // Delete hides itself without the permission; this only decides whether the dash shows.
+        const canDelete = permissions.can('Delete', 'Manpower Planning');
+        if (!canEdit && !canDelete) return <span className="text-xs text-muted-foreground">—</span>;
+        return (
+          <div className="flex items-center gap-1">
+            {canEdit && (
+              <Button size="sm" variant="outline" className="gap-1" onClick={() => setEditing(row)}>
+                <Pencil className="h-3.5 w-3.5" /> Edit
+              </Button>
+            )}
+            <HrDeleteButton kind="manpowerPlan" id={row.id} name={row.designation} />
+          </div>
+        );
+      },
     },
   ];
 
@@ -327,7 +338,9 @@ export default function ManpowerPlanning() {
         </div>
       </TableCard>
 
+      {/* Keyed by the line, so an edit starts from that line's values (and a hidden field keeps them). */}
       <PlanDialog
+        key={editing?.id || 'new'}
         open={creating || Boolean(editing)}
         plan={editing}
         defaultFinancialYear={financialYear === 'all' ? financialYearForHrDate() : financialYear}
@@ -353,6 +366,7 @@ function PlanDialog({
 }) {
   const { toast } = useToast();
   const { departments, projects, settings, actor } = useHrConfig();
+  const fields = useHrFormFields(settings, MANPOWER_PLAN_FORM);
   const [scope, setScope] = useState<'department' | 'project'>(plan?.projectId ? 'project' : 'department');
   const [departmentId, setDepartmentId] = useState(plan?.departmentId || '');
   const [projectId, setProjectId] = useState(plan?.projectId || '');
@@ -368,8 +382,28 @@ function PlanDialog({
 
   if (!open) return null;
 
+  // A department plan always asks for its department — it is the plan's scope, and the service needs
+  // a department or a project. HR's choice for the field applies to project plans.
+  const departmentSetting =
+    scope === 'department' ? { ...fields.field('departmentId'), visible: true, required: true } : fields.field('departmentId');
+
   const submit = async () => {
     if (!actor) return;
+    const gap = fields.missing({
+      scope,
+      departmentId,
+      grade,
+      approvedStrength,
+      existingStrength,
+      plannedAdditional,
+      expectedExits,
+      status,
+      remarks,
+    });
+    if (gap) {
+      toast({ title: 'Could not save', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await upsertManpowerPlan(
@@ -415,8 +449,7 @@ function PlanDialog({
         </DialogHeader>
 
         <div className={hrDialog.bodyGrid}>
-          <div>
-            <Label className="text-xs">Plan for *</Label>
+          <HrControlledField setting={fields.field('scope')}>
             <Select value={scope} onValueChange={value => setScope(value as typeof scope)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -424,10 +457,9 @@ function PlanDialog({
                 <SelectItem value="project">A project / site</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </HrControlledField>
 
-          <div>
-            <Label className="text-xs">Department {scope === 'department' ? '*' : ''}</Label>
+          <HrControlledField setting={departmentSetting}>
             <Select value={departmentId} onValueChange={setDepartmentId}>
               <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
               <SelectContent className="max-h-64">
@@ -436,11 +468,10 @@ function PlanDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </HrControlledField>
 
           {scope === 'project' && (
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Project *</Label>
+            <HrControlledField setting={fields.field('projectId')} className="sm:col-span-2">
               <Select value={projectId} onValueChange={setProjectId}>
                 <SelectTrigger><SelectValue placeholder="Select project" /></SelectTrigger>
                 <SelectContent className="max-h-64">
@@ -449,47 +480,34 @@ function PlanDialog({
                   ))}
                 </SelectContent>
               </Select>
-            </div>
+            </HrControlledField>
           )}
 
-          <div>
-            <Label className="text-xs">Designation *</Label>
-            {settings.masters.designations.length > 0 ? (
-              <Select value={designation} onValueChange={setDesignation}>
-                <SelectTrigger><SelectValue placeholder="Select designation" /></SelectTrigger>
-                <SelectContent className="max-h-64">
-                  {settings.masters.designations.map(value => (
-                    <SelectItem key={value} value={value}>{value}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : (
-              <Input value={designation} onChange={event => setDesignation(event.target.value)} />
-            )}
-          </div>
+          <HrControlledField setting={fields.field('designation')}>
+            <HrSuggestInput
+              value={designation}
+              onChange={setDesignation}
+              suggestions={settings.masters.designations}
+              placeholder="Pick or type a designation"
+            />
+          </HrControlledField>
 
-          <div>
-            <Label className="text-xs">Grade</Label>
-            <Input value={grade} onChange={event => setGrade(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Approved strength *</Label>
+          <HrControlledField setting={fields.field('grade')}>
+            <HrSuggestInput value={grade} onChange={setGrade} suggestions={settings.masters.grades} placeholder="Pick or type a grade" />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('approvedStrength')}>
             <Input type="number" inputMode="decimal" min={0} value={approvedStrength} onChange={event => setApprovedStrength(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Existing (on roll) *</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('existingStrength')}>
             <Input type="number" inputMode="decimal" min={0} value={existingStrength} onChange={event => setExistingStrength(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Planned additional</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('plannedAdditional')}>
             <Input type="number" inputMode="decimal" min={0} value={plannedAdditional} onChange={event => setPlannedAdditional(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Expected exits</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('expectedExits')}>
             <Input type="number" inputMode="decimal" min={0} value={expectedExits} onChange={event => setExpectedExits(event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Status</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('status')}>
             <Select value={status} onValueChange={value => setStatus(value as HrManpowerPlan['status'])}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -498,11 +516,10 @@ function PlanDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Remarks</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('remarks')} className="sm:col-span-2">
             <Textarea rows={2} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>

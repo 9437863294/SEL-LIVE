@@ -1,27 +1,29 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Briefcase,
+  CalendarClock,
   Check,
   CircleDollarSign,
   FileText,
+  GraduationCap,
   Loader2,
   Save,
   Send,
+  ShieldCheck,
   Sparkles,
   UserMinus,
   Users,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -53,9 +55,14 @@ import {
   type RequirementInput,
 } from '@/lib/hr-requirement-service';
 import { HR_PERSON_TRIGGER, HrAlertNotice, HrLoader, HrPersonOption, HrSection } from './hr-ui';
+import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
+import { HrAdornedInput, HrFormSection } from './hr-form-kit';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { REQUIREMENT_FORM, type RequirementFieldKey } from '@/lib/hr-fields/requirement';
 import { onePerPerson, personJobTitle } from '@/lib/people-directory';
 import { useEmployees, useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
+import { InfoTip } from '@/components/shared/info-tip';
 
 /**
  * The create/edit wizard of spec sections 5–11.
@@ -204,6 +211,11 @@ const toList = (value: string) =>
     .filter(Boolean);
 const fromList = (value: string[] | undefined) => (value || []).join(', ');
 
+const requiredMessage = (label: string) => `${label} is required.`;
+
+/** The (i) for every comma-separated list field. */
+const LIST_TIP = 'Press Enter after each one, or paste a list.';
+
 export default function RequirementForm({ requirementId }: { requirementId?: string }) {
   const router = useRouter();
   const { toast } = useToast();
@@ -211,6 +223,10 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   const permissions = useHrPermissions();
   const { employees } = useEmployees(true);
   const { rows: allRequirements } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
+  // HR's choices per field (Settings › Form fields): shown, required, label, help.
+  const fields = useHrFormFields(settings, REQUIREMENT_FORM);
+  // Off, a submitted requirement is approved at once and goes straight to recruiter assignment.
+  const approvalsOn = settings.approvals.enabled !== false;
 
   const editing = Boolean(requirementId);
   const [step, setStep] = useState<StepKey>('info');
@@ -218,6 +234,17 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   const [existing, setExisting] = useState<HrRequirement | null>(null);
   const [loading, setLoading] = useState(editing);
   const [saving, setSaving] = useState(false);
+  /*
+   * `saving` is state, so it disables the buttons only after React re-renders; this ref stops a
+   * second click (or Enter) that lands before then from starting a second save.
+   */
+  const busyRef = useRef(false);
+  /*
+   * The draft this screen has already created. Without it, a submit that failed after the draft was
+   * saved (a missing approver, say) left the form on "new", and every retry created another
+   * requirement — the duplicate drafts this guards against.
+   */
+  const createdIdRef = useRef<string | null>(null);
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState(false);
   const [planFacts, setPlanFacts] = useState<{ sanctioned?: number; existing?: number; aboveSanctionedStrength?: boolean } | null>(null);
 
@@ -344,6 +371,44 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   const isReplacement = REPLACEMENT_REQUIREMENT_TYPES.includes(form.requirementType);
   const needsJustification =
     settings.general.requireJustificationForNewPositions && HEADCOUNT_ADDING_TYPES.includes(form.requirementType);
+
+  // The reason is only ever asked of a replacement, however HR has set it.
+  const reasonSetting = fields.field('requirementReason');
+  const reasonRequired = isReplacement && reasonSetting.required;
+
+  // Required on every requirement when HR says so, and on a new position while General › "Require a
+  // business justification for new positions" is on — but never while HR has hidden it.
+  const justificationSetting = fields.field('businessJustification');
+  const justificationRequired = justificationSetting.visible && (justificationSetting.required || needsJustification);
+
+  // Whether a step has anything left to fill in once HR's hidden fields are gone.
+  const showsAny = (keys: ReadonlyArray<RequirementFieldKey>) => keys.some(key => fields.shows(key));
+  const skillsShown = showsAny([
+    'primarySkills',
+    'secondarySkills',
+    'mandatorySkills',
+    'preferredSkills',
+    'domain',
+    'industryExperience',
+    'projectExperience',
+    'certifications',
+    'softwareKnowledge',
+    'equipmentExperience',
+  ]);
+  const budgetShown = showsAny(
+    permissions.canViewSalary
+      ? ['expectedCtc', 'bandMin', 'bandMax', 'maximumApprovedCtc', 'costCentre', 'budgetAvailable']
+      : ['expectedCtc', 'costCentre', 'budgetAvailable'],
+  );
+  const justificationShown = showsAny([
+    'businessJustification',
+    'currentWorkload',
+    'projectRequirement',
+    'clientRequirement',
+    'whyExistingManpowerInsufficient',
+    'impactIfVacant',
+    'notes',
+  ]);
 
   /**
    * The replacement picker's rows: one per employee, with greytHR's designation where the employee
@@ -514,14 +579,19 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
       toast({ title: 'Not signed in', description: 'Sign in again to continue.', variant: 'destructive' });
       return;
     }
+    if (busyRef.current) return;
+    busyRef.current = true;
     setSaving(true);
+    let createdNow = false;
+    let id = requirementId || createdIdRef.current || undefined;
     try {
-      let id = requirementId;
-      if (editing && id) {
+      if (id) {
         await updateRequirement(id, buildInput(), actor);
       } else {
         const created = await createRequirement(buildInput(), actor);
         id = created.id;
+        createdIdRef.current = created.id;
+        createdNow = true;
       }
 
       if (thenSubmit && id) {
@@ -531,55 +601,133 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
           requestingManagerId: form.requestingManagerId,
           roleByUserId: Object.fromEntries(users.map(row => [row.id, row.role || ''])),
         });
-        toast({
-          title: 'Submitted for approval',
-          description: result.stageLabel ? `Now with ${result.stageLabel}.` : 'Approved.',
-        });
+        toast(
+          result.status === 'RECRUITER_ASSIGNMENT_PENDING'
+            ? {
+                title: 'Submitted and approved',
+                description: 'Approvals are switched off in HR Settings, so it can go straight to a recruiter.',
+              }
+            : {
+                title: 'Submitted for approval',
+                description: result.stageLabel ? `Now with ${result.stageLabel}.` : 'Approved.',
+              },
+        );
       } else {
         toast({ title: editing ? 'Requirement updated' : 'Requirement saved', description: 'Saved as a draft.' });
       }
 
       router.push(id ? `/hr/requirements/${id}` : '/hr/requirements');
     } catch (error) {
+      const reason = error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.';
+      // Saved but not submitted: say so, so the next press is understood as a retry of the same draft.
+      const savedDraft = thenSubmit && Boolean(id) && (createdNow || Boolean(createdIdRef.current) || editing);
       toast({
-        title: 'Could not save',
-        description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
+        title: savedDraft ? 'Saved as a draft, not submitted' : 'Could not save',
+        description: savedDraft ? `${reason} Fix it and submit again — the same draft is used.` : reason,
         variant: 'destructive',
       });
     } finally {
+      busyRef.current = false;
       setSaving(false);
     }
   };
 
   /* ---------- per-step gating ---------- */
 
+  /**
+   * Locked fields (department, type, replacement employee, designation, quantity, gender
+   * justification) keep their own checks; every other field is required only when HR's field
+   * settings say so (`fields.missing` skips hidden and optional fields).
+   */
   const stepProblem = (key: StepKey): string | null => {
     switch (key) {
-      case 'info':
+      case 'info': {
         if (!form.departmentId) return 'Select the department.';
-        if (!form.requestingManagerId) return 'Select the requesting manager.';
+        const gap = fields.missing({
+          projectId: form.projectId,
+          siteName: form.siteName,
+          location: form.location,
+          requestingManagerId: form.requestingManagerId,
+          requirementOwnerId: form.requirementOwnerId,
+        });
+        if (gap) return requiredMessage(gap);
+        if (reasonRequired && !form.requirementReason) return requiredMessage(reasonSetting.label);
         if (isReplacement && !form.replacementEmployeeId) return 'Select the employee being replaced.';
-        if (isReplacement && !form.requirementReason) return 'Select the replacement reason.';
+        if (isReplacement) {
+          const replacementGap = fields.missing({ replacementLastWorkingDate: form.replacementLastWorkingDate });
+          if (replacementGap) return requiredMessage(replacementGap);
+        }
         return null;
-      case 'position':
+      }
+      case 'position': {
         if (!form.designation.trim()) return 'Enter the designation.';
-        if (!form.grade.trim()) return 'Select the grade.';
         if (!(Number(form.requestedQuantity) > 0)) return 'Enter how many positions are required.';
-        if (!form.requiredJoiningDate) return 'Enter the required joining date.';
-        if (!form.qualification.trim()) return 'Enter the minimum qualification.';
-        if (form.minExperienceYears === '') return 'Enter the minimum experience.';
+        const gap = fields.missing({
+          jobTitle: form.jobTitle,
+          grade: form.grade,
+          reportingToId: form.reportingToId,
+          requiredJoiningDate: form.requiredJoiningDate,
+          shift: form.shift,
+          travelRequirement: form.travelRequirement,
+          minExperienceYears: form.minExperienceYears,
+          maxExperienceYears: form.maxExperienceYears,
+          qualification: form.qualification,
+          specialization: form.specialization,
+          // One field for both bounds: either one fills it in.
+          ageRange: form.minAge.trim() || form.maxAge.trim(),
+        });
+        if (gap) return requiredMessage(gap);
+        // The service refuses the same, so catch it here rather than on save.
+        if (Number(form.maxExperienceYears) > 0 && Number(form.maxExperienceYears) < Number(form.minExperienceYears)) {
+          return 'Maximum experience cannot be less than the minimum.';
+        }
         if (form.genderRequirement !== 'Any' && !form.genderRequirementJustification.trim()) {
           return 'State the occupational justification for a gender-specific requirement.';
         }
         return null;
-      case 'skills':
-        if (toList(form.primarySkills).length === 0) return 'List at least one primary skill.';
-        return null;
-      case 'budget':
-        return null;
-      case 'justification':
-        if (needsJustification && !form.businessJustification.trim()) return 'A business justification is required for a new position.';
-        return null;
+      }
+      case 'skills': {
+        const gap = fields.missing({
+          primarySkills: toList(form.primarySkills),
+          secondarySkills: toList(form.secondarySkills),
+          mandatorySkills: toList(form.mandatorySkills),
+          preferredSkills: toList(form.preferredSkills),
+          domain: form.domain,
+          industryExperience: form.industryExperience,
+          projectExperience: form.projectExperience,
+          certifications: toList(form.certifications),
+          softwareKnowledge: toList(form.softwareKnowledge),
+          equipmentExperience: toList(form.equipmentExperience),
+        });
+        return gap ? requiredMessage(gap) : null;
+      }
+      case 'budget': {
+        const gap = fields.missing({
+          expectedCtc: form.expectedCtc,
+          // The band fields are shown only with salary visibility, so nobody else can owe them.
+          ...(permissions.canViewSalary
+            ? { bandMin: form.bandMin, bandMax: form.bandMax, maximumApprovedCtc: form.maximumApprovedCtc }
+            : {}),
+          costCentre: form.costCentre,
+        });
+        return gap ? requiredMessage(gap) : null;
+      }
+      case 'justification': {
+        if (justificationRequired && !form.businessJustification.trim()) {
+          return justificationSetting.required
+            ? requiredMessage(justificationSetting.label)
+            : `${justificationSetting.label} is required for a new position.`;
+        }
+        const gap = fields.missing({
+          currentWorkload: form.currentWorkload,
+          projectRequirement: form.projectRequirement,
+          clientRequirement: form.clientRequirement,
+          whyExistingManpowerInsufficient: form.whyExistingManpowerInsufficient,
+          impactIfVacant: form.impactIfVacant,
+          notes: form.notes,
+        });
+        return gap ? requiredMessage(gap) : null;
+      }
     }
   };
 
@@ -604,8 +752,10 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
       <div>
         <PageHeader title={`Edit ${existing.requirementNumber}`} />
         <HrAlertNotice tone="amber" title="Not editable">
-          A requirement that has been submitted for approval can only be changed by sending it back to
-          the requester. Open the{' '}
+          {approvalsOn
+            ? 'A requirement that has been submitted for approval can only be changed by sending it back to the requester.'
+            : 'A requirement that has been submitted can no longer be edited here.'}{' '}
+          Open the{' '}
           <Link href={`/hr/requirements/${existing.id}`} className="font-semibold underline">
             workspace
           </Link>{' '}
@@ -624,7 +774,7 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   }
 
   return (
-    <div className="pb-24">
+    <div>
       <PageHeader
         title={editing ? `Edit ${existing?.requirementNumber || 'requirement'}` : 'New Manpower Requirement'}
         description="The requirement ID is generated automatically when the draft is saved."
@@ -668,14 +818,12 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
         {/* ── Step 1: requirement information (spec section 5, 6) ── */}
         {step === 'info' && (
           <>
-            <HrSection title="Requirement information" description="Spec section 5 — who is asking, and for where.">
+            <HrSection title="Requirement information" tip="Who is asking, and for which department and site.">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <div>
-                  <Label className="text-xs">Requirement date</Label>
+                <HrControlledField setting={fields.field('requirementDate')}>
                   <Input type="date" value={form.requirementDate} onChange={event => set('requirementDate', event.target.value)} />
-                </div>
-                <div>
-                  <Label className="text-xs">Department *</Label>
+                </HrControlledField>
+                <HrControlledField setting={fields.field('departmentId')}>
                   <Select value={form.departmentId} onValueChange={value => set('departmentId', value)}>
                     <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
                     <SelectContent>
@@ -684,9 +832,11 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
-                <div>
-                  <Label className="text-xs">Project / site</Label>
+                </HrControlledField>
+                <HrControlledField
+                  setting={fields.field('projectId')}
+                  tip="From Settings → Manage Project. Site and location follow the project."
+                >
                   <Select value={form.projectId || 'none'} onValueChange={value => selectProject(value === 'none' ? '' : value)}>
                     <SelectTrigger><SelectValue placeholder="Not project-specific" /></SelectTrigger>
                     <SelectContent className="max-h-72">
@@ -696,20 +846,14 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                       ))}
                     </SelectContent>
                   </Select>
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    From Settings → Manage Project. Site and location follow the project.
-                  </p>
-                </div>
-                <div>
-                  <Label className="text-xs">Site</Label>
+                </HrControlledField>
+                <HrControlledField setting={fields.field('siteName')}>
                   <Input value={form.siteName} onChange={event => set('siteName', event.target.value)} placeholder="e.g. Rayagada" />
-                </div>
-                <div>
-                  <Label className="text-xs">Location</Label>
+                </HrControlledField>
+                <HrControlledField setting={fields.field('location')}>
                   <Input value={form.location} onChange={event => set('location', event.target.value)} placeholder="Work location" />
-                </div>
-                <div>
-                  <Label className="text-xs">Requesting manager *</Label>
+                </HrControlledField>
+                <HrControlledField setting={fields.field('requestingManagerId')}>
                   <Select value={form.requestingManagerId} onValueChange={value => set('requestingManagerId', value)}>
                     <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Select manager" /></SelectTrigger>
                     <SelectContent className="max-h-72">
@@ -720,9 +864,8 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
-                <div>
-                  <Label className="text-xs">Requirement owner (HOD)</Label>
+                </HrControlledField>
+                <HrControlledField setting={fields.field('requirementOwnerId')}>
                   <Select value={form.requirementOwnerId || 'none'} onValueChange={value => set('requirementOwnerId', value === 'none' ? '' : value)}>
                     <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Department HOD" /></SelectTrigger>
                     <SelectContent className="max-h-72">
@@ -734,14 +877,13 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
+                </HrControlledField>
               </div>
             </HrSection>
 
-            <HrSection title="Requirement type" description="Spec section 6 — why this position is needed.">
+            <HrSection title="Requirement type" tip="Why this position is needed. The type also decides which approval route it takes.">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <div>
-                  <Label className="text-xs">Type *</Label>
+                <HrControlledField setting={fields.field('requirementType')}>
                   <Select value={form.requirementType} onValueChange={value => set('requirementType', value as RequirementType)}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -750,9 +892,9 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
-                <div>
-                  <Label className="text-xs">Reason {isReplacement && '*'}</Label>
+                </HrControlledField>
+                {/* Required only on a replacement, so the star follows the type as well as HR's setting. */}
+                <HrControlledField setting={{ ...reasonSetting, required: reasonRequired }}>
                   <Select value={form.requirementReason || 'none'} onValueChange={value => set('requirementReason', value === 'none' ? '' : (value as RequirementReason))}>
                     <SelectTrigger><SelectValue placeholder="Select reason" /></SelectTrigger>
                     <SelectContent>
@@ -762,7 +904,7 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
+                </HrControlledField>
               </div>
 
               {/* Replacement block — appears only for a replacement type (control rule 63.11). */}
@@ -772,8 +914,7 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                     <UserMinus className="h-3.5 w-3.5" /> Replacement of
                   </p>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    <div className="sm:col-span-2">
-                      <Label className="text-xs">Employee *</Label>
+                    <HrControlledField setting={fields.field('replacementEmployeeId')} className="sm:col-span-2">
                       <Select value={form.replacementEmployeeId} onValueChange={value => set('replacementEmployeeId', value)}>
                         <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Search the employee master" /></SelectTrigger>
                         <SelectContent className="max-h-72">
@@ -784,15 +925,14 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                           ))}
                         </SelectContent>
                       </Select>
-                    </div>
-                    <div>
-                      <Label className="text-xs">Last working date</Label>
+                    </HrControlledField>
+                    <HrControlledField setting={fields.field('replacementLastWorkingDate')}>
                       <Input
                         type="date"
                         value={form.replacementLastWorkingDate}
                         onChange={event => set('replacementLastWorkingDate', event.target.value)}
                       />
-                    </div>
+                    </HrControlledField>
                   </div>
                   {replacementEmployee && (
                     <p className="mt-2 text-xs text-muted-foreground">
@@ -841,34 +981,25 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
 
         {/* ── Step 2: position details (spec section 7) ── */}
         {step === 'position' && (
-          <HrSection title="Position details" description="Spec section 7.">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <Label className="text-xs">Designation *</Label>
-                {settings.masters.designations.length > 0 ? (
-                  <Select value={form.designation} onValueChange={value => set('designation', value)}>
-                    <SelectTrigger><SelectValue placeholder="Select designation" /></SelectTrigger>
-                    <SelectContent className="max-h-72">
-                      {settings.masters.designations.map(value => (
-                        <SelectItem key={value} value={value}>{value}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <Input value={form.designation} onChange={event => set('designation', event.target.value)} placeholder="e.g. Site Engineer" />
-                )}
-              </div>
-              <div>
-                <Label className="text-xs">Job title</Label>
+          <div className="space-y-3">
+            <HrFormSection icon={Briefcase} title="Role" columns={3} tip="What is being hired, how many, and who they will report to.">
+              <HrControlledField setting={fields.field('designation')}>
+                <HrSuggestInput
+                  value={form.designation}
+                  onChange={value => set('designation', value)}
+                  suggestions={settings.masters.designations}
+                  placeholder="Pick or type a designation"
+                />
+              </HrControlledField>
+              <HrControlledField setting={fields.field('jobTitle')}>
                 <Input value={form.jobTitle} onChange={event => set('jobTitle', event.target.value)} placeholder="Defaults to the designation" />
-              </div>
-              <div>
-                <Label className="text-xs">Grade *</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('grade')}>
                 {settings.masters.grades.length > 0 ? (
                   <Select value={form.grade} onValueChange={value => set('grade', value)}>
                     <SelectTrigger><SelectValue placeholder="Select grade" /></SelectTrigger>
-                    <SelectContent>
-                      {settings.masters.grades.map(value => (
+                    <SelectContent className="max-h-72">
+                      {Array.from(new Set([...settings.masters.grades, ...(form.grade ? [form.grade] : [])])).map(value => (
                         <SelectItem key={value} value={value}>{value}</SelectItem>
                       ))}
                     </SelectContent>
@@ -876,19 +1007,18 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                 ) : (
                   <Input value={form.grade} onChange={event => set('grade', event.target.value)} placeholder="e.g. M3" />
                 )}
-              </div>
-              <div>
-                <Label className="text-xs">Number required *</Label>
-                <Input
+              </HrControlledField>
+              <HrControlledField setting={fields.field('requestedQuantity')}>
+                <HrAdornedInput
+                  suffix="positions"
                   type="number"
                   inputMode="decimal"
                   min={1}
                   value={form.requestedQuantity}
                   onChange={event => set('requestedQuantity', event.target.value)}
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Employment type *</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('employmentType')}>
                 <Select value={form.employmentType} onValueChange={value => set('employmentType', value as HrRequirement['employmentType'])}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -897,9 +1027,8 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <Label className="text-xs">Reporting to</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('reportingToId')}>
                 <Select value={form.reportingToId || 'none'} onValueChange={value => set('reportingToId', value === 'none' ? '' : value)}>
                   <SelectTrigger className={HR_PERSON_TRIGGER}><SelectValue placeholder="Select" /></SelectTrigger>
                   <SelectContent className="max-h-72">
@@ -911,13 +1040,19 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <Label className="text-xs">Required joining date *</Label>
+              </HrControlledField>
+            </HrFormSection>
+
+            <HrFormSection
+              icon={CalendarClock}
+              title="Timing & priority"
+              tip="The priority sets the SLA the recruiter is held to once the requirement is approved."
+              hidden={!['requiredJoiningDate', 'priority', 'shift', 'travelRequirement'].some(key => fields.shows(key as 'shift'))}
+            >
+              <HrControlledField setting={fields.field('requiredJoiningDate')}>
                 <Input type="date" value={form.requiredJoiningDate} onChange={event => set('requiredJoiningDate', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Priority *</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('priority')}>
                 <Select value={form.priority} onValueChange={value => set('priority', value as RequirementPriority)}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -928,95 +1063,104 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <Label className="text-xs">Shift</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('shift')}>
                 <Input value={form.shift} onChange={event => set('shift', event.target.value)} placeholder="e.g. General / Rotational" />
-              </div>
-              <div>
-                <Label className="text-xs">Travel requirement</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('travelRequirement')}>
                 <Input value={form.travelRequirement} onChange={event => set('travelRequirement', event.target.value)} placeholder="e.g. 40% site travel" />
-              </div>
-              <div>
-                <Label className="text-xs">Minimum experience (years) *</Label>
-                <Input
+              </HrControlledField>
+            </HrFormSection>
+
+            <HrFormSection
+              icon={GraduationCap}
+              title="Experience & qualification"
+              hidden={!['minExperienceYears', 'maxExperienceYears', 'qualification', 'specialization'].some(key => fields.shows(key as 'shift'))}
+            >
+              <HrControlledField setting={fields.field('minExperienceYears')}>
+                <HrAdornedInput
+                  suffix="yrs"
                   type="number"
                   inputMode="decimal"
                   min={0}
                   value={form.minExperienceYears}
                   onChange={event => set('minExperienceYears', event.target.value)}
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Maximum experience (years)</Label>
-                <Input
+              </HrControlledField>
+              <HrControlledField setting={fields.field('maxExperienceYears')}>
+                <HrAdornedInput
+                  suffix="yrs"
                   type="number"
                   inputMode="decimal"
                   min={0}
                   value={form.maxExperienceYears}
                   onChange={event => set('maxExperienceYears', event.target.value)}
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Qualification *</Label>
-                {settings.masters.qualifications.length > 0 ? (
-                  <Select value={form.qualification} onValueChange={value => set('qualification', value)}>
-                    <SelectTrigger><SelectValue placeholder="Select qualification" /></SelectTrigger>
-                    <SelectContent className="max-h-72">
-                      {settings.masters.qualifications.map(value => (
-                        <SelectItem key={value} value={value}>{value}</SelectItem>
-                      ))}
+              </HrControlledField>
+              <HrControlledField setting={fields.field('qualification')}>
+                <HrSuggestInput
+                  value={form.qualification}
+                  onChange={value => set('qualification', value)}
+                  suggestions={settings.masters.qualifications}
+                  placeholder="Pick or type a qualification"
+                />
+              </HrControlledField>
+              <HrControlledField setting={fields.field('specialization')}>
+                <Input value={form.specialization} onChange={event => set('specialization', event.target.value)} />
+              </HrControlledField>
+            </HrFormSection>
+
+            <HrFormSection
+              icon={ShieldCheck}
+              title="Other requirements"
+              hidden={!fields.shows('ageRange') && !fields.shows('genderRequirement') && form.genderRequirement === 'Any'}
+            >
+              {/* One field for both bounds; either one fills it in when HR makes it required. */}
+              <HrControlledField setting={fields.field('ageRange')}>
+                <div className="flex gap-2">
+                  <HrAdornedInput suffix="yrs" type="number" inputMode="decimal" placeholder="Min" value={form.minAge} onChange={event => set('minAge', event.target.value)} />
+                  <HrAdornedInput suffix="yrs" type="number" inputMode="decimal" placeholder="Max" value={form.maxAge} onChange={event => set('maxAge', event.target.value)} />
+                </div>
+              </HrControlledField>
+            {/* Gender requirement, gated behind a stated justification (spec section 7). The
+                justification stays shown whenever a gender is stated, even with the choice hidden. */}
+            {(fields.shows('genderRequirement') || form.genderRequirement !== 'Any') && (
+              <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-3">
+                <HrControlledField setting={fields.field('genderRequirement')}>
+                  <Select value={form.genderRequirement} onValueChange={value => set('genderRequirement', value as FormState['genderRequirement'])}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Any">Any</SelectItem>
+                      <SelectItem value="Male">Male</SelectItem>
+                      <SelectItem value="Female">Female</SelectItem>
                     </SelectContent>
                   </Select>
-                ) : (
-                  <Input value={form.qualification} onChange={event => set('qualification', event.target.value)} placeholder="e.g. B.E. Electrical" />
+                </HrControlledField>
+                {form.genderRequirement !== 'Any' && (
+                  <HrControlledField setting={fields.field('genderRequirementJustification')} className="sm:col-span-2">
+                    <Input
+                      value={form.genderRequirementJustification}
+                      onChange={event => set('genderRequirementJustification', event.target.value)}
+                      placeholder="The legal or job-related reason this is a genuine requirement"
+                    />
+                  </HrControlledField>
                 )}
               </div>
-              <div>
-                <Label className="text-xs">Specialisation</Label>
-                <Input value={form.specialization} onChange={event => set('specialization', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Age range</Label>
-                <div className="flex gap-2">
-                  <Input type="number" inputMode="decimal" placeholder="Min" value={form.minAge} onChange={event => set('minAge', event.target.value)} />
-                  <Input type="number" inputMode="decimal" placeholder="Max" value={form.maxAge} onChange={event => set('maxAge', event.target.value)} />
-                </div>
-              </div>
-            </div>
+            )}
 
-            {/* Gender requirement, gated behind a stated justification (spec section 7). */}
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <Label className="text-xs">Gender requirement</Label>
-                <Select value={form.genderRequirement} onValueChange={value => set('genderRequirement', value as FormState['genderRequirement'])}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Any">Any</SelectItem>
-                    <SelectItem value="Male">Male</SelectItem>
-                    <SelectItem value="Female">Female</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              {form.genderRequirement !== 'Any' && (
-                <div className="sm:col-span-2">
-                  <Label className="text-xs">Occupational justification *</Label>
-                  <Input
-                    value={form.genderRequirementJustification}
-                    onChange={event => set('genderRequirementJustification', event.target.value)}
-                    placeholder="The legal or job-related reason this is a genuine requirement"
-                  />
-                </div>
-              )}
-            </div>
+            </HrFormSection>
 
             {planFacts && (
-              <div className="mt-4">
+              <div>
                 {planFacts.aboveSanctionedStrength ? (
                   <HrAlertNotice tone="amber" title="Above sanctioned strength">
                     {planFacts.sanctioned === undefined
-                      ? 'No manpower plan line exists for this designation, so this requirement will route as additional headcount.'
-                      : `The plan sanctions ${planFacts.sanctioned} with ${planFacts.existing} on roll. This request exceeds the available headroom and will need budget and management approval.`}
+                      ? approvalsOn
+                        ? 'No manpower plan line exists for this designation, so this requirement will route as additional headcount.'
+                        : 'No manpower plan line exists for this designation, so this requirement counts as additional headcount.'
+                      : `The plan sanctions ${planFacts.sanctioned} with ${planFacts.existing} on roll. This request exceeds the available headroom${
+                          approvalsOn ? ' and will need budget and management approval' : ''
+                        }.`}
                   </HrAlertNotice>
                 ) : (
                   <HrAlertNotice tone="emerald" title="Within the manpower plan">
@@ -1025,67 +1169,81 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                 )}
               </div>
             )}
-          </HrSection>
+          </div>
         )}
 
         {/* ── Step 3: skills & experience (spec section 8) ── */}
         {step === 'skills' && (
-          <HrSection title="Skills & experience" description="Spec section 8 — this also seeds the job description.">
+          <HrSection title="Skills & experience" tip="These also seed the job description and the talent-pool matching.">
+            {!skillsShown && <p className="text-xs text-muted-foreground">Nothing to fill in on this step.</p>}
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <div>
-                <Label className="text-xs">Primary skills * (comma separated)</Label>
-                <Textarea
-                  rows={2}
-                  value={form.primarySkills}
-                  onChange={event => set('primarySkills', event.target.value)}
-                  placeholder="Transmission Line, Substation, Project Planning"
+              <HrControlledField setting={fields.field('primarySkills')} tip={LIST_TIP}>
+                <HrTagInput
+                  value={toList(form.primarySkills)}
+                  onChange={list => set('primarySkills', list.join(', '))}
+                  suggestions={settings.masters.skills}
+                  placeholder="Type a skill and press Enter…"
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Secondary skills</Label>
-                <Textarea rows={2} value={form.secondarySkills} onChange={event => set('secondarySkills', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Mandatory skills</Label>
-                <Textarea
-                  rows={2}
-                  value={form.mandatorySkills}
-                  onChange={event => set('mandatorySkills', event.target.value)}
-                  placeholder="Used to score talent-pool matches"
+              </HrControlledField>
+              <HrControlledField setting={fields.field('secondarySkills')} tip={LIST_TIP}>
+                <HrTagInput
+                  value={toList(form.secondarySkills)}
+                  onChange={list => set('secondarySkills', list.join(', '))}
+                  suggestions={settings.masters.skills}
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Preferred skills</Label>
-                <Textarea rows={2} value={form.preferredSkills} onChange={event => set('preferredSkills', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Domain</Label>
+              </HrControlledField>
+              <HrControlledField
+                setting={fields.field('mandatorySkills')}
+                tip={`Used to score talent-pool matches. ${LIST_TIP}`}
+              >
+                <HrTagInput
+                  value={toList(form.mandatorySkills)}
+                  onChange={list => set('mandatorySkills', list.join(', '))}
+                  suggestions={settings.masters.skills}
+                />
+              </HrControlledField>
+              <HrControlledField setting={fields.field('preferredSkills')} tip={LIST_TIP}>
+                <HrTagInput
+                  value={toList(form.preferredSkills)}
+                  onChange={list => set('preferredSkills', list.join(', '))}
+                  suggestions={settings.masters.skills}
+                />
+              </HrControlledField>
+              <HrControlledField setting={fields.field('domain')}>
                 <Input value={form.domain} onChange={event => set('domain', event.target.value)} placeholder="e.g. Transmission & Substation" />
-              </div>
-              <div>
-                <Label className="text-xs">Industry experience</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('industryExperience')}>
                 <Input value={form.industryExperience} onChange={event => set('industryExperience', event.target.value)} placeholder="e.g. EPC / Power" />
-              </div>
-              <div>
-                <Label className="text-xs">Project experience</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('projectExperience')}>
                 <Input
                   value={form.projectExperience}
                   onChange={event => set('projectExperience', event.target.value)}
                   placeholder="e.g. 132KV and above"
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Technical certifications</Label>
-                <Input value={form.certifications} onChange={event => set('certifications', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Software knowledge</Label>
-                <Input value={form.softwareKnowledge} onChange={event => set('softwareKnowledge', event.target.value)} placeholder="AutoCAD, MS Project" />
-              </div>
-              <div>
-                <Label className="text-xs">Equipment experience</Label>
-                <Input value={form.equipmentExperience} onChange={event => set('equipmentExperience', event.target.value)} />
-              </div>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('certifications')} tip={LIST_TIP}>
+                <HrTagInput
+                  value={toList(form.certifications)}
+                  onChange={list => set('certifications', list.join(', '))}
+                  placeholder="e.g. NEBOSH, Electrical Supervisor Licence"
+                />
+              </HrControlledField>
+              <HrControlledField setting={fields.field('softwareKnowledge')} tip={LIST_TIP}>
+                <HrTagInput
+                  value={toList(form.softwareKnowledge)}
+                  onChange={list => set('softwareKnowledge', list.join(', '))}
+                  suggestions={settings.masters.skills}
+                  placeholder="e.g. AutoCAD"
+                />
+              </HrControlledField>
+              <HrControlledField setting={fields.field('equipmentExperience')} tip={LIST_TIP}>
+                <HrTagInput
+                  value={toList(form.equipmentExperience)}
+                  onChange={list => set('equipmentExperience', list.join(', '))}
+                  placeholder="e.g. Tension stringing machine"
+                />
+              </HrControlledField>
             </div>
           </HrSection>
         )}
@@ -1094,7 +1252,11 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
         {step === 'budget' && (
           <HrSection
             title="Salary & budget"
-            description="Spec section 9 — the band comes from the grade master; the expected CTC drives the approval route."
+            tip={
+              approvalsOn
+                ? 'The band comes from the grade master; the expected CTC decides the approval route.'
+                : 'The band comes from the grade master.'
+            }
           >
             {!permissions.canViewSalary && (
               <div className="mb-3">
@@ -1104,49 +1266,55 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                 </HrAlertNotice>
               </div>
             )}
+            {!budgetShown && <p className="text-xs text-muted-foreground">Nothing to fill in on this step.</p>}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <Label className="text-xs">Expected CTC (annual)</Label>
+              <HrControlledField setting={fields.field('expectedCtc')}>
                 <Input type="number" inputMode="decimal" value={form.expectedCtc} onChange={event => set('expectedCtc', event.target.value)} />
-              </div>
+              </HrControlledField>
               {permissions.canViewSalary && (
                 <>
-                  <div>
-                    <Label className="text-xs">Approved band — minimum</Label>
+                  <HrControlledField setting={fields.field('bandMin')}>
                     <Input type="number" inputMode="decimal" value={form.bandMin} onChange={event => set('bandMin', event.target.value)} />
-                  </div>
-                  <div>
-                    <Label className="text-xs">Approved band — maximum</Label>
+                  </HrControlledField>
+                  <HrControlledField setting={fields.field('bandMax')}>
                     <Input type="number" inputMode="decimal" value={form.bandMax} onChange={event => set('bandMax', event.target.value)} />
-                  </div>
-                  <div>
-                    <Label className="text-xs">Maximum approved CTC</Label>
+                  </HrControlledField>
+                  <HrControlledField setting={fields.field('maximumApprovedCtc')}>
                     <Input
                       type="number"
                       inputMode="decimal"
                       value={form.maximumApprovedCtc}
                       onChange={event => set('maximumApprovedCtc', event.target.value)}
                     />
-                  </div>
+                  </HrControlledField>
                 </>
               )}
-              <div>
-                <Label className="text-xs">Cost centre</Label>
+              <HrControlledField setting={fields.field('costCentre')}>
                 <Input value={form.costCentre} onChange={event => set('costCentre', event.target.value)} />
-              </div>
-              <div className="flex items-end">
-                <label className="flex items-center gap-2 pb-2">
-                  <Checkbox checked={form.budgetAvailable} onCheckedChange={value => set('budgetAvailable', value === true)} />
-                  <span className="text-sm">Budget available</span>
-                </label>
-              </div>
+              </HrControlledField>
+              {/* A switch: HR can hide or rename it, never make it "required". The (i) sits beside the
+                  label rather than inside it, so tapping it doesn't toggle the box. */}
+              {fields.shows('budgetAvailable') && (
+                <div className="flex items-end">
+                  <div className="flex items-center gap-1 pb-2">
+                    <label className="flex items-center gap-2">
+                      <Checkbox checked={form.budgetAvailable} onCheckedChange={value => set('budgetAvailable', value === true)} />
+                      <span className="text-sm">{fields.field('budgetAvailable').label}</span>
+                    </label>
+                    {fields.field('budgetAvailable').help ? (
+                      <InfoTip label={`About “${fields.field('budgetAvailable').label}”`}>{fields.field('budgetAvailable').help}</InfoTip>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
 
             {Number(form.expectedCtc) > 0 && Number(form.bandMax) > 0 && (
               <div className="mt-3 space-y-2">
                 {bandCheck.requiresApproval ? (
                   <HrAlertNotice tone="rose" title="System alert">
-                    {bandCheck.message} This requirement will route through Finance and management approval.
+                    {bandCheck.message}
+                    {approvalsOn ? ' This requirement will route through Finance and management approval.' : ''}
                   </HrAlertNotice>
                 ) : (
                   <HrAlertNotice tone="emerald" title="Within band">
@@ -1170,50 +1338,49 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
         {step === 'justification' && (
           <HrSection
             title="Requirement justification"
-            description={
-              needsJustification
-                ? 'Spec section 10 — mandatory for a new position.'
-                : 'Spec section 10 — optional for a replacement, but it is what an approver reads first.'
+            tip={
+              justificationRequired
+                ? justificationSetting.required
+                  ? 'The business justification is mandatory.'
+                  : 'Mandatory for a new position.'
+                : approvalsOn
+                  ? 'Optional, but it is what an approver reads first.'
+                  : 'Optional, but it is what the recruiter reads first.'
             }
           >
+            {!justificationShown && <p className="text-xs text-muted-foreground">Nothing to fill in on this step.</p>}
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <div className="lg:col-span-2">
-                <Label className="text-xs">Business justification {needsJustification && '*'}</Label>
+              {/* Required by HR's setting, or for a new position under General's rule — the star follows both. */}
+              <HrControlledField setting={{ ...justificationSetting, required: justificationRequired }} className="lg:col-span-2">
                 <Textarea
                   rows={3}
                   value={form.businessJustification}
                   onChange={event => set('businessJustification', event.target.value)}
                   placeholder="Why this position is needed now"
                 />
-              </div>
-              <div>
-                <Label className="text-xs">Current workload</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('currentWorkload')}>
                 <Textarea rows={2} value={form.currentWorkload} onChange={event => set('currentWorkload', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Project requirement</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('projectRequirement')}>
                 <Textarea rows={2} value={form.projectRequirement} onChange={event => set('projectRequirement', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Client / contractual requirement</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('clientRequirement')}>
                 <Textarea rows={2} value={form.clientRequirement} onChange={event => set('clientRequirement', event.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">Why existing manpower cannot absorb this</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('whyExistingManpowerInsufficient')}>
                 <Textarea
                   rows={2}
                   value={form.whyExistingManpowerInsufficient}
                   onChange={event => set('whyExistingManpowerInsufficient', event.target.value)}
                 />
-              </div>
-              <div className="lg:col-span-2">
-                <Label className="text-xs">Impact if the position stays vacant</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('impactIfVacant')} className="lg:col-span-2">
                 <Textarea rows={2} value={form.impactIfVacant} onChange={event => set('impactIfVacant', event.target.value)} />
-              </div>
-              <div className="lg:col-span-2">
-                <Label className="text-xs">Notes</Label>
+              </HrControlledField>
+              <HrControlledField setting={fields.field('notes')} className="lg:col-span-2">
                 <Textarea rows={2} value={form.notes} onChange={event => set('notes', event.target.value)} />
-              </div>
+              </HrControlledField>
             </div>
 
             <p className="mt-3 text-xs text-muted-foreground">
@@ -1225,22 +1392,33 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
       </div>
 
       {/* Sticky action bar. `hr-sticky-actions` clears the home indicator on a phone. */}
-      <div className="hr-sticky-actions fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur sm:px-6 lg:pl-[17rem]">
+      {/* Sticks to the foot of the form column — not the window — so it lines up with the form whatever the sidebar's width. */}
+      <div className="hr-sticky-actions sticky bottom-0 z-30 mt-4 rounded-xl border border-slate-200 bg-white/95 px-3 py-2.5 shadow-sm backdrop-blur">
         <div className="flex items-center gap-2">
           <Button variant="outline" disabled={stepIndex === 0} onClick={() => setStep(STEPS[Math.max(0, stepIndex - 1)].key)} className="gap-1.5">
             <ArrowLeft className="h-4 w-4" /> Back
           </Button>
 
           <div className="min-w-0 flex-1 text-center">
-            {firstProblem ? (
+            {stepProblem(step) ? (
               <p className="truncate text-xs text-muted-foreground">
                 <AlertTriangle className="mr-1 inline h-3 w-3 text-amber-500" />
-                {firstProblem.problem}
+                {stepProblem(step)}
               </p>
+            ) : firstProblem ? (
+              // This step is done; another one still needs something — say which, and go there.
+              <button
+                type="button"
+                onClick={() => setStep(firstProblem.key)}
+                className="max-w-full truncate text-xs text-amber-700 underline-offset-2 hover:underline"
+              >
+                <AlertTriangle className="mr-1 inline h-3 w-3" />
+                {STEPS.find(entry => entry.key === firstProblem.key)?.label}: {firstProblem.problem}
+              </button>
             ) : duplicates.length > 0 && !duplicateAcknowledged ? (
               <p className="truncate text-xs text-amber-700">Acknowledge the possible duplicate to continue.</p>
             ) : (
-              <p className="truncate text-xs text-emerald-700">Ready to submit for approval.</p>
+              <p className="truncate text-xs text-emerald-700">{approvalsOn ? 'Ready to submit for approval.' : 'Ready to submit.'}</p>
             )}
           </div>
 
@@ -1261,10 +1439,6 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
         </div>
       </div>
 
-      {/* Spacer so the sticky bar never covers the last field. */}
-      <Card className="mt-4 border-none bg-transparent shadow-none">
-        <CardContent className="h-4 p-0" />
-      </Card>
     </div>
   );
 }

@@ -555,6 +555,27 @@ export default function MeetingDetailPage() {
               <OfficeHubField label="Duration">{formatDuration(meetingDurationMinutes(meeting))}</OfficeHubField>
               <OfficeHubField label="Mode">{meeting.mode}</OfficeHubField>
 
+              {/* Raised by HR for an interview: where it came from, and the candidate invited as a guest. */}
+              {meeting.hrInterviewId && (
+                <OfficeHubField label="HR interview">
+                  <Link href="/hr/interviews" className="text-indigo-600 hover:underline">
+                    {meeting.hrInterviewRef || 'Open in HR & Recruitment'}
+                  </Link>
+                </OfficeHubField>
+              )}
+              {(meeting.externalGuests?.length ?? 0) > 0 && (
+                <OfficeHubField label="Guests">
+                  <div className="space-y-0.5">
+                    {meeting.externalGuests!.map(guest => (
+                      <p key={guest.email} className="break-all">
+                        {guest.name}
+                        {guest.name !== guest.email && <span className="text-muted-foreground"> · {guest.email}</span>}
+                      </p>
+                    ))}
+                  </div>
+                </OfficeHubField>
+              )}
+
               {meeting.mode !== 'Offline' && (
                 <OfficeHubField label="Online">
                   <div className="space-y-1">

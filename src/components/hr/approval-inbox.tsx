@@ -22,8 +22,9 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import {
-  APPROVAL_ACTIONS_REQUIRING_REMARKS,
   HR_COLLECTIONS,
+  approvalActionAllowed,
+  approvalActionNeedsRemarks,
   PENDING_APPROVAL_STATUSES,
   annualManpowerCost,
   dayDifference,
@@ -33,6 +34,7 @@ import {
   type ApprovalAction,
   type CompensationApproval,
   type HrRequirement,
+  type HrSettings,
 } from '@/lib/hr-requirement';
 import { HrControlError, actOnRequirement } from '@/lib/hr-requirement-service';
 import { personOptionLabel } from '@/lib/people-directory';
@@ -144,6 +146,7 @@ export default function ApprovalInbox() {
               isMine={(requirement.pendingApproverIds || []).includes(actor?.userId || '')}
               onAct={action => setActing({ requirement, action })}
               slaTargets={settings.sla.targets}
+              allowedActions={settings.approvals.actions}
             />
           ))}
         </div>
@@ -152,6 +155,8 @@ export default function ApprovalInbox() {
       <DecisionDialog
         target={acting}
         users={users}
+        settings={settings}
+        actor={actor}
         onClose={() => setActing(null)}
         onDone={message => {
           setActing(null);
@@ -174,6 +179,7 @@ function ApprovalCard({
   isMine,
   onAct,
   slaTargets,
+  allowedActions,
 }: {
   requirement: HrRequirement;
   allRequirements: HrRequirement[];
@@ -182,8 +188,14 @@ function ApprovalCard({
   isMine: boolean;
   onAct: (action: ApprovalAction) => void;
   slaTargets: Record<string, number>;
+  /** settings.approvals.actions — which buttons an assigned approver gets besides Approve. */
+  allowedActions: ApprovalAction[];
 }) {
-  const permissions = useHrPermissions();
+  /*
+   * Being named on the stage is the authority to act on it (the service checks the same), so an
+   * approver's buttons follow HR's action settings, not a role permission they may not hold.
+   */
+  const offers = (action: ApprovalAction) => approvalActionAllowed(action, allowedActions);
 
   const similar = useMemo(
     () =>
@@ -241,32 +253,35 @@ function ApprovalCard({
           <div className="flex shrink-0 flex-wrap gap-2">
             {isMine ? (
               <>
-                {permissions.can('Approve', 'Approvals') && (
-                  <Button size="sm" className="gap-1.5" onClick={() => onAct('Approve')}>
-                    <Check className="h-3.5 w-3.5" /> Approve
-                  </Button>
-                )}
-                {permissions.can('Approve With Condition', 'Approvals') && (
+                <Button size="sm" className="gap-1.5" onClick={() => onAct('Approve')}>
+                  <Check className="h-3.5 w-3.5" /> Approve
+                </Button>
+                {offers('Approve With Condition') && (
                   <Button size="sm" variant="outline" className="gap-1.5" onClick={() => onAct('Approve With Condition')}>
                     <UserCheck className="h-3.5 w-3.5" /> With condition
                   </Button>
                 )}
-                {permissions.can('Send Back', 'Approvals') && (
+                {offers('Send Back') && (
                   <Button size="sm" variant="outline" className="gap-1.5" onClick={() => onAct('Send Back')}>
                     <CornerUpLeft className="h-3.5 w-3.5" /> Send back
                   </Button>
                 )}
-                {permissions.can('Request Clarification', 'Approvals') && (
+                {offers('Request Clarification') && (
                   <Button size="sm" variant="outline" className="gap-1.5" onClick={() => onAct('Request Clarification')}>
                     <CircleHelp className="h-3.5 w-3.5" /> Clarify
                   </Button>
                 )}
-                {permissions.can('Delegate', 'Approvals') && (
+                {offers('Delegate') && (
                   <Button size="sm" variant="ghost" className="gap-1.5" onClick={() => onAct('Delegate')}>
                     <ArrowRightLeft className="h-3.5 w-3.5" /> Delegate
                   </Button>
                 )}
-                {permissions.can('Reject', 'Approvals') && (
+                {offers('Forward') && (
+                  <Button size="sm" variant="ghost" className="gap-1.5" onClick={() => onAct('Forward')}>
+                    <ArrowRightLeft className="h-3.5 w-3.5" /> Forward
+                  </Button>
+                )}
+                {offers('Reject') && (
                   <Button size="sm" variant="ghost" className="gap-1.5 text-rose-700" onClick={() => onAct('Reject')}>
                     <X className="h-3.5 w-3.5" /> Reject
                   </Button>
@@ -367,16 +382,19 @@ function ApprovalCard({
 function DecisionDialog({
   target,
   users,
+  settings,
+  actor,
   onClose,
   onDone,
 }: {
   target: { requirement: HrRequirement; action: ApprovalAction } | null;
   users: Array<{ id: string; name: string; role?: string; designation?: string | null; email?: string | null }>;
+  settings: HrSettings;
+  actor: ReturnType<typeof useHrConfig>['actor'];
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
   const [remarks, setRemarks] = useState('');
   const [condition, setCondition] = useState('');
   const [forwardTo, setForwardTo] = useState('');
@@ -385,7 +403,7 @@ function DecisionDialog({
   if (!target) return null;
   const { requirement, action } = target;
 
-  const needsRemarks = APPROVAL_ACTIONS_REQUIRING_REMARKS.includes(action);
+  const needsRemarks = approvalActionNeedsRemarks(action, settings.approvals.remarksRequiredFor);
   const needsDelegate = action === 'Forward' || action === 'Delegate';
 
   const submit = async () => {

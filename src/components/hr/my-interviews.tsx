@@ -6,29 +6,35 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import Link from 'next/link';
 import { useToast } from '@/hooks/use-toast';
+import { useAuthorization } from '@/hooks/useAuthorization';
 import { cn } from '@/lib/utils';
 import {
   HR_COLLECTIONS,
+  INTERVIEW_MODE_LABELS,
   INTERVIEW_RATING_CRITERIA,
-  INTERVIEW_RATING_LABELS,
   INTERVIEW_RECOMMENDATIONS,
   interviewFeedbackScore,
   type Candidate,
+  type HrSettings,
   type Interview,
   type InterviewFeedback,
   type InterviewRatings,
   type InterviewRecommendation,
   hrStatusLabel,
 } from '@/lib/hr-requirement';
-import { HrControlError, submitInterviewFeedback } from '@/lib/hr-requirement-service';
+import { HrControlError, submitInterviewFeedback, type HrActor } from '@/lib/hr-requirement-service';
+import { isHrFieldEmpty } from '@/lib/hr-field-control';
+import { INTERVIEW_FEEDBACK_FORM, type InterviewFeedbackFieldKey } from '@/lib/hr-fields/interview';
 import { HrAlertNotice, HrEmptyState, HrField, HrLoader, HrSection, hrBadgeTone, hrDialog } from './hr-ui';
+import { HrFieldLabel, useHrFormFields } from './hr-fields';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { ResumeLink } from './resume-file';
 import { PageHeader } from '@/components/shared/page-header';
+import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 
 /**
@@ -52,7 +58,10 @@ const formatWhen = (value: string | undefined) => {
 };
 
 export default function MyInterviews() {
-  const { actor, loading: configLoading } = useHrConfig();
+  const { actor, settings, loading: configLoading } = useHrConfig();
+  const { can } = useAuthorization();
+  // The Office Hub link only for those Office Hub will let in.
+  const canOpenOfficeHub = can('View Module', 'Office Hub') || can('View', 'Office Hub.Meetings') || can('View All', 'Office Hub.Meetings');
   const { rows: interviews, loading } = useHrCollection<Interview>(HR_COLLECTIONS.interviews);
   const { rows: feedback } = useHrCollection<InterviewFeedback>(HR_COLLECTIONS.interviewFeedback);
   const { rows: candidates } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
@@ -118,6 +127,13 @@ export default function MyInterviews() {
                   </a>
                 </Button>
               )}
+              {interview.officeHubMeetingId && canOpenOfficeHub && (
+                <Button asChild size="sm" variant="ghost" className="gap-1.5" title="Open the Office Hub meeting">
+                  <Link href={`/office-hub/meetings/${interview.officeHubMeetingId}`}>
+                    <CalendarCheck className="h-3.5 w-3.5" /> Office Hub
+                  </Link>
+                </Button>
+              )}
               <Button size="sm" variant={submitted ? 'outline' : 'default'} className="gap-1.5" onClick={() => setFeedbackFor(interview)}>
                 {submitted ? (
                   <>
@@ -140,7 +156,7 @@ export default function MyInterviews() {
             <HrField label="Current company">{candidate?.currentCompany || '—'}</HrField>
             <HrField label="Qualification">{candidate?.qualification || '—'}</HrField>
             <HrField label="Mode">
-              {interview.mode}
+              {INTERVIEW_MODE_LABELS[interview.mode] || interview.mode}
               {interview.location ? ` · ${interview.location}` : ''}
             </HrField>
             {candidate?.skills?.length ? (
@@ -197,6 +213,8 @@ export default function MyInterviews() {
       <FeedbackDialog
         interview={feedbackFor}
         existing={feedbackFor ? myFeedbackByInterview.get(feedbackFor.id) || null : null}
+        actor={actor}
+        settings={settings}
         onClose={() => setFeedbackFor(null)}
       />
     </div>
@@ -210,14 +228,18 @@ export default function MyInterviews() {
 function FeedbackDialog({
   interview,
   existing,
+  actor,
+  settings,
   onClose,
 }: {
   interview: Interview | null;
   existing: InterviewFeedback | null;
+  actor: HrActor | null;
+  settings: HrSettings;
   onClose: () => void;
 }) {
   const { toast } = useToast();
-  const { actor, settings } = useHrConfig();
+  const fields = useHrFormFields(settings, INTERVIEW_FEEDBACK_FORM);
   const permissions = useHrPermissions();
   const [ratings, setRatings] = useState<InterviewRatings>({});
   const [recommendation, setRecommendation] = useState<InterviewRecommendation | ''>('');
@@ -235,6 +257,20 @@ function FeedbackDialog({
   const activeRecommendation = readOnly ? existing?.recommendation : recommendation;
   const score = interviewFeedbackScore(activeRatings);
 
+  /**
+   * A field shows when HR shows it — and, on submitted feedback, whenever it holds an answer, so
+   * hiding a field later never hides what a panel member recorded.
+   */
+  const showsField = (key: InterviewFeedbackFieldKey, recorded: unknown) =>
+    fields.shows(key) || (readOnly && !isHrFieldEmpty(recorded));
+  const shownCriteria = INTERVIEW_RATING_CRITERIA.filter(criterion => showsField(criterion, activeRatings[criterion]));
+
+  // The Interviews setting keeps its own rule on top of field control: "Not Recommended" needs comments.
+  const rejectionNeedsComments =
+    activeRecommendation === 'Not Recommended' && settings.interviews.requireCommentsOnRejection;
+  const commentsSetting = fields.field('comments');
+  const commentsField = rejectionNeedsComments ? { ...commentsSetting, visible: true, required: true } : commentsSetting;
+
   const startRevision = () => {
     setRatings(existing?.ratings || {});
     setRecommendation(existing?.recommendation || '');
@@ -248,6 +284,22 @@ function FeedbackDialog({
     if (!actor || !interview) return;
     if (!recommendation) {
       toast({ title: 'Select your recommendation', variant: 'destructive' });
+      return;
+    }
+    const gap = fields.missing({
+      technicalKnowledge: ratings.technicalKnowledge,
+      relevantExperience: ratings.relevantExperience,
+      problemSolving: ratings.problemSolving,
+      communication: ratings.communication,
+      leadership: ratings.leadership,
+      roleSuitability: ratings.roleSuitability,
+      cultureBehaviour: ratings.cultureBehaviour,
+      strengths,
+      concerns,
+      comments,
+    });
+    if (gap) {
+      toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -312,53 +364,71 @@ function FeedbackDialog({
 
           {revising && (
             <div>
-              <Label className="text-xs">Why is this being revised? *</Label>
+              <HrFieldLabel
+                setting={fields.field('revisionReason')}
+                tip="The original evaluation is kept; this is stored beside it as a new revision."
+              />
               <Textarea rows={2} value={revisionReason} onChange={event => setRevisionReason(event.target.value)} />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                The original evaluation is kept; this is stored beside it as a new revision.
-              </p>
             </div>
           )}
 
           {/* 1–5 rating rows. Buttons rather than a slider: a panel member on a phone between two
               interviews should be able to tap seven scores without dragging anything. */}
-          <div className="space-y-2">
-            {INTERVIEW_RATING_CRITERIA.map(criterion => (
-              <div key={criterion} className="flex items-center justify-between gap-3">
-                <p className="min-w-0 flex-1 truncate text-sm text-slate-700">{INTERVIEW_RATING_LABELS[criterion]}</p>
-                <div className="flex shrink-0 gap-1">
-                  {[1, 2, 3, 4, 5].map(value => {
-                    const selected = Number(activeRatings[criterion]) === value;
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        disabled={readOnly}
-                        onClick={() => setRatings(current => ({ ...current, [criterion]: value }))}
-                        className={cn(
-                          'h-8 w-8 rounded-md border text-xs font-semibold transition-colors',
-                          selected
-                            ? 'border-indigo-500 bg-indigo-500 text-white'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300',
-                          readOnly && 'cursor-default opacity-80',
-                        )}
-                      >
-                        {value}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+          {shownCriteria.length > 0 && (
+            <div className="space-y-2">
+              {shownCriteria.map(criterion => {
+                const setting = fields.field(criterion);
+                return (
+                  <div key={criterion} className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-1">
+                      <p className="min-w-0 truncate text-sm text-slate-700">
+                        {setting.label}
+                        {setting.required && <span className="text-rose-600"> *</span>}
+                      </p>
+                      {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
+                    </div>
+                    <div className="flex shrink-0 gap-1">
+                      {[1, 2, 3, 4, 5].map(value => {
+                        const selected = Number(activeRatings[criterion]) === value;
+                        return (
+                          <button
+                            key={value}
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() => setRatings(current => ({ ...current, [criterion]: value }))}
+                            className={cn(
+                              'h-8 w-8 rounded-md border text-xs font-semibold transition-colors',
+                              selected
+                                ? 'border-indigo-500 bg-indigo-500 text-white'
+                                : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300',
+                              readOnly && 'cursor-default opacity-80',
+                            )}
+                          >
+                            {value}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-          <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-            <span className="text-xs font-medium text-slate-600">Average score</span>
-            <span className="text-sm font-semibold tabular-nums text-slate-800">{score || '—'}/5</span>
-          </div>
+          {fields.shows('averageScore') && (
+            <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <span className="flex min-w-0 items-center gap-1">
+                <span className="text-xs font-medium text-slate-600">{fields.field('averageScore').label}</span>
+                {fields.field('averageScore').help ? (
+                  <InfoTip label={`About “${fields.field('averageScore').label}”`}>{fields.field('averageScore').help}</InfoTip>
+                ) : null}
+              </span>
+              <span className="text-sm font-semibold tabular-nums text-slate-800">{score || '—'}/5</span>
+            </div>
+          )}
 
           <div>
-            <Label className="text-xs">Recommendation *</Label>
+            <HrFieldLabel setting={fields.field('recommendation')} />
             <Select
               value={activeRecommendation || ''}
               onValueChange={value => setRecommendation(value as InterviewRecommendation)}
@@ -373,30 +443,30 @@ function FeedbackDialog({
             </Select>
           </div>
 
-          <div>
-            <Label className="text-xs">Strengths</Label>
-            <Textarea rows={2} value={readOnly ? existing?.strengths || '' : strengths} onChange={event => setStrengths(event.target.value)} disabled={readOnly} />
-          </div>
-          <div>
-            <Label className="text-xs">Concerns</Label>
-            <Textarea rows={2} value={readOnly ? existing?.concerns || '' : concerns} onChange={event => setConcerns(event.target.value)} disabled={readOnly} />
-          </div>
-          <div>
-            <Label className="text-xs">
-              Comments {(revising ? recommendation : activeRecommendation) === 'Not Recommended' && settings.interviews.requireCommentsOnRejection ? '*' : ''}
-            </Label>
-            <Textarea
-              rows={3}
-              value={readOnly ? existing?.comments || '' : comments}
-              onChange={event => setComments(event.target.value)}
-              disabled={readOnly}
-              placeholder={
-                (revising ? recommendation : recommendation) === 'Not Recommended'
-                  ? 'Required when you do not recommend a candidate'
-                  : undefined
-              }
-            />
-          </div>
+          {showsField('strengths', existing?.strengths) && (
+            <div>
+              <HrFieldLabel setting={fields.field('strengths')} />
+              <Textarea rows={2} value={readOnly ? existing?.strengths || '' : strengths} onChange={event => setStrengths(event.target.value)} disabled={readOnly} />
+            </div>
+          )}
+          {showsField('concerns', existing?.concerns) && (
+            <div>
+              <HrFieldLabel setting={fields.field('concerns')} />
+              <Textarea rows={2} value={readOnly ? existing?.concerns || '' : concerns} onChange={event => setConcerns(event.target.value)} disabled={readOnly} />
+            </div>
+          )}
+          {(commentsField.visible || (readOnly && !isHrFieldEmpty(existing?.comments))) && (
+            <div>
+              <HrFieldLabel setting={commentsField} />
+              <Textarea
+                rows={3}
+                value={readOnly ? existing?.comments || '' : comments}
+                onChange={event => setComments(event.target.value)}
+                disabled={readOnly}
+                placeholder={rejectionNeedsComments && !readOnly ? 'Required when you do not recommend a candidate' : undefined}
+              />
+            </div>
+          )}
         </div>
 
         <DialogFooter className={hrDialog.footer}>

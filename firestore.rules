@@ -1105,6 +1105,15 @@ service cloud.firestore {
       return !hrChanged().hasAny(fields);
     }
 
+    /**
+     * Soft delete and restore (src/lib/hr-delete.ts): a holder of the page's Delete marks the record
+     * deleted, or back, and changes nothing else. Records are never removed.
+     */
+    function hrDeleteStep(page, actions) {
+      return hrHolds(page, actions)
+        && hrOnly(['isDeleted', 'deletedAt', 'deletedBy', 'deletedByName', 'deleteReason', 'deletedWith']);
+    }
+
     /** A new record stamped as its writer (withCreateAudit). */
     function hrCreatedByMe() {
       return hrIsMe(request.resource.data.get('createdBy', ''));
@@ -1254,7 +1263,8 @@ service cloud.firestore {
       allow create: if hrUser() && hrHolds('Requirements', ['Add']) && hrCreatedByMe()
         && hrStatus() == 'DRAFT';
       allow update: if hrUser() && hrStamped() && hrKeeps(['requirementNumber'])
-        && (hrRequirementEdit() || hrRequirementDecision() || hrRequirementCounters());
+        && (hrRequirementEdit() || hrRequirementDecision() || hrRequirementCounters()
+          || hrDeleteStep('Requirements', ['Delete']));
     }
 
     /** Append-only trail, written by the approver the requirement names, before it moves. */
@@ -1267,7 +1277,8 @@ service cloud.firestore {
     match /hrManpowerPlans/{planId} {
       allow read: if hrUser();
       allow create: if hrUser() && hrHolds('Manpower Planning', ['Add']) && hrCreatedByMe();
-      allow update: if hrUser() && hrHolds('Manpower Planning', ['Edit']) && hrStamped() && hrKeeps([]);
+      allow update: if hrUser() && hrStamped() && hrKeeps([])
+        && (hrHolds('Manpower Planning', ['Edit']) || hrDeleteStep('Manpower Planning', ['Delete']));
     }
 
     /* ── Candidates and the pipeline (spec sections 19–23) ── */
@@ -1280,8 +1291,9 @@ service cloud.firestore {
         || (hrHolds('Candidates', ['Set Do Not Hire'])
           && hrOnly(['doNotHire', 'doNotHireReason', 'doNotHireBy', 'doNotHireAt']))
         // createApplication, addToTalentPool and confirmJoining keep the candidate in step.
-        || ((hrPipelineWriter() || hrHolds('Talent Pool', ['Add']))
-          && hrOnly(['applicationCount', 'lastApplicationAt', 'inTalentPool', 'talentPoolCategories', 'employeeId'])));
+        || ((hrPipelineWriter() || hrHolds('Talent Pool', ['Add', 'Remove', 'Delete']))
+          && hrOnly(['applicationCount', 'lastApplicationAt', 'inTalentPool', 'talentPoolCategories', 'employeeId']))
+        || hrDeleteStep('Candidates', ['Delete']));
     }
 
     match /candidateApplications/{applicationId} {
@@ -1291,13 +1303,17 @@ service cloud.firestore {
       allow update: if hrUser() && hrStamped()
         && hrKeeps(['applicationNumber', 'requirementId', 'candidateId'])
         // The interviewer's feedback carries the panel's score across (recomputeInterviewSummary).
-        && (hrPipelineWriter() || hrOnly(['latestInterviewScore', 'panelRecommendation']));
+        && (hrPipelineWriter() || hrOnly(['latestInterviewScore', 'panelRecommendation'])
+          || hrDeleteStep('Pipeline', ['Delete'])
+          || hrDeleteStep('Requirements', ['Delete']) || hrDeleteStep('Candidates', ['Delete']));
     }
 
     match /talentPools/{entryId} {
       allow read: if hrUser();
       allow create: if hrUser() && hrCreatedByMe()
         && (hrHolds('Talent Pool', ['Add']) || hrHolds('Pipeline', ['Move Stage', 'Move To Talent Pool']));
+      allow update: if hrUser() && hrStamped()
+        && (hrDeleteStep('Talent Pool', ['Remove', 'Delete']) || hrDeleteStep('Candidates', ['Delete']));
     }
 
     /* ── Interviews (spec sections 24–26) ── */
@@ -1322,7 +1338,8 @@ service cloud.firestore {
           // The panel's summary, recomputed by whoever just submitted feedback.
           || ((hrNamed(resource.data.get('interviewerIds', [])) || hrHolds('My Interviews', ['Revise Feedback']))
             && hrOnly(['averageScore', 'panelRecommendation', 'hasDissent', 'status', 'completedAt'])
-            && hrStatus() in ['COMPLETED', 'FEEDBACK_PENDING']));
+            && hrStatus() in ['COMPLETED', 'FEEDBACK_PENDING'])
+          || hrDeleteStep('Interviews', ['Delete']));
     }
 
     /*
@@ -1372,7 +1389,8 @@ service cloud.firestore {
           hrHolds('Selection', ['Add', 'Edit', 'Withdraw'])
           // createOffer marks the proposal offered.
           || (hrHolds('Offers', ['Add']) && hrOnly(['status']) && hrStatus() == 'OFFERED')
-          || hrCompensationOutcome());
+          || hrCompensationOutcome()
+          || hrDeleteStep('Selection', ['Delete']));
     }
 
     /*
@@ -1410,11 +1428,14 @@ service cloud.firestore {
       allow update: if hrUser() && hrStamped() && hrOfferStepOk()
         && hrKeeps(['offerNumber', 'applicationId', 'candidateId', 'requirementId', 'selectionProposalId']) && (
           hrHolds('Offers', ['Add', 'Edit', 'Approve', 'Send', 'Withdraw', 'Record Response'])
+          // approveOffer: the last stage approves; an earlier one hands the offer to the next stage.
           || (hrNamed(resource.data.get('pendingApproverIds', []))
-            && hrOnly(['status', 'approvedBy', 'approvedByName', 'approvedAt', 'pendingApproverIds']))
+            && hrOnly(['status', 'approvedBy', 'approvedByName', 'approvedAt', 'pendingApproverIds',
+              'approvalStageIndex', 'currentApprovalStage', 'currentApprovalStageLabel']))
           // markNotJoined, from the joining screen's Postpone menu.
           || (hrHolds('Joining', ['Postpone', 'Mark Not Joined']) && hrOnly(['status', 'withdrawalReason'])
-            && hrStatus() == 'WITHDRAWN'));
+            && hrStatus() == 'WITHDRAWN')
+          || hrDeleteStep('Offers', ['Delete']));
     }
 
     /** The checklist is raised by recording the acceptance; each status has its own action. */
@@ -1442,7 +1463,8 @@ service cloud.firestore {
           // refreshJoiningDocumentState, after a document is uploaded or verified.
           || (hrHolds('Pre-Joining', ['Upload', 'Verify', 'Waive'])
             && hrOnly(['documentsReady', 'documentCompletionPercent', 'status'])
-            && hrStatus() in ['DOCUMENTS_PENDING', 'CONFIRMATION_PENDING', 'CONFIRMED']));
+            && hrStatus() in ['DOCUMENTS_PENDING', 'CONFIRMATION_PENDING', 'CONFIRMED'])
+          || hrDeleteStep('Joining', ['Delete']));
     }
 
     /* ── Referrals, agencies and costs (spec sections 46, 47, 52) ── */
@@ -1452,6 +1474,7 @@ service cloud.firestore {
       allow read: if hrUser();
       allow create: if hrUser() && hrIsMe(request.resource.data.get('referredByUserId', ''))
         && hrCreatedByMe() && hrStatus() == 'SUBMITTED';
+      allow update: if hrUser() && hrStamped() && hrDeleteStep('Referrals', ['Delete']);
     }
 
     match /recruitmentAgencies/{agencyId} {
@@ -1460,12 +1483,14 @@ service cloud.firestore {
       allow update: if hrUser() && hrStamped() && hrKeeps([]) && (
         hrHolds('Agencies', ['Edit', 'Deactivate'])
         || (hrHolds('Agencies', ['View Performance'])
-          && hrOnly(['submittedCount', 'shortlistedCount', 'interviewedCount', 'offeredCount', 'joinedCount'])));
+          && hrOnly(['submittedCount', 'shortlistedCount', 'interviewedCount', 'offeredCount', 'joinedCount']))
+        || hrDeleteStep('Agencies', ['Delete']));
     }
 
     match /hrRecruitmentCosts/{costId} {
       allow read: if hrUser();
       allow create: if hrUser() && hrHolds('Recruitment Cost', ['Add']) && hrCreatedByMe();
+      allow update: if hrUser() && hrStamped() && hrDeleteStep('Recruitment Cost', ['Delete']);
     }
 
     /* ── Bank Balance (src/lib/permissions.ts, "Bank Balance") ──────────────────────────────────
@@ -1967,9 +1992,18 @@ service cloud.firestore {
       return ohIsMe(meeting.get('organizerId', null)) || ohIsMe(meeting.get('scheduledById', null));
     }
 
+    /**
+     * A meeting HR raised for an interview (`hrInterviewId`, src/lib/hr-interview-meeting.ts): whoever
+     * manages interviews in HR runs it, Office Hub grant or not (`managesHrInterviewMeeting`).
+     */
+    function ohHrInterviewMeeting(meeting) {
+      return meeting.get('hrInterviewId', '') is string && meeting.get('hrInterviewId', '') != ''
+        && hrHolds('Interviews', ['Schedule', 'Reschedule', 'Cancel']);
+    }
+
     /** Runs the meeting: its organiser, or Meetings Edit over anyone's (`canEditMeeting`, `canRunMeeting`). */
     function ohRunsMeeting(meeting) {
-      return ohOrganises(meeting) || ohHolds('Meetings', ['Edit']);
+      return ohOrganises(meeting) || ohHolds('Meetings', ['Edit']) || ohHrInterviewMeeting(meeting);
     }
 
     function ohInvited(meeting) {
@@ -2029,12 +2063,16 @@ service cloud.firestore {
     match /officeHubMeetings/{meetingId} {
       // The registers, calendar, reports and search read every meeting; the dashboards ask
       // `participantUserIds array-contains me`, with no grant at all on the calendar tab.
-      allow read: if ohViewer() || ohOrganises(resource.data) || ohInvited(resource.data);
+      allow read: if ohViewer() || ohOrganises(resource.data) || ohInvited(resource.data)
+        || ohHrInterviewMeeting(resource.data);
 
       // From the form, by its scheduler, organised by themselves unless they may name somebody else.
+      // An interview's meeting, by the HR person scheduling the interview, organised by themselves.
       allow create: if ohCreatedByMe() && (
         (ohHolds('Meetings', ['Create']) && ohIsMe(request.resource.data.get('scheduledById', null))
           && (ohIsMe(request.resource.data.get('organizerId', null)) || ohHolds('Meetings', ['Change Organizer'])))
+        || (ohHrInterviewMeeting(request.resource.data) && ohIsMe(request.resource.data.get('scheduledById', null))
+          && ohIsMe(request.resource.data.get('organizerId', null)))
         || ohSeriesInstance(request.resource.data));
 
       allow update: if ohUnchanged(['createdBy', 'createdAt', 'scheduledById', 'organizationId'])
@@ -2324,16 +2362,21 @@ service cloud.firestore {
         && ohMayRemoveDocument(resource.data);
     }
 
+    /** Interview meetings' reminders are written by the HR person scheduling or moving the interview. */
+    function ohReminderWriter() {
+      return ohAny() || hrHolds('Interviews', ['Schedule', 'Reschedule', 'Cancel']);
+    }
+
     /*
      * Reminder rows for every participant or assignee, written and cancelled by whoever saves the
      * meeting or task (deterministic ids, so a reschedule overwrites them). The cancel query has no
      * user filter. The server's sweep marks them sent.
      */
     match /officeHubReminders/{reminderId} {
-      allow read: if ohAny() || ohIsMe(resource.data.get('userId', null));
-      allow create: if ohAny() && request.resource.data.get('status', '') == 'Scheduled'
+      allow read: if ohReminderWriter() || ohIsMe(resource.data.get('userId', null));
+      allow create: if ohReminderWriter() && request.resource.data.get('status', '') == 'Scheduled'
         && request.resource.data.get('userId', null) is string;
-      allow update: if ohAny() && request.resource.data.get('status', '') in ['Scheduled', 'Cancelled']
+      allow update: if ohReminderWriter() && request.resource.data.get('status', '') in ['Scheduled', 'Cancelled']
         && request.resource.data.get('userId', null) == resource.data.get('userId', null);
     }
 

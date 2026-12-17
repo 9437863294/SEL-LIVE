@@ -7,11 +7,12 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { InfoTip } from '@/components/shared/info-tip';
 import {
+  HR_APPROVAL_STAGE_LABELS,
   HR_COLLECTIONS,
   ctcIncreasePercent,
   evaluateCtcAgainstBand,
@@ -20,6 +21,7 @@ import {
   type CandidateApplication,
   type CompensationApproval,
   type HrRequirement,
+  type HrSettings,
   type SelectionProposal,
   hrStatusLabel,
 } from '@/lib/hr-requirement';
@@ -28,7 +30,11 @@ import {
   actOnCompensationApproval,
   createSelectionProposal,
   ctcBandForGrade,
+  type HrActor,
 } from '@/lib/hr-requirement-service';
+import { COMPENSATION_DECISION_FORM, SELECTION_PROPOSAL_FORM } from '@/lib/hr-fields/selection';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import {
   HrAlertNotice,
   HrDataList,
@@ -187,23 +193,29 @@ export default function SelectionPanel({
       cell: row => {
         const approval = approvals.find(entry => entry.id === row.compensationApprovalId);
         const mine = approval && approval.status === 'PENDING' && (approval.pendingApproverIds || []).includes(actor?.userId || '');
-        if (!mine || !approval) {
-          return row.status === 'APPROVED' && permissions.can('Add', 'Offers') ? (
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/hr/offers?proposal=${row.id}`}>Create offer</Link>
-            </Button>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          );
+        const canCreateOffer = row.status === 'APPROVED' && permissions.can('Add', 'Offers');
+        if ((!mine || !approval) && !canCreateOffer && !permissions.can('Delete', 'Selection')) {
+          return <span className="text-xs text-muted-foreground">—</span>;
         }
         return (
           <div className="flex gap-1.5">
-            <Button size="sm" className="gap-1" onClick={() => setDecideOn({ approval, action: 'Approve' })}>
-              <Check className="h-3.5 w-3.5" /> Approve
-            </Button>
-            <Button size="sm" variant="outline" className="gap-1 text-rose-700" onClick={() => setDecideOn({ approval, action: 'Reject' })}>
-              <X className="h-3.5 w-3.5" />
-            </Button>
+            {mine && approval ? (
+              <>
+                <Button size="sm" className="gap-1" onClick={() => setDecideOn({ approval, action: 'Approve' })}>
+                  <Check className="h-3.5 w-3.5" /> Approve
+                </Button>
+                <Button size="sm" variant="outline" className="gap-1 text-rose-700" onClick={() => setDecideOn({ approval, action: 'Reject' })}>
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </>
+            ) : (
+              canCreateOffer && (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/hr/offers?proposal=${row.id}`}>Create offer</Link>
+                </Button>
+              )
+            )}
+            <HrDeleteButton kind="selection" id={row.id} name={row.proposalNumber} />
           </div>
         );
       },
@@ -278,12 +290,16 @@ export default function SelectionPanel({
         application={proposeFor}
         candidates={candidates}
         requirements={requirements}
+        settings={settings}
+        actor={actor}
         onClose={() => setProposeFor(null)}
       />
 
       <CompensationDecisionDialog
         target={decideOn}
         users={users}
+        settings={settings}
+        actor={actor}
         onClose={() => setDecideOn(null)}
         onDone={message => {
           setDecideOn(null);
@@ -302,16 +318,21 @@ function ProposalDialog({
   application,
   candidates,
   requirements,
+  settings,
+  actor,
   onClose,
 }: {
   application: CandidateApplication | null;
   candidates: Candidate[];
   requirements: HrRequirement[];
+  /** Passed down rather than read again: each `useHrConfig` call reloads the reference data. */
+  settings: HrSettings;
+  actor: HrActor | null;
   onClose: () => void;
 }) {
   const { toast } = useToast();
-  const { settings, actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, SELECTION_PROPOSAL_FORM);
   const [proposedCtc, setProposedCtc] = useState('');
   const [proposedJoiningDate, setProposedJoiningDate] = useState('');
   const [noticePeriodDays, setNoticePeriodDays] = useState('');
@@ -340,8 +361,27 @@ function ProposalDialog({
 
   const increase = ctcIncreasePercent(candidate?.currentCtc, Number(proposedCtc) || 0);
 
+  /** Off in HR Settings, an above-band proposal is flagged but approved at the proposed CTC. */
+  const compensationApprovalOn = settings.compensation.approvalEnabled !== false;
+  const approvalChain = (settings.compensation.approvalStages || [])
+    .map(stage => stage.label || HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key)
+    .join(' → ');
+  const relocation = fields.field('relocationRequired');
+
   const submit = async () => {
     if (!actor || !application) return;
+    const gap = fields.missing({
+      proposedJoiningDate,
+      noticePeriodDays,
+      relocationRequired,
+      // Only asked for when relocation is ticked.
+      ...(relocationRequired ? { relocationSupport } : {}),
+      specialConditions,
+    });
+    if (gap) {
+      toast({ title: 'Could not raise the proposal', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       const result = await createSelectionProposal(
@@ -360,7 +400,9 @@ function ProposalDialog({
         title: 'Candidate selected',
         description: result.requiresCompensationApproval
           ? 'Compensation approval has been raised; the offer stays locked until it clears.'
-          : 'The proposal is within band — you can create the offer now.',
+          : evaluation.requiresApproval && !compensationApprovalOn
+            ? 'Flagged as above band and approved at the proposed CTC — you can create the offer now.'
+            : 'The proposal is within band — you can create the offer now.',
       });
       setProposedCtc('');
       onClose();
@@ -410,21 +452,21 @@ function ProposalDialog({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <Label className="text-xs">Proposed CTC (annual) *</Label>
+            <HrControlledField setting={fields.field('proposedCtc')}>
               <Input type="number" inputMode="decimal" value={proposedCtc} onChange={event => setProposedCtc(event.target.value)} />
               {Number(proposedCtc) > 0 && candidate?.currentCtc ? (
                 <p className="mt-1 text-[11px] text-muted-foreground">
                   {increase >= 0 ? 'Increase' : 'Decrease'} of {Math.abs(increase)}% over the current CTC.
                 </p>
               ) : null}
-            </div>
-            <div>
-              <Label className="text-xs">Proposed joining date</Label>
+            </HrControlledField>
+            <HrControlledField setting={fields.field('proposedJoiningDate')}>
               <Input type="date" value={proposedJoiningDate} onChange={event => setProposedJoiningDate(event.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs">Notice period (days)</Label>
+            </HrControlledField>
+            <HrControlledField
+              setting={fields.field('noticePeriodDays')}
+              tip="Left blank, the candidate’s notice period on their record is used."
+            >
               <Input
                 type="number"
                 inputMode="decimal"
@@ -432,31 +474,39 @@ function ProposalDialog({
                 onChange={event => setNoticePeriodDays(event.target.value)}
                 placeholder={candidate?.noticePeriodDays ? String(candidate.noticePeriodDays) : ''}
               />
-            </div>
-            <div className="flex items-end">
-              <label className="flex items-center gap-2 pb-2">
-                <Checkbox checked={relocationRequired} onCheckedChange={value => setRelocationRequired(value === true)} />
-                <span className="text-sm">Relocation required</span>
-              </label>
-            </div>
-            {relocationRequired && (
-              <div className="sm:col-span-2">
-                <Label className="text-xs">Relocation support</Label>
-                <Input value={relocationSupport} onChange={event => setRelocationSupport(event.target.value)} />
+            </HrControlledField>
+            {relocation.visible && (
+              <div className="flex items-end">
+                <div className="flex items-center gap-1 pb-2">
+                  <label className="flex items-center gap-2">
+                    <Checkbox checked={relocationRequired} onCheckedChange={value => setRelocationRequired(value === true)} />
+                    <span className="text-sm">{relocation.label}</span>
+                  </label>
+                  {relocation.help ? <InfoTip label={`About “${relocation.label}”`}>{relocation.help}</InfoTip> : null}
+                </div>
               </div>
             )}
-            <div className="sm:col-span-2">
-              <Label className="text-xs">Special conditions</Label>
+            {relocationRequired && (
+              <HrControlledField setting={fields.field('relocationSupport')} className="sm:col-span-2">
+                <Input value={relocationSupport} onChange={event => setRelocationSupport(event.target.value)} />
+              </HrControlledField>
+            )}
+            <HrControlledField setting={fields.field('specialConditions')} className="sm:col-span-2">
               <Textarea rows={2} value={specialConditions} onChange={event => setSpecialConditions(event.target.value)} />
-            </div>
+            </HrControlledField>
           </div>
 
           {Number(proposedCtc) > 0 && bandMax > 0 && (
-            evaluation.requiresApproval ? (
+            evaluation.requiresApproval && !compensationApprovalOn ? (
+              <HrAlertNotice tone="amber" title="Above band">
+                The proposed CTC is {evaluation.variancePercent}% above the approved band. The proposal will be
+                flagged as above band but approved at the proposed CTC, because compensation approval is
+                switched off in HR Settings.
+              </HrAlertNotice>
+            ) : evaluation.requiresApproval ? (
               <HrAlertNotice tone="rose" title="Compensation approval required">
                 {evaluation.message} The offer stays locked until{' '}
-                {(settings.compensation.approvalStages || []).map(stage => stage.key.replace(/_/g, ' ').toLowerCase()).join(' → ')}{' '}
-                have cleared it.
+                {approvalChain ? `${approvalChain} ${approvalChain.includes('→') ? 'have' : 'has'} cleared it.` : 'compensation approval clears it.'}
               </HrAlertNotice>
             ) : (
               <HrAlertNotice tone="emerald" title="Within band">
@@ -491,17 +541,21 @@ function ProposalDialog({
 function CompensationDecisionDialog({
   target,
   users,
+  settings,
+  actor,
   onClose,
   onDone,
 }: {
   target: { approval: CompensationApproval; action: 'Approve' | 'Reject' } | null;
   users: Array<{ id: string; name: string; role?: string }>;
+  settings: HrSettings;
+  actor: HrActor | null;
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
   const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, COMPENSATION_DECISION_FORM);
   const [approvedCtc, setApprovedCtc] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
@@ -509,8 +563,19 @@ function CompensationDecisionDialog({
   if (!target) return null;
   const { approval, action } = target;
 
+  // A rejection is recorded with its reason, so on Reject the remarks are shown and required whatever HR set.
+  const remarksSetting =
+    action === 'Reject' ? { ...fields.field('remarks'), visible: true, required: true } : fields.field('remarks');
+
   const submit = async () => {
     if (!actor) return;
+    if (action === 'Approve') {
+      const gap = fields.missing({ approvedCtc, remarks });
+      if (gap) {
+        toast({ title: 'Could not record the decision', description: `${gap} is required.`, variant: 'destructive' });
+        return;
+      }
+    }
     setSaving(true);
     try {
       const result = await actOnCompensationApproval(approval.id, action, actor, {
@@ -567,8 +632,10 @@ function CompensationDecisionDialog({
           </div>
 
           {action === 'Approve' && (
-            <div>
-              <Label className="text-xs">Approved CTC</Label>
+            <HrControlledField
+              setting={fields.field('approvedCtc')}
+              tip="Leave blank to approve the proposed figure. You may approve a lower amount, but not a higher one."
+            >
               <Input
                 type="number"
                 inputMode="decimal"
@@ -576,16 +643,12 @@ function CompensationDecisionDialog({
                 onChange={event => setApprovedCtc(event.target.value)}
                 placeholder={String(approval.proposedCtc)}
               />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Leave blank to approve the proposed figure. You may approve a lower amount, but not a higher one.
-              </p>
-            </div>
+            </HrControlledField>
           )}
 
-          <div>
-            <Label className="text-xs">Remarks {action === 'Reject' ? '*' : ''}</Label>
+          <HrControlledField setting={remarksSetting}>
             <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>

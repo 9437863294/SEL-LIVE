@@ -3,13 +3,21 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-  ChevronRight,
+  Archive,
+  Check,
   FolderKanban,
   Loader2,
+  Lock,
+  LogOut,
   MoreVertical,
+  PauseCircle,
   Phone,
+  PhoneOff,
   Plus,
+  ThumbsDown,
   UserPlus,
+  UserX,
+  XCircle,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,7 +30,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -42,6 +50,7 @@ import {
   type Candidate,
   type CandidateApplication,
   type HrRequirement,
+  type HrSettings,
   type PipelineStage,
   type RecruitmentSourceKind,
   type ScreeningResult,
@@ -51,11 +60,27 @@ import {
   createApplication,
   moveApplicationStage,
   recordScreening,
+  type HrActor,
 } from '@/lib/hr-requirement-service';
+import { PIPELINE_ADD_CANDIDATE_FORM, PIPELINE_EXIT_FORM, PIPELINE_SCREENING_FORM } from '@/lib/hr-fields/pipeline';
+
+/** How each way off the board reads in the stage menu. */
+const EXIT_ICONS: Partial<Record<string, React.ElementType>> = {
+  REJECTED: XCircle,
+  WITHDRAWN: LogOut,
+  NO_RESPONSE: PhoneOff,
+  ON_HOLD: PauseCircle,
+  OFFER_REJECTED: ThumbsDown,
+  NO_SHOW: UserX,
+  TALENT_POOL: Archive,
+};
 import { HrEmptyState, HrLoader, hrBadgeTone, hrDialog } from './hr-ui';
+import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
+import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
+import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 
 /**
@@ -93,7 +118,7 @@ export default function PipelineBoard({
   embedded?: boolean;
 }) {
   const { toast } = useToast();
-  const { actor, loading: configLoading } = useHrConfig();
+  const { actor, settings, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
   const { rows: applications, loading } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
   const { rows: requirements } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
@@ -238,39 +263,75 @@ export default function PipelineBoard({
                     {busyId === application.id ? (
                       <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
                     ) : (
-                      canMove && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0">
-                              <MoreVertical className="h-3.5 w-3.5" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
-                            <DropdownMenuLabel className="text-xs">Move to stage</DropdownMenuLabel>
-                            {PIPELINE_STAGES.filter(target => target !== application.stage).map(target => {
-                              const check = evaluateStageMove({ from: application.stage, to: target });
-                              return (
-                                <DropdownMenuItem
-                                  key={target}
-                                  disabled={!check.allowed}
-                                  onClick={() => requestMove(application, target)}
-                                  className="text-xs"
-                                >
-                                  <ChevronRight className="mr-1 h-3 w-3" />
-                                  {hrStatusLabel(target)}
-                                </DropdownMenuItem>
-                              );
-                            })}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuLabel className="text-xs">Exit pipeline</DropdownMenuLabel>
-                            {PIPELINE_EXITS.map(target => (
-                              <DropdownMenuItem key={target} onClick={() => requestMove(application, target)} className="text-xs">
-                                {hrStatusLabel(target)}
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <HrDeleteButton kind="application" id={application.id} name={application.candidateName} className="h-6 w-6" />
+                        {canMove && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0">
+                                <MoreVertical className="h-3.5 w-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-64 p-1.5">
+                              <div className="px-2 pb-2 pt-1">
+                                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Move to stage</p>
+                                <p className="mt-0.5 truncate text-xs text-slate-700">
+                                  {application.candidateName} is at <span className="font-semibold">{hrStatusLabel(application.stage)}</span>
+                                </p>
+                              </div>
+                              <div className="max-h-[45vh] overflow-y-auto">
+                                {PIPELINE_STAGES.map((target, index) => {
+                                  const current = target === application.stage;
+                                  const check = current ? null : evaluateStageMove({ from: application.stage, to: target });
+                                  const blocked = Boolean(check && !check.allowed);
+                                  return (
+                                    <DropdownMenuItem
+                                      key={target}
+                                      disabled={current || blocked}
+                                      onClick={() => requestMove(application, target)}
+                                      className={cn('items-start gap-2.5 py-1.5 text-xs', current && 'data-[disabled]:opacity-100')}
+                                    >
+                                      <span
+                                        className={cn(
+                                          'mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums',
+                                          current ? 'bg-indigo-600 text-white' : blocked ? 'bg-slate-100 text-slate-400' : 'bg-indigo-50 text-indigo-700',
+                                        )}
+                                      >
+                                        {current ? <Check className="h-3 w-3" /> : index + 1}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className={cn('block truncate', current && 'font-semibold text-indigo-700')}>{hrStatusLabel(target)}</span>
+                                        {blocked && check?.reason && <span className="block truncate text-[10px] text-muted-foreground">{check.reason}</span>}
+                                      </span>
+                                      {current ? (
+                                        <span className="mt-0.5 text-[10px] font-medium text-indigo-700">Now</span>
+                                      ) : blocked ? (
+                                        <Lock className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                                      ) : null}
+                                    </DropdownMenuItem>
+                                  );
+                                })}
+                              </div>
+                              <DropdownMenuSeparator />
+                              <p className="px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Take off the board</p>
+                              {PIPELINE_EXITS.map(target => {
+                                const Icon = EXIT_ICONS[target] ?? XCircle;
+                                const negative = target === 'REJECTED' || target === 'NO_SHOW' || target === 'OFFER_REJECTED';
+                                return (
+                                  <DropdownMenuItem
+                                    key={target}
+                                    onClick={() => requestMove(application, target)}
+                                    className={cn('gap-2.5 py-1.5 text-xs', negative && 'text-rose-700 focus:text-rose-800')}
+                                  >
+                                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                                    {hrStatusLabel(target)}
+                                  </DropdownMenuItem>
+                                );
+                              })}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -388,16 +449,21 @@ export default function PipelineBoard({
         requirements={requirements}
         candidates={candidates}
         existingApplications={applications}
+        actor={actor}
+        settings={settings}
       />
 
       <ScreeningDialog
         application={screeningFor}
         onClose={() => setScreeningFor(null)}
         candidate={candidates.find(row => row.id === screeningFor?.candidateId) || null}
+        actor={actor}
+        settings={settings}
       />
 
       <ExitDialog
         target={exitFor}
+        settings={settings}
         onClose={() => setExitFor(null)}
         onConfirm={async (application, stage, reason, remarks) => {
           setExitFor(null);
@@ -419,6 +485,8 @@ function AddCandidateDialog({
   requirements,
   candidates,
   existingApplications,
+  actor,
+  settings,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -426,9 +494,11 @@ function AddCandidateDialog({
   requirements: HrRequirement[];
   candidates: Candidate[];
   existingApplications: CandidateApplication[];
+  actor: HrActor | null;
+  settings: HrSettings;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const fields = useHrFormFields(settings, PIPELINE_ADD_CANDIDATE_FORM);
   const [targetRequirement, setTargetRequirement] = useState(requirementId);
   const [candidateId, setCandidateId] = useState('');
   const [source, setSource] = useState<RecruitmentSourceKind | ''>('');
@@ -462,6 +532,11 @@ function AddCandidateDialog({
     }
     if (!candidateId) {
       toast({ title: 'Select a candidate', variant: 'destructive' });
+      return;
+    }
+    const gap = fields.missing({ source });
+    if (gap) {
+      toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -498,7 +573,7 @@ function AddCandidateDialog({
         <div className={hrDialog.body}>
           {!requirementId && (
             <div>
-              <Label className="text-xs">Requirement *</Label>
+              <HrFieldLabel setting={fields.field('requirementId')} />
               <Select value={targetRequirement} onValueChange={setTargetRequirement}>
                 <SelectTrigger><SelectValue placeholder="Select requirement" /></SelectTrigger>
                 <SelectContent className="max-h-64">
@@ -518,7 +593,7 @@ function AddCandidateDialog({
           </div>
 
           <div>
-            <Label className="text-xs">Candidate *</Label>
+            <HrFieldLabel setting={fields.field('candidateId')} />
             <Select value={candidateId} onValueChange={setCandidateId}>
               <SelectTrigger><SelectValue placeholder={available.length ? 'Select candidate' : 'No matching candidates'} /></SelectTrigger>
               <SelectContent className="max-h-64">
@@ -538,8 +613,7 @@ function AddCandidateDialog({
             </p>
           </div>
 
-          <div>
-            <Label className="text-xs">Source for this application</Label>
+          <HrControlledField setting={fields.field('source')}>
             <Select value={source || 'inherit'} onValueChange={value => setSource(value === 'inherit' ? '' : (value as RecruitmentSourceKind))}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -549,7 +623,7 @@ function AddCandidateDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
@@ -567,17 +641,23 @@ function AddCandidateDialog({
  * HR screening (spec section 23)
  * ---------------------------------------------------------------------------------------------- */
 
+const SCREENING_CHECKS = ['qualificationMatch', 'experienceMatch', 'skillMatch', 'locationWilling', 'siteWilling'] as const;
+
 function ScreeningDialog({
   application,
   candidate,
   onClose,
+  actor,
+  settings,
 }: {
   application: CandidateApplication | null;
   candidate: Candidate | null;
   onClose: () => void;
+  actor: HrActor | null;
+  settings: HrSettings;
 }) {
   const { toast } = useToast();
-  const { actor } = useHrConfig();
+  const fields = useHrFormFields(settings, PIPELINE_SCREENING_FORM);
   const permissions = useHrPermissions();
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
@@ -597,9 +677,31 @@ function ScreeningDialog({
   });
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm(prev => ({ ...prev, [key]: value }));
+  const shownChecks = SCREENING_CHECKS.filter(key => fields.shows(key));
+
+  /** A figure left blank takes the candidate's recorded one when saved, so that counts as filled in. */
+  const withFallback = (typed: string, recorded: number | undefined) => typed.trim() || (recorded ? String(recorded) : '');
 
   const submit = async () => {
     if (!actor || !application) return;
+    const gap = fields.missing({
+      qualificationMatch: form.qualificationMatch,
+      experienceMatch: form.experienceMatch,
+      skillMatch: form.skillMatch,
+      locationWilling: form.locationWilling,
+      siteWilling: form.siteWilling,
+      currentCtc: withFallback(form.currentCtc, candidate?.currentCtc),
+      expectedCtc: withFallback(form.expectedCtc, candidate?.expectedCtc),
+      noticePeriodDays: withFallback(form.noticePeriodDays, candidate?.noticePeriodDays),
+      interviewAvailability: form.interviewAvailability,
+      reasonForChange: form.reasonForChange,
+      communicationAssessment: form.communicationAssessment,
+      recruiterRecommendation: form.recruiterRecommendation,
+    });
+    if (gap) {
+      toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     try {
       await recordScreening(
@@ -660,25 +762,26 @@ function ScreeningDialog({
         </DialogHeader>
 
         <div className={hrDialog.bodyGrid}>
-          <div className="space-y-2 sm:col-span-2">
-            <div className="flex flex-wrap gap-4">
-              {([
-                ['qualificationMatch', 'Qualification matches'],
-                ['experienceMatch', 'Experience matches'],
-                ['skillMatch', 'Skills match'],
-                ['locationWilling', 'Willing for the location'],
-                ['siteWilling', 'Willing for site postings'],
-              ] as const).map(([key, label]) => (
-                <label key={key} className="flex items-center gap-2">
-                  <Checkbox checked={form[key]} onCheckedChange={value => set(key, value === true)} />
-                  <span className="text-sm">{label}</span>
-                </label>
-              ))}
+          {shownChecks.length > 0 && (
+            <div className="space-y-2 sm:col-span-2">
+              <div className="flex flex-wrap gap-4">
+                {shownChecks.map(key => {
+                  const setting = fields.field(key);
+                  return (
+                    <div key={key} className="flex items-center gap-1">
+                      <label className="flex items-center gap-2">
+                        <Checkbox checked={form[key]} onCheckedChange={value => set(key, value === true)} />
+                        <span className="text-sm">{setting.label}</span>
+                      </label>
+                      {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
-          <div>
-            <Label className="text-xs">Current CTC</Label>
+          <HrControlledField setting={fields.field('currentCtc')}>
             <Input
               type="number"
               inputMode="decimal"
@@ -686,9 +789,8 @@ function ScreeningDialog({
               onChange={event => set('currentCtc', event.target.value)}
               placeholder={candidate?.currentCtc ? String(candidate.currentCtc) : ''}
             />
-          </div>
-          <div>
-            <Label className="text-xs">Expected CTC</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('expectedCtc')}>
             <Input
               type="number"
               inputMode="decimal"
@@ -696,29 +798,29 @@ function ScreeningDialog({
               onChange={event => set('expectedCtc', event.target.value)}
               placeholder={candidate?.expectedCtc ? String(candidate.expectedCtc) : ''}
             />
-          </div>
-          <div>
-            <Label className="text-xs">Notice period (days)</Label>
-            <Input type="number" inputMode="decimal" value={form.noticePeriodDays} onChange={event => set('noticePeriodDays', event.target.value)} />
-          </div>
-          <div>
-            <Label className="text-xs">Interview availability</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('noticePeriodDays')}>
+            <Input
+              type="number"
+              inputMode="decimal"
+              value={form.noticePeriodDays}
+              onChange={event => set('noticePeriodDays', event.target.value)}
+              placeholder={candidate?.noticePeriodDays ? String(candidate.noticePeriodDays) : ''}
+            />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('interviewAvailability')}>
             <Input value={form.interviewAvailability} onChange={event => set('interviewAvailability', event.target.value)} placeholder="e.g. weekdays after 6pm" />
-          </div>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Reason for change</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('reasonForChange')} className="sm:col-span-2">
             <Textarea rows={2} value={form.reasonForChange} onChange={event => set('reasonForChange', event.target.value)} />
-          </div>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Communication assessment</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('communicationAssessment')} className="sm:col-span-2">
             <Input value={form.communicationAssessment} onChange={event => set('communicationAssessment', event.target.value)} />
-          </div>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Recruiter recommendation</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('recruiterRecommendation')} className="sm:col-span-2">
             <Textarea rows={2} value={form.recruiterRecommendation} onChange={event => set('recruiterRecommendation', event.target.value)} />
-          </div>
-          <div className="sm:col-span-2">
-            <Label className="text-xs">Result *</Label>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('result')} className="sm:col-span-2">
             <Select value={form.result} onValueChange={value => set('result', value as ScreeningResult)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -727,7 +829,7 @@ function ScreeningDialog({
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </HrControlledField>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
@@ -747,13 +849,17 @@ function ScreeningDialog({
 
 function ExitDialog({
   target,
+  settings,
   onClose,
   onConfirm,
 }: {
   target: { application: CandidateApplication; stage: ApplicationStage } | null;
+  settings: HrSettings;
   onClose: () => void;
   onConfirm: (application: CandidateApplication, stage: ApplicationStage, reason: string, remarks: string) => Promise<void>;
 }) {
+  const { toast } = useToast();
+  const fields = useHrFormFields(settings, PIPELINE_EXIT_FORM);
   const [reason, setReason] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
@@ -761,6 +867,11 @@ function ExitDialog({
   if (!target) return null;
 
   const submit = async () => {
+    const gap = fields.missing({ reason, remarks });
+    if (gap) {
+      toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
+      return;
+    }
     setSaving(true);
     await onConfirm(target.application, target.stage, reason, remarks);
     setSaving(false);
@@ -778,22 +889,22 @@ function ExitDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className={hrDialog.body}>
-          <div>
-            <Label className="text-xs">Reason</Label>
-            <Input value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Experience mismatch" />
+        {(fields.shows('reason') || fields.shows('remarks') || target.stage === 'TALENT_POOL') && (
+          <div className={hrDialog.body}>
+            <HrControlledField setting={fields.field('reason')}>
+              <Input value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Experience mismatch" />
+            </HrControlledField>
+            <HrControlledField setting={fields.field('remarks')}>
+              <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
+            </HrControlledField>
+            {target.stage === 'TALENT_POOL' && (
+              <p className="text-xs text-muted-foreground">
+                The candidate will also be added to the talent pool, so a future requirement for this
+                designation surfaces them automatically.
+              </p>
+            )}
           </div>
-          <div>
-            <Label className="text-xs">Remarks</Label>
-            <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </div>
-          {target.stage === 'TALENT_POOL' && (
-            <p className="text-xs text-muted-foreground">
-              The candidate will also be added to the talent pool, so a future requirement for this
-              designation surfaces them automatically.
-            </p>
-          )}
-        </div>
+        )}
 
         <DialogFooter className={hrDialog.footer}>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

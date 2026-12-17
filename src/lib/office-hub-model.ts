@@ -107,6 +107,12 @@ export interface OfficeHubPerson {
 
 export type MeetingMode = 'Online' | 'Offline' | 'Hybrid';
 
+/** Somebody outside the company invited to a meeting by email (see `OfficeHubMeeting.externalGuests`). */
+export interface MeetingGuest {
+  name: string;
+  email: string;
+}
+
 /**
  * Who may join an online meeting.
  *
@@ -389,6 +395,20 @@ export interface OfficeHubMeeting extends OfficeHubAuditFields {
   /** Participants Office Hub has already emailed an invitation to, so a resend skips them. */
   emailInvitationsSentTo?: string[];
   emailInvitationsSentAt?: string | null;
+  /**
+   * People from outside the company — an interview's candidate — who are not app users. They go on
+   * the Google Calendar event (so Google invites them) and get Office Hub's guest email otherwise.
+   * They have no participant row: no in-app invitation, attendance or reminders.
+   */
+  externalGuests?: MeetingGuest[] | null;
+  /** Guests (by email) Office Hub has already emailed, so a resend skips them. */
+  guestInvitationsSentTo?: string[];
+  /**
+   * The HR interview this meeting was raised for (src/lib/hr-interview-meeting.ts). Those who may
+   * schedule interviews may run such a meeting without an Office Hub grant (firestore.rules).
+   */
+  hrInterviewId?: string | null;
+  hrInterviewRef?: string | null;
 
   /* ── Google Meet / Google Calendar (see `office-hub-google.ts`) ─────────────────────────────── */
 

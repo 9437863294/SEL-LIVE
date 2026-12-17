@@ -2,13 +2,16 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { AlertTriangle, Building2, CalendarCheck, CheckCircle2, Clock, FileText, Loader2, XCircle } from 'lucide-react';
+import { AlertTriangle, Building2, CalendarCheck, CheckCircle2, Clock, FileText, Loader2, Printer, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { OfferLetterDocument } from '@/components/hr/offer-letter';
+import type { CompanyProfile } from '@/lib/company-profile';
+import type { RenderedOfferLetter } from '@/lib/hr-offer-letter';
 
 /**
  * The candidate offer portal of spec section 30.
@@ -62,6 +65,9 @@ export default function CandidateOfferPage() {
   const token = params?.token || '';
 
   const [offer, setOffer] = useState<OfferView | null>(null);
+  // The letter as HR issued it, on the company letterhead (rendered by the API).
+  const [letter, setLetter] = useState<RenderedOfferLetter | null>(null);
+  const [company, setCompany] = useState<CompanyProfile | null>(null);
   const [canRespond, setCanRespond] = useState(false);
   const [validityMessage, setValidityMessage] = useState('');
   const [error, setError] = useState('');
@@ -83,6 +89,8 @@ export default function CandidateOfferPage() {
         setError(data?.error || 'This offer link is not valid.');
       } else {
         setOffer(data.offer);
+        setLetter(data.letter || null);
+        setCompany(data.company || null);
         setCanRespond(Boolean(data.canRespond));
         setValidityMessage(data.validity?.message || '');
         if (data.offer?.status === 'ACCEPTED') setOutcome('ACCEPTED');
@@ -155,9 +163,9 @@ export default function CandidateOfferPage() {
   if (!offer) return null;
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6">
+    <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6 print:bg-white print:p-0">
       <div className="mx-auto max-w-3xl space-y-4">
-        <div className="text-center">
+        <div className="text-center print:hidden">
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
             Your offer of employment
           </h1>
@@ -167,7 +175,7 @@ export default function CandidateOfferPage() {
         </div>
 
         {outcome === 'ACCEPTED' && (
-          <Card className="border-emerald-200 bg-emerald-50">
+          <Card className="border-emerald-200 bg-emerald-50 print:hidden">
             <CardContent className="flex items-start gap-3 py-4">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
               <div>
@@ -182,7 +190,7 @@ export default function CandidateOfferPage() {
         )}
 
         {outcome === 'REJECTED' && (
-          <Card className="border-slate-200 bg-white">
+          <Card className="border-slate-200 bg-white print:hidden">
             <CardContent className="flex items-start gap-3 py-4">
               <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />
               <div>
@@ -196,12 +204,26 @@ export default function CandidateOfferPage() {
         )}
 
         {error && offer && (
-          <Card className="border-rose-200 bg-rose-50">
+          <Card className="border-rose-200 bg-rose-50 print:hidden">
             <CardContent className="py-3 text-sm text-rose-800">{error}</CardContent>
           </Card>
         )}
 
-        <Card>
+        {letter && company && (
+          <Card className="overflow-hidden print:border-0 print:shadow-none">
+            <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 print:hidden">
+              <CardTitle className="text-base">Your offer letter</CardTitle>
+              <Button size="sm" variant="outline" className="gap-1.5" onClick={() => window.print()}>
+                <Printer className="h-3.5 w-3.5" /> Print / save as PDF
+              </Button>
+            </CardHeader>
+            <CardContent className="bg-white p-4 sm:p-8 print:p-0">
+              <OfferLetterDocument letter={letter} profile={company} />
+            </CardContent>
+          </Card>
+        )}
+
+        <Card className="print:hidden">
           <CardHeader>
             <CardTitle className="text-base">{offer.jobTitle}</CardTitle>
             <CardDescription>
@@ -284,7 +306,7 @@ export default function CandidateOfferPage() {
         </Card>
 
         {canRespond && (
-          <Card>
+          <Card className="print:hidden">
             <CardHeader>
               <CardTitle className="text-base">Your response</CardTitle>
               <CardDescription className="flex items-center gap-1.5">
@@ -361,7 +383,7 @@ export default function CandidateOfferPage() {
         )}
 
         {!canRespond && !outcome && (
-          <Card className="border-amber-200 bg-amber-50">
+          <Card className="border-amber-200 bg-amber-50 print:hidden">
             <CardContent className="flex items-start gap-3 py-4">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
               <div className="text-sm text-amber-900">
