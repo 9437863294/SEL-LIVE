@@ -6,10 +6,19 @@ import {
   authenticateAccess,
   requireAccess,
 } from '@/lib/access-control-server';
-import { companyEmailSignature, companyLetterheadHtml } from '@/lib/company-profile';
+import {
+  companyContactLine,
+  companyEmailSignature,
+  companyLetterheadHtml,
+  companyTaxLine,
+  formatCompanyAddress,
+  type CompanyProfile,
+} from '@/lib/company-profile';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { HR_COLLECTIONS, type HrOffer } from '@/lib/hr-requirement';
 import { buildOfferEmail, isEmailAddress, sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
+import { letterheadImageType, letterPdfFileName, renderLetterPdf, type PdfLetterhead } from '@/lib/hr-offer-letter-pdf';
+import { letterRunsText } from '@/lib/hr-offer-letter';
 import { loadIssuedOfferLetter } from '@/lib/hr-offer-server';
 import { sendEmail } from '@/lib/mail';
 
@@ -18,6 +27,44 @@ export const dynamic = 'force-dynamic';
 
 /** Offers the candidate can still be emailed about: sent, opened, or accepted (a copy for their records). */
 const EMAILABLE_STATUSES: ReadonlyArray<HrOffer['status']> = ['SENT', 'VIEWED', 'ACCEPTED'];
+
+/** The company logo for the PDF's letterhead: PNG or JPEG only, a few seconds at most, never fatal. */
+async function fetchLogo(url: string | null): Promise<PdfLetterhead['logo']> {
+  if (!url || !/^https:\/\//i.test(url)) return null;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > 2_000_000) return null;
+    const type = letterheadImageType(bytes);
+    return type ? { bytes, type } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The letterhead the PDF draws: the company's name, tagline, address, tax and contact lines and logo,
+ * laid out as Settings › Company Profile says. A custom (HTML) letterhead cannot be drawn in a PDF, so
+ * it gets the same fields in the standard layout.
+ */
+async function pdfLetterhead(profile: CompanyProfile): Promise<PdfLetterhead> {
+  const design = profile.design.letterhead;
+  return {
+    name: profile.legalName,
+    accentColor: design.accentColor,
+    headerNote: design.headerNote,
+    tagline: profile.tagline,
+    details: [
+      design.showAddress ? formatCompanyAddress(profile, { singleLine: true }) : '',
+      companyTaxLine(profile),
+      companyContactLine(profile),
+    ].filter(Boolean),
+    layout: design.layout,
+    divider: design.divider,
+    logo: design.showLogo ? await fetchLogo(profile.logoUrl) : null,
+  };
+}
 
 /** The public address of the app, for the portal link the email carries. */
 function publicBaseUrl(request: Request): string {
@@ -72,8 +119,34 @@ export async function POST(request: Request) {
 
     const settings = sanitizeOfferEmailSettings(issued.settings?.offers?.email);
     const portalOn = issued.settings?.offers?.enableCandidatePortal !== false;
+    // The letter as a PDF, attached: the same letter, on its own paper and margins.
+    let attachments: Array<{ filename: string; content: Buffer; contentType: string }> = [];
+    let pdfNote = '';
+    if (settings.attachPdf) {
+      try {
+        const printsLetterhead = issued.letter.page?.printLetterhead !== false;
+        const bytes = await renderLetterPdf(issued.letter, {
+          letterhead: printsLetterhead ? await pdfLetterhead(issued.company) : null,
+          title: `${issued.letter.title || 'Offer Letter'} — ${offer.candidateName}`,
+          author: issued.company.legalName,
+        });
+        attachments = [
+          {
+            filename: letterPdfFileName(issued.letter.title || 'Offer Letter', offer.candidateName, letterRunsText(issued.letter.reference)),
+            content: Buffer.from(bytes),
+            contentType: 'application/pdf',
+          },
+        ];
+      } catch (error) {
+        // The email still goes — with the letter in its body and on the portal — and HR is told.
+        console.error('[hr/offer/email] the letter PDF could not be made', error);
+        pdfNote = 'The PDF could not be attached, so the letter went in the email body.';
+      }
+    }
+
     const email = buildOfferEmail({
-      settings,
+      // A PDF that could not be made puts the letter in the body instead, so it always arrives.
+      settings: { ...settings, includeLetter: settings.includeLetter || (settings.attachPdf && attachments.length === 0) },
       facts: issued.facts,
       edition: issued.edition,
       letter: issued.letter,
@@ -84,6 +157,7 @@ export async function POST(request: Request) {
 
     const result = await sendEmail({
       to,
+      attachments,
       cc: settings.cc.filter(address => address.toLowerCase() !== to.toLowerCase()),
       replyTo: settings.replyTo || undefined,
       subject: email.subject,
@@ -130,7 +204,7 @@ export async function POST(request: Request) {
       newValue: { to },
     });
 
-    return NextResponse.json({ ok: true, to });
+    return NextResponse.json({ ok: true, to, attached: attachments.length > 0, note: pdfNote || undefined });
   } catch (error) {
     if (error instanceof AccessDeniedError) {
       const { message, status } = accessErrorResponse(error);

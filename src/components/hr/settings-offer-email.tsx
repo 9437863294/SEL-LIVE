@@ -85,8 +85,18 @@ export function OfferEmailSettingsSection({
           </label>
           <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
             <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
-              Put the whole letter in the email
-              <InfoTip label="About the letter in the email">Off, the candidate reads the letter on the page the button opens.</InfoTip>
+              Attach the letter as a PDF
+              <InfoTip label="About the PDF">
+                The letter as issued, on its own paper size and margins (its page setup), with the company letterhead unless the
+                letter is set for pre-printed paper.
+              </InfoTip>
+            </span>
+            <Switch checked={value.attachPdf} disabled={!canEdit} onCheckedChange={next => set('attachPdf', next)} />
+          </label>
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+            <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
+              Also put the whole letter in the email
+              <InfoTip label="About the letter in the email">Off, the letter is in the attached PDF and on the page the button opens.</InfoTip>
             </span>
             <Switch checked={value.includeLetter} disabled={!canEdit} onCheckedChange={next => set('includeLetter', next)} />
           </label>

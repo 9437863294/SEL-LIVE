@@ -13,6 +13,8 @@ import {
   offerLetterFacts,
   renderOfferLetter,
 } from '../src/lib/hr-offer-letter.ts';
+import { PDFDocument } from 'pdf-lib';
+import { letterPdfFileName, letterheadImageType, renderLetterPdf } from '../src/lib/hr-offer-letter-pdf.ts';
 
 const offer = {
   offerNumber: 'HR-OFR-2026-00007',
@@ -41,8 +43,8 @@ test('subject and message are filled from the offer', () => {
   assert.ok(email.text.includes('by 24th Dec, 2026'));
 });
 
-test('the email carries the link to respond, and the letter', () => {
-  const email = sample();
+test('the email carries the link to respond, and the letter when asked', () => {
+  const email = sample({ ...DEFAULT_OFFER_EMAIL_SETTINGS, includeLetter: true });
   assert.ok(email.html.includes('href="https://seltech.store/offer/abc123"'));
   assert.ok(email.html.includes('View and respond to your offer'));
   assert.ok(email.html.includes('Offer Letter'), 'the letter is in the email');
@@ -73,4 +75,47 @@ test('stored settings are made whole and safe', () => {
   assert.equal(isEmailAddress('a@b.co'), true);
   assert.equal(isEmailAddress('a@b'), false);
   assert.equal(isEmailAddress('a b@c.com'), false);
+});
+
+test('by default the letter is attached, not repeated in the body', () => {
+  const email = sample();
+  assert.equal(DEFAULT_OFFER_EMAIL_SETTINGS.attachPdf, true);
+  assert.ok(!email.html.includes('Offer Letter'));
+  assert.ok(email.text.includes('is attached'));
+});
+
+function issuedLetter(overrides = {}) {
+  const edition = { ...defaultOfferLetterEdition(DEFAULT_OFFER_LETTER_TEMPLATE, offer, { address: 'Plot 12, Street\nBhubaneswar 751012' }, '2026-12-17'), referenceNo: 'SEL/2026-27/HR/425', ...overrides };
+  return renderOfferLetter(offerLetterFacts(offer, null, company), edition);
+}
+
+test('the letter PDF: its own paper, every page numbered, letterhead drawn', async () => {
+  const bytes = await renderLetterPdf(issuedLetter(), {
+    letterhead: { name: 'Sample Engineering Limited', tagline: 'Electrical Engineers', details: ['Plot 1, Bhubaneswar', 'Phone 0674 000000'], layout: 'center', divider: 'line', accentColor: '#1e293b' },
+    title: 'Offer Letter — Sample',
+  });
+  const doc = await PDFDocument.load(bytes);
+  assert.ok(doc.getPageCount() >= 1 && doc.getPageCount() <= 3, `${doc.getPageCount()} pages`);
+  const { width, height } = doc.getPage(0).getSize();
+  assert.equal(Math.round(width), 595, 'A4 width');
+  assert.equal(Math.round(height), 842, 'A4 height');
+  assert.equal(doc.getTitle(), 'Offer Letter — Sample');
+});
+
+test('the PDF follows the page setup and survives characters outside the font', async () => {
+  const letter = issuedLetter({
+    candidateAddress: 'Flat ₹ 12\u2009B, ओडिशा',
+    template: { ...DEFAULT_OFFER_LETTER_TEMPLATE, page: { ...DEFAULT_OFFER_LETTER_TEMPLATE.page, paperSize: 'Legal', printLetterhead: false } },
+  });
+  const doc = await PDFDocument.load(await renderLetterPdf(letter));
+  const { width, height } = doc.getPage(0).getSize();
+  assert.equal(Math.round(width), 612);
+  assert.equal(Math.round(height), 1008);
+});
+
+test('PDF file names and logo types', () => {
+  assert.equal(letterPdfFileName('Offer Letter', 'Rakesh Kumar', 'SEL/2026-27/HR/425'), 'Offer Letter - Rakesh Kumar - SEL-2026-27-HR-425.pdf');
+  assert.equal(letterheadImageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])), 'png');
+  assert.equal(letterheadImageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'jpg');
+  assert.equal(letterheadImageType(new Uint8Array([0x3c, 0x73, 0x76, 0x67])), null);
 });

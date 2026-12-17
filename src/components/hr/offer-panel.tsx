@@ -33,7 +33,7 @@ import {
   type HrActor,
 } from '@/lib/hr-requirement-service';
 import { OFFER_ACCEPTANCE_FORM, OFFER_DECLINE_FORM, OFFER_FORM, OFFER_WITHDRAWAL_FORM } from '@/lib/hr-fields/offer';
-import { requestOfferEmail } from '@/lib/hr-offer-email-client';
+import { describeOfferEmail, requestOfferEmail } from '@/lib/hr-offer-email-client';
 import { cn } from '@/lib/utils';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
@@ -179,7 +179,7 @@ export default function OfferPanel({
     setBusyId(null);
     toast(
       outcome.sent
-        ? { title: 'Offer sent', description: `Emailed to ${outcome.to}.` }
+        ? { title: 'Offer sent', description: describeOfferEmail(outcome) }
         : {
             title: 'Offer sent, but the email was not delivered',
             description: `${outcome.error} Use Email on the offer to try again.`,
@@ -754,7 +754,7 @@ function EmailOfferDialog({ offer, fallbackEmail, onClose }: { offer: HrOffer; f
     const outcome = await requestOfferEmail(offer.id, to.trim());
     setSending(false);
     if (outcome.sent) {
-      toast({ title: 'Offer emailed', description: `Sent to ${outcome.to}.` });
+      toast({ title: 'Offer emailed', description: describeOfferEmail(outcome) });
       onClose();
     } else {
       toast({ title: 'Email not delivered', description: outcome.error, variant: 'destructive' });
@@ -786,7 +786,7 @@ function EmailOfferDialog({ offer, fallbackEmail, onClose }: { offer: HrOffer; f
             <label className="mb-1 block text-xs font-medium text-slate-700">Candidate’s email</label>
             <Input type="email" inputMode="email" autoFocus value={to} onChange={event => setTo(event.target.value)} placeholder="name@example.com" />
             <p className="mt-1 text-[11px] text-muted-foreground">
-              The email carries HR’s message, the link to accept or decline, and the letter. Its wording is in HR Settings › Offers.
+              The email carries HR’s message, the link to accept or decline, and the letter as a PDF. Its wording is in HR Settings › Offers.
             </p>
           </div>
         </div>

@@ -24,7 +24,9 @@ export interface HrOfferEmailSettings {
   /** The message above the button: tokens, **bold** and *italic*; a blank line between paragraphs. */
   message: string;
   buttonLabel: string;
-  /** The whole letter under the message. Off, the candidate reads it on the portal. */
+  /** The letter as a PDF attachment, on its own paper and margins. */
+  attachPdf: boolean;
+  /** The whole letter under the message as well. Off, it is in the PDF and on the portal. */
   includeLetter: boolean;
   /** Copied on every offer email — HR's own inbox, say. */
   cc: string[];
@@ -38,10 +40,11 @@ export const DEFAULT_OFFER_EMAIL_SETTINGS: HrOfferEmailSettings = {
   message:
     'Dear {candidateTitle} {candidateName},\n\n' +
     'We are pleased to offer you the position of **{designation}** at {companyName}, joining on **{joiningDate}**.\n\n' +
-    'Your offer letter No. {referenceNo} dated {letterDate} is below. Please read it and use the button to accept or decline the offer by **{validUntil}**.\n\n' +
+    'Your offer letter No. {referenceNo} dated {letterDate} is attached. Please read it and use the button to accept or decline the offer by **{validUntil}**.\n\n' +
     'For any question, simply reply to this email.',
   buttonLabel: 'View and respond to your offer',
-  includeLetter: true,
+  attachPdf: true,
+  includeLetter: false,
   cc: [],
   replyTo: '',
 };
@@ -60,6 +63,7 @@ export function sanitizeOfferEmailSettings(raw: unknown): HrOfferEmailSettings {
     subject: text(source.subject, base.subject, 300) || base.subject,
     message: text(source.message, base.message, 6000),
     buttonLabel: text(source.buttonLabel, base.buttonLabel, 80) || base.buttonLabel,
+    attachPdf: typeof source.attachPdf === 'boolean' ? source.attachPdf : base.attachPdf,
     includeLetter: typeof source.includeLetter === 'boolean' ? source.includeLetter : base.includeLetter,
     cc: Array.isArray(source.cc)
       ? Array.from(new Set(source.cc.filter(isEmailAddress).map(entry => entry.trim().toLowerCase()))).slice(0, 10)
