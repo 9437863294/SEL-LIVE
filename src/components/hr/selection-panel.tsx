@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { BadgeCheck, Check, Loader2, ThumbsDown, TrendingUp, X } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { BadgeCheck, Check, IndianRupee, Loader2, ThumbsDown, TrendingUp, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -10,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { ToastAction } from '@/components/ui/toast';
 import { InfoTip } from '@/components/shared/info-tip';
 import {
   HR_APPROVAL_STAGE_LABELS,
@@ -26,15 +28,18 @@ import {
   hrStatusLabel,
 } from '@/lib/hr-requirement';
 import {
+  COMPENSATION_ENTRY_STATUSES,
   HrControlError,
   actOnCompensationApproval,
   createSelectionProposal,
   ctcBandForGrade,
+  enterCompensation,
   type HrActor,
 } from '@/lib/hr-requirement-service';
 import { COMPENSATION_DECISION_FORM, SELECTION_PROPOSAL_FORM } from '@/lib/hr-fields/selection';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { HrAdornedInput } from './hr-form-kit';
 import {
   HrAlertNotice,
   HrDataList,
@@ -81,6 +86,11 @@ export default function SelectionPanel({
 
   const [proposeFor, setProposeFor] = useState<CandidateApplication | null>(null);
   const [decideOn, setDecideOn] = useState<{ approval: CompensationApproval; action: 'Approve' | 'Reject' } | null>(null);
+  const [enterCtcFor, setEnterCtcFor] = useState<SelectionProposal | null>(null);
+
+  /** HR Settings › Approvals › Compensation approval. Off, HR enters the CTC itself. */
+  const compensationApprovalOn = settings.compensation.approvalEnabled !== false;
+  const canEnterCtc = permissions.can('Add', 'Selection') || permissions.can('Edit', 'Selection');
 
   const scoped = useMemo(
     () =>
@@ -90,14 +100,25 @@ export default function SelectionPanel({
     [proposals, requirementId],
   );
 
-  /** Candidates who have cleared interviews and have no proposal yet (spec section 27). */
+  /**
+   * Candidates who have cleared interviews and have no proposal yet (spec section 27) — including
+   * anyone moved to Selected or Compensation approval on the board, who still needs a CTC.
+   */
   const readyForSelection = useMemo(() => {
     const withProposal = new Set(proposals.map(proposal => proposal.applicationId));
     return applications
       .filter(application => (requirementId ? application.requirementId === requirementId : true))
-      .filter(application => ['SHORTLISTED', 'INTERVIEW_1', 'INTERVIEW_2', 'FINAL_INTERVIEW'].includes(application.stage))
+      .filter(application =>
+        ['SHORTLISTED', 'INTERVIEW_1', 'INTERVIEW_2', 'FINAL_INTERVIEW', 'SELECTED', 'COMPENSATION_APPROVAL'].includes(application.stage),
+      )
       .filter(application => !withProposal.has(application.id));
   }, [applications, proposals, requirementId]);
+
+  /** Proposals still waiting on an approval raised before compensation approval was switched off. */
+  const waitingOnRetiredApproval = useMemo(
+    () => (compensationApprovalOn ? [] : scoped.filter(proposal => proposal.status === 'PENDING_COMPENSATION_APPROVAL')),
+    [compensationApprovalOn, scoped],
+  );
 
   /** Compensation approvals waiting on the signed-in user. */
   const myApprovals = useMemo(
@@ -194,26 +215,40 @@ export default function SelectionPanel({
         const approval = approvals.find(entry => entry.id === row.compensationApprovalId);
         const mine = approval && approval.status === 'PENDING' && (approval.pendingApproverIds || []).includes(actor?.userId || '');
         const canCreateOffer = row.status === 'APPROVED' && permissions.can('Add', 'Offers');
-        if ((!mine || !approval) && !canCreateOffer && !permissions.can('Delete', 'Selection')) {
+        // Approval switched off: HR sets the CTC itself, including on proposals still waiting on
+        // an approval raised before the switch.
+        const entry = !compensationApprovalOn && canEnterCtc && COMPENSATION_ENTRY_STATUSES.includes(row.status);
+        if (!entry && (!mine || !approval) && !canCreateOffer && !permissions.can('Delete', 'Selection')) {
           return <span className="text-xs text-muted-foreground">—</span>;
         }
         return (
-          <div className="flex gap-1.5">
-            {mine && approval ? (
-              <>
-                <Button size="sm" className="gap-1" onClick={() => setDecideOn({ approval, action: 'Approve' })}>
-                  <Check className="h-3.5 w-3.5" /> Approve
-                </Button>
-                <Button size="sm" variant="outline" className="gap-1 text-rose-700" onClick={() => setDecideOn({ approval, action: 'Reject' })}>
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              </>
+          <div className="flex flex-wrap gap-1.5">
+            {entry ? (
+              <Button
+                size="sm"
+                variant={row.status === 'APPROVED' ? 'outline' : 'default'}
+                className="gap-1"
+                onClick={() => setEnterCtcFor(row)}
+              >
+                <IndianRupee className="h-3.5 w-3.5" /> {row.status === 'APPROVED' ? 'Edit CTC' : 'Enter CTC'}
+              </Button>
             ) : (
-              canCreateOffer && (
-                <Button asChild size="sm" variant="outline">
-                  <Link href={`/hr/offers?proposal=${row.id}`}>Create offer</Link>
-                </Button>
+              mine &&
+              approval && (
+                <>
+                  <Button size="sm" className="gap-1" onClick={() => setDecideOn({ approval, action: 'Approve' })}>
+                    <Check className="h-3.5 w-3.5" /> Approve
+                  </Button>
+                  <Button size="sm" variant="outline" className="gap-1 text-rose-700" onClick={() => setDecideOn({ approval, action: 'Reject' })}>
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </>
               )
+            )}
+            {canCreateOffer && (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/hr/offers?proposal=${row.id}`}>Create offer</Link>
+              </Button>
             )}
             <HrDeleteButton kind="selection" id={row.id} name={row.proposalNumber} />
           </div>
@@ -248,6 +283,16 @@ export default function SelectionPanel({
           <HrAlertNotice tone="amber" title="Awaiting your compensation approval">
             {myApprovals.length} {myApprovals.length === 1 ? 'proposal needs' : 'proposals need'} your decision. Each row
             below carries the Approve and Reject actions.
+          </HrAlertNotice>
+        </div>
+      )}
+
+      {waitingOnRetiredApproval.length > 0 && canEnterCtc && (
+        <div className="mb-3">
+          <HrAlertNotice tone="amber" title="Waiting on an approval that is now switched off">
+            {waitingOnRetiredApproval.length === 1
+              ? `${waitingOnRetiredApproval[0].candidateName} is still waiting on a compensation approval raised before it was switched off. Use Enter CTC on their row to set the CTC and make them ready for an offer.`
+              : `${waitingOnRetiredApproval.length} candidates are still waiting on compensation approvals raised before they were switched off. Use Enter CTC on their rows to set the CTC and make them ready for an offer.`}
           </HrAlertNotice>
         </div>
       )}
@@ -295,6 +340,16 @@ export default function SelectionPanel({
         onClose={() => setProposeFor(null)}
       />
 
+      {enterCtcFor && (
+        <CompensationEntryDialog
+          key={enterCtcFor.id}
+          proposal={enterCtcFor}
+          settings={settings}
+          actor={actor}
+          onClose={() => setEnterCtcFor(null)}
+        />
+      )}
+
       <CompensationDecisionDialog
         target={decideOn}
         users={users}
@@ -331,6 +386,7 @@ function ProposalDialog({
   onClose: () => void;
 }) {
   const { toast } = useToast();
+  const router = useRouter();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, SELECTION_PROPOSAL_FORM);
   const [proposedCtc, setProposedCtc] = useState('');
@@ -367,6 +423,10 @@ function ProposalDialog({
     .map(stage => stage.label || HR_APPROVAL_STAGE_LABELS[stage.key] || stage.key)
     .join(' → ');
   const relocation = fields.field('relocationRequired');
+  // Approval off, the figure is the final CTC rather than a proposal — said so unless HR renamed it.
+  const ctcSetting = fields.field('proposedCtc');
+  const ctcField =
+    !compensationApprovalOn && ctcSetting.label === PROPOSED_CTC_DEFAULT_LABEL ? { ...ctcSetting, label: 'Annual CTC' } : ctcSetting;
 
   const submit = async () => {
     if (!actor || !application) return;
@@ -396,13 +456,21 @@ function ProposalDialog({
         },
         actor,
       );
+      const canOffer = !result.requiresCompensationApproval && permissions.can('Add', 'Offers');
       toast({
-        title: 'Candidate selected',
+        title: result.requiresCompensationApproval ? 'Candidate selected' : 'Ready for offer',
         description: result.requiresCompensationApproval
           ? 'Compensation approval has been raised; the offer stays locked until it clears.'
-          : evaluation.requiresApproval && !compensationApprovalOn
-            ? 'Flagged as above band and approved at the proposed CTC — you can create the offer now.'
+          : !compensationApprovalOn
+            ? `${application.candidateName} is selected at ${hrCurrency(Number(proposedCtc) || 0)} a year${
+                evaluation.requiresApproval ? ', flagged as above band' : ''
+              }.`
             : 'The proposal is within band — you can create the offer now.',
+        action: canOffer ? (
+          <ToastAction altText="Create offer" onClick={() => router.push(`/hr/offers?proposal=${result.id}`)}>
+            Create offer
+          </ToastAction>
+        ) : undefined,
       });
       setProposedCtc('');
       onClose();
@@ -423,7 +491,9 @@ function ProposalDialog({
     <Dialog open onOpenChange={onClose}>
       <DialogContent className={hrDialog.contentWide}>
         <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Selection proposal — {application.candidateName}</DialogTitle>
+          <DialogTitle>
+            {compensationApprovalOn ? 'Selection proposal' : 'Select & set CTC'} — {application.candidateName}
+          </DialogTitle>
           <DialogDescription>
             {application.requirementNumber} · {requirement?.designation} · {requirement?.grade}
           </DialogDescription>
@@ -452,13 +522,23 @@ function ProposalDialog({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <HrControlledField setting={fields.field('proposedCtc')}>
-              <Input type="number" inputMode="decimal" value={proposedCtc} onChange={event => setProposedCtc(event.target.value)} />
-              {Number(proposedCtc) > 0 && candidate?.currentCtc ? (
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {increase >= 0 ? 'Increase' : 'Decrease'} of {Math.abs(increase)}% over the current CTC.
-                </p>
-              ) : null}
+            <HrControlledField
+              setting={ctcField}
+              tip={
+                compensationApprovalOn
+                  ? undefined
+                  : 'Compensation approval is switched off in HR Settings › Approvals, so this CTC is final: once saved, the candidate is ready for an offer.'
+              }
+            >
+              <HrAdornedInput
+                prefix="₹"
+                suffix="a year"
+                type="number"
+                inputMode="decimal"
+                value={proposedCtc}
+                onChange={event => setProposedCtc(event.target.value)}
+              />
+              <CtcHint annual={Number(proposedCtc) || 0} currentCtc={candidate?.currentCtc} increase={increase} />
             </HrControlledField>
             <HrControlledField setting={fields.field('proposedJoiningDate')}>
               <Input type="date" value={proposedJoiningDate} onChange={event => setProposedJoiningDate(event.target.value)} />
@@ -526,7 +606,183 @@ function ProposalDialog({
         <DialogFooter className={hrDialog.footer}>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={submit} disabled={saving || !(Number(proposedCtc) > 0)} className="gap-2">
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Raise proposal
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+            {compensationApprovalOn ? 'Raise proposal' : 'Save — ready for offer'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const PROPOSED_CTC_DEFAULT_LABEL = SELECTION_PROPOSAL_FORM.fields.find(field => field.key === 'proposedCtc')?.label || '';
+
+/** The monthly figure and the change over the current CTC, under a CTC input. */
+function CtcHint({ annual, currentCtc, increase }: { annual: number; currentCtc?: number; increase: number }) {
+  if (!(annual > 0)) return null;
+  return (
+    <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
+      {hrCurrency(Math.round(annual / 12))} a month
+      {currentCtc ? ` · ${increase >= 0 ? 'increase' : 'decrease'} of ${Math.abs(increase)}% over the current CTC` : ''}
+    </p>
+  );
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * CTC entered by HR — compensation approval switched off
+ * ---------------------------------------------------------------------------------------------- */
+
+function CompensationEntryDialog({
+  proposal,
+  settings,
+  actor,
+  onClose,
+}: {
+  proposal: SelectionProposal;
+  settings: HrSettings;
+  actor: HrActor | null;
+  onClose: () => void;
+}) {
+  const { toast } = useToast();
+  const router = useRouter();
+  const permissions = useHrPermissions();
+  const [annualCtc, setAnnualCtc] = useState(() => (proposal.proposedCtc ? String(proposal.proposedCtc) : ''));
+  const [joiningDate, setJoiningDate] = useState(proposal.proposedJoiningDate || '');
+  const [remarks, setRemarks] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const annual = Number(annualCtc) || 0;
+  const evaluation = evaluateCtcAgainstBand({
+    proposedCtc: annual,
+    bandMin: proposal.bandMin,
+    bandMax: proposal.bandMax,
+    tolerancePercent: settings.compensation.tolerancePercent,
+  });
+  const increase = ctcIncreasePercent(proposal.currentCtc, annual);
+  const bandMax = proposal.bandMax || 0;
+
+  const submit = async () => {
+    if (!actor) return;
+    setSaving(true);
+    try {
+      const result = await enterCompensation(
+        proposal.id,
+        { annualCtc: annual, proposedJoiningDate: joiningDate, remarks },
+        actor,
+      );
+      toast({
+        title: 'Ready for offer',
+        description: `${proposal.candidateName}: CTC set at ${hrCurrency(annual)} a year${
+          result.closedApproval ? '; the pending approval was withdrawn' : ''
+        }.`,
+        action: permissions.can('Add', 'Offers') ? (
+          <ToastAction altText="Create offer" onClick={() => router.push(`/hr/offers?proposal=${proposal.id}`)}>
+            Create offer
+          </ToastAction>
+        ) : undefined,
+      });
+      onClose();
+    } catch (error) {
+      toast({
+        title: 'Could not save the CTC',
+        description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={open => !open && onClose()}>
+      <DialogContent className={hrDialog.contentWide}>
+        <DialogHeader className={hrDialog.header}>
+          <DialogTitle>Set CTC — {proposal.candidateName}</DialogTitle>
+          <DialogDescription>
+            {proposal.requirementNumber} · {proposal.designation} · {proposal.grade}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className={hrDialog.body}>
+          <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 lg:grid-cols-4">
+            <HrField label="Current CTC">
+              <SensitiveMoney value={proposal.currentCtc} canView={permissions.canViewSalary} />
+            </HrField>
+            <HrField label="Expected CTC">
+              <SensitiveMoney value={proposal.expectedCtc} canView={permissions.canViewSalary} />
+            </HrField>
+            <HrField label="Budgeted CTC">
+              <SensitiveMoney value={proposal.budgetedCtc} canView={permissions.canViewSalary} />
+            </HrField>
+            <HrField label="Approved band">
+              {permissions.canViewSalary && bandMax > 0 ? `${hrCurrency(proposal.bandMin || 0)} – ${hrCurrency(bandMax)}` : '—'}
+            </HrField>
+          </div>
+
+          {proposal.status === 'PENDING_COMPENSATION_APPROVAL' && (
+            <HrAlertNotice tone="amber" title="An approval is still pending">
+              This proposal was sent for compensation approval before it was switched off. Saving withdraws that approval and
+              sets the CTC below instead.
+            </HrAlertNotice>
+          )}
+          {proposal.status === 'REJECTED' && (
+            <HrAlertNotice tone="rose" title="The earlier figure was rejected">
+              {proposal.rejectionReason ? `The approvers rejected it: “${proposal.rejectionReason}”. ` : 'The approvers rejected it. '}
+              Compensation approval is now switched off, so saving sets the CTC below.
+            </HrAlertNotice>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-700">
+                Annual CTC <span className="text-rose-600">*</span>
+                <InfoTip label="About the annual CTC">
+                  Compensation approval is switched off in HR Settings › Approvals, so this CTC is final. It is what the offer
+                  carries, and an offer cannot go above it.
+                </InfoTip>
+              </label>
+              <HrAdornedInput
+                prefix="₹"
+                suffix="a year"
+                type="number"
+                inputMode="decimal"
+                autoFocus
+                value={annualCtc}
+                onChange={event => setAnnualCtc(event.target.value)}
+              />
+              <CtcHint annual={annual} currentCtc={proposal.currentCtc} increase={increase} />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">Proposed joining date</label>
+              <Input type="date" value={joiningDate} onChange={event => setJoiningDate(event.target.value)} />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-slate-700">Note (optional)</label>
+              <Textarea
+                rows={2}
+                value={remarks}
+                onChange={event => setRemarks(event.target.value)}
+                placeholder="For example, matched the candidate’s counter-offer"
+              />
+            </div>
+          </div>
+
+          {annual > 0 && bandMax > 0 && (
+            evaluation.withinBand ? (
+              <HrAlertNotice tone="emerald" title="Within band">{evaluation.message}</HrAlertNotice>
+            ) : (
+              <HrAlertNotice tone="amber" title={evaluation.severity}>
+                {evaluation.requiresApproval ? `CTC exceeds the approved band by ${evaluation.variancePercent}%.` : evaluation.message} This is recorded
+                on the proposal; no approval is needed while compensation approval is off.
+              </HrAlertNotice>
+            )
+          )}
+        </div>
+
+        <DialogFooter className={hrDialog.footer}>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={submit} disabled={saving || !(annual > 0)} className="gap-2">
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save — ready for offer
           </Button>
         </DialogFooter>
       </DialogContent>

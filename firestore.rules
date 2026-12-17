@@ -1405,6 +1405,12 @@ service cloud.firestore {
         && hrKeeps(['selectionProposalId', 'requirementId', 'candidateId', 'proposedCtc', 'stages'])
         && hrStatus() in ['PENDING', 'APPROVED', 'REJECTED']
         && request.resource.data.get('approvedCtc', 0) <= resource.data.get('proposedCtc', 0);
+      // Compensation approval switched off: HR closes a pending approval when it enters the CTC
+      // itself (enterCompensation). It can only withdraw one, never decide it.
+      allow update: if hrUser() && hrStamped() && hrWas() == 'PENDING'
+        && hrHolds('Selection', ['Add', 'Edit'])
+        && hrStatus() == 'WITHDRAWN'
+        && hrOnly(['status', 'pendingApproverIds', 'closedReason', 'closedBy', 'closedByName', 'closedAt']);
     }
 
     /* ── Offers, pre-joining and joining (spec sections 29–36) ── */

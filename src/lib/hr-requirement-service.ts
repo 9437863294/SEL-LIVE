@@ -60,6 +60,7 @@ import {
   evaluateCtcAgainstBand,
   evaluateRequirementClosure,
   evaluateRequirementSla,
+  hrStatusLabel,
   evaluateStageMove,
   financialYearForHrDate,
   hrCurrency,
@@ -2961,6 +2962,127 @@ async function createSelectionProposalUnguarded(
   return { id: ref.id, proposalNumber, requiresCompensationApproval: requiresApproval };
 }
 
+/** Proposal statuses whose CTC HR may set by hand while compensation approval is switched off. */
+export const COMPENSATION_ENTRY_STATUSES: ReadonlyArray<SelectionProposal['status']> = [
+  'DRAFT',
+  'PENDING_COMPENSATION_APPROVAL',
+  'REJECTED',
+  'APPROVED',
+];
+
+/**
+ * Compensation approval switched off (HR Settings › Approvals): HR enters the final annual CTC
+ * itself and the candidate is ready for an offer. An approval raised before the switch went off is
+ * closed as withdrawn, so a candidate waiting on it is not left stuck in "Compensation approval".
+ */
+async function enterCompensationUnguarded(
+  selectionProposalId: string,
+  input: { annualCtc: number; proposedJoiningDate?: string; remarks?: string },
+  actor: HrActor,
+): Promise<{ aboveBand: boolean; closedApproval: boolean }> {
+  const acting = requireActor(actor);
+  const proposalRef = doc(db, HR_COLLECTIONS.selectionProposals, selectionProposalId);
+  const snapshot = await getDoc(proposalRef);
+  if (!snapshot.exists()) throw new HrControlError('Selection proposal not found.');
+  const proposal = { id: snapshot.id, ...snapshot.data() } as SelectionProposal;
+  if (isHrDeleted(proposal as { isDeleted?: boolean })) throw new HrControlError('This selection proposal has been deleted.');
+
+  const settings = await loadHrSettings(acting.organizationId);
+  if (settings.compensation.approvalEnabled !== false) {
+    throw new HrControlError(
+      'Compensation approval is switched on, so the approvers decide the CTC. Switch it off in HR Settings › Approvals to enter it here.',
+    );
+  }
+  if (proposal.status === 'OFFERED') {
+    throw new HrControlError('An offer has already been made on this proposal. Change the CTC on the offer instead.');
+  }
+  if (!COMPENSATION_ENTRY_STATUSES.includes(proposal.status)) {
+    throw new HrControlError(`A ${hrStatusLabel(proposal.status).toLowerCase()} proposal cannot take a CTC.`);
+  }
+
+  const annualCtc = roundMoney(input.annualCtc);
+  if (!(annualCtc > 0)) throw new HrControlError('Enter the annual CTC.');
+
+  const evaluation = evaluateCtcAgainstBand({
+    proposedCtc: annualCtc,
+    bandMin: proposal.bandMin,
+    bandMax: proposal.bandMax,
+    tolerancePercent: settings.compensation.tolerancePercent,
+  });
+
+  // Close the approval this proposal was waiting on, if it still is.
+  let closedApproval = false;
+  if (proposal.compensationApprovalId) {
+    const approvalRef = doc(db, HR_COLLECTIONS.compensationApprovals, proposal.compensationApprovalId);
+    const approval = await getDoc(approvalRef);
+    if (approval.exists() && (approval.data() as CompensationApproval).status === 'PENDING') {
+      await updateDoc(approvalRef, {
+        status: 'WITHDRAWN' satisfies CompensationApproval['status'],
+        pendingApproverIds: [],
+        closedReason: 'Compensation approval was switched off; HR entered the CTC.',
+        closedBy: acting.userId,
+        closedByName: acting.userName,
+        closedAt: serverTimestamp(),
+        ...withUpdateAudit(acting),
+      });
+      closedApproval = true;
+    }
+  }
+
+  const remarks = input.remarks?.trim() || '';
+  await updateDoc(proposalRef, {
+    proposedCtc: annualCtc,
+    increasePercent: ctcIncreasePercent(proposal.currentCtc, annualCtc),
+    ctcVariancePercent: evaluation.variancePercent,
+    ctcAboveBand: !evaluation.withinBand && evaluation.varianceAmount > 0,
+    ...(input.proposedJoiningDate !== undefined ? { proposedJoiningDate: input.proposedJoiningDate } : {}),
+    status: 'APPROVED' satisfies SelectionProposal['status'],
+    compensationApprovalStatus: 'NOT_REQUIRED' satisfies CompensationApproval['status'],
+    approvedCtc: annualCtc,
+    approvedAt: serverTimestamp(),
+    rejectionReason: '',
+    compensationEnteredBy: acting.userId,
+    compensationEnteredByName: acting.userName,
+    compensationEnteredAt: serverTimestamp(),
+    compensationRemarks: remarks,
+    ...withUpdateAudit(acting),
+  });
+
+  // Out of "Compensation approval" (or back from a rejection) and ready for the offer.
+  const applicationRef = doc(db, HR_COLLECTIONS.applications, proposal.applicationId);
+  const applicationSnapshot = await getDoc(applicationRef);
+  if (applicationSnapshot.exists()) {
+    const application = { id: applicationSnapshot.id, ...applicationSnapshot.data() } as CandidateApplication;
+    if (application.stage === 'COMPENSATION_APPROVAL') {
+      await updateDoc(applicationRef, {
+        stage: 'SELECTED' satisfies ApplicationStage,
+        previousStage: application.stage,
+        stagesReached: Array.from(new Set([...(application.stagesReached || [application.stage]), 'SELECTED'])),
+        stageChangedAt: serverTimestamp(),
+        stageChangedBy: acting.userId,
+        ...withUpdateAudit(acting),
+      });
+    }
+  }
+
+  await logHrActivity({
+    actor: acting,
+    entityType: 'selection',
+    entityId: proposal.id,
+    requirementId: proposal.requirementId,
+    action: 'CTC entered',
+    summary: `${proposal.candidateName}: CTC set at ${hrCurrency(annualCtc)} by HR (compensation approval switched off)${
+      closedApproval ? '; the pending approval was withdrawn' : ''
+    }${evaluation.withinBand ? '' : ` — ${evaluation.severity.toLowerCase()}`}`,
+    oldValue: { proposedCtc: proposal.proposedCtc, approvedCtc: proposal.approvedCtc || 0, status: proposal.status },
+    newValue: { approvedCtc: annualCtc, variancePercent: evaluation.variancePercent },
+    remarks: remarks || undefined,
+  });
+
+  await refreshRequirementCounters(proposal.requirementId);
+  return { aboveBand: !evaluation.withinBand && evaluation.varianceAmount > 0, closedApproval };
+}
+
 /** Opens the compensation approval chain for a proposal (spec section 28). */
 export async function raiseCompensationApproval(
   selectionProposalId: string,
@@ -4699,6 +4821,7 @@ export const rescheduleInterview = guardInFlight('rescheduleInterview', reschedu
 export const cancelInterview = guardInFlight('cancelInterview', cancelInterviewUnguarded);
 export const submitInterviewFeedback = guardInFlight('submitInterviewFeedback', submitInterviewFeedbackUnguarded);
 export const createSelectionProposal = guardInFlight('createSelectionProposal', createSelectionProposalUnguarded);
+export const enterCompensation = guardInFlight('enterCompensation', enterCompensationUnguarded);
 export const actOnCompensationApproval = guardInFlight('actOnCompensationApproval', actOnCompensationApprovalUnguarded);
 export const createOffer = guardInFlight('createOffer', createOfferUnguarded);
 export const approveOffer = guardInFlight('approveOffer', approveOfferUnguarded);

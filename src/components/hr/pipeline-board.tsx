@@ -43,6 +43,7 @@ import {
   PIPELINE_STAGES,
   RECRUITMENT_SOURCES,
   SCREENING_RESULTS,
+  boardPipelineStages,
   evaluateStageMove,
   hrStatusLabel,
   isPipelineExit,
@@ -165,6 +166,14 @@ export default function PipelineBoard({
 
   const canMove = permissions.can('Move Stage', 'Pipeline');
 
+  // Compensation approval off (HR Settings › Approvals): nobody is sent to that column, so it goes
+  // — unless a candidate still sits there from before the switch.
+  const compensationApprovalOn = settings.compensation.approvalEnabled !== false;
+  const stages = boardPipelineStages({
+    compensationApprovalEnabled: compensationApprovalOn,
+    occupied: stage => (byStage.get(stage)?.length || 0) > 0,
+  });
+
   const performMove = async (application: CandidateApplication, to: ApplicationStage, reason?: string, remarks?: string) => {
     if (!actor) return;
     setBusyId(application.id);
@@ -197,7 +206,7 @@ export default function PipelineBoard({
       setExitFor({ application, stage: to });
       return;
     }
-    const check = evaluateStageMove({ from: application.stage, to });
+    const check = evaluateStageMove({ from: application.stage, to, compensationApprovalEnabled: compensationApprovalOn });
     if (!check.allowed) {
       toast({ title: 'Not allowed', description: check.reason, variant: 'destructive' });
       return;
@@ -209,7 +218,7 @@ export default function PipelineBoard({
 
   const board = (
     <div className="hr-pipeline-board">
-      {PIPELINE_STAGES.map(stage => {
+      {stages.map(stage => {
         const rows = byStage.get(stage) || [];
         return (
           <div
@@ -280,9 +289,11 @@ export default function PipelineBoard({
                                 </p>
                               </div>
                               <div className="max-h-[45vh] overflow-y-auto">
-                                {PIPELINE_STAGES.map((target, index) => {
+                                {stages.map((target, index) => {
                                   const current = target === application.stage;
-                                  const check = current ? null : evaluateStageMove({ from: application.stage, to: target });
+                                  const check = current
+                                    ? null
+                                    : evaluateStageMove({ from: application.stage, to: target, compensationApprovalEnabled: compensationApprovalOn });
                                   const blocked = Boolean(check && !check.allowed);
                                   return (
                                     <DropdownMenuItem

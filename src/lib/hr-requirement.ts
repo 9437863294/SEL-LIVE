@@ -678,6 +678,14 @@ export interface SelectionProposal extends HrAuditFields {
   approvedCtc?: number;
   approvedAt?: Timestamp | null;
   rejectionReason?: string;
+  /**
+   * Set when compensation approval is switched off and HR entered the CTC itself
+   * (Selection & Compensation › Enter CTC), instead of an approval chain deciding it.
+   */
+  compensationEnteredBy?: string;
+  compensationEnteredByName?: string;
+  compensationEnteredAt?: Timestamp | null;
+  compensationRemarks?: string;
 }
 
 /**
@@ -717,6 +725,11 @@ export interface CompensationApproval extends HrAuditFields {
   approvedCtc?: number;
   decidedAt?: Timestamp | null;
   decisionRemarks?: string;
+  /** Why a pending approval was closed without a decision (status WITHDRAWN), and by whom. */
+  closedReason?: string;
+  closedBy?: string;
+  closedByName?: string;
+  closedAt?: Timestamp | null;
 }
 
 /* ------------------------------------------------------------------------------------------------

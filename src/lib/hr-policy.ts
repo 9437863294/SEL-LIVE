@@ -378,6 +378,20 @@ export const PIPELINE_EXITS: PipelineExit[] = [
 
 export type ApplicationStage = PipelineStage | PipelineExit;
 
+/**
+ * The pipeline board's columns. With compensation approval switched off its column goes, since
+ * nobody is sent there — unless an application still sits in it (raised before the switch went
+ * off), so no candidate drops off the board.
+ */
+export function boardPipelineStages(input: {
+  compensationApprovalEnabled: boolean;
+  occupied?: (stage: PipelineStage) => boolean;
+}): PipelineStage[] {
+  return PIPELINE_STAGES.filter(
+    stage => stage !== 'COMPENSATION_APPROVAL' || input.compensationApprovalEnabled || Boolean(input.occupied?.(stage)),
+  );
+}
+
 /** Exits a candidate can come back from — ON_HOLD and TALENT_POOL are pauses, not rejections. */
 export const RESUMABLE_PIPELINE_EXITS: PipelineExit[] = ['ON_HOLD', 'TALENT_POOL', 'NO_RESPONSE'];
 
@@ -434,7 +448,11 @@ export const JOINING_STATUSES: JoiningStatus[] = [
   'CONFIRMATION_PENDING', 'DOCUMENTS_PENDING', 'CONFIRMED', 'JOINED', 'POSTPONED', 'NOT_JOINED', 'OFFER_CANCELLED',
 ];
 
-export type CompensationApprovalStatus = 'NOT_REQUIRED' | 'PENDING' | 'APPROVED' | 'REJECTED';
+/**
+ * WITHDRAWN: a pending approval closed without a decision — compensation approval was switched off
+ * and HR entered the CTC itself.
+ */
+export type CompensationApprovalStatus = 'NOT_REQUIRED' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
 
 /** Turns a status token into the sentence-case label the UI shows. */
 export function hrStatusLabel(status: string): string {
@@ -1565,6 +1583,8 @@ export function evaluateStageMove(input: {
   compensationApproved?: boolean;
   offerAccepted?: boolean;
   documentsVerified?: boolean;
+  /** `settings.compensation.approvalEnabled`; off, the offer gate asks for the CTC, not an approval. */
+  compensationApprovalEnabled?: boolean;
 }): StageMoveEvaluation {
   const { from, to } = input;
 
@@ -1609,7 +1629,10 @@ export function evaluateStageMove(input: {
   if (to === 'OFFERED' && !input.compensationApproved) {
     return {
       allowed: false,
-      reason: 'Compensation approval must be cleared before an offer is released.',
+      reason:
+        input.compensationApprovalEnabled === false
+          ? 'Enter the CTC on Selection & Compensation, then create the offer from the offers screen.'
+          : 'Compensation approval must be cleared before an offer is released.',
       requiresGate: 'compensation-approval',
     };
   }
