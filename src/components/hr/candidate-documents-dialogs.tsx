@@ -44,7 +44,7 @@ export function DocumentLevelPicker({
 }) {
   const tone: Record<DocumentLevel, string> = {
     priority: 'border-rose-500 bg-rose-50 text-rose-700 ring-1 ring-rose-500',
-    mandatory: 'border-indigo-600 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-600',
+    mandatory: 'border-[#6250ce] bg-[#f0eaff] text-[#6650b8] ring-1 ring-[#6250ce]',
     optional: 'border-slate-500 bg-slate-100 text-slate-700 ring-1 ring-slate-500',
   };
   return (
@@ -63,7 +63,7 @@ export function DocumentLevelPicker({
             className={cn(
               'min-w-0 truncate rounded-md border font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
               size === 'sm' ? 'px-1.5 py-1 text-[11px]' : 'px-2 py-1.5 text-xs',
-              on ? tone[level] : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300',
+              on ? tone[level] : 'border-slate-200 bg-white text-slate-600 hover:border-[#a29af8]',
             )}
           >
             {DOCUMENT_LEVEL_LABELS[level]}
