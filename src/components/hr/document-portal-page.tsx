@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,7 +13,9 @@ import {
   Loader2,
   Lock,
   Mail,
+  Pause,
   Phone,
+  Play,
   Plus,
   ShieldCheck,
   TimerOff,
@@ -546,8 +548,8 @@ function CompanyCard({ company, headline, welcome, className }: { company: Compa
   const address = company ? formatCompanyAddress(company) : '';
   return (
     <section className={cn('overflow-hidden rounded-[20px] text-white', className)} style={{ background: '#102b51' }}>
-      <div className="hidden h-[110px] md:block lg:h-[130px]" style={{ background: 'linear-gradient(140deg,#173d72,#176b91)' }}>
-        <TowerArt />
+      <div className="hidden h-[160px] md:block lg:h-[190px]">
+        <AnimatedTowerArt />
       </div>
       <div className="px-[18px] py-[15px] md:p-[23px]">
         <Eyebrow className="text-[#7dd9da]">{welcome ? 'Your new workplace' : 'About us'}</Eyebrow>
@@ -1131,25 +1133,106 @@ function ProgressRing({ percent }: { percent: number }) {
   );
 }
 
-/** Transmission towers at dusk — the company card's picture (from the prototype). */
-function TowerArt() {
+/**
+ * The company card's picture, animated as in the user's "Candidate onboarding — animated" prototype:
+ * transmission towers at dusk, the sun glowing, clouds drifting, birds crossing and energy running
+ * along the lines. A button pauses it, and it stands still for anyone whose device asks for reduced
+ * motion. Ids are prefixed per instance (`useId`), since SVG gradients and `<use>` refer to them.
+ */
+const ART_CSS = `
+.sel-art-solar{transform-box:fill-box;transform-origin:center;animation:sel-art-solar 7s ease-in-out infinite}
+.sel-art-clouds{animation:sel-art-clouds 22s linear infinite}
+.sel-art-birds{animation:sel-art-birds 18s linear infinite}
+.sel-art-energy{animation:sel-art-energy 4s linear infinite;filter:drop-shadow(0 0 3px #6effe7)}
+.sel-art-nodes{animation:sel-art-nodes 3s ease-in-out infinite}
+.sel-art-paused *{animation-play-state:paused!important}
+@keyframes sel-art-solar{50%{opacity:.8;transform:translateY(-4px) scale(1.04)}}
+@keyframes sel-art-clouds{from{transform:translateX(-65px)}to{transform:translateX(380px)}}
+@keyframes sel-art-birds{from{transform:translate(-65px,14px)}to{transform:translate(330px,-10px)}}
+@keyframes sel-art-energy{to{stroke-dashoffset:-300}}
+@keyframes sel-art-nodes{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.sel-art *{animation:none!important}.sel-art-toggle{display:none!important}}
+`;
+
+function AnimatedTowerArt() {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const [paused, setPaused] = useState(false);
+  const ref = (name: string) => `${id}-${name}`;
   return (
-    <svg viewBox="0 0 310 168" preserveAspectRatio="xMidYMid slice" className="h-full w-full" role="img" aria-label="Illustration of power transmission towers">
-      <circle cx="242" cy="43" r="31" fill="#f5d58b" opacity=".9" />
-      <path d="M0 130 Q70 81 137 125 T310 110 V168 H0" fill="#225d83" />
-      <path d="M0 145 Q95 110 170 144 T310 132 V168 H0" fill="#123c61" />
-      <g stroke="#d3ecf5" strokeWidth="2" fill="none">
-        <path d="M95 151 L125 27 155 151 M105 110 H145 M111 83 H139 M116 60 H134 M105 110 L139 83 M145 110 L111 83 M95 151 L145 110 M155 151 L105 110 M125 27 V14 M92 60 H158 M84 83 H166" />
-        <path d="M224 150 L242 75 260 150 M230 125 H254 M235 103 H249 M230 125 L249 103 M254 125 L235 103 M218 103 H266 M221 90 H263" />
-        <path d="M92 60 Q30 95 0 70 M158 60 Q190 108 221 90 M166 83 Q194 122 218 103 M266 103 Q288 128 310 112" opacity=".6" />
-      </g>
-      <g fill="#80d9df">
-        <circle cx="92" cy="60" r="3" />
-        <circle cx="158" cy="60" r="3" />
-        <circle cx="84" cy="83" r="3" />
-        <circle cx="166" cy="83" r="3" />
-      </g>
-    </svg>
+    <div className={cn('sel-art relative h-full w-full overflow-hidden', paused && 'sel-art-paused')} style={{ background: '#173d72' }}>
+      <style>{ART_CSS}</style>
+      <svg
+        viewBox="0 0 320 205"
+        preserveAspectRatio="xMidYMid slice"
+        className="block h-full w-full"
+        role="img"
+        aria-label="Animated transmission towers, moving clouds and flowing energy"
+      >
+        <defs>
+          <linearGradient id={ref('sky')} x2=".8" y2="1">
+            <stop stopColor="#10284e" />
+            <stop offset=".55" stopColor="#185c88" />
+            <stop offset="1" stopColor="#64a7ac" />
+          </linearGradient>
+          <radialGradient id={ref('sun')}>
+            <stop stopColor="#fff8ca" />
+            <stop offset=".75" stopColor="#ffd18b" />
+            <stop offset="1" stopColor="#ffd18b" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={ref('hill')} x2="1" y2="1">
+            <stop stopColor="#256e85" />
+            <stop offset="1" stopColor="#173b60" />
+          </linearGradient>
+          <g id={ref('tower')} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+            <path d="M-28 150 -10 72 -7 35 0 0 7 35 10 72 28 150 M-23 128H23L-16 98H16L-23 128 M-16 98 10 72H-10L16 98 M-10 72 7 35H-7L10 72 M-7 35 0 0 7 35 M-5 24 -28 34H28L5 24 M-8 50 -37 60H37L8 50 M-10 72 -43 82H43L10 72" />
+            <path d="M-28 34v6m56-6v6m-65 20v6m74-6v6m-80 16v6m86-6v6" strokeWidth="2.5" />
+          </g>
+          <path id={ref('wireA')} d="M-30 62 Q30 105 74 57 Q141 122 218 104 Q273 146 350 111" />
+          <path id={ref('wireB')} d="M-30 85 Q30 125 68 79 Q145 145 214 120 Q275 165 350 132" />
+        </defs>
+        <rect width="320" height="205" fill={`url(#${ref('sky')})`} />
+        <g className="sel-art-solar">
+          <circle cx="250" cy="43" r="52" fill={`url(#${ref('sun')})`} opacity=".6" />
+          <circle cx="250" cy="43" r="28" fill="#ffe4a1" />
+        </g>
+        <g className="sel-art-clouds" fill="#d4eef2" opacity=".24">
+          <path d="M-60 44h80q-2-10-17-10-5-15-21-8-14-9-25 6-15-1-17 12" />
+          <path d="M100 24h68q-5-9-15-8-9-14-22-5-14-3-18 5-10-1-13 8" />
+        </g>
+        <path d="M0 144Q65 88 134 133T320 112V205H0" fill={`url(#${ref('hill')})`} />
+        <path d="M0 174Q76 130 148 160T320 145V205H0" fill="#153e60" />
+        <g fill="none" stroke="#bce6ed" strokeWidth="1.4" opacity=".7">
+          <use href={`#${ref('wireA')}`} />
+          <use href={`#${ref('wireB')}`} />
+        </g>
+        <g className="sel-art-energy" fill="none" stroke="#8cfff1" strokeWidth="3" strokeLinecap="round" strokeDasharray="5 145">
+          <use href={`#${ref('wireA')}`} />
+          <use href={`#${ref('wireB')}`} />
+        </g>
+        <use href={`#${ref('tower')}`} transform="translate(111 8) scale(1.03)" color="#e1f4f7" />
+        <use href={`#${ref('tower')}`} transform="translate(246 79) scale(.65)" color="#c5e6ec" />
+        <g className="sel-art-nodes" fill="#a8fff2">
+          <circle cx="73" cy="70" r="2.6" />
+          <circle cx="149" cy="70" r="2.6" />
+          <circle cx="67" cy="92" r="2.6" />
+          <circle cx="155" cy="92" r="2.6" />
+        </g>
+        <path d="M0 188Q90 164 170 186T320 167V205H0" fill="#102b51" />
+        <g className="sel-art-birds" fill="none" stroke="#e4f6f7" strokeWidth="1.2" strokeLinecap="round">
+          <path d="M15 25q4-4 8 0 4-4 8 0m9 9q4-3 7 0 4-3 7 0" />
+        </g>
+      </svg>
+      <button
+        type="button"
+        onClick={() => setPaused(value => !value)}
+        aria-pressed={paused}
+        aria-label={paused ? 'Play illustration animation' : 'Pause illustration animation'}
+        className="sel-art-toggle absolute bottom-2.5 right-2.5 grid h-[30px] w-[30px] place-items-center rounded-full border text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+        style={{ background: 'rgba(16,43,81,0.72)', borderColor: 'rgba(255,255,255,0.33)' }}
+      >
+        {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+      </button>
+    </div>
   );
 }
 
