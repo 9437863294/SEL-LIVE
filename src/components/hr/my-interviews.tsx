@@ -37,7 +37,7 @@ import { HrAlertNotice, HrEmptyState, HrField, HrLoader, HrSection, hrBadgeTone,
 import { HrFieldLabel, useHrFormFields } from './hr-fields';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { ResumeLink } from './resume-file';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 
@@ -236,9 +236,10 @@ export default function MyInterviews() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · RECRUITMENT"
         title="My Interviews"
-        description={`${pending.length} awaiting your feedback · ${done.length} completed`}
+        subtitle={`Panels you sit on: ${pending.length} awaiting your feedback · ${done.length} completed`}
       />
 
       {mine.length === 0 ? (

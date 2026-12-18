@@ -79,7 +79,7 @@ import {
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -319,12 +319,13 @@ export default function InterviewPanel({
   return (
     <div>
       {!embedded && (
-        <PageHeader
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · RECRUITMENT"
           title="Interviews"
-          description={`${visible.length} ${visible.length === 1 ? 'interview' : 'interviews'}`}
+          subtitle="Schedule interview rounds and follow them through to feedback."
           actions={
             permissions.can('Schedule', 'Interviews') && (
-              <Button className="gap-2" onClick={() => setScheduleOpen(true)}>
+              <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} onClick={() => setScheduleOpen(true)}>
                 <CalendarPlus className="h-4 w-4" /> Schedule Interview
               </Button>
             )

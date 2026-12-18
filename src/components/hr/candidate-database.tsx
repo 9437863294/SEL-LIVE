@@ -47,6 +47,7 @@ import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document-link-dialog';
 import { AddToPoolDialog } from './talent-pool';
+import { HrHeroArt } from './hr-hero';
 import { cn } from '@/lib/utils';
 import type { UploadedResume } from '@/lib/hr-resume';
 import { ResumeUploadField } from './resume-file';
@@ -104,38 +105,6 @@ function candidateTone(id: string): [string, string] {
   return CANDIDATE_TONES[hash % CANDIDATE_TONES.length];
 }
 
-const CANDIDATE_ART_CSS = `
-.sel-cdb-cloud{animation:sel-cdb-drift 15s ease-in-out infinite alternate}
-.sel-cdb-pulse{stroke-dasharray:5 65;animation:sel-cdb-flow 4s linear infinite}
-@keyframes sel-cdb-drift{to{transform:translateX(35px)}}
-@keyframes sel-cdb-flow{to{stroke-dashoffset:-140}}
-@media (prefers-reduced-motion:reduce){.sel-cdb-art *{animation:none!important}}
-`;
-
-/** The banner's picture: towers, a skyline and an energy pulse on the lines (from the design). */
-function CandidateHeroArt() {
-  return (
-    <div className="sel-cdb-art pointer-events-none absolute bottom-0 right-0 -z-10 h-full w-[65%] opacity-50 sm:w-[55%] sm:opacity-100" aria-hidden="true">
-      <style>{CANDIDATE_ART_CSS}</style>
-      <svg viewBox="0 0 650 200" preserveAspectRatio="xMaxYMax slice" className="h-full w-full">
-        <circle cx="490" cy="55" r="40" fill="#ffdd98" />
-        <g className="sel-cdb-cloud" fill="#fff" opacity=".75">
-          <path d="M320 42q0-10 15-10q15-26 35 0q25-6 28 10zM520 23q10-18 25-8q20-20 35 8z" />
-        </g>
-        <path d="M0 155Q150 70 300 139T650 95V200H0Z" fill="#c4b9e7" />
-        <g fill="#aaa3d4">
-          <path d="M260 158V91H285V158M290 158V75H324V158M330 158V110H360V158M555 158V93H584V158M590 158V65H620V158" />
-        </g>
-        <g stroke="#69649e" strokeWidth="2" fill="none">
-          <path d="M365 174L410 15L455 174M376 135H444L387 95H433L376 135M387 95L421 55H399L433 95M399 55L410 15L421 55M404 35L373 49H447L416 35M396 70L365 84H455L424 70" />
-          <path d="M0 52Q170 150 373 49M447 49Q550 114 650 35M0 84Q175 183 365 84M455 84Q550 152 650 70" />
-        </g>
-        <path className="sel-cdb-pulse" d="M0 52Q170 150 373 49M447 49Q550 114 650 35" fill="none" stroke="#fff5c4" strokeWidth="4" />
-        <path d="M0 184Q200 150 350 180T650 158V200H0Z" fill="#8e8bc4" />
-      </svg>
-    </div>
-  );
-}
 
 export default function CandidateDatabase() {
   const { settings, loading: configLoading } = useHrConfig();
@@ -396,7 +365,7 @@ export default function CandidateDatabase() {
     <div className="keep-light">
       {/* Banner */}
       <section className="relative isolate overflow-hidden rounded-[22px] px-4 pb-16 pt-5 sm:px-[30px] sm:pb-[55px] sm:pt-[25px]" style={{ background: 'linear-gradient(110deg,#e9e1ff,#f5e7f2 60%,#ffe8c8)' }}>
-        <CandidateHeroArt />
+        <HrHeroArt />
         <div className="text-[11px] font-bold tracking-[1.6px] text-[#6843b9]">PEOPLE &amp; CULTURE · RECRUITMENT</div>
         <h1 className="my-1 text-[26px] font-bold tracking-[-1px] text-[#20263e] sm:text-[32px]">Candidate database</h1>
         <p className="text-[#68738a]">Discover talent. Build your next great team.</p>

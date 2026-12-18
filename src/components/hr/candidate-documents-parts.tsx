@@ -12,27 +12,6 @@ import { HR_COLLECTIONS, type HrActivity } from '@/lib/hr-requirement';
 
 /* ── hero picture ─────────────────────────────────────────────────────────────────────────────── */
 
-const FLOW_CSS = `
-.hrdoc-flow{stroke-dasharray:4 22;animation:hrdoc-flow 4s linear infinite}
-@keyframes hrdoc-flow{to{stroke-dashoffset:-104}}
-@media (prefers-reduced-motion:reduce){.hrdoc-flow{animation:none}}
-`;
-
-/** Transmission towers on the hills, with energy running along the lines (from the user's design). */
-export function DocumentsHeroArt({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 550 170" preserveAspectRatio="xMaxYMax slice" className={className} aria-hidden="true">
-      <style>{FLOW_CSS}</style>
-      <circle cx="410" cy="48" r="39" fill="#fff1bd" />
-      <path d="M0 143Q130 65 250 125T550 86V170H0Z" fill="#b5b2d8" />
-      <path d="M0 165Q190 105 340 142T550 111V170H0Z" fill="#8a9fc2" />
-      <g fill="none" stroke="#555c91" strokeWidth="2">
-        <path d="M180 164L220 10L260 164M190 125H250L202 80H238L190 125M202 80L228 49H212L238 80M212 49L220 10L228 49M215 33L183 47H257L225 33M208 66L175 80H265L232 66M390 164L420 43L450 164M398 130H442L408 94H432L398 130M408 94L426 68H414L432 94M414 68L420 43L426 68M414 67L389 79H451L426 67M0 47Q90 108 183 47M257 47Q325 112 389 79M451 79Q505 115 550 65M0 80Q80 140 175 80M265 80Q325 145 408 94" />
-      </g>
-      <path className="hrdoc-flow" d="M0 47Q90 108 183 47M257 47Q325 112 389 79M451 79Q505 115 550 65" fill="none" stroke="#fff" strokeWidth="3" />
-    </svg>
-  );
-}
 
 /* ── recent activity ──────────────────────────────────────────────────────────────────────────── */
 

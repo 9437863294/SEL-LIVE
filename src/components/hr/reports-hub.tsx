@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Download, FileBarChart } from 'lucide-react';
+import { Download, FileBarChart } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -37,7 +37,7 @@ import {
 import { exportRowsToExcel } from '@/lib/report-excel';
 import { HrEmptyState, HrLoader, HrSection } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 
 /**
  * The seventeen reports of spec section 53, from one registry rather than seventeen screens.
@@ -605,9 +605,10 @@ export default function ReportsHub({ slug }: { slug?: string }) {
     const groups: Array<ReportDefinition['group']> = ['Manpower', 'Recruitment', 'Commercial', 'Control'];
     return (
       <div>
-        <PageHeader
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · REPORTS"
           title="Reports"
-          description={`${available.length} of ${REPORTS.length} reports available to you`}
+          subtitle={`${available.length} of ${REPORTS.length} reports available to you`}
         />
 
         {!permissions.canViewSalary && (
@@ -659,7 +660,11 @@ export default function ReportsHub({ slug }: { slug?: string }) {
   if (!report) {
     return (
       <div>
-        <PageHeader title="Report not found" />
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · REPORTS"
+          title="Report not found"
+          back={{ href: '/hr/reports', label: 'All reports' }}
+        />
         <HrEmptyState
           icon={FileBarChart}
           title="That report is not available"
@@ -686,22 +691,17 @@ export default function ReportsHub({ slug }: { slug?: string }) {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow={`PEOPLE & CULTURE · ${report.group.toUpperCase()} REPORT`}
         title={report.title}
-        description={`${report.purpose} · ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
+        subtitle={`${report.purpose} · ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
+        back={{ href: '/hr/reports', label: 'All reports' }}
         actions={
-          <>
-            <Button asChild variant="outline" className="gap-2">
-              <Link href="/hr/reports">
-                <ArrowLeft className="h-4 w-4" /> All reports
-              </Link>
+          permissions.can('Export', 'Reports') && rows.length > 0 ? (
+            <Button variant="outline" className="gap-2 bg-white" onClick={() => exportRowsToExcel(report.title, rows)}>
+              <Download className="h-4 w-4" /> Export
             </Button>
-            {permissions.can('Export', 'Reports') && rows.length > 0 && (
-              <Button variant="outline" className="gap-2" onClick={() => exportRowsToExcel(report.title, rows)}>
-                <Download className="h-4 w-4" /> Export
-              </Button>
-            )}
-          </>
+          ) : undefined
         }
       />
 

@@ -33,7 +33,7 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { useEmployees, useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 
@@ -137,7 +137,11 @@ export default function Referrals() {
   if (!settings.referrals.enabled) {
     return (
       <div>
-        <PageHeader title="Employee Referrals" />
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · TALENT"
+          title="Employee Referrals"
+          subtitle="Refer someone you would work with, and follow how it goes."
+        />
         <HrAlertNotice tone="blue" title="Referrals are switched off">
           Employee referrals are disabled for this organisation. An administrator can enable them in HR
           settings.
@@ -148,16 +152,14 @@ export default function Referrals() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · TALENT"
         title="Employee Referrals"
-        description={
-          canSeeAll
-            ? `${visible.length} ${visible.length === 1 ? 'referral' : 'referrals'}`
-            : 'Refer someone you would work with, and follow how it goes.'
-        }
+        subtitle="Refer someone you would work with, and follow how it goes."
         actions={
           <Button
-            className="gap-2"
+            className="gap-2 text-white"
+            style={{ background: HR_PURPLE }}
             onClick={() => {
               setPreselected(null);
               setReferOpen(true);
@@ -166,7 +168,13 @@ export default function Referrals() {
             <Plus className="h-4 w-4" /> Refer a candidate
           </Button>
         }
-      />
+      >
+        {canSeeAll && (
+          <p className="text-xs font-medium text-[#6945b0]">
+            {`${visible.length} ${visible.length === 1 ? 'referral' : 'referrals'}`}
+          </p>
+        )}
+      </HrHeroBanner>
 
       {settings.referrals.rewardAmount > 0 && (
         <div className="mb-4">

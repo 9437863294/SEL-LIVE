@@ -63,7 +63,7 @@ import { ReasonDialog } from './interview-panel';
 import { HrDeleteButton } from './hr-delete-button';
 import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document-link-dialog';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -324,12 +324,21 @@ export default function JoiningPanel({
   return (
     <div>
       {!embedded && (
-        <PageHeader
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · ONBOARDING"
           title={mode === 'pre-joining' ? 'Pre-Joining' : 'Joining Management'}
-          description={`${decorated.length} ${decorated.length === 1 ? 'record' : 'records'}${
-            thisWeek ? ` · ${thisWeek} joining this week` : ''
-          }${documentsPending ? ` · ${documentsPending} with documents pending` : ''}`}
-        />
+          subtitle={
+            mode === 'pre-joining'
+              ? 'Collect and verify documents before each joining date.'
+              : 'Confirm joinings and create the employee record.'
+          }
+        >
+          <p className="text-xs font-medium text-[#6945b0]">
+            {`${decorated.length} ${decorated.length === 1 ? 'record' : 'records'}${
+              thisWeek ? ` · ${thisWeek} joining this week` : ''
+            }${documentsPending ? ` · ${documentsPending} with documents pending` : ''}`}
+          </p>
+        </HrHeroBanner>
       )}
 
       <TableCard

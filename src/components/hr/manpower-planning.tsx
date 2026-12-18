@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Download, Loader2, Pencil, Plus, Target } from 'lucide-react';
+import { AlertTriangle, Download, Loader2, Pencil, Plus, Target, UserCheck, UserMinus, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -26,7 +26,6 @@ import { HrDeleteButton } from './hr-delete-button';
 import {
   HrDataList,
   HrEmptyState,
-  HrKpiCard,
   HrLoader,
   HrMeter,
   hrDialog,
@@ -34,7 +33,7 @@ import {
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HrSuggestInput } from './hr-multi-picker';
-import { PageHeader } from '@/components/shared/page-header';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -220,15 +219,23 @@ export default function ManpowerPlanning() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · MANPOWER PLANNING"
         title="Manpower Planning"
-        description={`${decorated.length} plan ${decorated.length === 1 ? 'line' : 'lines'} · sanctioned ${totals.sanctioned} · on roll ${totals.existing} · vacancy ${totals.vacancy}`}
+        subtitle={`Sanctioned strength per designation · ${decorated.length} plan ${decorated.length === 1 ? 'line' : 'lines'}`}
+        stats={[
+          { label: 'Sanctioned', value: totals.sanctioned, icon: Target, tone: 'blue' },
+          { label: 'On roll', value: totals.existing, icon: UserCheck, tone: 'green' },
+          { label: 'Planned addition', value: totals.planned, icon: UserPlus, tone: 'violet' },
+          { label: 'Vacancy', value: totals.vacancy, icon: UserMinus, tone: 'amber' },
+          { label: 'Critical gap', value: totals.critical, icon: AlertTriangle, tone: 'rose', hint: 'No recruitment running' },
+        ]}
         actions={
           <>
             {permissions.can('Export', 'Manpower Planning') && (
               <Button
                 variant="outline"
-                className="gap-2"
+                className="gap-2 bg-white"
                 onClick={() =>
                   exportRowsToExcel(
                     'Manpower Plan',
@@ -254,21 +261,13 @@ export default function ManpowerPlanning() {
               </Button>
             )}
             {permissions.can('Add', 'Manpower Planning') && (
-              <Button className="gap-2" onClick={() => setCreating(true)}>
+              <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} onClick={() => setCreating(true)}>
                 <Plus className="h-4 w-4" /> Add plan line
               </Button>
             )}
           </>
         }
       />
-
-      <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <HrKpiCard label="Sanctioned" value={totals.sanctioned} icon={Target} tone="blue" />
-        <HrKpiCard label="On roll" value={totals.existing} tone="emerald" />
-        <HrKpiCard label="Planned addition" value={totals.planned} tone="indigo" />
-        <HrKpiCard label="Vacancy" value={totals.vacancy} tone="amber" />
-        <HrKpiCard label="Critical gap" value={totals.critical} tone="rose" hint="No recruitment running" />
-      </div>
 
       <TableCard
         title="Plan lines"

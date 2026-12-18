@@ -32,7 +32,7 @@ import {
 } from '@/lib/hr-requirement';
 import { HrLoader } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 
 /**
  * "My HR Tasks" — spec section 55.
@@ -206,9 +206,10 @@ export default function MyHrTasks() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · MY TASKS"
         title="My HR Tasks"
-        description={
+        subtitle={
           tasks.length === 0
             ? 'Nothing needs you right now.'
             : `${tasks.reduce((sum, task) => sum + task.count, 0)} items across ${tasks.length} ${tasks.length === 1 ? 'queue' : 'queues'}`

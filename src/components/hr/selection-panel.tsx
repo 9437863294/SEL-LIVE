@@ -52,7 +52,7 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 
@@ -262,15 +262,14 @@ export default function SelectionPanel({
   return (
     <div>
       {!embedded && (
-        <PageHeader
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · RECRUITMENT"
           title="Selection & Compensation"
-          description={`${scoped.length} ${scoped.length === 1 ? 'proposal' : 'proposals'}${
-            myApprovals.length ? ` · ${myApprovals.length} awaiting your approval` : ''
-          }`}
+          subtitle="Raise selection proposals and clear compensation approvals before an offer."
           actions={
             permissions.can('Add', 'Selection') &&
             readyForSelection.length > 0 && (
-              <Button className="gap-2" onClick={() => setProposeFor(readyForSelection[0])}>
+              <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} onClick={() => setProposeFor(readyForSelection[0])}>
                 <BadgeCheck className="h-4 w-4" /> Select Candidate
               </Button>
             )

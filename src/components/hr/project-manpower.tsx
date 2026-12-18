@@ -29,7 +29,7 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 
 /**
  * Project manpower control — spec section 61, the screen that turns this module into a manpower
@@ -260,14 +260,15 @@ export default function ProjectManpower() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · MANPOWER CONTROL"
         title="Project Manpower"
-        description={selected ? selected.projectName : `${byProject.length} ${byProject.length === 1 ? 'project' : 'projects'}`}
+        subtitle={selected ? selected.projectName : `${byProject.length} ${byProject.length === 1 ? 'project' : 'projects'}`}
         actions={
           permissions.can('Export', 'Project Manpower') && (
             <Button
               variant="outline"
-              className="gap-2"
+              className="gap-2 bg-white"
               onClick={() =>
                 exportRowsToExcel(
                   'Project Manpower',

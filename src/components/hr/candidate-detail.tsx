@@ -41,6 +41,7 @@ import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config'
 import { ResumeLink } from './resume-file';
 import { HrDeleteButton } from './hr-delete-button';
 import { HrPageBar } from './hr-page-bar';
+import { HrHeroArt } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { InfoTip } from '@/components/shared/info-tip';
 import { cn } from '@/lib/utils';
@@ -91,48 +92,6 @@ const candidateInitials = (name: string) =>
     .map(word => word[0]?.toUpperCase() || '')
     .join('') || '?';
 
-const PROFILE_ART_CSS = `
-.sel-cand-cloud{animation:sel-cand-drift 15s ease-in-out infinite alternate}
-.sel-cand-pulse{stroke-dasharray:5 70;animation:sel-cand-flow 4s linear infinite}
-.sel-cand-paused .sel-cand-cloud,.sel-cand-paused .sel-cand-pulse{animation-play-state:paused}
-@keyframes sel-cand-drift{to{transform:translateX(40px)}}
-@keyframes sel-cand-flow{to{stroke-dashoffset:-150}}
-@media (prefers-reduced-motion:reduce){.sel-cand-cloud,.sel-cand-pulse{animation:none!important}.sel-cand-toggle{display:none!important}}
-`;
-
-/** The banner's picture: hills, a skyline, a transmission tower and a pulse along its lines (from the design). */
-function ProfileArt() {
-  // Fades in from the left so the picture never sits behind the name.
-  const mask: CSSProperties = {
-    maskImage: 'linear-gradient(90deg,transparent,#000 25%)',
-    WebkitMaskImage: 'linear-gradient(90deg,transparent,#000 25%)',
-  };
-  return (
-    <svg
-      viewBox="0 0 650 220"
-      preserveAspectRatio="xMaxYMax slice"
-      aria-hidden="true"
-      className="pointer-events-none absolute bottom-0 right-0 -z-10 h-full w-[70%] opacity-40 md:w-[53%] md:opacity-100"
-      style={mask}
-    >
-      <circle cx="500" cy="55" r="46" fill="#fff0b5" />
-      <g className="sel-cand-cloud" fill="white" opacity=".7">
-        <path d="M200 40Q195 25 220 25Q240 0 260 25Q280 20 295 40Z" />
-        <path d="M520 85Q520 70 540 70Q555 50 575 70Q595 65 605 85Z" />
-      </g>
-      <path d="M0 150Q150 70 300 140T650 110V220H0" fill="#c8b9e6" />
-      <path d="M0 190Q150 120 330 180T650 150V220H0" fill="#a49dd3" />
-      <g fill="#9690c8">
-        <path d="M150 180V95H185V180M195 180V120H230V180M450 180V105H490V180M510 180V130H550V180" />
-      </g>
-      <g fill="none" stroke="#62598e" strokeWidth="2">
-        <path d="M290 210L340 10L390 210M301 165H379L313 115H367L301 165M313 115L353 65H327L367 115M327 65L340 10L353 65M333 35L295 50H385L347 35M324 80L280 95H400L356 80M0 60Q150 130 295 50M385 50Q500 135 650 60M0 100Q145 170 280 95M400 95Q520 180 650 105" />
-      </g>
-      <path className="sel-cand-pulse" d="M0 60Q150 130 295 50M385 50Q500 135 650 60" fill="none" stroke="#fff7bb" strokeWidth="3" />
-      <path d="M0 212Q180 170 400 205T650 190V220H0" fill="#7773b3" />
-    </svg>
-  );
-}
 
 /** A rounded label in one of the design's tints. */
 function Pill({ tone, children, className }: { tone: Tone; children: ReactNode; className?: string }) {
@@ -448,12 +407,10 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
       <section
         className={cn(
           'relative isolate overflow-hidden rounded-[22px] px-4 pb-11 pt-5 sm:px-[25px] sm:pb-12 sm:pt-[25px] md:min-h-[175px]',
-          paused && 'sel-cand-paused',
         )}
         style={{ background: 'linear-gradient(110deg,#e9e1ff 35%,#fce1c6)' }}
       >
-        <style>{PROFILE_ART_CSS}</style>
-        <ProfileArt />
+        <HrHeroArt paused={paused} />
         <Button
           type="button"
           variant="outline"

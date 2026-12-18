@@ -27,7 +27,7 @@ import {
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HrMultiPicker } from './hr-multi-picker';
-import { PageHeader } from '@/components/shared/page-header';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 
@@ -148,19 +148,20 @@ export default function Agencies() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · TALENT"
         title="Recruitment Agencies"
-        description={`${agencies.length} ${agencies.length === 1 ? 'agency' : 'agencies'}`}
+        subtitle="The agencies you recruit through, with their fees and results."
         actions={
           <>
-            {permissions.can('View Performance', 'Agencies') && agencies.length > 0 && (
-              <Button variant="outline" className="gap-2" onClick={refreshAll} disabled={refreshing}>
-                {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Refresh performance
+            {permissions.can('Add', 'Agencies') && (
+              <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} onClick={() => setCreating(true)}>
+                <Plus className="h-4 w-4" /> Add agency
               </Button>
             )}
-            {permissions.can('Add', 'Agencies') && (
-              <Button className="gap-2" onClick={() => setCreating(true)}>
-                <Plus className="h-4 w-4" /> Add agency
+            {permissions.can('View Performance', 'Agencies') && agencies.length > 0 && (
+              <Button variant="outline" className="gap-2 bg-white" onClick={refreshAll} disabled={refreshing}>
+                {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Refresh performance
               </Button>
             )}
           </>

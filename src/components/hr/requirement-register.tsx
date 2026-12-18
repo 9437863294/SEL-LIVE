@@ -40,6 +40,7 @@ import { cn } from '@/lib/utils';
 import { HrCellLink, HrDataList, HrEmptyState, HrLoader, hrSlaLabel, type HrListColumn } from './hr-ui';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { HrHeroArt } from './hr-hero';
 
 /**
  * The requirement register of spec section 54 — every requisition, with the columns the spec lists
@@ -121,55 +122,6 @@ function Pill({ tone, children }: { tone: Tone; children: React.ReactNode }) {
   );
 }
 
-const ART_CSS = `
-.sel-reg-cloud{animation:sel-reg-drift 16s ease-in-out infinite alternate}
-.sel-reg-pulse{stroke-dasharray:5 120;animation:sel-reg-flow 5s linear infinite}
-@keyframes sel-reg-drift{to{transform:translateX(35px)}}
-@keyframes sel-reg-flow{to{stroke-dashoffset:-250}}
-@media (prefers-reduced-motion:reduce){.sel-reg-cloud,.sel-reg-pulse{animation:none!important}}
-`;
-
-/** The banner's picture: a skyline, a transmission tower and an energy pulse on the lines (from the design). */
-function RegisterArt() {
-  // Fades in from the left so the picture never sits behind the heading.
-  const mask: CSSProperties = {
-    maskImage: 'linear-gradient(90deg,transparent,#000 25%)',
-    WebkitMaskImage: 'linear-gradient(90deg,transparent,#000 25%)',
-  };
-  return (
-    <svg
-      viewBox="0 0 700 220"
-      preserveAspectRatio="xMaxYMax slice"
-      aria-hidden="true"
-      className="pointer-events-none absolute bottom-0 right-0 -z-10 h-[100px] w-full sm:h-full sm:w-[56%]"
-      style={mask}
-    >
-      <circle cx="555" cy="62" r="48" fill="#fff1ba" />
-      <g className="sel-reg-cloud" fill="white" opacity=".7">
-        <path d="M220 39Q220 20 245 25Q260 0 280 24Q306 17 310 39Z" />
-        <path d="M570 99Q570 82 590 85Q605 62 625 85Q650 80 655 99Z" />
-      </g>
-      <path d="M0 170Q120 70 280 145T700 100V220H0Z" fill="#c1b3e5" />
-      <g fill="#9d96ce">
-        <path d="M170 180V110H205V180M215 180V85H250V180M260 180V120H300V180M460 180V100H490V180M500 180V80H535V180M550 180V120H590V180M605 180V95H640V180" />
-      </g>
-      <path d="M0 195Q170 125 350 177T700 155V220H0Z" fill="#9693ca" />
-      <g fill="none" stroke="#5c568f" strokeWidth="2.3" strokeLinejoin="round">
-        <path d="M330 205L375 15L420 205M340 165H410L350 115H400L340 165M350 115L387 65H363L400 115M363 65L375 15L387 65M369 39L330 55H420L381 39M358 81L318 98H432L392 81" />
-        <path d="M0 30Q180 150 330 55M420 55Q550 150 700 40M0 75Q170 190 318 98M432 98Q570 190 700 90" />
-      </g>
-      <path
-        className="sel-reg-pulse"
-        d="M0 30Q180 150 330 55M420 55Q550 150 700 40"
-        fill="none"
-        stroke="#fff5c0"
-        strokeWidth="4"
-        strokeLinecap="round"
-      />
-      <path d="M0 212Q180 175 350 205T700 185V220H0Z" fill="#7773b1" />
-    </svg>
-  );
-}
 
 interface Metric {
   label: string;
@@ -544,8 +496,7 @@ export default function RequirementRegister({
         className="relative isolate overflow-hidden rounded-[22px] px-[18px] pb-[100px] pt-5 sm:px-[30px] sm:pb-12 sm:pt-[25px]"
         style={{ background: 'linear-gradient(105deg,#eae2ff 20%,#f2dcf0 65%,#ffdfb5)' }}
       >
-        <style>{ART_CSS}</style>
-        <RegisterArt />
+        <HrHeroArt />
         <div className="text-[11px] font-bold tracking-[1.8px] text-[#6944b5]">PEOPLE &amp; CULTURE · MANPOWER PLANNING</div>
         <h1 className="my-[5px] text-[27px] font-bold tracking-[-1.3px] text-[#24283f] sm:text-[34px]">{heading}</h1>
         <p className="text-[#646780]">{description || 'Plan manpower. Track fulfilment. Keep every hire on schedule.'}</p>

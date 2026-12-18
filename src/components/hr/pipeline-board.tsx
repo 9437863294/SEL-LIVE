@@ -79,6 +79,7 @@ import { HrDataList, HrEmptyState, HrLoader, hrBadgeTone, hrDialog, type HrListC
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { HrHeroArt } from './hr-hero';
 import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 
@@ -162,58 +163,6 @@ const initialsOf = (name: string) =>
     .map(word => word[0]?.toUpperCase() || '')
     .join('') || '?';
 
-const PIPE_ART_CSS = `
-.sel-pipe-cloud{animation:sel-pipe-drift 13s ease-in-out infinite alternate}
-.sel-pipe-pulse{stroke-dasharray:4 65;animation:sel-pipe-flow 3s linear infinite}
-@keyframes sel-pipe-drift{to{transform:translateX(24px)}}
-@keyframes sel-pipe-flow{to{stroke-dashoffset:-138}}
-@media (prefers-reduced-motion:reduce){.sel-pipe-cloud,.sel-pipe-pulse{animation:none!important}}
-`;
-
-/** Fades in from the left so the picture never sits behind the heading. */
-const PIPE_ART_MASK: CSSProperties = {
-  maskImage: 'linear-gradient(90deg,transparent,#000 30%)',
-  WebkitMaskImage: 'linear-gradient(90deg,transparent,#000 30%)',
-};
-
-/** The banner's picture: a skyline, two towers and an energy pulse on the lines (from the design). */
-function PipelineHeroArt() {
-  return (
-    <svg
-      viewBox="0 0 650 230"
-      preserveAspectRatio="xMaxYMax slice"
-      aria-hidden="true"
-      className="pointer-events-none absolute bottom-0 right-0 -z-10 h-full w-[75%] opacity-60 sm:w-[55%] sm:opacity-100"
-      style={PIPE_ART_MASK}
-    >
-      <defs>
-        <g id="sel-pipe-tower" stroke="#68629f" strokeWidth="2" fill="none">
-          <path d="M-35 170L0 0 35 170M-27 135H27L-19 95H19L-27 135M-19 95L10 49H-10L19 95M-10 49L0 0 10 49M-6 30L-35 45H35L6 30M-12 65L-45 80H45L12 65" />
-        </g>
-      </defs>
-      <circle cx="512" cy="62" r="49" fill="#fff0b9" />
-      <g className="sel-pipe-cloud" fill="white" opacity=".75">
-        <path d="M275 48Q275 30 297 33Q310 8 330 33Q352 28 355 48Z" />
-        <path d="M550 100Q550 85 568 86Q580 67 597 86Q615 80 623 100Z" />
-      </g>
-      <path d="M0 150Q140 65 280 139T650 105V230H0Z" fill="#c5b5e6" />
-      <g fill="#9e97cd">
-        <path d="M180 180V115H210V180M218 180V95H248V180M255 180V125H280V180M430 180V110H455V180M463 180V91H490V180M570 180V124H610V180" />
-      </g>
-      <path d="M0 191Q160 113 330 176T650 143V230H0Z" fill="#a29bd0" />
-      <use href="#sel-pipe-tower" transform="translate(360 26)" />
-      <use href="#sel-pipe-tower" transform="translate(545 94) scale(.65)" />
-      <g fill="none" stroke="#7770ac" strokeWidth="1.7">
-        <path
-          id="sel-pipe-wire"
-          d="M0 70Q170 158 325 71M395 71Q450 159 522 123M568 123Q610 151 650 112M0 105Q180 190 315 106M405 106Q470 187 516 146"
-        />
-      </g>
-      <use href="#sel-pipe-wire" className="sel-pipe-pulse" fill="none" stroke="#fff9c7" strokeWidth="3" />
-      <path d="M0 218Q200 160 410 209T650 189V230H0Z" fill="#7775b4" />
-    </svg>
-  );
-}
 
 type PipelineView = 'board' | 'list';
 
@@ -634,8 +583,7 @@ export default function PipelineBoard({
             className="relative isolate overflow-hidden rounded-[22px] px-[18px] pb-[50px] pt-5 sm:px-[30px] sm:pb-12 sm:pt-6"
             style={{ background: 'linear-gradient(105deg,#e8e1ff,#f5dce9 75%,#ffe4bd)' }}
           >
-            <style>{PIPE_ART_CSS}</style>
-            <PipelineHeroArt />
+            <HrHeroArt />
             <div className="text-[11px] font-bold tracking-[1.5px] text-[#6c49b6]">PEOPLE &amp; CULTURE · TALENT ACQUISITION</div>
             <h1 className="my-[3px] text-[27px] font-bold tracking-[-1.2px] text-[#242a42] sm:text-[34px]">Recruitment Pipeline</h1>
             <p className="max-w-[70%] text-[#59536e] sm:max-w-none">Track every candidate, from first application to selection.</p>

@@ -29,6 +29,7 @@ import { HrMastersSettings } from './settings-masters';
 import { HrDeletedRecords } from './settings-deleted-records';
 import { HrDocumentSettings } from './settings-documents';
 import { HrChipToggle } from './hr-multi-picker';
+import { HrHeroBanner } from './hr-hero';
 
 /** Who an escalation level can notify, in words. */
 const ESCALATION_AUDIENCES = [
@@ -39,7 +40,6 @@ const ESCALATION_AUDIENCES = [
   { value: 'HR_HEAD', label: 'HR head' },
   { value: 'DIRECTOR', label: 'Director' },
 ] as const;
-import { PageHeader } from '@/components/shared/page-header';
 
 /**
  * HR settings, spec section 58.
@@ -123,7 +123,11 @@ export default function HrSettingsHub() {
 
   return (
     <div>
-      <PageHeader title="HR Settings" />
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · CONFIGURATION"
+        title="HR Settings"
+        subtitle="Masters, approvals, form fields, SLAs, letters and notifications for the HR module."
+      />
 
       {!canEdit && (
         <div className="mb-3">

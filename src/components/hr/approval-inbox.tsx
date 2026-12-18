@@ -50,7 +50,7 @@ import {
   hrPriorityBadgeTone,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 
 /**
@@ -98,9 +98,10 @@ export default function ApprovalInbox() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · APPROVALS"
         title="Approval Inbox"
-        description={`${pending.length} manpower ${pending.length === 1 ? 'requirement' : 'requirements'} awaiting a decision`}
+        subtitle={`${pending.length} manpower ${pending.length === 1 ? 'requirement' : 'requirements'} awaiting a decision`}
       />
 
       {myCompensation.length > 0 && (

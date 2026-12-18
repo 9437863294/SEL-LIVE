@@ -35,7 +35,7 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { TableCard } from '@/components/shared/table-card';
 
@@ -179,15 +179,21 @@ export default function TalentPool() {
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · TALENT"
         title="Talent Pool"
-        description={`${filtered.length} of ${active.length} candidates kept for future requirements`}
+        subtitle="Good candidates who were not hired, kept for future requirements."
         actions={
           <>
+            {permissions.can('Add', 'Talent Pool') && (
+              <Button className="gap-2 text-white" style={{ background: HR_PURPLE }} onClick={() => setAddOpen(true)}>
+                <Plus className="h-4 w-4" /> Add to pool
+              </Button>
+            )}
             {permissions.can('Export', 'Talent Pool') && (
               <Button
                 variant="outline"
-                className="gap-2"
+                className="gap-2 bg-white"
                 onClick={() =>
                   exportRowsToExcel(
                     'Talent Pool',
@@ -205,11 +211,6 @@ export default function TalentPool() {
                 }
               >
                 <Download className="h-4 w-4" /> Export
-              </Button>
-            )}
-            {permissions.can('Add', 'Talent Pool') && (
-              <Button className="gap-2" onClick={() => setAddOpen(true)}>
-                <Plus className="h-4 w-4" /> Add to pool
               </Button>
             )}
           </>

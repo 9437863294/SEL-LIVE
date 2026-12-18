@@ -44,6 +44,7 @@ import {
 import { cn } from '@/lib/utils';
 import { HrBarList, HrDataList, HrFunnel, HrLoader, type HrListColumn } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { HrHeroArt } from './hr-hero';
 
 /**
  * The HR dashboard of spec section 3, which exists to answer one question: how many people do we
@@ -59,55 +60,6 @@ import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config'
 
 const PURPLE = '#7046ce';
 
-const ART_CSS = `
-.sel-hrd-cloud{animation:sel-hrd-drift 12s ease-in-out infinite alternate}
-.sel-hrd-pulse{stroke-dasharray:4 160;animation:sel-hrd-flow 5s linear infinite}
-.sel-hrd-paused .sel-hrd-cloud,.sel-hrd-paused .sel-hrd-pulse{animation-play-state:paused}
-@keyframes sel-hrd-drift{to{transform:translateX(28px)}}
-@keyframes sel-hrd-flow{to{stroke-dashoffset:-328}}
-@media (prefers-reduced-motion:reduce){.sel-hrd-cloud,.sel-hrd-pulse{animation:none!important}.sel-hrd-toggle{display:none!important}}
-`;
-
-/** The banner's picture: a skyline, two towers and an energy pulse on the lines (from the design). */
-function DashboardArt() {
-  // Fades in from the left so the picture never sits behind the heading.
-  const mask: CSSProperties = {
-    maskImage: 'linear-gradient(90deg,transparent,#000 26%)',
-    WebkitMaskImage: 'linear-gradient(90deg,transparent,#000 26%)',
-  };
-  return (
-    <svg
-      viewBox="0 0 650 235"
-      preserveAspectRatio="xMaxYMax slice"
-      aria-hidden="true"
-      className="pointer-events-none absolute bottom-0 right-0 -z-10 h-[105px] w-full sm:h-full sm:w-[57%]"
-      style={mask}
-    >
-      <defs>
-        <g id="sel-hrd-tower" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
-          <path d="M-35 160L0 0 35 160M-27 124H27L-18 87H18L-27 124M-18 87L10 49H-10L18 87M-10 49L0 0 10 49M-5 23L-32 35H32L5 23M-11 53L-43 66H43L11 53" />
-        </g>
-      </defs>
-      <circle cx="503" cy="65" r="60" fill="#fff3cc" opacity=".6" />
-      <circle cx="503" cy="65" r="39" fill="#fff2b5" />
-      <g className="sel-hrd-cloud" fill="white" opacity=".75">
-        <path d="M170 45q0-15 20-15 12-22 30-2 27-5 30 17zM530 91q5-17 25-13 13-22 30-3 24-4 27 16z" />
-      </g>
-      <path d="M0 161Q150 75 310 150T650 110V235H0Z" fill="#c4b5e5" />
-      <g fill="#a39bd0">
-        <path d="M180 170v-65h32v65m8 0V90h30v80m12 0v-49h38v49m230 0v-55h30v55m8 0V96h33v74m9 0v-43h40v43" />
-      </g>
-      <path d="M0 192Q170 120 350 180T650 146V235H0Z" fill="#9994ce" />
-      <use href="#sel-hrd-tower" transform="translate(350 30)" color="#655c9a" />
-      <use href="#sel-hrd-tower" transform="translate(550 85) scale(.66)" color="#655c9a" />
-      <g fill="none" stroke="#7770ae" strokeWidth="1.8">
-        <path d="M0 55Q180 140 318 65Q420 150 529 108Q590 145 650 110M0 90Q180 180 307 96Q420 185 522 129Q590 167 650 132" />
-        <path className="sel-hrd-pulse" d="M0 55Q180 140 318 65Q420 150 529 108Q590 145 650 110" stroke="#fff8c9" strokeWidth="3" />
-      </g>
-      <path d="M0 225Q160 165 310 211T650 187V235H0Z" fill="#7775b5" />
-    </svg>
-  );
-}
 
 interface Metric {
   label: string;
@@ -405,11 +357,10 @@ export default function HrDashboard() {
     <div className="keep-light">
       {/* Banner */}
       <section
-        className={cn('relative isolate overflow-hidden rounded-[22px] px-4 pb-[100px] pt-[18px] sm:px-[30px] sm:pb-[58px] sm:pt-[26px]', paused && 'sel-hrd-paused')}
+        className={cn('relative isolate overflow-hidden rounded-[22px] px-4 pb-[100px] pt-[18px] sm:px-[30px] sm:pb-[58px] sm:pt-[26px]', )}
         style={{ background: 'linear-gradient(105deg,#e9e0ff 15%,#f5e0ed 62%,#ffdfb8)' }}
       >
-        <style>{ART_CSS}</style>
-        <DashboardArt />
+        <HrHeroArt paused={paused} />
         <div className="text-[11px] font-bold tracking-[1.7px] text-[#6945b0]">PEOPLE &amp; CULTURE · RECRUITMENT</div>
         <h1 className="my-1 text-[27px] font-bold tracking-[-1.4px] text-[#252943] sm:text-[34px]">HR Dashboard</h1>
         <p className="text-[#59536e]">Plan your workforce. Track hiring. Build stronger teams.</p>

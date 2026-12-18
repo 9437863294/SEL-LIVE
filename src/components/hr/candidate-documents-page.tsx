@@ -73,7 +73,8 @@ import { HrAccessDenied, HrEmptyState, HrLoader } from './hr-ui';
 import { ReasonDialog } from './interview-panel';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { DOCUMENT_LEVEL_TIPS, DocumentEditorDialog, EmailLinkDialog } from './candidate-documents-dialogs';
-import { DocumentsHeroArt, useDocumentActivity } from './candidate-documents-parts';
+import { useDocumentActivity } from './candidate-documents-parts';
+import { HrHeroArt } from './hr-hero';
 
 /**
  * One candidate's documents, at any stage — before an interview, after the offer, up to joining.
@@ -624,7 +625,7 @@ export default function CandidateDocumentsPage({ candidateId }: { candidateId: s
         className="relative isolate mt-3 flex items-center gap-3 overflow-hidden rounded-[20px] px-3.5 pb-11 pt-[18px] sm:gap-[17px] sm:px-[26px] sm:pb-[58px] sm:pt-[25px]"
         style={{ background: 'linear-gradient(110deg,#e9e2ff 15%,#e5eafa 58%,#fce5ce)' }}
       >
-        <DocumentsHeroArt className="absolute bottom-0 right-0 -z-10 h-full w-[70%] opacity-[0.22] sm:w-[47%] sm:opacity-[0.65]" />
+        <HrHeroArt />
         <div
           className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-white text-lg font-extrabold text-[#6250b7] shadow-[0_5px_18px_rgba(84,70,135,0.08)] sm:h-16 sm:w-16 sm:rounded-[20px] sm:text-2xl"
           aria-hidden="true"

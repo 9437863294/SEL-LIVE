@@ -61,7 +61,7 @@ import { HrControlledField, useHrFormFields } from './hr-fields';
 import { REQUIREMENT_FORM, type RequirementFieldKey } from '@/lib/hr-fields/requirement';
 import { onePerPerson, personJobTitle } from '@/lib/people-directory';
 import { useEmployees, useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 import { InfoTip } from '@/components/shared/info-tip';
 
 /**
@@ -750,7 +750,11 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   if (editing && existing && !['DRAFT', 'REJECTED'].includes(existing.status)) {
     return (
       <div>
-        <PageHeader title={`Edit ${existing.requirementNumber}`} />
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · MANPOWER PLANNING"
+          title={`Edit ${existing.requirementNumber}`}
+          back={{ href: '/hr/requirements', label: 'Back to the register' }}
+        />
         <HrAlertNotice tone="amber" title="Not editable">
           {approvalsOn
             ? 'A requirement that has been submitted for approval can only be changed by sending it back to the requester.'
@@ -775,11 +779,13 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
 
   return (
     <div>
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · MANPOWER PLANNING"
         title={editing ? `Edit ${existing?.requirementNumber || 'requirement'}` : 'New Manpower Requirement'}
-        description="The requirement ID is generated automatically when the draft is saved."
+        subtitle="The requirement ID is generated automatically when the draft is saved."
+        back={{ href: '/hr/requirements', label: 'Back to the register' }}
         actions={
-          <Button variant="outline" asChild>
+          <Button variant="outline" asChild className="gap-2 bg-white">
             <Link href="/hr/requirements">Cancel</Link>
           </Button>
         }

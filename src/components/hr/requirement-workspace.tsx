@@ -25,13 +25,14 @@ import {
   Plus,
   Send,
   Sparkles,
+  Target,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { PageHeader } from '@/components/shared/page-header';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -88,6 +89,7 @@ import {
 } from '@/lib/hr-fields/requirement-actions';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import {
   HrCellLink,
   HrAlertNotice,
@@ -334,51 +336,37 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
   return (
     <div>
       {/* ── Header (spec section 16) ── */}
-      <PageHeader
+      <HrHeroBanner
+        eyebrow="PEOPLE & CULTURE · REQUIREMENT WORKSPACE"
         title={requirement.requirementNumber}
-        badge={
-          <>
-            <StatusBadge status={requirement.status} tone={hrBadgeTone(requirement.status)}>
-              {hrStatusLabel(requirement.status)}
-            </StatusBadge>
-            <StatusBadge status={requirement.priority} tone={hrPriorityBadgeTone(requirement.priority)}>
-              {requirement.priority}
-            </StatusBadge>
-            {requirement.fastTrack && <StatusBadge tone="danger">Fast track</StatusBadge>}
-          </>
-        }
-        description={
-          <span className="font-medium text-slate-700">
+        subtitle={
+          <span className="font-medium">
             {requirement.requestedQuantity} × {requirement.designation}
             {requirement.grade ? ` · ${requirement.grade}` : ''}
           </span>
         }
-        meta={
-          <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
-            <p>
-              {requirement.departmentName}
-              {requirement.projectName ? ` · ${requirement.projectName}` : ''}
-              {requirement.location ? ` · ${requirement.location}` : ''}
-            </p>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span>Raised {requirement.requirementDate}</span>
-              <span>Age {ageDays}d</span>
-              {requirement.targetClosureDate && <span>Target {requirement.targetClosureDate}</span>}
-              <span>
-                Recruiter{' '}
-                {requirement.primaryRecruiterName || <span className="font-medium text-amber-700">unassigned</span>}
-              </span>
-              <StatusBadge status={sla.state}>{hrSlaLabel(sla.state, sla.consumedPercent, sla.overdueDays)}</StatusBadge>
-            </div>
-          </div>
-        }
+        back={{ href: '/hr/requirements', label: 'Back to the register' }}
+        /* Fill counters — the spec's own header figures. */
+        stats={[
+          { label: 'Required', value: fill.effectiveRequired, icon: Users, tone: 'blue' },
+          { label: 'Joined', value: fill.joined, icon: UserCheck, tone: 'green' },
+          { label: 'Offer accepted', value: fill.offerAccepted, icon: BadgeCheck, tone: 'violet' },
+          { label: 'Offered', value: fill.offered, icon: FileSignature, tone: 'orange' },
+          {
+            label: 'In pipeline',
+            value: scoped.applications.filter(row => !['JOINED', 'REJECTED', 'WITHDRAWN', 'NO_RESPONSE', 'OFFER_REJECTED', 'NO_SHOW', 'TALENT_POOL'].includes(row.stage)).length,
+            icon: FolderKanban,
+            tone: 'purple',
+          },
+          { label: 'Balance', value: fill.balance, icon: Target, tone: fill.balance > 0 ? 'rose' : 'teal' },
+        ]}
         /* Actions, in the order a requirement actually moves. */
         actions={
             <>
               {['DRAFT', 'REJECTED'].includes(requirement.status) && (
                 <>
                   {permissions.can('Edit', 'Requirements') && (
-                    <Button asChild variant="outline" size="sm" className="gap-1.5">
+                    <Button asChild variant="outline" size="sm" className="gap-2 bg-white">
                       <Link href={`/hr/requirements/${requirementId}/edit`}>
                         <Pencil className="h-3.5 w-3.5" /> Edit
                       </Link>
@@ -387,7 +375,8 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                   {permissions.can('Submit', 'Requirements') && (
                     <Button
                       size="sm"
-                      className="gap-1.5"
+                      className="gap-2 text-white"
+                      style={{ background: HR_PURPLE }}
                       disabled={busy}
                       onClick={() =>
                         run(
@@ -417,19 +406,19 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
 
               {['APPROVED', 'RECRUITER_ASSIGNMENT_PENDING'].includes(requirement.status) &&
                 permissions.can('Assign Recruiter', 'Requirements') && (
-                  <Button size="sm" className="gap-1.5" onClick={() => setAssignOpen(true)}>
+                  <Button size="sm" className="gap-2 text-white" style={{ background: HR_PURPLE }} onClick={() => setAssignOpen(true)}>
                     <UserPlus className="h-3.5 w-3.5" /> Assign recruiter
                   </Button>
                 )}
 
               {isRecruitingStatus(requirement.status) && permissions.can('Assign Recruiter', 'Requirements') && (
-                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAssignOpen(true)}>
+                <Button size="sm" variant="outline" className="gap-2 bg-white" onClick={() => setAssignOpen(true)}>
                   <UserPlus className="h-3.5 w-3.5" /> Reassign
                 </Button>
               )}
 
               {isRecruitingStatus(requirement.status) && permissions.can('Hold', 'Requirements') && (
-                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setHoldOpen(true)}>
+                <Button size="sm" variant="outline" className="gap-2 bg-white" onClick={() => setHoldOpen(true)}>
                   <Pause className="h-3.5 w-3.5" /> Hold
                 </Button>
               )}
@@ -437,7 +426,8 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
               {requirement.status === 'ON_HOLD' && permissions.can('Resume', 'Requirements') && (
                 <Button
                   size="sm"
-                  className="gap-1.5"
+                  className="gap-2 text-white"
+                  style={{ background: HR_PURPLE }}
                   disabled={busy}
                   onClick={() => run(() => resumeRequirement(requirementId, actor!), 'Requirement resumed')}
                 >
@@ -446,13 +436,13 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
               )}
 
               {canAct && permissions.can('Close', 'Requirements') && (
-                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setCloseOpen(true)}>
+                <Button size="sm" variant="outline" className="gap-2 bg-white" onClick={() => setCloseOpen(true)}>
                   <CheckCircle2 className="h-3.5 w-3.5" /> Close
                 </Button>
               )}
 
               {canAct && permissions.can('Cancel', 'Requirements') && (
-                <Button size="sm" variant="ghost" className="gap-1.5 text-rose-700" onClick={() => setCancelOpen(true)}>
+                <Button size="sm" variant="outline" className="gap-2 bg-white text-rose-700" onClick={() => setCancelOpen(true)}>
                   <Ban className="h-3.5 w-3.5" /> Cancel
                 </Button>
               )}
@@ -462,22 +452,43 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                 id={requirementId}
                 name={requirement.requirementNumber}
                 variant="text"
+                className="bg-white"
                 onDeleted={() => router.push('/hr/requirements')}
               />
             </>
         }
-      />
+      >
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge status={requirement.status} tone={hrBadgeTone(requirement.status)}>
+              {hrStatusLabel(requirement.status)}
+            </StatusBadge>
+            <StatusBadge status={requirement.priority} tone={hrPriorityBadgeTone(requirement.priority)}>
+              {requirement.priority}
+            </StatusBadge>
+            {requirement.fastTrack && <StatusBadge tone="danger">Fast track</StatusBadge>}
+          </div>
+          <div className="min-w-0 space-y-1 text-xs text-[#59536e]">
+            <p>
+              {requirement.departmentName}
+              {requirement.projectName ? ` · ${requirement.projectName}` : ''}
+              {requirement.location ? ` · ${requirement.location}` : ''}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>Raised {requirement.requirementDate}</span>
+              <span>Age {ageDays}d</span>
+              {requirement.targetClosureDate && <span>Target {requirement.targetClosureDate}</span>}
+              <span>
+                Recruiter{' '}
+                {requirement.primaryRecruiterName || <span className="font-medium text-amber-700">unassigned</span>}
+              </span>
+              <StatusBadge status={sla.state}>{hrSlaLabel(sla.state, sla.consumedPercent, sla.overdueDays)}</StatusBadge>
+            </div>
+          </div>
+        </div>
+      </HrHeroBanner>
 
       <div className="mb-4 space-y-3">
-        {/* Fill counters — the spec's own header figures. */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <HrKpiCard label="Required" value={fill.effectiveRequired} tone="blue" />
-          <HrKpiCard label="Joined" value={fill.joined} tone="emerald" />
-          <HrKpiCard label="Offer accepted" value={fill.offerAccepted} tone="violet" />
-          <HrKpiCard label="Offered" value={fill.offered} tone="orange" />
-          <HrKpiCard label="In pipeline" value={scoped.applications.filter(row => !['JOINED', 'REJECTED', 'WITHDRAWN', 'NO_RESPONSE', 'OFFER_REJECTED', 'NO_SHOW', 'TALENT_POOL'].includes(row.stage)).length} tone="indigo" />
-          <HrKpiCard label="Balance" value={fill.balance} tone={fill.balance > 0 ? 'rose' : 'teal'} />
-        </div>
         <HrFillBar required={fill.effectiveRequired} joined={fill.joined} accepted={fill.offerAccepted} />
 
         {requirement.status === 'ON_HOLD' && (

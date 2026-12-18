@@ -50,7 +50,7 @@ import {
 } from './hr-ui';
 import { ReasonDialog } from './interview-panel';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrHeroBanner } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 
@@ -350,11 +350,10 @@ export default function OfferPanel({
   return (
     <div>
       {!embedded && (
-        <PageHeader
+        <HrHeroBanner
+          eyebrow="PEOPLE & CULTURE · RECRUITMENT"
           title="Offer Management"
-          description={`${scoped.length} ${scoped.length === 1 ? 'offer' : 'offers'}${
-            awaitingOffer.length ? ` · ${awaitingOffer.length} approved ${awaitingOffer.length === 1 ? 'selection' : 'selections'} awaiting an offer` : ''
-          }`}
+          subtitle="Draft, approve and send offers, and record each candidate's answer."
         />
       )}
 
