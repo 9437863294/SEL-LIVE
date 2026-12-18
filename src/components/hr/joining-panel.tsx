@@ -7,6 +7,7 @@ import {
   FileSignature,
   FileText,
   Loader2,
+  Mail,
   ShieldAlert,
   UserPlus,
   X,
@@ -60,6 +61,7 @@ import {
 } from './hr-ui';
 import { ReasonDialog } from './interview-panel';
 import { HrDeleteButton } from './hr-delete-button';
+import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document-link-dialog';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -115,6 +117,9 @@ export default function JoiningPanel({
   const defaultStatusFilter = mode === 'pre-joining' ? 'documents' : 'upcoming';
   const [statusFilter, setStatusFilter] = useState(defaultStatusFilter);
   const [onboardingFor, setOnboardingFor] = useState<JoiningRecord | null>(null);
+  // The candidate whose document upload link is being emailed from a row.
+  const [linkForCandidateId, setLinkForCandidateId] = useState<string | null>(null);
+  const canSendDocumentLink = permissions.can('Send Reminder', 'Pre-Joining');
   const [confirmFor, setConfirmFor] = useState<JoiningRecord | null>(null);
   const [postponeFor, setPostponeFor] = useState<JoiningRecord | null>(null);
   const [notJoinedFor, setNotJoinedFor] = useState<{ record: JoiningRecord; outcome: 'NOT_JOINED' | 'OFFER_CANCELLED' } | null>(null);
@@ -270,6 +275,11 @@ export default function JoiningPanel({
                 )}
               </Link>
             </Button>
+            {canSendDocumentLink && (
+              <Button size="sm" variant="outline" className="gap-1" onClick={() => setLinkForCandidateId(row.candidateId)}>
+                <Mail className="h-3.5 w-3.5" /> {documentLinkButtonLabel(candidates.find(candidate => candidate.id === row.candidateId))}
+              </Button>
+            )}
             {permissions.can('Confirm Joining', 'Joining') && (
               <Button size="sm" className="gap-1" onClick={() => setConfirmFor(row)}>
                 <UserPlus className="h-3.5 w-3.5" /> Joined
@@ -362,6 +372,18 @@ export default function JoiningPanel({
       </TableCard>
 
       <OnboardingDialog record={onboardingFor} settings={settings} actor={actor} onClose={() => setOnboardingFor(null)} />
+
+      <SendDocumentLinkDialog
+        candidate={(() => {
+          if (!linkForCandidateId) return null;
+          const found = candidates.find(candidate => candidate.id === linkForCandidateId);
+          const joining = joinings.find(record => record.candidateId === linkForCandidateId);
+          return found
+            ? { id: found.id, name: found.name, email: found.email, documentPortal: found.documentPortal }
+            : { id: linkForCandidateId, name: joining?.candidateName || 'The candidate' };
+        })()}
+        onClose={() => setLinkForCandidateId(null)}
+      />
 
       <ConfirmJoiningDialog
         record={confirmFor}

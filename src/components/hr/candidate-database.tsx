@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Ban, Briefcase, Download, FileText, GraduationCap, IndianRupee, Loader2, Megaphone, Plus, ShieldAlert, Sparkles, User, Users } from 'lucide-react';
+import { Ban, Briefcase, Download, FileText, GraduationCap, IndianRupee, Loader2, Mail, Megaphone, Plus, ShieldAlert, Sparkles, User, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -24,6 +24,7 @@ import { HrControlError, createCandidate, setCandidateDoNotHire } from '@/lib/hr
 import { CANDIDATE_DO_NOT_HIRE_FORM, CANDIDATE_FORM } from '@/lib/hr-fields/candidate';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document-link-dialog';
 import type { UploadedResume } from '@/lib/hr-resume';
 import { ResumeUploadField } from './resume-file';
 import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
@@ -67,6 +68,8 @@ export default function CandidateDatabase() {
   const [poolOnly, setPoolOnly] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [flagFor, setFlagFor] = useState<Candidate | null>(null);
+  // The candidate whose document upload link is being emailed from a row.
+  const [linkFor, setLinkFor] = useState<Candidate | null>(null);
 
   const applicationCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -176,6 +179,11 @@ export default function CandidateDatabase() {
               <Link href={`/hr/documents/${row.id}`}>
                 <FileText className="h-3.5 w-3.5" /> Documents
               </Link>
+            </Button>
+          )}
+          {permissions.can('Send Reminder', 'Pre-Joining') && (
+            <Button size="sm" variant="ghost" className="gap-1" onClick={() => setLinkFor(row)} title={documentLinkButtonLabel(row)}>
+              <Mail className="h-3.5 w-3.5" /> <span className="sr-only sm:not-sr-only">{documentLinkButtonLabel(row)}</span>
             </Button>
           )}
           {permissions.can('Set Do Not Hire', 'Candidates') && (
@@ -295,6 +303,7 @@ export default function CandidateDatabase() {
       <AddCandidateDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} settings={settings} />
 
       <DoNotHireDialog candidate={flagFor} onClose={() => setFlagFor(null)} settings={settings} />
+      <SendDocumentLinkDialog candidate={linkFor} onClose={() => setLinkFor(null)} />
     </div>
   );
 }
