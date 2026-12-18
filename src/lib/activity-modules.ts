@@ -125,6 +125,7 @@ const MODULE_ROUTES: Record<string, string> = {
   [ACTIVITY_MODULES.EMPLOYEE]: '/employee',
   [ACTIVITY_MODULES.EXPENSES]: '/expenses',
   [ACTIVITY_MODULES.FIXED_DEPOSIT]: '/fixed-deposit',
+  [ACTIVITY_MODULES.HR_RECRUITMENT]: '/hr',
   [ACTIVITY_MODULES.INSURANCE]: '/insurance',
   [ACTIVITY_MODULES.LETTER_OF_CREDIT]: '/letter-of-credit',
   [ACTIVITY_MODULES.LOAN]: '/loan',

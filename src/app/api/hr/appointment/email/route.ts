@@ -15,6 +15,7 @@ import { letterPdfFileName, renderLetterPdf } from '@/lib/hr-offer-letter-pdf';
 import { letterRunsText } from '@/lib/hr-offer-letter';
 import { loadIssuedAppointmentLetter, pdfLetterhead } from '@/lib/hr-offer-server';
 import { sendEmail } from '@/lib/mail';
+import { recordHrActivity, refererPath } from '@/lib/hr-activity-server';
 import { loadEmailLogo, mailAttachmentOf, publicEmailBase } from '@/lib/email-inline-images';
 
 export const runtime = 'nodejs';
@@ -123,22 +124,21 @@ export async function POST(request: Request) {
       text: email.text,
     });
 
+    // HR's trail and the central audit trail together (hr-activity-server.ts).
     const activity = {
       organizationId: joining.organizationId || context.organizationId,
-      entityType: 'joining',
+      entityType: 'joining' as const,
       entityId: joining.id,
       requirementId: joining.requirementId || null,
-      oldValue: null,
-      userId: context.userId,
-      userName: context.userName,
-      remarks: '',
-      createdAt: FieldValue.serverTimestamp(),
+      actor: { userId: context.userId, userName: context.userName },
+      recordRef: issued.edition.referenceNo || joining.joiningNumber || null,
+      pagePath: refererPath(request),
     };
 
     if (!result.success) {
       const reason = result.error || 'the mail server refused it';
       await ref.update({ appointmentEmailError: String(reason).slice(0, 300) });
-      await db.collection(HR_COLLECTIONS.activities).add({
+      await recordHrActivity(db, {
         ...activity,
         action: 'Appointment letter email failed',
         summary: `Appointment letter email to ${to} failed: ${reason}`,
@@ -154,7 +154,7 @@ export async function POST(request: Request) {
       appointmentEmailCount: FieldValue.increment(1),
       appointmentEmailError: FieldValue.delete(),
     });
-    await db.collection(HR_COLLECTIONS.activities).add({
+    await recordHrActivity(db, {
       ...activity,
       action: 'Appointment letter emailed',
       summary: `${issued.edition.referenceNo || joining.joiningNumber} emailed to ${to}${settings.cc.length ? ` (cc ${settings.cc.join(', ')})` : ''}`,

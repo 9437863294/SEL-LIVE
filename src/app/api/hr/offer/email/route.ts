@@ -14,6 +14,7 @@ import { letterPdfFileName, renderLetterPdf } from '@/lib/hr-offer-letter-pdf';
 import { letterRunsText } from '@/lib/hr-offer-letter';
 import { loadIssuedOfferLetter, pdfLetterhead } from '@/lib/hr-offer-server';
 import { sendEmail } from '@/lib/mail';
+import { recordHrActivity, refererPath } from '@/lib/hr-activity-server';
 import { loadEmailLogo, mailAttachmentOf, publicEmailBase } from '@/lib/email-inline-images';
 
 export const runtime = 'nodejs';
@@ -126,22 +127,21 @@ export async function POST(request: Request) {
       text: email.text,
     });
 
+    // HR's trail and the central audit trail together (hr-activity-server.ts).
     const activity = {
       organizationId: offer.organizationId || context.organizationId,
-      entityType: 'offer',
+      entityType: 'offer' as const,
       entityId: offer.id,
       requirementId: offer.requirementId || null,
-      oldValue: null,
-      userId: context.userId,
-      userName: context.userName,
-      remarks: '',
-      createdAt: FieldValue.serverTimestamp(),
+      actor: { userId: context.userId, userName: context.userName },
+      recordRef: offer.offerNumber,
+      pagePath: refererPath(request),
     };
 
     if (!result.success) {
       const reason = result.error || 'the mail server refused it';
       await ref.update({ emailError: String(reason).slice(0, 300), emailFailedAt: FieldValue.serverTimestamp() });
-      await db.collection(HR_COLLECTIONS.activities).add({
+      await recordHrActivity(db, {
         ...activity,
         action: 'Offer email failed',
         summary: `Offer email to ${to} failed: ${reason}`,
@@ -158,7 +158,7 @@ export async function POST(request: Request) {
       emailError: FieldValue.delete(),
       emailFailedAt: FieldValue.delete(),
     });
-    await db.collection(HR_COLLECTIONS.activities).add({
+    await recordHrActivity(db, {
       ...activity,
       action: 'Offer emailed',
       summary: `${offer.offerNumber} emailed to ${to}${settings.cc.length ? ` (cc ${settings.cc.join(', ')})` : ''}`,

@@ -1514,6 +1514,15 @@
    ]
   },
   {
+   "route": "/documents/[id]",
+   "file": "app/(public)/documents/[token]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
+  },
+  {
    "route": "/driver-login",
    "file": "app/(public)/driver-login/page.tsx",
    "writes": false,
@@ -2458,6 +2467,7 @@
     "expenseRequests",
     "salarySyncLogs",
     "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2786,7 +2796,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2796,7 +2809,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2806,7 +2822,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2816,7 +2835,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2826,7 +2848,23 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/documents/[id]",
+   "file": "app/(protected)/hr/documents/[candidateId]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2836,7 +2874,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2846,7 +2887,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2856,7 +2900,23 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/joining/[id]/print",
+   "file": "app/(protected)/hr/joining/[joiningId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2866,7 +2926,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2876,7 +2939,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2886,7 +2952,23 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
+    "vehicles"
+   ]
+  },
+  {
+   "route": "/hr/offers/[id]/print",
+   "file": "app/(protected)/hr/offers/[offerId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "departments",
+    "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2896,7 +2978,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2906,7 +2991,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2916,7 +3004,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2926,7 +3017,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2936,7 +3030,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2946,7 +3043,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2956,7 +3056,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2966,7 +3069,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2976,7 +3082,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2986,7 +3095,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -2996,7 +3108,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -3006,7 +3121,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -3016,7 +3134,10 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "departments",
     "employees",
+    "settings",
+    "users",
     "vehicles"
    ]
   },
@@ -3981,7 +4102,9 @@
    "file": "app/(public)/offer/[token]/page.tsx",
    "writes": true,
    "logs": true,
-   "collections": []
+   "collections": [
+    "settings"
+   ]
   },
   {
    "route": "/office-hub",
@@ -4921,9 +5044,11 @@
   {
    "route": "/project-management/inspections",
    "file": "app/(protected)/project-management/inspections/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/inspections/calls",
@@ -5054,9 +5179,11 @@
   {
    "route": "/project-management/manufacturing-clearance",
    "file": "app/(protected)/project-management/manufacturing-clearance/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/manufacturing-clearance/documents",
@@ -5320,9 +5447,11 @@
   {
    "route": "/project-management/rfq",
    "file": "app/(protected)/project-management/rfq/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/rfq/[id]",

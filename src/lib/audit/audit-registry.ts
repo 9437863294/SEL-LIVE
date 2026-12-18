@@ -44,7 +44,6 @@ const EXTRA_MODULES: Array<{ name: string; route: string | null; permissionModul
   { name: 'Tour, Travel & Expense', route: '/tour-travel' },
   { name: 'Master Drawing List', route: '/master-drawing-list' },
   { name: 'Site Fund Request', route: '/site-fund-request' },
-  { name: 'HR & Recruitment', route: '/hr' },
   { name: 'Office Hub', route: '/office-hub' },
   { name: 'Mail Hub', route: '/mail' },
   { name: 'Session Management', route: '/settings/session-management', permissionModule: 'Settings' },
@@ -76,7 +75,9 @@ export function buildAuditModules(permissionModuleNames: readonly string[] = [])
   const byName = new Map<string, AuditModuleDef>();
   for (const name of Object.values(ACTIVITY_MODULES)) byName.set(name, define(name, moduleRoute(name)));
   for (const extra of EXTRA_MODULES) {
-    if (!byName.has(extra.name)) byName.set(extra.name, define(extra.name, extra.route, extra.permissionModule));
+    // An extra entry also supplies the route a listed module has none for (Office Hub, Mail Hub).
+    const listed = byName.get(extra.name);
+    if (!listed || !listed.route) byName.set(extra.name, define(extra.name, extra.route ?? listed?.route ?? null, extra.permissionModule));
   }
   // A catalogue module already covered under its logged name ("Letter of Credit Management" is
   // "Letter of Credit") is not added twice.

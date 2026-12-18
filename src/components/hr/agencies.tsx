@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import { db } from '@/lib/firebase';
 import { withCreateAudit, withUpdateAudit } from '@/lib/audit-fields';
 import { HR_COLLECTIONS, hrStatusLabel, roundPercent, type HrSettings, type RecruitmentAgency } from '@/lib/hr-requirement';
-import { refreshAgencyPerformance, type HrActor } from '@/lib/hr-requirement-service';
+import { logHrActivity, refreshAgencyPerformance, type HrActor } from '@/lib/hr-requirement-service';
 import { AGENCY_FORM } from '@/lib/hr-fields/agency';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
@@ -345,8 +345,19 @@ function AgencyDialog({
 
       if (agency) {
         await updateDoc(doc(db, HR_COLLECTIONS.agencies, agency.id), { ...payload, ...withUpdateAudit(actor) });
+        const before = Object.fromEntries(Object.keys(payload).map(key => [key, (agency as unknown as Record<string, unknown>)[key]]));
+        await logHrActivity({
+          actor,
+          entityType: 'agency',
+          entityId: agency.id,
+          action: 'Agency updated',
+          summary: `Agency ${payload.name} updated`,
+          oldValue: before,
+          newValue: payload,
+          recordRef: payload.name,
+        });
       } else {
-        await addDoc(collection(db, HR_COLLECTIONS.agencies), {
+        const created = await addDoc(collection(db, HR_COLLECTIONS.agencies), {
           ...payload,
           submittedCount: 0,
           shortlistedCount: 0,
@@ -354,6 +365,15 @@ function AgencyDialog({
           offeredCount: 0,
           joinedCount: 0,
           ...withCreateAudit(actor),
+        });
+        await logHrActivity({
+          actor,
+          entityType: 'agency',
+          entityId: created.id,
+          action: 'Agency added',
+          summary: `Agency ${payload.name} added`,
+          newValue: payload,
+          recordRef: payload.name,
         });
       }
 

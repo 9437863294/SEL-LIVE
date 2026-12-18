@@ -5,6 +5,7 @@ import { companyEmailSignature, type CompanyProfile } from '@/lib/company-profil
 import { sendEmail } from '@/lib/mail';
 import { loadEmailLogo, mailAttachmentOf, publicEmailBase } from '@/lib/email-inline-images';
 import { emailInitials, hrEmailBadge, hrEmailButton, renderHrEmailFrame, type HrEmailFrameCompany } from '@/lib/hr-email-frame';
+import { recordHrActivity } from '@/lib/hr-activity-server';
 import {
   DEFAULT_DOCUMENT_CHECKLIST,
   HR_COLLECTIONS,
@@ -648,7 +649,10 @@ export async function refreshJoiningDocumentStateAdmin(db: AdminDb, joiningRecor
   });
 }
 
-/** An entry in the HR activity trail. */
+/**
+ * An entry in the HR activity trail and the central audit trail (recordHrActivity). A candidate's
+ * own action (actor `candidate:<id>`) is recorded as theirs, apart from SEL users. Never throws.
+ */
 export async function logPortalActivity(
   db: AdminDb,
   entry: {
@@ -663,23 +667,21 @@ export async function logPortalActivity(
     remarks?: string;
   },
 ): Promise<void> {
-  await db
-    .collection(HR_COLLECTIONS.activities)
-    .add({
-      organizationId: entry.organizationId,
-      entityType: entry.entityType,
-      entityId: entry.entityId,
-      requirementId: entry.requirementId || null,
-      action: entry.action,
-      summary: entry.summary,
-      oldValue: null,
-      newValue: entry.newValue ?? null,
-      userId: entry.actor.userId,
-      userName: entry.actor.userName,
-      remarks: entry.remarks || '',
-      createdAt: FieldValue.serverTimestamp(),
-    })
-    .catch(error => console.error('[hr/documents] could not write the activity entry', error));
+  const byCandidate = entry.actor.userId.startsWith('candidate:');
+  await recordHrActivity(db, {
+    organizationId: entry.organizationId,
+    entityType: entry.entityType,
+    entityId: entry.entityId,
+    requirementId: entry.requirementId || null,
+    action: entry.action,
+    summary: entry.summary,
+    newValue: entry.newValue ?? null,
+    remarks: entry.remarks,
+    actor: entry.actor,
+    candidateId: byCandidate ? entry.actor.userId : null,
+    // The candidate's page address carries their private token, so only its route is kept.
+    pagePath: byCandidate ? '/documents' : null,
+  }).catch(error => console.error('[hr/documents] could not write the activity entry', error));
 }
 
 /**

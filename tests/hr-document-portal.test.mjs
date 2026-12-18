@@ -37,6 +37,7 @@ import {
   cleanDueDate,
   documentPortalItemView,
   documentStatusAfterFiles,
+  logPortalActivity,
   newDocumentPortal,
   planChecklistSeed,
   portalExpiry,
@@ -365,4 +366,30 @@ test('the upload-link email fills the reading pane, with the logo, headline band
   const custom = sanitizeDocumentPortalSettings({ email: { eyebrow: '', headline: ' ' } });
   assert.equal(custom.email.eyebrow, '');
   assert.equal(custom.email.headline, DEFAULT_DOCUMENT_PORTAL_SETTINGS.email.headline);
+});
+
+test('a portal action lands in HR\u2019s trail and the central audit trail, the candidate named apart from users', async () => {
+  const db = new FakeFirestore();
+  globalThis.__db = db;
+  globalThis.__logs = [];
+  await logPortalActivity(db, {
+    organizationId: 'org',
+    entityType: 'preJoining',
+    entityId: 'doc1',
+    requirementId: 'r1',
+    action: 'Document uploaded by candidate',
+    summary: 'Asha uploaded PAN',
+    actor: { userId: 'candidate:c1', userName: 'Asha (document portal)' },
+  });
+  const hrRows = [...db._store.entries()].filter(([path]) => path.startsWith('hrActivities/')).map(([, data]) => data);
+  assert.equal(hrRows.length, 1);
+  assert.equal(hrRows[0].userId, 'candidate:c1', 'HR\u2019s trail keeps what it always showed');
+  assert.equal(globalThis.__logs.length, 1);
+  const event = globalThis.__logs[0];
+  assert.equal(event.module, 'HR & Recruitment');
+  assert.equal(event.userId, 'candidate:c1');
+  assert.equal(event.pagePath, '/documents', 'never the page address with the private token');
+  assert.equal(event.recordId, 'doc1');
+  assert.equal(event.documentPath, 'preJoining/doc1');
+  assert.equal(event.source, 'api');
 });

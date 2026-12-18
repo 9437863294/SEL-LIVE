@@ -25,6 +25,7 @@ import {
   sendDocumentPortalEmail,
 } from '@/lib/hr-document-portal-server';
 import { isEmailAddress } from '@/lib/hr-offer-email';
+import { recordHrActivity } from '@/lib/hr-activity-server';
 
 /**
  * The candidate offer portal's server side (spec section 30).
@@ -153,20 +154,20 @@ export async function POST(request: Request) {
   }
 
   const actor = { userId: offer.candidateId, userName: `${offer.candidateName} (candidate portal)` };
+  // HR's trail and the central audit trail together; the candidate is named apart from users there.
   const logActivity = (action: string, summary: string) =>
-    db.collection(HR_COLLECTIONS.activities).add({
+    recordHrActivity(db, {
       organizationId: offer.organizationId,
       entityType: 'offer',
       entityId: offer.id,
       requirementId: offer.requirementId,
       action,
       summary,
-      oldValue: null,
-      newValue: null,
-      userId: actor.userId,
-      userName: actor.userName,
-      remarks: '',
-      createdAt: FieldValue.serverTimestamp(),
+      actor,
+      candidateId: offer.candidateId,
+      recordRef: offer.offerNumber,
+      // Not the full address: it carries the candidate's private link token.
+      pagePath: '/offer',
     });
 
   /* ---------- Decline ---------- */

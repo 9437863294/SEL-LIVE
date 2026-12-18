@@ -25,6 +25,8 @@ import { dispatchNotification } from '@/lib/notifications';
 import { hrFormFields } from '@/lib/hr-field-control';
 import { guardInFlight } from '@/lib/hr-in-flight';
 import { sanitizeAppointmentEmailSettings, sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
+import { logUserActivity } from '@/lib/activity-logger';
+import { hrActivityAuditFields } from '@/lib/hr-audit';
 import {
   HR_DELETABLE,
   deletedWithMarker,
@@ -419,6 +421,10 @@ async function nextEmployeeCode(
  *
  * `requirementId` is stamped on child records too, so a requirement's Activity tab is one query
  * instead of a fan-out across nine collections.
+ *
+ * Every entry also goes to the central audit trail (`userLogs`: Application Update Status and
+ * Settings › Audit Logs) as an "HR & Recruitment" event — see hr-audit.ts. That write never throws
+ * and is not awaited: HR's own entry is the one a transition depends on.
  */
 export async function logHrActivity(input: {
   actor: HrActor;
@@ -430,6 +436,8 @@ export async function logHrActivity(input: {
   oldValue?: Record<string, unknown> | null;
   newValue?: Record<string, unknown> | null;
   remarks?: string;
+  /** The record's reference for the audit trail when the caller knows it (worked out otherwise). */
+  recordRef?: string | null;
 }): Promise<void> {
   await addDoc(collection(db, HR_COLLECTIONS.activities), {
     organizationId: input.actor.organizationId,
@@ -444,6 +452,12 @@ export async function logHrActivity(input: {
     userName: input.actor.userName,
     remarks: input.remarks || '',
     createdAt: serverTimestamp(),
+  });
+  void logUserActivity({
+    userId: input.actor.userId,
+    userName: input.actor.userName,
+    userEmail: input.actor.userEmail ?? undefined,
+    ...hrActivityAuditFields(input),
   });
 }
 
@@ -4659,6 +4673,17 @@ export async function updateOnboardingStep(
   await updateDoc(doc(db, HR_COLLECTIONS.joiningRecords, joiningRecordId), {
     onboarding: { ...(joining.onboarding || {}), [step]: done },
     ...withUpdateAudit(acting),
+  });
+  await logHrActivity({
+    actor: acting,
+    entityType: 'joining',
+    entityId: joiningRecordId,
+    requirementId: joining.requirementId ?? null,
+    action: 'Onboarding step updated',
+    summary: `${joining.joiningNumber || joining.candidateName}: ${String(step)} ${done ? 'done' : 'not done'}`,
+    oldValue: { [step]: Boolean(joining.onboarding?.[step]) },
+    newValue: { [step]: done },
+    recordRef: joining.joiningNumber || null,
   });
 }
 
