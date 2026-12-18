@@ -880,7 +880,7 @@ export function ScheduleDialog({
                   const person = users.find(row => row.id === id);
                   const parts = person ? hrPersonParts(person) : { code: '', name: 'Former user', detail: '' };
                   return (
-                    <li key={id} className="flex items-center justify-between gap-2 px-2.5 py-2">
+                    <li key={id} className="flex flex-col items-stretch gap-1.5 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
                       <span className="min-w-0 truncate text-xs">
                         {parts.code && <span className="tabular-nums text-muted-foreground">{parts.code} · </span>}
                         <span className="font-medium text-slate-800">{parts.name}</span>

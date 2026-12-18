@@ -520,7 +520,15 @@ function DocumentCard({
         />
       )}
       {item.canUpload && room === 0 && item.files.length > 0 && (
-        <p className="mt-2 text-xs text-slate-500">All {item.maxFiles} files received. Remove one to replace it.</p>
+        <p className="mt-2 text-xs text-slate-500">
+          {item.status === 'REUPLOAD_REQUIRED' || item.status === 'REJECTED'
+            ? item.maxFiles === 1
+              ? 'Remove the old file with ✕, then upload the new one.'
+              : 'Remove the file HR asked about with ✕, then upload the new copy.'
+            : item.maxFiles === 1
+              ? 'File received. To send a different one, remove it with ✕ first.'
+              : `All ${item.maxFiles} files received. To replace one, remove it with ✕ first.`}
+        </p>
       )}
       {error && <p className="mt-2 text-sm text-rose-700">{error}</p>}
     </article>
