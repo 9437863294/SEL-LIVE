@@ -91,3 +91,14 @@ test('settings are checked: bad links and addresses dropped, lists kept clean', 
   assert.equal(settings.enabled, true);
   assert.equal(sanitizeInterviewEmailSettings({ replyTo: 'hr@selindia.net' }).replyTo, 'hr@selindia.net');
 });
+
+test('the email fills the reading pane and shows attached pictures', () => {
+  const { html } = renderInterviewEmail(
+    facts({ company: { ...facts().company, logoUrl: 'cid:sel-company-logo' }, headerImageUrl: 'cid:sel-interview-header' }),
+    DEFAULT_INTERVIEW_EMAIL_SETTINGS,
+  );
+  assert.ok(!html.includes('max-width:640px'), 'no fixed-width card');
+  assert.ok(!html.includes('width="640"'), 'no fixed-width table or picture');
+  assert.match(html, /<img src="cid:sel-company-logo"/);
+  assert.match(html, /<img src="cid:sel-interview-header" width="100%"/);
+});

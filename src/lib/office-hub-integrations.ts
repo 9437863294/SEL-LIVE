@@ -119,6 +119,8 @@ export interface EmailMessage {
   /** Calendar invitation attached as `text/calendar`, when the message is a meeting invitation. */
   icsBody?: string | null;
   icsMethod?: 'REQUEST' | 'CANCEL' | 'PUBLISH';
+  /** Pictures carried inside the email, referenced from the HTML as `cid:<cid>`. */
+  inlineImages?: { cid: string; filename: string; content: Uint8Array; contentType: string }[];
 }
 
 export interface EmailProvider {

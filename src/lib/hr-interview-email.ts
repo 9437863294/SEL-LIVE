@@ -301,14 +301,14 @@ export function renderInterviewEmail(facts: InterviewEmailFacts, settings: HrInt
 
   const reasonBlock = cancelled && facts.reason ? `<p style="font-size:13px;margin:16px 0 0;color:#596781">Reason: ${escapeEmailHtml(facts.reason)}</p>` : '';
 
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeEmailHtml(subject)}</title></head><body style="margin:0;background:#edf1f7;font-family:Arial,sans-serif;color:#23334d;line-height:1.6"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#edf1f7"><tr><td align="center" style="padding:24px 10px"><!--[if mso]><table role="presentation" width="640"><tr><td><![endif]--><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#fff;border-radius:18px;overflow:hidden">
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeEmailHtml(subject)}</title></head><body style="margin:0;background:#fff;font-family:Arial,sans-serif;color:#23334d;line-height:1.6"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;background:#fff"><tr><td style="padding:0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;background:#fff">
 <tr><td style="padding:23px 28px"><table role="presentation" cellspacing="0" cellpadding="0"><tr><td style="vertical-align:middle">${logo}</td><td style="padding-left:13px;vertical-align:middle"><strong style="font-size:16px">${escapeEmailHtml(facts.company.name)}</strong>${
     facts.company.tagline ? `<br><span style="font-size:11px;color:#52647a">${escapeEmailHtml(facts.company.tagline)}</span>` : ''
   }</td></tr></table></td></tr>
 <tr><td bgcolor="#153b60" style="padding:28px 28px 8px;color:#fff">${
     settings.eyebrow ? `<span style="font-size:11px;letter-spacing:2px;color:#9de5da;font-weight:bold">${escapeEmailHtml(settings.eyebrow)}</span>` : ''
   }<h1 style="font-size:30px;line-height:1.2;margin:10px 0;color:#fff">${rich(fill(settings.headline))}</h1><p style="margin:0;color:#d5e6f1;font-size:14px">Interview ${cancelled ? 'cancelled' : facts.kind === 'changed' ? 'rescheduled' : 'invitation'} · ${escapeEmailHtml(initials(facts.company.name))}</p></td></tr>
-<tr><td bgcolor="#153b60"><img src="${escapeEmailHtml(facts.headerImageUrl)}" width="640" alt="Illustration of electrical transmission towers across a skyline" style="display:block;width:100%;max-width:640px;height:auto;border:0"></td></tr>
+<tr><td bgcolor="#153b60"><img src="${escapeEmailHtml(facts.headerImageUrl)}" width="100%" alt="Illustration of electrical transmission towers across a skyline" style="display:block;width:100%;height:auto;border:0"></td></tr>
 <tr><td style="padding:26px 28px"><span style="color:${badge.color};background:${badge.background};padding:5px 10px;border-radius:20px;font-size:11px;font-weight:bold">${badge.label}</span><h2 style="font-size:23px;margin:15px 0 8px">Dear ${escapeEmailHtml(facts.candidateName)},</h2><p style="font-size:14px;margin:0 0 22px">${rich(intro)}</p>${dateBlock}${reasonBlock}${details}${joinBlock}${venueBlock}${tipsBlock}${
     settings.closing ? `<p style="font-size:13px;border-top:1px solid #e5eaf1;padding-top:18px;margin-top:${tips.length ? 0 : 22}px">${rich(fill(settings.closing))}</p>` : ''
   }<p style="font-size:14px;margin-bottom:0">${rich(fill(settings.signature)).replace(/<br>(.*?)(<br>|$)/, '<br><strong>$1</strong>$2')}</p></td></tr>
@@ -317,7 +317,7 @@ export function renderInterviewEmail(facts: InterviewEmailFacts, settings: HrInt
   }${facts.company.address ? `<p style="font-size:12px;margin:8px 0">Head Office: ${rich(facts.company.address)}</p>` : ''}${
     settings.footerNote ? `<p style="font-size:11px;margin:12px 0 0;color:#b9d0df">${escapeEmailHtml(fill(settings.footerNote))}</p>` : ''
   }</td></tr>
-</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>`;
+</table></td></tr></table></body></html>`;
 
   const textLines = [
     `${badge.label}`,

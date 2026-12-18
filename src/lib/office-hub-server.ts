@@ -126,6 +126,17 @@ async function ensureEmailProvider(): Promise<void> {
             text: message.text,
             ...(message.cc?.length ? { cc: message.cc } : {}),
             ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+            ...(message.inlineImages?.length
+              ? {
+                  attachments: message.inlineImages.map((image) => ({
+                    filename: image.filename,
+                    content: Buffer.from(image.content),
+                    contentType: image.contentType,
+                    cid: image.cid,
+                    contentDisposition: 'inline',
+                  })),
+                }
+              : {}),
           });
           return { ok: true };
         } catch (error) {
@@ -396,7 +407,7 @@ async function interviewEmailRenderer(db: Firestore, meeting: OfficeHubMeeting) 
 
 async function emailGuests(
   provider: {
-    send: (message: { to: string[]; subject: string; html: string; text: string; replyTo?: string | null }) => Promise<{ ok: boolean }>;
+    send: (message: Pick<EmailMessage, 'to' | 'subject' | 'html' | 'text' | 'replyTo' | 'inlineImages'>) => Promise<{ ok: boolean }>;
   },
   meeting: OfficeHubMeeting,
   guests: readonly MeetingGuest[],
@@ -407,11 +418,18 @@ async function emailGuests(
   const sentTo: string[] = [];
   const failed: string[] = [];
   for (const guest of guests) {
-    const rendered: { subject: string; html: string; text: string; replyTo?: string | null } = interviewEmail
+    const rendered: Pick<EmailMessage, 'subject' | 'html' | 'text' | 'replyTo' | 'inlineImages'> = interviewEmail
       ? interviewEmail(guest, kind, reason)
       : renderGuestEmail(meeting, guest, kind, reason);
     const outcome = await provider
-      .send({ to: [guest.email], subject: rendered.subject, html: rendered.html, text: rendered.text, replyTo: rendered.replyTo ?? null })
+      .send({
+        to: [guest.email],
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        replyTo: rendered.replyTo ?? null,
+        ...(rendered.inlineImages?.length ? { inlineImages: rendered.inlineImages } : {}),
+      })
       .catch(() => ({ ok: false }));
     if (outcome.ok) sentTo.push(guest.email.toLowerCase());
     else failed.push(guest.name || guest.email);

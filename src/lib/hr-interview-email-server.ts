@@ -11,6 +11,7 @@ import {
   type InterviewEmailKind,
 } from './hr-interview-email';
 import { guestGetsLink, meetingPlace, safeMapUrl } from './office-hub-guests';
+import { loadInlineEmailImage, publicEmailBase, type InlineEmailImage } from './email-inline-images';
 import type { MeetingGuest, OfficeHubMeeting } from './office-hub-model';
 
 /**
@@ -26,11 +27,17 @@ export interface InterviewGuestEmail {
   html: string;
   text: string;
   replyTo: string | null;
+  /** The logo and banner, attached so they show in every mail app (see email-inline-images.ts). */
+  inlineImages: InlineEmailImage[];
 }
 
 export type InterviewGuestRenderer = (guest: Pick<MeetingGuest, 'name' | 'email' | 'withLink'>, kind: InterviewEmailKind, reason: string | null) => InterviewGuestEmail;
 
 const appBaseUrl = () => (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_BASE_URL || 'https://seltech.store').replace(/\/+$/, '');
+
+const LOGO_CID = 'sel-company-logo';
+const HEADER_CID = 'sel-interview-header';
+const DEFAULT_LOGO_PATH = '/logo.png';
 
 /** "Remote · Google Meet", "At office · in person", … — the interview as this candidate attends it. */
 function modeLabelFor(interview: Pick<Interview, 'mode' | 'candidateAttendance'>, meetingUrl: string | null): string {
@@ -55,7 +62,28 @@ export async function interviewGuestRenderer(db: Firestore, meeting: OfficeHubMe
   const settings = sanitizeInterviewEmailSettings(rawSettings.interviews?.email);
   if (!settings.enabled) return null;
 
-  const base = appBaseUrl();
+  // Pictures go inside the email: a linked one never shows when the email was sent from a
+  // developer PC (localhost), and Outlook hides linked pictures until the reader allows them.
+  // Fetched from the live site first; a picture that cannot be had is linked from there instead.
+  const publicBase = publicEmailBase();
+  const bases = [publicBase, appBaseUrl()];
+  const linkOf = (source: string) => (source.startsWith('/') && !source.startsWith('//') ? `${publicBase}${source}` : source);
+  const companyLogo = (company?.logoUrl || '').trim();
+  const headerSource = (settings.headerImageUrl || '').trim() || INTERVIEW_EMAIL_HEADER_PATH;
+  const [logoImage, headerImage] = await Promise.all([
+    (async () =>
+      (companyLogo ? await loadInlineEmailImage(companyLogo, LOGO_CID, 'company-logo', { bases }) : null) ??
+      (await loadInlineEmailImage(DEFAULT_LOGO_PATH, LOGO_CID, 'company-logo', { bases })))(),
+    loadInlineEmailImage(headerSource, HEADER_CID, 'interview-header', { bases }),
+  ]);
+  const inlineImages = [logoImage, headerImage].filter((image): image is InlineEmailImage => image !== null);
+  const logoUrl = logoImage
+    ? `cid:${LOGO_CID}`
+    : companyLogo && /^https:\/\//i.test(companyLogo)
+      ? companyLogo
+      : linkOf(DEFAULT_LOGO_PATH);
+  const headerImageUrl = headerImage ? `cid:${HEADER_CID}` : linkOf(headerSource);
+
   const remoteCandidate = candidateAttendanceOf(interview) === 'remote';
   const place = meeting.mode === 'Online' ? '' : meetingPlace(meeting) || (interview.location || '').trim();
 
@@ -85,12 +113,12 @@ export async function interviewGuestRenderer(db: Firestore, meeting: OfficeHubMe
           name: company?.legalName || 'HR',
           tagline: company?.tagline || '',
           address: company ? formatCompanyAddress(company) : '',
-          logoUrl: company?.logoUrl || `${base}/logo.png`,
+          logoUrl,
         },
-        headerImageUrl: settings.headerImageUrl || `${base}${INTERVIEW_EMAIL_HEADER_PATH}`,
+        headerImageUrl,
       },
       settings,
     );
-    return { ...rendered, replyTo: settings.replyTo || null };
+    return { ...rendered, replyTo: settings.replyTo || null, inlineImages };
   };
 }
