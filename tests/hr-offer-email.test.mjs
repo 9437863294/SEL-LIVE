@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_APPOINTMENT_EMAIL_SETTINGS,
   DEFAULT_OFFER_EMAIL_SETTINGS,
   buildOfferEmail,
+  sanitizeAppointmentEmailSettings,
   isEmailAddress,
   runsHtml,
   sanitizeOfferEmailSettings,
 } from '../src/lib/hr-offer-email.ts';
 import {
+  DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
   DEFAULT_OFFER_LETTER_TEMPLATE,
+  appointmentLetterFacts,
+  appointmentLetterSource,
   defaultOfferLetterEdition,
   offerLetterFacts,
   renderOfferLetter,
@@ -147,4 +152,57 @@ test('the offer email fills the reading pane, with the logo, headline band and c
   const custom = sanitizeOfferEmailSettings({ eyebrow: '', headline: '   ' });
   assert.equal(custom.eyebrow, '', 'the band label can be hidden');
   assert.equal(custom.headline, DEFAULT_OFFER_EMAIL_SETTINGS.headline, 'a blank headline falls back');
+});
+
+test("appointment letter facts: the joining's word first, the offer's otherwise, plus the offer letter's reference", () => {
+  const joining = {
+    candidateName: 'Sample Person',
+    designation: 'Senior Site Engineer',
+    ctc: 480000,
+    employeeCode: 'SEL-1234',
+    joiningNumber: 'HR-JN-2026-00004',
+    plannedJoiningDate: '2027-01-05',
+    actualJoiningDate: '2027-01-07',
+  };
+  const offerWithLetter = { ...offer, letter: { referenceNo: 'SEL/2026-27/HR/425', letterDate: '2026-12-17', template: DEFAULT_OFFER_LETTER_TEMPLATE } };
+  const source = appointmentLetterSource(joining, offerWithLetter);
+  assert.equal(source.designation, 'Senior Site Engineer');
+  assert.equal(source.offeredCtc, 480000);
+  assert.equal(source.location, 'Site Office', 'from the offer when the joining has none');
+  assert.equal(source.joiningDate, '2027-01-07', 'the actual date wins');
+  const facts = appointmentLetterFacts(joining, offerWithLetter, null, company);
+  assert.equal(facts.employeeCode, 'SEL-1234');
+  assert.equal(facts.joiningNumber, 'HR-JN-2026-00004');
+  assert.equal(facts.offerReferenceNo, 'SEL/2026-27/HR/425');
+  assert.equal(appointmentLetterSource(joining, null).offerNumber, '');
+});
+
+test('the appointment letter email: same design, its own badge and wording, no button', () => {
+  const joining = { candidateName: 'Sample Person', designation: 'Site Engineer', ctc: 420000, plannedJoiningDate: '2027-01-05' };
+  const facts = appointmentLetterFacts(joining, offer, null, company);
+  const edition = { ...defaultOfferLetterEdition(DEFAULT_APPOINTMENT_LETTER_TEMPLATE, appointmentLetterSource(joining, offer), null, '2027-01-05'), referenceNo: 'SEL/2026-27/HR/APT/1' };
+  const email = buildOfferEmail({
+    kind: 'appointment',
+    settings: DEFAULT_APPOINTMENT_EMAIL_SETTINGS,
+    facts,
+    edition,
+    letter: renderOfferLetter(facts, edition),
+    offerLink: null,
+    signature: 'Sample Engineering Limited\nBhubaneswar',
+    company: { name: 'Sample Engineering Limited', logoUrl: 'cid:sel-company-logo' },
+  });
+  assert.equal(email.subject, 'Appointment letter — Site Engineer | Sample Engineering Limited');
+  assert.ok(email.html.includes('APPOINTMENT LETTER'));
+  assert.ok(email.html.includes('Appointment letter · SEL'));
+  assert.ok(email.html.includes('Welcome aboard,<br>Sample Person!'));
+  assert.ok(email.html.includes('SEL/2026-27/HR/APT/1'), 'the message names the letter');
+  assert.match(email.html, /<img src="cid:sel-company-logo"/);
+  assert.ok(!email.html.includes('href='), 'no button or link');
+  assert.ok(!email.html.includes('max-width'));
+
+  const saved = sanitizeAppointmentEmailSettings({ subject: '', headline: '' });
+  assert.equal(saved.subject, DEFAULT_APPOINTMENT_EMAIL_SETTINGS.subject);
+  assert.equal(saved.headline, DEFAULT_APPOINTMENT_EMAIL_SETTINGS.headline);
+  assert.equal(saved.buttonLabel, '');
+  assert.equal(saved.autoSend, false);
 });

@@ -405,6 +405,93 @@ export function offerLetterFacts(
   };
 }
 
+/** What an appointment letter reads from the joining record (shaped like JoiningRecord). */
+export interface AppointmentLetterJoining {
+  candidateName: string;
+  designation?: string;
+  grade?: string;
+  departmentName?: string;
+  projectName?: string;
+  location?: string;
+  reportingToName?: string;
+  employmentType?: string;
+  ctc?: number;
+  employeeCode?: string;
+  joiningNumber?: string;
+  actualJoiningDate?: string;
+  revisedJoiningDate?: string;
+  plannedJoiningDate?: string;
+}
+
+/** What an appointment letter reads from the offer behind the joining (shaped like HrOffer). */
+export interface AppointmentLetterOffer {
+  offerNumber?: string;
+  candidateEmail?: string;
+  candidateMobile?: string;
+  designation?: string;
+  jobTitle?: string;
+  grade?: string;
+  departmentName?: string;
+  projectName?: string;
+  location?: string;
+  reportingToName?: string;
+  employmentType?: string;
+  validUntil?: string;
+  offeredCtc?: number;
+  joiningBonus?: number;
+  probationMonths?: number | null;
+  /** The offer letter as issued, for its reference and date. */
+  letter?: unknown;
+}
+
+/** The date the candidate joins, as the joining record knows it: actual, else revised, else planned. */
+export const appointmentJoiningDate = (joining: Pick<AppointmentLetterJoining, 'actualJoiningDate' | 'revisedJoiningDate' | 'plannedJoiningDate'>) =>
+  joining.actualJoiningDate || joining.revisedJoiningDate || joining.plannedJoiningDate || '';
+
+/**
+ * The appointment letter's source: the joining's facts first (they are the later word), the
+ * offer's where the joining has none. Used by the letter page and by the server that emails it,
+ * so both state the same letter.
+ */
+export function appointmentLetterSource(joining: AppointmentLetterJoining, offer: AppointmentLetterOffer | null | undefined): OfferLetterSource {
+  return {
+    offerNumber: offer?.offerNumber || '',
+    candidateName: joining.candidateName,
+    candidateEmail: offer?.candidateEmail,
+    candidateMobile: offer?.candidateMobile,
+    designation: joining.designation || offer?.designation || '',
+    jobTitle: offer?.jobTitle,
+    grade: joining.grade || offer?.grade,
+    departmentName: joining.departmentName || offer?.departmentName,
+    projectName: joining.projectName || offer?.projectName,
+    location: joining.location || offer?.location,
+    reportingToName: joining.reportingToName || offer?.reportingToName,
+    employmentType: joining.employmentType || offer?.employmentType,
+    joiningDate: appointmentJoiningDate(joining),
+    validUntil: offer?.validUntil,
+    offeredCtc: joining.ctc || offer?.offeredCtc,
+    joiningBonus: offer?.joiningBonus,
+    probationMonths: offer?.probationMonths ?? null,
+  };
+}
+
+/** The appointment letter's facts beyond the offer's: the employee code, the offer letter's reference and date, the joining's number. */
+export function appointmentLetterFacts(
+  joining: AppointmentLetterJoining,
+  offer: AppointmentLetterOffer | null | undefined,
+  candidate: OfferLetterCandidate | null | undefined,
+  company: { legalName: string; shortName: string },
+): OfferLetterFacts {
+  const offerLetter = sanitizeOfferLetterEdition(offer?.letter);
+  return {
+    ...offerLetterFacts(appointmentLetterSource(joining, offer), candidate, company),
+    employeeCode: joining.employeeCode || '',
+    offerReferenceNo: offerLetter?.referenceNo || '',
+    offerLetterDate: offerLetter?.letterDate || '',
+    joiningNumber: joining.joiningNumber || '',
+  };
+}
+
 /**
  * The letter an offer gets before HR touches it: today's date, no reference yet (one is allocated
  * when it is saved), the candidate's title and address, the offer's place of posting and reporting

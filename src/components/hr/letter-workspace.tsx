@@ -67,6 +67,8 @@ export interface LetterWorkspaceProps {
   joiningDateTip: string;
   /** The record's own joining date, offered when the letter's differs from it. */
   joiningDateHint?: { date: string; label: string };
+  /** More toolbar buttons, before Print (the appointment letter's Email). */
+  extraActions?: ReactNode;
 }
 
 export function LetterWorkspace({
@@ -87,6 +89,7 @@ export function LetterWorkspace({
   tokens,
   joiningDateTip,
   joiningDateHint,
+  extraActions,
 }: LetterWorkspaceProps) {
   const [showEditor, setShowEditor] = useState(false);
   const page = edition.template.page;
@@ -160,6 +163,7 @@ export function LetterWorkspace({
             <span className="hidden sm:inline">Save</span>
           </Button>
         )}
+        {extraActions}
         <Button size="sm" className="gap-1.5" disabled={saving} onClick={() => void print()}>
           <Printer className="h-3.5 w-3.5" /> Print<span className="hidden sm:inline"> / PDF</span>
         </Button>

@@ -56,13 +56,35 @@ export const DEFAULT_OFFER_EMAIL_SETTINGS: HrOfferEmailSettings = {
   headline: 'Congratulations,\n{candidateName}!',
 };
 
+/**
+ * The appointment letter's email (HR Settings › Appointment letter): the same settings as the offer
+ * email, other wording. It has no button (there is nothing to accept online) and is never sent on
+ * its own: HR emails it from the letter or the joining's row. It is the appointment itself, so it
+ * may welcome the candidate — the offer and document emails never do.
+ */
+export const DEFAULT_APPOINTMENT_EMAIL_SETTINGS: HrOfferEmailSettings = {
+  autoSend: false,
+  subject: 'Appointment letter — {designation} | {companyName}',
+  message:
+    'Dear {candidateTitle} {candidateName},\n\n' +
+    'We are pleased to confirm your appointment as **{designation}** at {companyName}, with effect from **{joiningDate}**.\n\n' +
+    'Your appointment letter No. {referenceNo} dated {letterDate} is attached. Please read it carefully and keep it for your records.\n\n' +
+    'For any question, simply reply to this email.',
+  buttonLabel: '',
+  attachPdf: true,
+  includeLetter: false,
+  cc: [],
+  replyTo: '',
+  eyebrow: 'PEOPLE & CULTURE · HUMAN RESOURCES',
+  headline: 'Welcome aboard,\n{candidateName}!',
+};
+
 const EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 /** One plain email address, or false. */
 export const isEmailAddress = (value: unknown): value is string => typeof value === 'string' && EMAIL_PATTERN.test(value.trim());
 
-export function sanitizeOfferEmailSettings(raw: unknown): HrOfferEmailSettings {
-  const base = DEFAULT_OFFER_EMAIL_SETTINGS;
+export function sanitizeOfferEmailSettings(raw: unknown, base: HrOfferEmailSettings = DEFAULT_OFFER_EMAIL_SETTINGS): HrOfferEmailSettings {
   const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof HrOfferEmailSettings, unknown>>;
   const text = (value: unknown, fallback: string, max: number) => (typeof value === 'string' ? value.slice(0, max) : fallback);
   return {
@@ -70,6 +92,7 @@ export function sanitizeOfferEmailSettings(raw: unknown): HrOfferEmailSettings {
     subject: text(source.subject, base.subject, 300) || base.subject,
     message: text(source.message, base.message, 6000),
     buttonLabel: text(source.buttonLabel, base.buttonLabel, 80) || base.buttonLabel,
+    // (the appointment email has no button; its buttonLabel stays blank)
     attachPdf: typeof source.attachPdf === 'boolean' ? source.attachPdf : base.attachPdf,
     includeLetter: typeof source.includeLetter === 'boolean' ? source.includeLetter : base.includeLetter,
     cc: Array.isArray(source.cc)
@@ -80,6 +103,9 @@ export function sanitizeOfferEmailSettings(raw: unknown): HrOfferEmailSettings {
     headline: text(source.headline, base.headline, 200).trim() || base.headline,
   };
 }
+
+export const sanitizeAppointmentEmailSettings = (raw: unknown): HrOfferEmailSettings =>
+  sanitizeOfferEmailSettings(raw, DEFAULT_APPOINTMENT_EMAIL_SETTINGS);
 
 /* ------------------------------------------------------------------------------------------------
  * HTML
@@ -213,6 +239,8 @@ export function buildOfferEmail(input: {
   signature?: string;
   letterheadHtml?: string;
   company?: OfferEmailCompany;
+  /** Which letter the email carries; the appointment letter's has no button. Default: offer. */
+  kind?: 'offer' | 'appointment';
 }): BuiltOfferEmail {
   const { settings, facts, edition, letter, offerLink } = input;
   const values = offerLetterTokens(facts, edition);
@@ -227,9 +255,10 @@ export function buildOfferEmail(input: {
     .map(line => runsHtml(tidyRuns(renderLetterText(line, values))))
     .join('<br>');
 
-  const body: string[] = [hrEmailBadge('OFFER OF EMPLOYMENT')];
+  const appointment = input.kind === 'appointment';
+  const body: string[] = [hrEmailBadge(appointment ? 'APPOINTMENT LETTER' : 'OFFER OF EMPLOYMENT')];
   for (const runs of message) body.push(`<p style="margin:0 0 12px;font-size:14px">${runsHtml(runs)}</p>`);
-  if (offerLink) body.push(hrEmailButton(offerLink, settings.buttonLabel));
+  if (offerLink && settings.buttonLabel.trim()) body.push(hrEmailButton(offerLink, settings.buttonLabel));
   if (settings.includeLetter) {
     body.push(
       `<div style="margin-top:24px;padding:24px;border:1px solid #e1e7f0;border-radius:12px;background:#ffffff;">${offerLetterHtml(letter, input.letterheadHtml)}</div>`,
@@ -241,7 +270,7 @@ export function buildOfferEmail(input: {
     company: { ...company, name: companyName },
     eyebrow: settings.eyebrow,
     headlineHtml: headline,
-    subLine: `Offer of employment · ${emailInitials(companyName)}`,
+    subLine: `${appointment ? 'Appointment letter' : 'Offer of employment'} · ${emailInitials(companyName)}`,
     bodyHtml: body.join(''),
     footerLines: (input.signature || '').split('\n'),
   });

@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
+import { Loader2, Mail } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { useToast } from '@/hooks/use-toast';
 import { useBackNavigation } from '@/hooks/use-back-navigation';
@@ -11,8 +13,10 @@ import { HR_COLLECTIONS, hrStatusLabel, type Candidate, type HrOffer, type Joini
 import {
   APPOINTMENT_LETTER_TOKENS,
   DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
+  appointmentJoiningDate,
+  appointmentLetterFacts,
+  appointmentLetterSource,
   defaultOfferLetterEdition,
-  offerLetterFacts,
   renderOfferLetter,
   sanitizeOfferLetterEdition,
   sanitizeOfferLetterTemplate,
@@ -23,10 +27,8 @@ import {
 import { APPOINTMENT_LETTER_CLOSED_STATUSES, HrControlError, saveAppointmentLetter } from '@/lib/hr-requirement-service';
 import { HrAccessDenied, HrAlertNotice, HrEmptyState, HrLoader, hrBadgeTone } from './hr-ui';
 import { LetterWorkspace } from './letter-workspace';
+import { AppointmentEmailDialog } from './appointment-email-dialog';
 import { useHrConfig, useHrPermissions } from './use-hr-config';
-
-/** The date the candidate joins, as the joining record knows it: actual, else revised, else planned. */
-const joiningDateOf = (joining: JoiningRecord) => joining.actualJoiningDate || joining.revisedJoiningDate || joining.plannedJoiningDate || '';
 
 /**
  * A joining's appointment letter — a separate document from the offer letter, with its own template
@@ -47,6 +49,8 @@ export default function AppointmentLetterPage({ joiningId }: { joiningId: string
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [edits, setEdits] = useState<OfferLetterEdition | null>(null);
   const [saving, setSaving] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [preparingEmail, setPreparingEmail] = useState(false);
 
   useEffect(() => {
     if (!joiningId) return;
@@ -86,28 +90,7 @@ export default function AppointmentLetterPage({ joiningId }: { joiningId: string
   }, [offerId, candidateId]);
 
   /** The joining's facts first (they are the later word), the offer's where the joining has none. */
-  const source = useMemo<OfferLetterSource | null>(() => {
-    if (!joining) return null;
-    return {
-      offerNumber: offer?.offerNumber || '',
-      candidateName: joining.candidateName,
-      candidateEmail: offer?.candidateEmail,
-      candidateMobile: offer?.candidateMobile,
-      designation: joining.designation || offer?.designation || '',
-      jobTitle: offer?.jobTitle,
-      grade: joining.grade || offer?.grade,
-      departmentName: joining.departmentName || offer?.departmentName,
-      projectName: joining.projectName || offer?.projectName,
-      location: joining.location || offer?.location,
-      reportingToName: joining.reportingToName || offer?.reportingToName,
-      employmentType: joining.employmentType || offer?.employmentType,
-      joiningDate: joiningDateOf(joining),
-      validUntil: offer?.validUntil,
-      offeredCtc: joining.ctc || offer?.offeredCtc,
-      joiningBonus: offer?.joiningBonus,
-      probationMonths: offer?.probationMonths ?? null,
-    };
-  }, [joining, offer]);
+  const source = useMemo<OfferLetterSource | null>(() => (joining ? appointmentLetterSource(joining, offer) : null), [joining, offer]);
 
   const saved = useMemo(
     () => sanitizeOfferLetterEdition(joining?.appointmentLetter, DEFAULT_APPOINTMENT_LETTER_TEMPLATE),
@@ -121,18 +104,8 @@ export default function AppointmentLetterPage({ joiningId }: { joiningId: string
 
   const letter = useMemo(() => {
     if (!joining || !source || !edition) return null;
-    const offerLetter = sanitizeOfferLetterEdition(offer?.letter);
-    return renderOfferLetter(
-      {
-        ...offerLetterFacts(source, candidate, profile),
-        employeeCode: joining.employeeCode || '',
-        offerReferenceNo: offerLetter?.referenceNo || '',
-        offerLetterDate: offerLetter?.letterDate || '',
-        joiningNumber: joining.joiningNumber || '',
-      },
-      edition,
-    );
-  }, [joining, source, edition, offer?.letter, candidate, profile]);
+    return renderOfferLetter(appointmentLetterFacts(joining, offer, candidate, profile), edition);
+  }, [joining, source, edition, offer, candidate, profile]);
 
   const joiningRights = ['Confirm Joining', 'Postpone', 'Mark Not Joined', 'Manage Onboarding', 'Create Employee'] as const;
   const mayEdit = joiningRights.some(action => permissions.can(action, 'Joining'));
@@ -165,9 +138,46 @@ export default function AppointmentLetterPage({ joiningId }: { joiningId: string
     return <HrEmptyState title="Joining record not found" description="It may have been removed, or the link is wrong." />;
   }
 
-  const recordedDate = joiningDateOf(joining);
+  const recordedDate = appointmentJoiningDate(joining);
+
+  /** The email carries the letter as saved: unsaved changes (or a letter never saved) are saved first. */
+  const openEmail = async () => {
+    if (edits !== null || !saved?.referenceNo) {
+      setPreparingEmail(true);
+      const ok = await save();
+      setPreparingEmail(false);
+      if (!ok) return;
+    }
+    setEmailOpen(true);
+  };
+
   return (
     <LetterWorkspace
+      extraActions={
+        mayEdit && !closed ? (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              disabled={saving || preparingEmail}
+              onClick={() => void openEmail()}
+              title="Email the letter to the candidate"
+            >
+              {preparingEmail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+              Email<span className="hidden sm:inline"> letter</span>
+            </Button>
+            {/* The dialog opens in its own overlay; it sits here only to share the toolbar's condition. */}
+            {emailOpen && (
+              <AppointmentEmailDialog
+                joining={joining}
+                fallbackEmail={offer?.sentToEmail || offer?.candidateEmail || candidate?.email || ''}
+                onClose={() => setEmailOpen(false)}
+              />
+            )}
+          </>
+        ) : undefined
+      }
       heading={`Appointment letter · ${joining.candidateName}`}
       subheading={`${joining.joiningNumber}${saved?.referenceNo ? ` · ${saved.referenceNo}` : ' · not saved yet'}`}
       status={

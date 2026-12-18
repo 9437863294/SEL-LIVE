@@ -7,7 +7,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { InfoTip } from '@/components/shared/info-tip';
-import { DEFAULT_OFFER_EMAIL_SETTINGS, isEmailAddress, type HrOfferEmailSettings } from '@/lib/hr-offer-email';
+import { DEFAULT_APPOINTMENT_EMAIL_SETTINGS, DEFAULT_OFFER_EMAIL_SETTINGS, isEmailAddress, type HrOfferEmailSettings } from '@/lib/hr-offer-email';
+import { APPOINTMENT_LETTER_TOKENS } from '@/lib/hr-offer-letter';
 import { HrSection } from './hr-ui';
 import { HrTagInput } from './hr-multi-picker';
 import { OfferLetterTokenHelp } from './offer-letter-editor';
@@ -25,6 +26,9 @@ function FieldLabel({ children, tip }: { children: React.ReactNode; tip?: React.
  * HR Settings › Offers › Offer email: whether the offer is emailed as it is sent, and what the email
  * says. The email always carries the link to accept or decline (when the candidate portal is on),
  * and the letter itself unless switched off here.
+ *
+ * `variant="appointment"`: HR Settings › Appointment letter › Appointment letter email — the same
+ * settings bar the ones that do not apply (no send-on-Send, no button: nothing to accept online).
  */
 export function OfferEmailSettingsSection({
   value,
@@ -32,21 +36,29 @@ export function OfferEmailSettingsSection({
   canEdit,
   saving,
   onSave,
+  variant = 'offer',
 }: {
   value: HrOfferEmailSettings;
   onChange: (value: HrOfferEmailSettings) => void;
   canEdit: boolean;
   saving: boolean;
   onSave: () => void;
+  variant?: 'offer' | 'appointment';
 }) {
+  const appointment = variant === 'appointment';
+  const shipped = appointment ? DEFAULT_APPOINTMENT_EMAIL_SETTINGS : DEFAULT_OFFER_EMAIL_SETTINGS;
   const set = <K extends keyof HrOfferEmailSettings>(key: K, next: HrOfferEmailSettings[K]) => onChange({ ...value, [key]: next });
   const badCc = value.cc.filter(address => !isEmailAddress(address));
   const badReplyTo = Boolean(value.replyTo.trim()) && !isEmailAddress(value.replyTo);
 
   return (
     <HrSection
-      title="Offer email"
-      tip="Sent from the company mailbox (Settings › Company Profile names it). The email carries this message, the button to accept or decline, and the letter."
+      title={appointment ? 'Appointment letter email' : 'Offer email'}
+      tip={
+        appointment
+          ? 'Sent from the company mailbox when HR uses Email on the appointment letter or the joining’s row. It carries this message and the letter, under your logo.'
+          : 'Sent from the company mailbox (Settings › Company Profile names it). The email carries this message, the button to accept or decline, and the letter.'
+      }
       actions={
         canEdit ? (
           <div className="flex gap-2">
@@ -57,11 +69,11 @@ export function OfferEmailSettingsSection({
               onClick={() =>
                 onChange({
                   ...value,
-                  subject: DEFAULT_OFFER_EMAIL_SETTINGS.subject,
-                  message: DEFAULT_OFFER_EMAIL_SETTINGS.message,
-                  buttonLabel: DEFAULT_OFFER_EMAIL_SETTINGS.buttonLabel,
-                  eyebrow: DEFAULT_OFFER_EMAIL_SETTINGS.eyebrow,
-                  headline: DEFAULT_OFFER_EMAIL_SETTINGS.headline,
+                  subject: shipped.subject,
+                  message: shipped.message,
+                  buttonLabel: shipped.buttonLabel,
+                  eyebrow: shipped.eyebrow,
+                  headline: shipped.headline,
                 })
               }
             >
@@ -76,15 +88,17 @@ export function OfferEmailSettingsSection({
     >
       <div className="space-y-3">
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-          <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-            <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
-              Email the candidate when the offer is sent
-              <InfoTip label="About emailing on send">
-                Off, the offer is only marked sent; HR emails it later with Email on the offer’s row.
-              </InfoTip>
-            </span>
-            <Switch checked={value.autoSend} disabled={!canEdit} onCheckedChange={next => set('autoSend', next)} />
-          </label>
+          {!appointment && (
+            <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
+              <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
+                Email the candidate when the offer is sent
+                <InfoTip label="About emailing on send">
+                  Off, the offer is only marked sent; HR emails it later with Email on the offer’s row.
+                </InfoTip>
+              </span>
+              <Switch checked={value.autoSend} disabled={!canEdit} onCheckedChange={next => set('autoSend', next)} />
+            </label>
+          )}
           <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
             <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
               Attach the letter as a PDF
@@ -98,7 +112,9 @@ export function OfferEmailSettingsSection({
           <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
             <span className="flex min-w-0 items-center gap-1 text-sm text-slate-800">
               Also put the whole letter in the email
-              <InfoTip label="About the letter in the email">Off, the letter is in the attached PDF and on the page the button opens.</InfoTip>
+              <InfoTip label="About the letter in the email">
+                {appointment ? 'Off, the letter is in the attached PDF.' : 'Off, the letter is in the attached PDF and on the page the button opens.'}
+              </InfoTip>
             </span>
             <Switch checked={value.includeLetter} disabled={!canEdit} onCheckedChange={next => set('includeLetter', next)} />
           </label>
@@ -106,7 +122,7 @@ export function OfferEmailSettingsSection({
 
         <div className="flex items-center gap-1 text-xs text-muted-foreground">
           Use the letter’s {'{tokens}'} — {'{candidateName}'}, {'{designation}'}, {'{joiningDate}'}, {'{validUntil}'}… — and **bold**.
-          <OfferLetterTokenHelp />
+          <OfferLetterTokenHelp {...(appointment ? { tokens: APPOINTMENT_LETTER_TOKENS } : {})} />
         </div>
 
         <div>
@@ -124,15 +140,17 @@ export function OfferEmailSettingsSection({
           </div>
         </div>
         <div>
-          <FieldLabel tip="Above the button. A blank line starts a new paragraph.">Message</FieldLabel>
+          <FieldLabel tip={appointment ? 'A blank line starts a new paragraph.' : 'Above the button. A blank line starts a new paragraph.'}>Message</FieldLabel>
           <Textarea rows={8} disabled={!canEdit} value={value.message} onChange={event => set('message', event.target.value)} />
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div className="min-w-0">
-            <FieldLabel tip="The button that opens the candidate’s offer page, where they accept or decline.">Button text</FieldLabel>
-            <Input disabled={!canEdit} value={value.buttonLabel} onChange={event => set('buttonLabel', event.target.value)} />
-          </div>
+        <div className={appointment ? 'grid grid-cols-1 gap-3 md:grid-cols-2' : 'grid grid-cols-1 gap-3 md:grid-cols-3'}>
+          {!appointment && (
+            <div className="min-w-0">
+              <FieldLabel tip="The button that opens the candidate’s offer page, where they accept or decline.">Button text</FieldLabel>
+              <Input disabled={!canEdit} value={value.buttonLabel} onChange={event => set('buttonLabel', event.target.value)} />
+            </div>
+          )}
           <div className="min-w-0">
             <FieldLabel tip="Where the candidate’s replies go. Leave blank to use the sending mailbox.">Replies go to</FieldLabel>
             <Input

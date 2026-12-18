@@ -6,7 +6,7 @@ import {
   type OfferLetterEdition,
   type OfferLetterTemplate,
 } from './hr-offer-letter';
-import { DEFAULT_OFFER_EMAIL_SETTINGS, type HrOfferEmailSettings } from './hr-offer-email';
+import { DEFAULT_APPOINTMENT_EMAIL_SETTINGS, DEFAULT_OFFER_EMAIL_SETTINGS, type HrOfferEmailSettings } from './hr-offer-email';
 import { DEFAULT_INTERVIEW_EMAIL_SETTINGS, type HrInterviewEmailSettings } from './hr-interview-email';
 import {
   DEFAULT_DOCUMENT_PORTAL_SETTINGS,
@@ -939,7 +939,16 @@ export interface JoiningRecord extends HrAuditFields {
 
   /** The appointment letter as issued (HR Settings › Appointment letter is its template). */
   appointmentLetter?: OfferLetterEdition & { savedAt?: Timestamp | null; savedBy?: string; savedByName?: string };
+  /** The appointment letter's email: where it last went, when, by whom; why the last one failed. */
+  appointmentEmailSentTo?: string;
+  appointmentEmailSentAt?: Timestamp | null;
+  appointmentEmailSentByName?: string;
+  appointmentEmailCount?: number;
+  appointmentEmailError?: string;
 }
+
+/** Joining statuses whose appointment letter can no longer be saved or emailed. */
+export const APPOINTMENT_LETTER_CLOSED_STATUSES: ReadonlyArray<JoiningRecord['status']> = ['NOT_JOINED', 'OFFER_CANCELLED'];
 
 /* ------------------------------------------------------------------------------------------------
  * Agencies, referrals, talent pool, costs (spec sections 46–48, 52)
@@ -1228,6 +1237,8 @@ export interface HrSettings {
     appointmentLetter: OfferLetterTemplate;
     /** The email that takes the offer to the candidate (HR Settings › Offers › Offer email). */
     email: HrOfferEmailSettings;
+    /** The email that takes the appointment letter to the candidate (HR Settings › Appointment letter). */
+    appointmentEmail: HrOfferEmailSettings;
   };
   documents: {
     /** What every new joiner is asked for; level, note and file counts per document. */
@@ -1563,6 +1574,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     letter: DEFAULT_OFFER_LETTER_TEMPLATE,
     appointmentLetter: DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
     email: DEFAULT_OFFER_EMAIL_SETTINGS,
+    appointmentEmail: DEFAULT_APPOINTMENT_EMAIL_SETTINGS,
   },
   documents: {
     checklist: DEFAULT_DOCUMENT_CHECKLIST,

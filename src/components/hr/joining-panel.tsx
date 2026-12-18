@@ -51,6 +51,7 @@ import {
   ONBOARDING_FORM,
 } from '@/lib/hr-fields/joining';
 import { HrControlledField, useHrFormFields } from './hr-fields';
+import { AppointmentEmailDialog } from './appointment-email-dialog';
 import {
   HrAlertNotice,
   HrDataList,
@@ -123,6 +124,10 @@ export default function JoiningPanel({
     (['Confirm Joining', 'Postpone', 'Mark Not Joined', 'Manage Onboarding', 'Create Employee'] as const).some(action =>
       permissions.can(action, 'Joining'),
     );
+  // Emailing the letter acts on the record, so it needs a joining right (salary viewers may only open it).
+  const canEmailAppointmentLetter = (['Confirm Joining', 'Postpone', 'Mark Not Joined', 'Manage Onboarding', 'Create Employee'] as const).some(
+    action => permissions.can(action, 'Joining'),
+  );
   const postponeFields = useHrFormFields(settings, JOINING_POSTPONE_FORM);
   const notJoinedFields = useHrFormFields(settings, JOINING_NOT_JOINED_FORM);
   const { rows: joinings, loading } = useHrCollection<JoiningRecord>(HR_COLLECTIONS.joiningRecords);
@@ -134,6 +139,7 @@ export default function JoiningPanel({
   const [onboardingFor, setOnboardingFor] = useState<JoiningRecord | null>(null);
   // The candidate whose document upload link is being emailed from a row.
   const [linkForCandidateId, setLinkForCandidateId] = useState<string | null>(null);
+  const [appointmentEmailForId, setAppointmentEmailForId] = useState<string | null>(null);
   const canSendDocumentLink = permissions.can('Send Reminder', 'Pre-Joining');
   const [confirmFor, setConfirmFor] = useState<JoiningRecord | null>(null);
   const [postponeFor, setPostponeFor] = useState<JoiningRecord | null>(null);
@@ -250,11 +256,25 @@ export default function JoiningPanel({
         const deleteButton = <HrDeleteButton kind="joining" id={row.id} name={row.joiningNumber || row.candidateName} />;
         // A separate document from the offer letter, issued on joining (HR Settings › Appointment letter).
         const appointmentButton = canOpenAppointmentLetter ? (
-          <Button asChild size="sm" variant="outline" className="gap-1" title="Appointment letter">
-            <Link href={`/hr/joining/${row.id}/print`}>
-              <FileSignature className="h-3.5 w-3.5" /> Appointment letter
-            </Link>
-          </Button>
+          <>
+            <Button asChild size="sm" variant="outline" className="gap-1" title="Appointment letter">
+              <Link href={`/hr/joining/${row.id}/print`}>
+                <FileSignature className="h-3.5 w-3.5" /> Appointment letter
+              </Link>
+            </Button>
+            {/* Once saved (numbered), the letter can be emailed from here as well as from its page. */}
+            {canEmailAppointmentLetter && row.appointmentLetter?.referenceNo ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1"
+                title={row.appointmentEmailSentAt ? 'Email the appointment letter again' : 'Email the appointment letter'}
+                onClick={() => setAppointmentEmailForId(row.id)}
+              >
+                <Mail className="h-3.5 w-3.5" /> {row.appointmentEmailSentAt ? 'Resend letter' : 'Email letter'}
+              </Button>
+            ) : null}
+          </>
         ) : null;
         if (row.status === 'JOINED') {
           return (
@@ -408,6 +428,13 @@ export default function JoiningPanel({
         })()}
         onClose={() => setLinkForCandidateId(null)}
       />
+
+      {(() => {
+        const record = appointmentEmailForId ? joinings.find(row => row.id === appointmentEmailForId) : null;
+        if (!record) return null;
+        const candidate = candidates.find(row => row.id === record.candidateId);
+        return <AppointmentEmailDialog joining={record} fallbackEmail={candidate?.email || ''} onClose={() => setAppointmentEmailForId(null)} />;
+      })()}
 
       <ConfirmJoiningDialog
         record={confirmFor}

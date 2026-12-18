@@ -50,3 +50,32 @@ export async function requestOfferEmail(offerId: string, to?: string): Promise<O
     return { sent: false, error: 'The email could not be sent — check the connection and use Email to try again.' };
   }
 }
+
+/**
+ * Asking the server to email a joining's appointment letter (`/api/hr/appointment/email`): HR's
+ * message and the letter as a PDF. Never throws; the outcome says what happened.
+ */
+export async function requestAppointmentEmail(joiningId: string, to?: string): Promise<OfferEmailOutcome> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return { sent: false, error: 'Your session expired before the email could be sent. Sign in again and try once more.' };
+    const response = await fetch('/api/hr/appointment/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
+      body: JSON.stringify({ joiningId, ...(to ? { to } : {}) }),
+    });
+    const data = (await response.json().catch(() => ({}))) as { to?: unknown; error?: unknown; attached?: unknown; note?: unknown };
+    if (!response.ok) {
+      return { sent: false, error: typeof data.error === 'string' ? data.error : `The server answered ${response.status}.` };
+    }
+    return {
+      sent: true,
+      to: typeof data.to === 'string' ? data.to : to,
+      attached: data.attached === true,
+      note: typeof data.note === 'string' ? data.note : undefined,
+    };
+  } catch (error) {
+    console.error('[hr] Appointment letter email could not be requested', error);
+    return { sent: false, error: 'The email could not be sent — check the connection and try again.' };
+  }
+}

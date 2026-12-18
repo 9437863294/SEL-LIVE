@@ -595,6 +595,24 @@ export default function HrSettingsHub() {
               )
             }
           />
+
+          <div className="mt-3">
+            <OfferEmailSettingsSection
+              variant="appointment"
+              value={draft.offers.appointmentEmail}
+              onChange={appointmentEmail => setDraft(prev => ({ ...prev, offers: { ...prev.offers, appointmentEmail } }))}
+              canEdit={canEdit}
+              saving={savingSection === 'appointmentEmail'}
+              onSave={() =>
+                persist(
+                  'appointmentEmail',
+                  { offers: { appointmentEmail: draft.offers.appointmentEmail } },
+                  ['offers.appointmentEmail'],
+                  'Appointment letter email',
+                )
+              }
+            />
+          </div>
         </TabsContent>
 
         {/* ── Documents ── */}

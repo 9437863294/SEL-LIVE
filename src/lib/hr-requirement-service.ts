@@ -24,7 +24,7 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotification } from '@/lib/notifications';
 import { hrFormFields } from '@/lib/hr-field-control';
 import { guardInFlight } from '@/lib/hr-in-flight';
-import { sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
+import { sanitizeAppointmentEmailSettings, sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
 import {
   HR_DELETABLE,
   deletedWithMarker,
@@ -109,6 +109,7 @@ import {
   type ScreeningResult,
   type SelectionProposal,
   type StageApproverContext,
+  APPOINTMENT_LETTER_CLOSED_STATUSES,
 } from '@/lib/hr-requirement';
 import type { CandidateInviteChoice, HrDocKind, InterviewAttendance } from '@/lib/hr-policy';
 import { checklistEntryOf, documentLevelOf, documentPortalSettingsOf, isRequiredLevel, sanitizeDocumentPortalSettings } from '@/lib/hr-document-portal';
@@ -184,6 +185,7 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
       letter: sanitizeOfferLetterTemplate(saved.offers?.letter),
       appointmentLetter: sanitizeOfferLetterTemplate(saved.offers?.appointmentLetter, DEFAULT_APPOINTMENT_LETTER_TEMPLATE),
       email: sanitizeOfferEmailSettings(saved.offers?.email),
+      appointmentEmail: sanitizeAppointmentEmailSettings(saved.offers?.appointmentEmail),
     },
     documents: {
       ...base.documents,
@@ -3784,8 +3786,8 @@ async function saveOfferLetterUnguarded(
   return { referenceNo: result.reference };
 }
 
-/** Joining statuses whose appointment letter can still be saved. */
-export const APPOINTMENT_LETTER_CLOSED_STATUSES: ReadonlyArray<JoiningRecord['status']> = ['NOT_JOINED', 'OFFER_CANCELLED'];
+/** Joining statuses whose appointment letter can no longer be saved (shared with the email route). */
+export { APPOINTMENT_LETTER_CLOSED_STATUSES };
 
 /**
  * Saves a joining's appointment letter (HR Settings › Appointment letter is its template). The first

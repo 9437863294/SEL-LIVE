@@ -6,20 +6,13 @@ import {
   authenticateAccess,
   requireAccess,
 } from '@/lib/access-control-server';
-import {
-  companyContactLine,
-  companyEmailSignature,
-  companyLetterheadHtml,
-  companyTaxLine,
-  formatCompanyAddress,
-  type CompanyProfile,
-} from '@/lib/company-profile';
+import { companyEmailSignature, companyLetterheadHtml } from '@/lib/company-profile';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { HR_COLLECTIONS, type HrOffer } from '@/lib/hr-requirement';
 import { buildOfferEmail, isEmailAddress, sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
-import { letterheadImageType, letterPdfFileName, renderLetterPdf, type PdfLetterhead } from '@/lib/hr-offer-letter-pdf';
+import { letterPdfFileName, renderLetterPdf } from '@/lib/hr-offer-letter-pdf';
 import { letterRunsText } from '@/lib/hr-offer-letter';
-import { loadIssuedOfferLetter } from '@/lib/hr-offer-server';
+import { loadIssuedOfferLetter, pdfLetterhead } from '@/lib/hr-offer-server';
 import { sendEmail } from '@/lib/mail';
 import { loadEmailLogo, mailAttachmentOf, publicEmailBase } from '@/lib/email-inline-images';
 
@@ -28,44 +21,6 @@ export const dynamic = 'force-dynamic';
 
 /** Offers the candidate can still be emailed about: sent, opened, or accepted (a copy for their records). */
 const EMAILABLE_STATUSES: ReadonlyArray<HrOffer['status']> = ['SENT', 'VIEWED', 'ACCEPTED'];
-
-/** The company logo for the PDF's letterhead: PNG or JPEG only, a few seconds at most, never fatal. */
-async function fetchLogo(url: string | null): Promise<PdfLetterhead['logo']> {
-  if (!url || !/^https:\/\//i.test(url)) return null;
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!response.ok) return null;
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length > 2_000_000) return null;
-    const type = letterheadImageType(bytes);
-    return type ? { bytes, type } : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The letterhead the PDF draws: the company's name, tagline, address, tax and contact lines and logo,
- * laid out as Settings › Company Profile says. A custom (HTML) letterhead cannot be drawn in a PDF, so
- * it gets the same fields in the standard layout.
- */
-async function pdfLetterhead(profile: CompanyProfile): Promise<PdfLetterhead> {
-  const design = profile.design.letterhead;
-  return {
-    name: profile.legalName,
-    accentColor: design.accentColor,
-    headerNote: design.headerNote,
-    tagline: profile.tagline,
-    details: [
-      design.showAddress ? formatCompanyAddress(profile, { singleLine: true }) : '',
-      companyTaxLine(profile),
-      companyContactLine(profile),
-    ].filter(Boolean),
-    layout: design.layout,
-    divider: design.divider,
-    logo: design.showLogo ? await fetchLogo(profile.logoUrl) : null,
-  };
-}
 
 /** The public address of the app, for the portal link the email carries. */
 function publicBaseUrl(request: Request): string {
