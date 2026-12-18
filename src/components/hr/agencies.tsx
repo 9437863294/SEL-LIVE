@@ -1,14 +1,14 @@
 'use client';
 
 import { useMemo, useRef, useState } from 'react';
-import { Building, Loader2, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { Briefcase, Building, Building2, FileSignature, IndianRupee, Loader2, Pencil, Plus, RefreshCw } from 'lucide-react';
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { cn } from '@/lib/utils';
 import { db } from '@/lib/firebase';
 import { withCreateAudit, withUpdateAudit } from '@/lib/audit-fields';
 import { HR_COLLECTIONS, hrStatusLabel, roundPercent, type HrSettings, type RecruitmentAgency } from '@/lib/hr-requirement';
@@ -17,12 +17,21 @@ import { AGENCY_FORM } from '@/lib/hr-fields/agency';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogSection,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
+import {
   HrDataList,
   HrEmptyState,
   HrLoader,
   Money,
   hrBadgeTone,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
@@ -254,33 +263,57 @@ function AgencyDialog({
 
   if (!open) return null;
 
+  const roles = form.permittedRoles
+    .split(',')
+    .map(entry => entry.trim())
+    .filter(Boolean);
+  const gap = fields.missing({
+    contactPerson: form.contactPerson,
+    mobile: form.mobile,
+    email: form.email,
+    gstin: form.gstin,
+    agreementRef: form.agreementRef,
+    validFrom: form.validFrom,
+    validUntil: form.validUntil,
+    feeType: form.feeType,
+    // Only the fee field the fee type shows is asked for.
+    ...(form.feeType === 'Flat Fee' ? { flatFee: form.flatFee } : { feePercent: form.feePercent }),
+    replacementGuaranteeDays: form.replacementGuaranteeDays,
+    paymentTermsDays: form.paymentTermsDays,
+    status: form.status,
+    permittedRoles: roles,
+    address: form.address,
+    notes: form.notes,
+  });
+  const name = form.name.trim();
+  /** What still stands between the form and Save; null when it can be saved. */
+  const blocker = !name ? `Enter the ${fields.field('name').label.toLowerCase()}.` : gap ? `${gap} is required.` : null;
+  const anyShown = (...keys: Array<Parameters<typeof fields.shows>[0]>) => keys.some(key => fields.shows(key));
+
+  /* The side summary. */
+  const feeKey = form.feeType === 'Flat Fee' ? 'flatFee' : 'feePercent';
+  const feeLine =
+    form.feeType === 'Flat Fee'
+      ? Number(form.flatFee)
+        ? `₹${Number(form.flatFee).toLocaleString('en-IN')} flat`
+        : ''
+      : Number(form.feePercent)
+        ? `${form.feePercent}% of CTC`
+        : '';
+  const days = (value: string) => (Number(value) ? `${Number(value)} days` : '');
+  const day = (value: string) => {
+    if (!value) return '…';
+    const parsed = new Date(`${value}T00:00:00`);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  const validity = form.validFrom || form.validUntil ? `${day(form.validFrom)} – ${day(form.validUntil)}` : '';
+
   const submit = async () => {
     if (!actor) return;
     if (!form.name.trim()) {
       toast({ title: 'Enter the agency name', variant: 'destructive' });
       return;
     }
-    const gap = fields.missing({
-      contactPerson: form.contactPerson,
-      mobile: form.mobile,
-      email: form.email,
-      gstin: form.gstin,
-      agreementRef: form.agreementRef,
-      validFrom: form.validFrom,
-      validUntil: form.validUntil,
-      feeType: form.feeType,
-      // Only the fee field the fee type shows is asked for.
-      ...(form.feeType === 'Flat Fee' ? { flatFee: form.flatFee } : { feePercent: form.feePercent }),
-      replacementGuaranteeDays: form.replacementGuaranteeDays,
-      paymentTermsDays: form.paymentTermsDays,
-      status: form.status,
-      permittedRoles: form.permittedRoles
-        .split(',')
-        .map(entry => entry.trim())
-        .filter(Boolean),
-      address: form.address,
-      notes: form.notes,
-    });
     if (gap) {
       toast({ title: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -305,10 +338,7 @@ function AgencyDialog({
         flatFee: Number(form.flatFee) || 0,
         replacementGuaranteeDays: Number(form.replacementGuaranteeDays) || 0,
         paymentTermsDays: Number(form.paymentTermsDays) || 0,
-        permittedRoles: form.permittedRoles
-          .split(',')
-          .map(entry => entry.trim())
-          .filter(Boolean),
+        permittedRoles: roles,
         status: form.status,
         notes: form.notes,
       };
@@ -338,107 +368,162 @@ function AgencyDialog({
   };
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{agency ? 'Edit agency' : 'Add agency'}</DialogTitle>
-          <DialogDescription>Spec section 47 — agreement, fee structure and replacement guarantee.</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.bodyGrid}>
-          <HrControlledField setting={fields.field('name')}>
-            <Input value={form.name} onChange={event => set('name', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('contactPerson')}>
-            <Input value={form.contactPerson} onChange={event => set('contactPerson', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('mobile')}>
-            <Input value={form.mobile} onChange={event => set('mobile', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('email')}>
-            <Input type="email" value={form.email} onChange={event => set('email', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('gstin')}>
-            <Input value={form.gstin} onChange={event => set('gstin', event.target.value.toUpperCase())} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('agreementRef')}>
-            <Input value={form.agreementRef} onChange={event => set('agreementRef', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('validFrom')}>
-            <Input type="date" value={form.validFrom} onChange={event => set('validFrom', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('validUntil')}>
-            <Input type="date" value={form.validUntil} onChange={event => set('validUntil', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('feeType')}>
-            <Select value={form.feeType} onValueChange={value => set('feeType', value as typeof form.feeType)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="Percentage of CTC">Percentage of CTC</SelectItem>
-                <SelectItem value="Flat Fee">Flat fee</SelectItem>
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          {form.feeType === 'Percentage of CTC' ? (
-            <HrControlledField setting={fields.field('feePercent')}>
-              <Input type="number" inputMode="decimal" value={form.feePercent} onChange={event => set('feePercent', event.target.value)} />
-            </HrControlledField>
-          ) : (
-            <HrControlledField setting={fields.field('flatFee')}>
-              <Input type="number" inputMode="decimal" value={form.flatFee} onChange={event => set('flatFee', event.target.value)} />
-            </HrControlledField>
-          )}
-          <HrControlledField setting={fields.field('replacementGuaranteeDays')}>
-            <Input
-              type="number"
-              inputMode="decimal"
-              value={form.replacementGuaranteeDays}
-              onChange={event => set('replacementGuaranteeDays', event.target.value)}
-            />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('paymentTermsDays')}>
-            <Input type="number" inputMode="decimal" value={form.paymentTermsDays} onChange={event => set('paymentTermsDays', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('status')}>
-            <Select value={form.status} onValueChange={value => set('status', value as RecruitmentAgency['status'])}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="Active">Active</SelectItem>
-                <SelectItem value="Inactive">Inactive</SelectItem>
-                <SelectItem value="Blacklisted">Blacklisted</SelectItem>
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('permittedRoles')} className="sm:col-span-2">
-            {/* Picked from the designations (HR Settings › Masters); held as a list in the form. */}
-            <HrMultiPicker
-              options={Array.from(
-                new Set([
-                  ...settings.masters.designations,
-                  ...form.permittedRoles.split(',').map(entry => entry.trim()).filter(Boolean),
-                ]),
-              ).map(value => ({ value, label: value }))}
-              value={form.permittedRoles.split(',').map(entry => entry.trim()).filter(Boolean)}
-              onChange={roles => set('permittedRoles', roles.join(', '))}
-              placeholder="Add a designation…"
-              emptyText="Any role."
-            />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
-            <Textarea rows={2} value={form.address} onChange={event => set('address', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('notes')} className="sm:col-span-2">
-            <Textarea rows={2} value={form.notes} onChange={event => set('notes', event.target.value)} />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !form.name.trim()} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · TALENT"
+      title={agency ? 'Edit agency' : 'Add agency'}
+      subtitle="Agreement, fee structure and replacement guarantee."
+      size="lg"
+      preventClose={saving}
+      onSubmit={() => {
+        if (saving || !form.name.trim()) return;
+        void submit();
+      }}
+      message={blocker || (agency ? `Saves the changes to ${name}.` : `Adds ${name} to the agencies.`)}
+      messageTone={blocker ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving || !form.name.trim()} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogProfile name={form.name} line={form.contactPerson.trim() || undefined} placeholder={agency ? 'Agency' : 'New agency'} />
+          <HrDialogAsideCard title="At a glance">
+            {fields.shows(feeKey) && <HrGlanceRow label="Fee" value={feeLine} />}
+            {fields.shows('replacementGuaranteeDays') && <HrGlanceRow label="Replacement guarantee" value={days(form.replacementGuaranteeDays)} />}
+            {fields.shows('paymentTermsDays') && <HrGlanceRow label="Payment terms" value={days(form.paymentTermsDays)} />}
+            {anyShown('validFrom', 'validUntil') && <HrGlanceRow label="Agreement valid" value={validity} />}
+            {fields.shows('permittedRoles') && (
+              <HrGlanceRow label="Roles permitted" value={roles.length ? `${roles.length} ${roles.length === 1 ? 'designation' : 'designations'}` : 'Any role'} />
+            )}
+            {fields.shows('status') && <HrGlanceRow label="Status" value={form.status} />}
+            {agency && <HrGlanceRow label="Joined" value={`${agency.joinedCount || 0} of ${agency.submittedCount || 0} submitted`} />}
+          </HrDialogAsideCard>
+          <HrDialogHint title="Performance figures">
+            Submitted, shortlisted, interviewed, offered and joined are worked out from the applications each agency
+            submitted, so they are not typed in here.
+          </HrDialogHint>
+        </>
+      }
+    >
+      <HrDialogSection tone="violet" icon={Building2} title="Agency & contact">
+        <HrControlledField setting={fields.field('name')}>
+          <Input className={HR_DIALOG_FIELD} value={form.name} onChange={event => set('name', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('contactPerson')}>
+          <Input className={HR_DIALOG_FIELD} value={form.contactPerson} onChange={event => set('contactPerson', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('mobile')}>
+          <Input className={HR_DIALOG_FIELD} value={form.mobile} onChange={event => set('mobile', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('email')}>
+          <Input type="email" className={HR_DIALOG_FIELD} value={form.email} onChange={event => set('email', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
+          <Textarea rows={2} className={HR_DIALOG_FIELD} value={form.address} onChange={event => set('address', event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection
+        tone="blue"
+        icon={FileSignature}
+        title="Agreement & status"
+        hidden={!anyShown('gstin', 'agreementRef', 'validFrom', 'validUntil', 'status')}
+      >
+        <HrControlledField setting={fields.field('gstin')}>
+          <Input className={HR_DIALOG_FIELD} value={form.gstin} onChange={event => set('gstin', event.target.value.toUpperCase())} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('agreementRef')}>
+          <Input className={HR_DIALOG_FIELD} value={form.agreementRef} onChange={event => set('agreementRef', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('validFrom')}>
+          <Input type="date" className={HR_DIALOG_FIELD} value={form.validFrom} onChange={event => set('validFrom', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('validUntil')}>
+          <Input type="date" className={HR_DIALOG_FIELD} value={form.validUntil} onChange={event => set('validUntil', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('status')}>
+          <Select value={form.status} onValueChange={value => set('status', value as RecruitmentAgency['status'])}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="Active">Active</SelectItem>
+              <SelectItem value="Inactive">Inactive</SelectItem>
+              <SelectItem value="Blacklisted">Blacklisted</SelectItem>
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection
+        tone="amber"
+        icon={IndianRupee}
+        title="Fees & terms"
+        hidden={!anyShown('feeType', feeKey, 'replacementGuaranteeDays', 'paymentTermsDays')}
+      >
+        <HrControlledField setting={fields.field('feeType')}>
+          <Select value={form.feeType} onValueChange={value => set('feeType', value as typeof form.feeType)}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="Percentage of CTC">Percentage of CTC</SelectItem>
+              <SelectItem value="Flat Fee">Flat fee</SelectItem>
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        {form.feeType === 'Percentage of CTC' ? (
+          <HrControlledField setting={fields.field('feePercent')}>
+            <Input type="number" inputMode="decimal" className={HR_DIALOG_FIELD} value={form.feePercent} onChange={event => set('feePercent', event.target.value)} />
+          </HrControlledField>
+        ) : (
+          <HrControlledField setting={fields.field('flatFee')}>
+            <Input type="number" inputMode="decimal" className={HR_DIALOG_FIELD} value={form.flatFee} onChange={event => set('flatFee', event.target.value)} />
+          </HrControlledField>
+        )}
+        <HrControlledField setting={fields.field('replacementGuaranteeDays')}>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={form.replacementGuaranteeDays}
+            onChange={event => set('replacementGuaranteeDays', event.target.value)}
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('paymentTermsDays')}>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={form.paymentTermsDays}
+            onChange={event => set('paymentTermsDays', event.target.value)}
+          />
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="mint" icon={Briefcase} title="Roles & notes" columns={1} hidden={!anyShown('permittedRoles', 'notes')}>
+        <HrControlledField setting={fields.field('permittedRoles')}>
+          {/* Picked from the designations (HR Settings › Masters); held as a list in the form. */}
+          <HrMultiPicker
+            options={Array.from(new Set([...settings.masters.designations, ...roles])).map(value => ({ value, label: value }))}
+            value={roles}
+            onChange={picked => set('permittedRoles', picked.join(', '))}
+            placeholder="Add a designation…"
+            emptyText="Any role."
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('notes')}>
+          <Textarea rows={2} className={HR_DIALOG_FIELD} value={form.notes} onChange={event => set('notes', event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

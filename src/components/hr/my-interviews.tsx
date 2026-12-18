@@ -1,11 +1,10 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { CalendarCheck, Loader2, Lock, MapPin, Phone, ShieldCheck, Star, Video } from 'lucide-react';
+import { CalendarCheck, History, Loader2, Lock, MapPin, MessageSquareText, Phone, ShieldCheck, Star, ThumbsUp, Video } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import Link from 'next/link';
@@ -33,8 +32,20 @@ import {
 import { HrControlError, submitInterviewFeedback, type HrActor } from '@/lib/hr-requirement-service';
 import { isHrFieldEmpty } from '@/lib/hr-field-control';
 import { INTERVIEW_FEEDBACK_FORM, type InterviewFeedbackFieldKey } from '@/lib/hr-fields/interview';
-import { HrAlertNotice, HrEmptyState, HrField, HrLoader, HrSection, hrBadgeTone, hrDialog } from './hr-ui';
+import { HrAlertNotice, HrEmptyState, HrField, HrLoader, HrSection, hrBadgeTone } from './hr-ui';
 import { HrFieldLabel, useHrFormFields } from './hr-fields';
+import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogProgress,
+  HrDialogSection,
+  HrDialogSections,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { ResumeLink } from './resume-file';
 import { HrHeroBanner } from './hr-hero';
@@ -396,35 +407,131 @@ function FeedbackDialog({
 
   if (!interview) return null;
 
+  const showsStrengths = showsField('strengths', existing?.strengths);
+  const showsConcerns = showsField('concerns', existing?.concerns);
+  const showsComments = commentsField.visible || (readOnly && !isHrFieldEmpty(existing?.comments));
+  const ratedCount = shownCriteria.filter(criterion => Number(activeRatings[criterion]) > 0).length;
+
+  // The footer's live line: what still stands between the panel member and submitting.
+  const gapNow = readOnly
+    ? null
+    : revising && !revisionReason.trim()
+      ? `${fields.field('revisionReason').label} is required.`
+      : !recommendation
+        ? 'Select your recommendation.'
+        : (() => {
+            const gap = fields.missing({
+              technicalKnowledge: ratings.technicalKnowledge,
+              relevantExperience: ratings.relevantExperience,
+              problemSolving: ratings.problemSolving,
+              communication: ratings.communication,
+              leadership: ratings.leadership,
+              roleSuitability: ratings.roleSuitability,
+              cultureBehaviour: ratings.cultureBehaviour,
+              strengths,
+              concerns,
+              comments,
+            });
+            if (gap) return `${gap} is required.`;
+            if (rejectionNeedsComments && !comments.trim()) return `${commentsField.label} is required when you do not recommend the candidate.`;
+            return null;
+          })();
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{interview.candidateName} — {interview.round}</DialogTitle>
-          <DialogDescription>
-            {interview.designation || 'Role not stated'} · {interview.requirementNumber}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {readOnly && (
-            <HrAlertNotice tone="blue" title="Submitted">
-              Recorded {existing?.submittedAt?.toDate?.().toLocaleString('en-IN') || 'earlier'}
-              {existing?.revisionNumber && existing.revisionNumber > 1 ? ` · revision ${existing.revisionNumber}` : ''}. Submitted
-              feedback cannot be edited.
-            </HrAlertNotice>
+    <HrThemedDialog
+      open
+      onOpenChange={next => {
+        if (!next) onClose();
+      }}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`${interview.candidateName} — ${interview.round}`}
+      subtitle={`${interview.designation || 'Role not stated'} · ${interview.requirementNumber}`}
+      size="lg"
+      preventClose={saving}
+      message={
+        readOnly
+          ? canRevise
+            ? 'Submitted. A revision is stored beside the original.'
+            : 'Submitted feedback is locked.'
+          : gapNow || `Ready to ${revising ? 'submit the revision' : 'submit'}.`
+      }
+      messageTone={readOnly ? 'muted' : gapNow ? 'warn' : 'ok'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Close
+          </Button>
+          {readOnly ? (
+            canRevise ? (
+              <Button type="button" variant="outline" onClick={startRevision}>
+                Submit a revision
+              </Button>
+            ) : (
+              <Button type="button" disabled className={cn('gap-2', HR_DIALOG_PRIMARY)}>
+                <Lock className="h-4 w-4" /> Locked
+              </Button>
+            )
+          ) : (
+            <Button
+              type="button"
+              onClick={submit}
+              disabled={saving || !recommendation || (revising && !revisionReason.trim())}
+              className={cn('gap-2', HR_DIALOG_PRIMARY)}
+            >
+              {saving && <Loader2 className="h-4 w-4 animate-spin" />} {revising ? 'Submit revision' : 'Submit feedback'}
+            </Button>
           )}
+        </>
+      }
+      aside={
+        <>
+          <HrDialogProfile name={interview.candidateName} line={interview.designation || 'Role not stated'} placeholder="Candidate" />
+          <HrDialogAsideCard title="At a glance">
+            {shownCriteria.length > 0 && (
+              <HrDialogProgress value={ratedCount} max={shownCriteria.length} label={`${ratedCount} of ${shownCriteria.length} rated`} />
+            )}
+            <HrGlanceRow label="Round" value={interview.round} />
+            <HrGlanceRow label="Scheduled" value={interview.scheduledAt ? formatWhen(interview.scheduledAt) : undefined} />
+            <HrGlanceRow label="Requirement" value={interview.requirementNumber} />
+            <HrGlanceRow label="Recommendation" value={activeRecommendation || undefined} />
+          </HrDialogAsideCard>
+          {!readOnly && (
+            <HrDialogHint title="Before submitting">
+              Your evaluation is timestamped and cannot be edited once submitted. A correction is stored as a new revision beside the
+              original.
+            </HrDialogHint>
+          )}
+        </>
+      }
+    >
+      {readOnly && (
+        <HrAlertNotice tone="blue" title="Submitted">
+          Recorded {existing?.submittedAt?.toDate?.().toLocaleString('en-IN') || 'earlier'}
+          {existing?.revisionNumber && existing.revisionNumber > 1 ? ` · revision ${existing.revisionNumber}` : ''}. Submitted
+          feedback cannot be edited.
+        </HrAlertNotice>
+      )}
 
-          {revising && (
-            <div>
+      <HrDialogSections>
+        {revising && (
+          <HrDialogSection tone="amber" icon={History} title="Revision" columns={1}>
+            <div className="min-w-0">
               <HrFieldLabel
                 setting={fields.field('revisionReason')}
                 tip="The original evaluation is kept; this is stored beside it as a new revision."
               />
-              <Textarea rows={2} value={revisionReason} onChange={event => setRevisionReason(event.target.value)} />
+              <Textarea rows={2} className={FEEDBACK_FIELD} value={revisionReason} onChange={event => setRevisionReason(event.target.value)} />
             </div>
-          )}
+          </HrDialogSection>
+        )}
 
+        <HrDialogSection
+          tone="violet"
+          icon={Star}
+          title="Ratings"
+          columns={1}
+          hidden={shownCriteria.length === 0 && !fields.shows('averageScore')}
+        >
           {/* 1–5 rating rows. Buttons rather than a slider: a panel member on a phone between two
               interviews should be able to tap seven scores without dragging anything. */}
           {shownCriteria.length > 0 && (
@@ -450,10 +557,10 @@ function FeedbackDialog({
                             disabled={readOnly}
                             onClick={() => setRatings(current => ({ ...current, [criterion]: value }))}
                             className={cn(
-                              'h-8 w-8 rounded-md border text-xs font-semibold transition-colors',
+                              'h-8 w-8 rounded-[9px] border text-xs font-semibold transition-colors',
                               selected
-                                ? 'border-indigo-500 bg-indigo-500 text-white'
-                                : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300',
+                                ? 'border-[#7545d6] bg-[#7545d6] text-white'
+                                : 'border-[#e0e2eb] bg-[#fafbfe] text-slate-600 hover:border-[#b9a5ea]',
                               readOnly && 'cursor-default opacity-80',
                             )}
                           >
@@ -469,25 +576,27 @@ function FeedbackDialog({
           )}
 
           {fields.shows('averageScore') && (
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+            <div className="flex items-center justify-between rounded-[10px] bg-[#f4f1fd] px-3 py-2">
               <span className="flex min-w-0 items-center gap-1">
                 <span className="text-xs font-medium text-slate-600">{fields.field('averageScore').label}</span>
                 {fields.field('averageScore').help ? (
                   <InfoTip label={`About “${fields.field('averageScore').label}”`}>{fields.field('averageScore').help}</InfoTip>
                 ) : null}
               </span>
-              <span className="text-sm font-semibold tabular-nums text-slate-800">{score || '—'}/5</span>
+              <span className="text-sm font-semibold tabular-nums text-[#6843b7]">{score || '—'}/5</span>
             </div>
           )}
+        </HrDialogSection>
 
-          <div>
+        <HrDialogSection tone="blue" icon={ThumbsUp} title="Recommendation" columns={1}>
+          <div className="min-w-0">
             <HrFieldLabel setting={fields.field('recommendation')} />
             <Select
               value={activeRecommendation || ''}
               onValueChange={value => setRecommendation(value as InterviewRecommendation)}
               disabled={readOnly}
             >
-              <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+              <SelectTrigger className={cn(FEEDBACK_FIELD, 'text-left')}><SelectValue placeholder="Select" /></SelectTrigger>
               <SelectContent>
                 {INTERVIEW_RECOMMENDATIONS.map(value => (
                   <SelectItem key={value} value={value}>{value}</SelectItem>
@@ -495,24 +604,33 @@ function FeedbackDialog({
               </SelectContent>
             </Select>
           </div>
+        </HrDialogSection>
 
-          {showsField('strengths', existing?.strengths) && (
-            <div>
+        <HrDialogSection
+          tone="mint"
+          icon={MessageSquareText}
+          title="Notes"
+          columns={1}
+          hidden={!showsStrengths && !showsConcerns && !showsComments}
+        >
+          {showsStrengths && (
+            <div className="min-w-0">
               <HrFieldLabel setting={fields.field('strengths')} />
-              <Textarea rows={2} value={readOnly ? existing?.strengths || '' : strengths} onChange={event => setStrengths(event.target.value)} disabled={readOnly} />
+              <Textarea rows={2} className={FEEDBACK_FIELD} value={readOnly ? existing?.strengths || '' : strengths} onChange={event => setStrengths(event.target.value)} disabled={readOnly} />
             </div>
           )}
-          {showsField('concerns', existing?.concerns) && (
-            <div>
+          {showsConcerns && (
+            <div className="min-w-0">
               <HrFieldLabel setting={fields.field('concerns')} />
-              <Textarea rows={2} value={readOnly ? existing?.concerns || '' : concerns} onChange={event => setConcerns(event.target.value)} disabled={readOnly} />
+              <Textarea rows={2} className={FEEDBACK_FIELD} value={readOnly ? existing?.concerns || '' : concerns} onChange={event => setConcerns(event.target.value)} disabled={readOnly} />
             </div>
           )}
-          {(commentsField.visible || (readOnly && !isHrFieldEmpty(existing?.comments))) && (
-            <div>
+          {showsComments && (
+            <div className="min-w-0">
               <HrFieldLabel setting={commentsField} />
               <Textarea
                 rows={3}
+                className={FEEDBACK_FIELD}
                 value={readOnly ? existing?.comments || '' : comments}
                 onChange={event => setComments(event.target.value)}
                 disabled={readOnly}
@@ -520,25 +638,11 @@ function FeedbackDialog({
               />
             </div>
           )}
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Close</Button>
-          {readOnly ? (
-            canRevise ? (
-              <Button variant="outline" onClick={startRevision}>Submit a revision</Button>
-            ) : (
-              <Button disabled className="gap-2">
-                <Lock className="h-4 w-4" /> Locked
-              </Button>
-            )
-          ) : (
-            <Button onClick={submit} disabled={saving || !recommendation || (revising && !revisionReason.trim())} className="gap-2">
-              {saving && <Loader2 className="h-4 w-4 animate-spin" />} {revising ? 'Submit revision' : 'Submit feedback'}
-            </Button>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
+
+/** The feedback form's inputs: the HR dialog fields, spaced below their label. */
+const FEEDBACK_FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ComponentProps } from 'react';
 import Link from 'next/link';
 import {
   ArrowUpRight,
@@ -21,17 +21,18 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Star,
   User,
   Users,
 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { useUiText } from '@/hooks/use-company-profile';
 import {
   HR_COLLECTIONS,
   RECRUITMENT_SOURCES,
@@ -52,8 +53,19 @@ import { cn } from '@/lib/utils';
 import type { UploadedResume } from '@/lib/hr-resume';
 import { ResumeUploadField } from './resume-file';
 import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
-import { HrFormSection, HrAdornedInput } from './hr-form-kit';
-import { FormDialog } from '@/components/shared/form-dialog';
+import { HrAdornedInput } from './hr-form-kit';
+import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogProgress,
+  HrDialogSection,
+  HrDialogSections,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
   HrAlertNotice,
@@ -61,7 +73,6 @@ import {
   HrEmptyState,
   HrLoader,
   SensitiveMoney,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
@@ -572,6 +583,22 @@ export default function CandidateDatabase() {
 
 const REACHABLE_TIP = 'A candidate needs a mobile number or an email address: fill in at least one.';
 
+/** The dialog design's field look, a little below its label. */
+const FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');
+/** HrSuggestInput and the resume link take no className: their inputs are styled from a wrapper. */
+const INNER_FIELDS = '[&_input]:rounded-[9px] [&_input]:border-[#e0e2eb] [&_input]:bg-[#fafbfe] [&_input]:text-[#25263e]';
+
+/** HrAdornedInput (₹ before, "yrs" after) in the dialog's field look. */
+function DialogAdornedInput({ className, ...props }: ComponentProps<typeof HrAdornedInput>) {
+  return (
+    <div className="mt-1.5">
+      <HrAdornedInput {...props} className={cn(HR_DIALOG_FIELD, className)} />
+    </div>
+  );
+}
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
 export function AddCandidateDialog({
   open,
   onOpenChange,
@@ -584,6 +611,7 @@ export function AddCandidateDialog({
   settings: HrSettings;
 }) {
   const { toast } = useToast();
+  const uiText = useUiText();
   const { actor } = useHrConfig();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, CANDIDATE_FORM);
@@ -629,34 +657,37 @@ export function AddCandidateDialog({
 
   const exactDuplicate = duplicates.find(match => match.confidence === 'exact');
 
+  const skills = form.skills
+    .split(',')
+    .map(entry => entry.trim())
+    .filter(Boolean);
+  // The first required field still empty (Settings › Form fields): checked again on submit, and shown
+  // in the footer as the recruiter types.
+  const gap = fields.missing({
+    mobile: form.mobile,
+    email: form.email,
+    dateOfBirth: form.dateOfBirth,
+    currentCompany: form.currentCompany,
+    currentDesignation: form.currentDesignation,
+    currentLocation: form.currentLocation,
+    address: form.address,
+    source: form.source,
+    totalExperienceYears: form.totalExperienceYears,
+    relevantExperienceYears: form.relevantExperienceYears,
+    currentCtc: form.currentCtc,
+    expectedCtc: form.expectedCtc,
+    noticePeriodDays: form.noticePeriodDays,
+    qualification: form.qualification,
+    skills,
+    resume: resume ?? form.resumeUrl,
+    sourceDetail: form.sourceDetail,
+  });
+
   const submit = async () => {
     if (!actor) {
       toast({ title: 'Not signed in', description: 'Sign in again to continue.', variant: 'destructive' });
       return;
     }
-    const skills = form.skills
-      .split(',')
-      .map(entry => entry.trim())
-      .filter(Boolean);
-    const gap = fields.missing({
-      mobile: form.mobile,
-      email: form.email,
-      dateOfBirth: form.dateOfBirth,
-      currentCompany: form.currentCompany,
-      currentDesignation: form.currentDesignation,
-      currentLocation: form.currentLocation,
-      address: form.address,
-      source: form.source,
-      totalExperienceYears: form.totalExperienceYears,
-      relevantExperienceYears: form.relevantExperienceYears,
-      currentCtc: form.currentCtc,
-      expectedCtc: form.expectedCtc,
-      noticePeriodDays: form.noticePeriodDays,
-      qualification: form.qualification,
-      skills,
-      resume: resume ?? form.resumeUrl,
-      sourceDetail: form.sourceDetail,
-    });
     if (gap) {
       toast({ title: 'Could not add the candidate', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -706,18 +737,93 @@ export function AddCandidateDialog({
   // Sections whose every field is switched off in Settings › Form fields are left out whole.
   const anyShown = (...keys: Parameters<typeof fields.shows>[0][]) => keys.some(key => fields.shows(key));
 
+  const submitDisabled = resumeUploading || !form.name.trim() || (!form.mobile.trim() && !form.email.trim());
+
+  // "At a glance": the sections on the form, and which of them have anything typed in.
+  const sections = [
+    { shown: true, started: Boolean(form.name.trim() || form.mobile.trim() || form.email.trim() || form.dateOfBirth || form.address.trim()) },
+    {
+      shown: anyShown('currentCompany', 'currentDesignation', 'currentLocation', 'noticePeriodDays'),
+      started: Boolean(form.currentCompany.trim() || form.currentDesignation.trim() || form.currentLocation.trim() || form.noticePeriodDays),
+    },
+    {
+      shown: anyShown('totalExperienceYears', 'relevantExperienceYears', 'currentCtc', 'expectedCtc'),
+      started: Boolean(form.totalExperienceYears || form.relevantExperienceYears || form.currentCtc || form.expectedCtc),
+    },
+    { shown: anyShown('qualification', 'skills'), started: Boolean(form.qualification.trim() || skills.length) },
+    { shown: fields.shows('resume'), started: Boolean(resume || form.resumeUrl.trim()) },
+    // The source has a default, so it counts once it is changed or detailed.
+    { shown: anyShown('source', 'sourceDetail'), started: Boolean(form.source !== 'Direct Application' || form.sourceDetail.trim()) },
+  ].filter(section => section.shown);
+  const startedCount = sections.filter(section => section.started).length;
+
+  const totalYears = Number(form.totalExperienceYears) || 0;
+  const noticeDays = Number(form.noticePeriodDays) || 0;
+  const expectedCtc = Number(form.expectedCtc) || 0;
+
+  const message = resumeUploading
+    ? 'Uploading the resume…'
+    : !form.name.trim()
+      ? 'Enter the candidate name to continue.'
+      : !form.mobile.trim() && !form.email.trim()
+        ? 'Add a mobile number or an email address to continue.'
+        : gap
+          ? `${gap} is required.`
+          : exactDuplicate
+            ? `${exactDuplicate.candidate.name} already has a profile — check the match above before adding.`
+            : `Ready to add ${form.name.trim()}.`;
+  const messageTone = resumeUploading ? 'muted' : submitDisabled || gap || exactDuplicate ? 'warn' : 'ok';
+
+  const aside = (
+    <>
+      <HrDialogProfile
+        name={form.name}
+        line={fields.shows('currentDesignation') ? form.currentDesignation.trim() || 'Designation not entered' : undefined}
+      />
+      <HrDialogAsideCard title="Candidate at a glance">
+        <HrDialogProgress value={startedCount} max={sections.length} label={`${startedCount} of ${sections.length} sections started`} />
+        <div>
+          {fields.shows('currentLocation') && <HrGlanceRow label="Location" value={form.currentLocation.trim()} />}
+          {fields.shows('totalExperienceYears') && <HrGlanceRow label="Experience" value={totalYears ? plural(totalYears, 'year', 'years') : ''} />}
+          {fields.shows('noticePeriodDays') && <HrGlanceRow label="Notice" value={noticeDays ? plural(noticeDays, 'day', 'days') : ''} />}
+          {fields.shows('expectedCtc') && <HrGlanceRow label="Expected CTC" value={expectedCtc ? `₹${expectedCtc.toLocaleString('en-IN')}` : ''} />}
+          {fields.shows('source') && <HrGlanceRow label="Source" value={form.source} />}
+          {fields.shows('resume') && <HrGlanceRow label="Resume" value={resume?.resumeFileName || (form.resumeUrl.trim() ? 'Link added' : '')} />}
+        </div>
+      </HrDialogAsideCard>
+      <HrDialogHint>
+        Check for existing candidate records using the mobile number or email. Any match shows above the form as you type.
+      </HrDialogHint>
+    </>
+  );
+
   return (
-    <FormDialog
+    <HrThemedDialog
       open={open}
       onOpenChange={onOpenChange}
+      eyebrow="PEOPLE & CULTURE · TALENT ACQUISITION"
+      title="Add Candidate"
+      subtitle="One profile per person. Build a reusable talent record."
       size="xl"
-      title="Add candidate"
-      description="One profile per person — they can then be put forward for any requirement."
-      onSubmit={() => submit()}
-      submitting={saving}
-      submitDisabled={resumeUploading || !form.name.trim() || (!form.mobile.trim() && !form.email.trim())}
-      submitLabel={resumeUploading ? 'Uploading resume…' : 'Add candidate'}
-      bodyClassName="space-y-3"
+      aside={aside}
+      message={message}
+      messageTone={messageTone}
+      preventClose={saving}
+      onSubmit={() => {
+        if (saving || submitDisabled) return;
+        void submit();
+      }}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
+            {uiText('cancel')}
+          </Button>
+          <Button type="submit" disabled={saving || submitDisabled} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
+            {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
+            {resumeUploading ? 'Uploading resume…' : 'Add candidate'}
+          </Button>
+        </>
+      }
     >
       {duplicates.length > 0 && (
         <HrAlertNotice tone={exactDuplicate ? 'rose' : 'amber'} title={exactDuplicate ? 'Candidate already exists' : 'Possible match'}>
@@ -740,123 +846,176 @@ export function AddCandidateDialog({
         </HrAlertNotice>
       )}
 
-      <HrFormSection icon={User} title="Contact" tip={REACHABLE_TIP}>
-        <HrControlledField setting={fields.field('name')} className="sm:col-span-2">
-          <Input value={form.name} onChange={event => set('name', event.target.value)} placeholder="Full name, as on their documents" />
-        </HrControlledField>
-        {showMobile && (
-          <div className="min-w-0">
-            <HrFieldLabel setting={fields.field('mobile')} />
-            <HrAdornedInput
-              prefix="+91"
-              inputMode="tel"
-              value={form.mobile}
-              onChange={event => set('mobile', event.target.value)}
-              placeholder="10-digit mobile"
+      <HrDialogSections columns={2}>
+        <HrDialogSection tone="violet" icon={User} title="Contact" tip={REACHABLE_TIP} wide>
+          <HrControlledField setting={fields.field('name')} className="sm:col-span-2">
+            <Input className={FIELD} value={form.name} onChange={event => set('name', event.target.value)} placeholder="Full name, as on their documents" />
+          </HrControlledField>
+          {showMobile && (
+            <div className="min-w-0">
+              <HrFieldLabel setting={fields.field('mobile')} />
+              <DialogAdornedInput
+                prefix="+91"
+                inputMode="tel"
+                value={form.mobile}
+                onChange={event => set('mobile', event.target.value)}
+                placeholder="10-digit mobile"
+              />
+            </div>
+          )}
+          <HrControlledField setting={fields.field('email')}>
+            <Input className={FIELD} type="email" value={form.email} onChange={event => set('email', event.target.value)} placeholder="name@example.com" />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('dateOfBirth')}>
+            <Input className={FIELD} type="date" value={form.dateOfBirth} onChange={event => set('dateOfBirth', event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
+            <Textarea
+              className={FIELD}
+              rows={2}
+              value={form.address}
+              onChange={event => set('address', event.target.value)}
+              placeholder="House / street, town, district, state, PIN"
+            />
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection
+          tone="blue"
+          icon={Briefcase}
+          title="Current job"
+          hidden={!anyShown('currentCompany', 'currentDesignation', 'currentLocation', 'noticePeriodDays')}
+        >
+          <HrControlledField setting={fields.field('currentCompany')}>
+            <Input className={FIELD} value={form.currentCompany} onChange={event => set('currentCompany', event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('currentDesignation')}>
+            <div className={cn('mt-1.5', INNER_FIELDS)}>
+              <HrSuggestInput
+                value={form.currentDesignation}
+                onChange={value => set('currentDesignation', value)}
+                suggestions={settings.masters.designations}
+                placeholder="Pick or type"
+              />
+            </div>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('currentLocation')}>
+            <Input className={FIELD} value={form.currentLocation} onChange={event => set('currentLocation', event.target.value)} placeholder="Town / city" />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('noticePeriodDays')}>
+            <DialogAdornedInput
+              suffix="days"
+              type="number"
+              inputMode="numeric"
+              value={form.noticePeriodDays}
+              onChange={event => set('noticePeriodDays', event.target.value)}
+            />
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection
+          tone="amber"
+          icon={IndianRupee}
+          title="Experience & pay"
+          hidden={!anyShown('totalExperienceYears', 'relevantExperienceYears', 'currentCtc', 'expectedCtc')}
+        >
+          <HrControlledField setting={fields.field('totalExperienceYears')}>
+            <DialogAdornedInput
+              suffix="yrs"
+              type="number"
+              inputMode="decimal"
+              value={form.totalExperienceYears}
+              onChange={event => set('totalExperienceYears', event.target.value)}
+            />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('relevantExperienceYears')}>
+            <DialogAdornedInput
+              suffix="yrs"
+              type="number"
+              inputMode="decimal"
+              value={form.relevantExperienceYears}
+              onChange={event => set('relevantExperienceYears', event.target.value)}
+            />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('currentCtc')}>
+            <DialogAdornedInput
+              prefix="₹"
+              suffix="a year"
+              type="number"
+              inputMode="numeric"
+              value={form.currentCtc}
+              onChange={event => set('currentCtc', event.target.value)}
+            />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('expectedCtc')}>
+            <DialogAdornedInput
+              prefix="₹"
+              suffix="a year"
+              type="number"
+              inputMode="numeric"
+              value={form.expectedCtc}
+              onChange={event => set('expectedCtc', event.target.value)}
+            />
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection tone="mint" icon={GraduationCap} title="Qualification & skills" hidden={!anyShown('qualification', 'skills')}>
+          <HrControlledField setting={fields.field('qualification')} className="sm:col-span-2">
+            <div className={cn('mt-1.5', INNER_FIELDS)}>
+              <HrSuggestInput
+                value={form.qualification}
+                onChange={value => set('qualification', value)}
+                suggestions={settings.masters.qualifications}
+                placeholder="Pick or type a qualification"
+              />
+            </div>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('skills')} className="sm:col-span-2">
+            <div className="mt-1.5">
+              <HrTagInput
+                value={skills}
+                onChange={list => set('skills', list.join(', '))}
+                suggestions={settings.masters.skills}
+                placeholder="Type a skill and press Enter…"
+                className={HR_DIALOG_FIELD}
+              />
+            </div>
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection tone="rose" icon={FileText} title="Resume" hidden={!fields.shows('resume')} columns={1}>
+          <div className={cn('min-w-0', INNER_FIELDS)}>
+            <ResumeUploadField
+              resume={resume}
+              onResumeChange={setResume}
+              resumeUrl={form.resumeUrl}
+              onResumeUrlChange={value => set('resumeUrl', value)}
+              canUpload={permissions.can('Upload Resume', 'Candidates')}
+              onUploadingChange={setResumeUploading}
+              label={<HrFieldLabel setting={fields.field('resume')} />}
             />
           </div>
-        )}
-        <HrControlledField setting={fields.field('email')}>
-          <Input type="email" value={form.email} onChange={event => set('email', event.target.value)} placeholder="name@example.com" />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('dateOfBirth')}>
-          <Input type="date" value={form.dateOfBirth} onChange={event => set('dateOfBirth', event.target.value)} />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
-          <Textarea rows={2} value={form.address} onChange={event => set('address', event.target.value)} placeholder="House / street, town, district, state, PIN" />
-        </HrControlledField>
-      </HrFormSection>
+        </HrDialogSection>
 
-      <HrFormSection
-        icon={Briefcase}
-        title="Current job"
-        hidden={!anyShown('currentCompany', 'currentDesignation', 'currentLocation', 'noticePeriodDays')}
-      >
-        <HrControlledField setting={fields.field('currentCompany')}>
-          <Input value={form.currentCompany} onChange={event => set('currentCompany', event.target.value)} />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('currentDesignation')}>
-          <HrSuggestInput
-            value={form.currentDesignation}
-            onChange={value => set('currentDesignation', value)}
-            suggestions={settings.masters.designations}
-            placeholder="Pick or type"
-          />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('currentLocation')}>
-          <Input value={form.currentLocation} onChange={event => set('currentLocation', event.target.value)} placeholder="Town / city" />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('noticePeriodDays')}>
-          <HrAdornedInput suffix="days" type="number" inputMode="numeric" value={form.noticePeriodDays} onChange={event => set('noticePeriodDays', event.target.value)} />
-        </HrControlledField>
-      </HrFormSection>
-
-      <HrFormSection
-        icon={IndianRupee}
-        title="Experience & pay"
-        hidden={!anyShown('totalExperienceYears', 'relevantExperienceYears', 'currentCtc', 'expectedCtc')}
-      >
-        <HrControlledField setting={fields.field('totalExperienceYears')}>
-          <HrAdornedInput suffix="yrs" type="number" inputMode="decimal" value={form.totalExperienceYears} onChange={event => set('totalExperienceYears', event.target.value)} />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('relevantExperienceYears')}>
-          <HrAdornedInput suffix="yrs" type="number" inputMode="decimal" value={form.relevantExperienceYears} onChange={event => set('relevantExperienceYears', event.target.value)} />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('currentCtc')}>
-          <HrAdornedInput prefix="₹" suffix="a year" type="number" inputMode="numeric" value={form.currentCtc} onChange={event => set('currentCtc', event.target.value)} />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('expectedCtc')}>
-          <HrAdornedInput prefix="₹" suffix="a year" type="number" inputMode="numeric" value={form.expectedCtc} onChange={event => set('expectedCtc', event.target.value)} />
-        </HrControlledField>
-      </HrFormSection>
-
-      <HrFormSection icon={GraduationCap} title="Qualification & skills" hidden={!anyShown('qualification', 'skills')}>
-        <HrControlledField setting={fields.field('qualification')} className="sm:col-span-2">
-          <HrSuggestInput
-            value={form.qualification}
-            onChange={value => set('qualification', value)}
-            suggestions={settings.masters.qualifications}
-            placeholder="Pick or type a qualification"
-          />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('skills')} className="sm:col-span-2">
-          <HrTagInput
-            value={form.skills.split(',').map(entry => entry.trim()).filter(Boolean)}
-            onChange={list => set('skills', list.join(', '))}
-            suggestions={settings.masters.skills}
-            placeholder="Type a skill and press Enter…"
-          />
-        </HrControlledField>
-      </HrFormSection>
-
-      <HrFormSection icon={FileText} title="Resume" hidden={!fields.shows('resume')} columns={1}>
-        <ResumeUploadField
-          resume={resume}
-          onResumeChange={setResume}
-          resumeUrl={form.resumeUrl}
-          onResumeUrlChange={value => set('resumeUrl', value)}
-          canUpload={permissions.can('Upload Resume', 'Candidates')}
-          onUploadingChange={setResumeUploading}
-          label={<HrFieldLabel setting={fields.field('resume')} />}
-        />
-      </HrFormSection>
-
-      <HrFormSection icon={Megaphone} title="Source" hidden={!anyShown('source', 'sourceDetail')}>
-        <HrControlledField setting={fields.field('source')}>
-          <Select value={form.source} onValueChange={value => set('source', value as RecruitmentSourceKind)}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent className="max-h-64">
-              {RECRUITMENT_SOURCES.map(value => (
-                <SelectItem key={value} value={value}>{value}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </HrControlledField>
-        <HrControlledField setting={fields.field('sourceDetail')}>
-          <Input value={form.sourceDetail} onChange={event => set('sourceDetail', event.target.value)} placeholder="Agency, portal or referrer" />
-        </HrControlledField>
-      </HrFormSection>
-    </FormDialog>
+        <HrDialogSection tone="aqua" icon={Megaphone} title="Source" hidden={!anyShown('source', 'sourceDetail')}>
+          <HrControlledField setting={fields.field('source')}>
+            <Select value={form.source} onValueChange={value => set('source', value as RecruitmentSourceKind)}>
+              <SelectTrigger className={cn(FIELD, 'text-left')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-h-64">
+                {RECRUITMENT_SOURCES.map(value => (
+                  <SelectItem key={value} value={value}>{value}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </HrControlledField>
+          <HrControlledField setting={fields.field('sourceDetail')}>
+            <Input className={FIELD} value={form.sourceDetail} onChange={event => set('sourceDetail', event.target.value)} placeholder="Agency, portal or referrer" />
+          </HrControlledField>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
 
@@ -898,39 +1057,50 @@ function DoNotHireDialog({
   };
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{clearing ? 'Remove the do-not-hire flag' : 'Mark do not hire'}</DialogTitle>
-          <DialogDescription>{candidate.name}</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {clearing && candidate.doNotHireReason && (
-            <HrAlertNotice tone="amber" title="Current reason">
-              {candidate.doNotHireReason}
-            </HrAlertNotice>
-          )}
-          <HrControlledField
-            setting={fields.field('reason')}
-            tip="Recorded against your name in the activity log. A flag with no stated reason is not defensible if it is ever questioned."
+    <HrThemedDialog
+      open
+      onOpenChange={next => !next && onClose()}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={clearing ? 'Remove the do-not-hire flag' : 'Mark do not hire'}
+      subtitle={candidate.name}
+      size="sm"
+      message={reason.trim() ? 'Recorded against your name in the activity log.' : 'Enter the reason to continue.'}
+      messageTone={reason.trim() ? 'muted' : 'warn'}
+      preventClose={saving}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button
+            type="button"
+            variant={clearing ? 'default' : 'destructive'}
+            onClick={submit}
+            disabled={saving || !reason.trim()}
+            className={cn('gap-2', clearing && HR_DIALOG_PRIMARY)}
           >
-            <Textarea
-              rows={3}
-              value={reason}
-              onChange={event => setReason(event.target.value)}
-              placeholder={clearing ? 'Why the flag no longer applies' : 'The specific, documented reason'}
-            />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button variant={clearing ? 'default' : 'destructive'} onClick={submit} disabled={saving || !reason.trim()} className="gap-2">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} {clearing ? 'Remove flag' : 'Mark do not hire'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone={clearing ? 'mint' : 'rose'} icon={clearing ? ShieldCheck : ShieldAlert} title="Do-not-hire flag" columns={1}>
+        {clearing && candidate.doNotHireReason && (
+          <HrAlertNotice tone="amber" title="Current reason">
+            {candidate.doNotHireReason}
+          </HrAlertNotice>
+        )}
+        <HrControlledField
+          setting={fields.field('reason')}
+          tip="Recorded against your name in the activity log. A flag with no stated reason is not defensible if it is ever questioned."
+        >
+          <Textarea
+            className={FIELD}
+            rows={3}
+            value={reason}
+            onChange={event => setReason(event.target.value)}
+            placeholder={clearing ? 'Why the flag no longer applies' : 'The specific, documented reason'}
+          />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

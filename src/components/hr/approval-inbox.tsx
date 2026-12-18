@@ -15,7 +15,6 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -46,11 +45,11 @@ import {
   HrSection,
   SensitiveMoney,
   hrBadgeTone,
-  hrDialog,
   hrPriorityBadgeTone,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HrHeroBanner } from './hr-hero';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import { StatusBadge } from '@/components/shared/status-badge';
 
 /**
@@ -451,89 +450,105 @@ function DecisionDialog({
     }
   };
 
+  const blocked =
+    saving ||
+    (needsRemarks && !remarks.trim()) ||
+    (needsDelegate && !forwardTo) ||
+    (action === 'Approve With Condition' && !condition.trim());
+  const notReady =
+    needsDelegate && !forwardTo
+      ? `Choose who to ${action === 'Delegate' ? 'delegate' : 'forward'} it to.`
+      : action === 'Approve With Condition' && !condition.trim()
+        ? 'Write the condition.'
+        : needsRemarks && !remarks.trim()
+          ? 'Remarks are required for this decision.'
+          : null;
+  const isReject = action === 'Reject';
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{action} — {requirement.requirementNumber}</DialogTitle>
-          <DialogDescription>
-            {requirement.requestedQuantity} × {requirement.designation} · {requirement.departmentName}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {action === 'Send Back' && (
-            <HrAlertNotice tone="amber" title="This clears the approvals so far">
-              The requirement returns to the requester as a draft. When they resubmit, the chain starts
-              again — so an earlier approval cannot survive a change to the quantity or the CTC.
-            </HrAlertNotice>
-          )}
-
-          {action === 'Request Clarification' && (
-            <HrAlertNotice tone="blue" title="The approval stays with you">
-              Asking for clarification does not move the requirement on. It stays on your list until you
-              approve or reject it.
-            </HrAlertNotice>
-          )}
-
-          {needsDelegate && (
-            <div>
-              <Label className="text-xs">
-                {action === 'Delegate' ? 'Delegate to *' : 'Forward to *'}
-              </Label>
-              <Select value={forwardTo} onValueChange={setForwardTo}>
-                <SelectTrigger><SelectValue placeholder="Select a person" /></SelectTrigger>
-                <SelectContent className="max-h-64">
-                  {users.map(row => (
-                    <SelectItem key={row.id} value={row.id}>
-                      {personOptionLabel(row, undefined, { separator: ' · ' })}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                They take your place on this stage; your name stays on the trail as the person who delegated.
-              </p>
-            </div>
-          )}
-
-          {action === 'Approve With Condition' && (
-            <div>
-              <Label className="text-xs">Condition *</Label>
-              <Textarea
-                rows={2}
-                value={condition}
-                onChange={event => setCondition(event.target.value)}
-                placeholder="e.g. Approved for 2 positions only; the third to be reviewed in October."
-              />
-            </div>
-          )}
-
-          <div>
-            <Label className="text-xs">
-              Remarks {needsRemarks ? '*' : '(optional)'}
-            </Label>
-            <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </div>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · APPROVALS"
+      title={`${action} — ${requirement.requirementNumber}`}
+      subtitle={`${requirement.requestedQuantity} × ${requirement.designation} · ${requirement.departmentName}`}
+      size="sm"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={notReady || undefined}
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button
-            variant={action === 'Reject' ? 'destructive' : 'default'}
-            onClick={submit}
-            disabled={
-              saving ||
-              (needsRemarks && !remarks.trim()) ||
-              (needsDelegate && !forwardTo) ||
-              (action === 'Approve With Condition' && !condition.trim())
-            }
-            className="gap-2"
+            type="submit"
+            variant={isReject ? 'destructive' : 'default'}
+            disabled={blocked}
+            className={isReject ? 'gap-2' : `gap-2 ${HR_DIALOG_PRIMARY}`}
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} {action}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      {action === 'Send Back' && (
+        <HrAlertNotice tone="amber" title="This clears the approvals so far">
+          The requirement returns to the requester as a draft. When they resubmit, the chain starts
+          again — so an earlier approval cannot survive a change to the quantity or the CTC.
+        </HrAlertNotice>
+      )}
+
+      {action === 'Request Clarification' && (
+        <HrAlertNotice tone="blue" title="The approval stays with you">
+          Asking for clarification does not move the requirement on. It stays on your list until you
+          approve or reject it.
+        </HrAlertNotice>
+      )}
+
+      <HrDialogSection tone={isReject ? 'rose' : 'violet'} icon={ClipboardCheck} title="Your decision" columns={1}>
+        {needsDelegate && (
+          <div className="min-w-0">
+            <Label className="text-xs">
+              {action === 'Delegate' ? 'Delegate to *' : 'Forward to *'}
+            </Label>
+            <Select value={forwardTo} onValueChange={setForwardTo}>
+              <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue placeholder="Select a person" /></SelectTrigger>
+              <SelectContent className="max-h-64">
+                {users.map(row => (
+                  <SelectItem key={row.id} value={row.id}>
+                    {personOptionLabel(row, undefined, { separator: ' · ' })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              They take your place on this stage; your name stays on the trail as the person who delegated.
+            </p>
+          </div>
+        )}
+
+        {action === 'Approve With Condition' && (
+          <div className="min-w-0">
+            <Label className="text-xs">Condition *</Label>
+            <Textarea
+              rows={2}
+              className={HR_DIALOG_FIELD}
+              value={condition}
+              onChange={event => setCondition(event.target.value)}
+              placeholder="e.g. Approved for 2 positions only; the third to be reviewed in October."
+            />
+          </div>
+        )}
+
+        <div className="min-w-0">
+          <Label className="text-xs">
+            Remarks {needsRemarks ? '*' : '(optional)'}
+          </Label>
+          <Textarea rows={3} className={HR_DIALOG_FIELD} value={remarks} onChange={event => setRemarks(event.target.value)} />
+        </div>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

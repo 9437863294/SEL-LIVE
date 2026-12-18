@@ -2,10 +2,25 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Check, Clock, Copy, FileSignature, FileText, Loader2, Mail, MailWarning, Send, ThumbsDown, X } from 'lucide-react';
+import {
+  BadgeCheck,
+  CalendarClock,
+  Check,
+  ClipboardList,
+  Clock,
+  Copy,
+  FileSignature,
+  FileText,
+  IndianRupee,
+  Loader2,
+  Mail,
+  MailWarning,
+  Send,
+  ThumbsDown,
+  X,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
@@ -38,14 +53,23 @@ import { cn } from '@/lib/utils';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogSection,
+  HrDialogSections,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
+import {
   HrAlertNotice,
   HrDataList,
   HrEmptyState,
-  HrField,
   HrLoader,
   SensitiveMoney,
   hrBadgeTone,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { ReasonDialog } from './interview-panel';
@@ -495,9 +519,11 @@ function CreateOfferDialog({
     [proposal, ctcValue, settings.compensation.tolerancePercent, settings.compensation.approvalEnabled],
   );
 
+  /** The first required field left empty, checked again on save; shown in the footer as it is filled in. */
+  const gap = fields.missing({ validUntil, probationMonths, joiningBonus, employmentConditions });
+
   const submit = async () => {
     if (!actor || !proposal) return;
-    const gap = fields.missing({ validUntil, probationMonths, joiningBonus, employmentConditions });
     if (gap) {
       toast({ title: 'Could not create the offer', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -539,86 +565,129 @@ function CreateOfferDialog({
 
   if (!proposal) return null;
 
+  const joiningDateMissing = !(joiningDate || proposal.proposedJoiningDate);
+  /** What stops Create offer, in the order it is checked: the compensation gate, the joining date, then required fields. */
+  const blocker = !gate.allowed
+    ? `Cannot release this offer${gate.reason ? `: ${gate.reason}` : '.'}`
+    : joiningDateMissing
+      ? `${fields.field('joiningDate').label} is required.`
+      : gap
+        ? `${gap} is required.`
+        : null;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Offer — {proposal.candidateName}</DialogTitle>
-          <DialogDescription>
-            {proposal.requirementNumber} · {proposal.designation} · {proposal.grade}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 lg:grid-cols-4">
-            <HrField label="Approved CTC">
-              <SensitiveMoney value={proposal.approvedCtc || proposal.proposedCtc} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Compensation approval">{proposal.compensationApprovalStatus?.replace(/_/g, ' ').toLowerCase() || '—'}</HrField>
-            <HrField label="Department">{proposal.departmentName || '—'}</HrField>
-            <HrField label="Location">{proposal.location || requirement?.location || '—'}</HrField>
-            <HrField label="Reporting to">{proposal.reportingToName || '—'}</HrField>
-            <HrField label="Employment type">{requirement?.employmentType || '—'}</HrField>
-            <HrField label="Candidate email">{candidate?.email || '—'}</HrField>
-            <HrField label="Notice period">{proposal.noticePeriodDays ? `${proposal.noticePeriodDays} days` : '—'}</HrField>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <HrControlledField setting={fields.field('offeredCtc')} tip="Left blank, the approved CTC is offered.">
-              <Input
-                type="number"
-                inputMode="decimal"
-                value={offeredCtc}
-                onChange={event => setOfferedCtc(event.target.value)}
-                placeholder={String(proposal.approvedCtc || proposal.proposedCtc || '')}
-              />
-            </HrControlledField>
-            <HrControlledField setting={fields.field('joiningDate')}>
-              <Input
-                type="date"
-                value={joiningDate || proposal.proposedJoiningDate || ''}
-                onChange={event => setJoiningDate(event.target.value)}
-              />
-            </HrControlledField>
-            <HrControlledField
-              setting={fields.field('validUntil')}
-              tip={`Defaults to ${settings.offers.defaultValidityDays} days from today.`}
-            >
-              <Input type="date" value={validUntil} onChange={event => setValidUntil(event.target.value)} />
-            </HrControlledField>
-            <HrControlledField setting={fields.field('probationMonths')}>
-              <Input type="number" inputMode="decimal" value={probationMonths} onChange={event => setProbationMonths(event.target.value)} />
-            </HrControlledField>
-            <HrControlledField setting={fields.field('joiningBonus')}>
-              <Input type="number" inputMode="decimal" value={joiningBonus} onChange={event => setJoiningBonus(event.target.value)} />
-            </HrControlledField>
-            <HrControlledField setting={fields.field('employmentConditions')} className="sm:col-span-2">
-              <Textarea rows={3} value={employmentConditions} onChange={event => setEmploymentConditions(event.target.value)} />
-            </HrControlledField>
-          </div>
-
-          {!gate.allowed && gate.reason && (
-            <HrAlertNotice tone="rose" title="Cannot release this offer">
-              {gate.reason}
-            </HrAlertNotice>
-          )}
-          {settings.offers.requireOfferApproval && (
-            <HrAlertNotice tone="blue" title="Approval required">
-              This offer will be created as pending approval and can only be sent once approved.
-            </HrAlertNotice>
-          )}
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !gate.allowed || !(joiningDate || proposal.proposedJoiningDate)} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`Offer — ${proposal.candidateName}`}
+      subtitle={
+        <>
+          {proposal.requirementNumber} · {proposal.designation} · {proposal.grade}
+        </>
+      }
+      size="lg"
+      preventClose={saving}
+      message={blocker || 'Ready to create the offer.'}
+      messageTone={blocker ? 'warn' : 'ok'}
+      actions={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={saving || !gate.allowed || joiningDateMissing} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Create offer
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogProfile name={proposal.candidateName} line={[proposal.designation, proposal.grade].filter(Boolean).join(' · ')} />
+          <HrDialogAsideCard title="At a glance">
+            <HrGlanceRow
+              label="Approved CTC"
+              value={<SensitiveMoney value={proposal.approvedCtc || proposal.proposedCtc} canView={permissions.canViewSalary} />}
+            />
+            <HrGlanceRow label="Compensation approval" value={proposal.compensationApprovalStatus?.replace(/_/g, ' ').toLowerCase()} />
+            <HrGlanceRow label="Department" value={proposal.departmentName} />
+            <HrGlanceRow label="Location" value={proposal.location || requirement?.location} />
+            <HrGlanceRow label="Reporting to" value={proposal.reportingToName} />
+            <HrGlanceRow label="Employment type" value={requirement?.employmentType} />
+            <HrGlanceRow label="Candidate email" value={candidate?.email} />
+            <HrGlanceRow label="Notice period" value={proposal.noticePeriodDays ? `${proposal.noticePeriodDays} days` : undefined} />
+          </HrDialogAsideCard>
+          {settings.offers.requireOfferApproval && (
+            <HrDialogHint title="Approval required">
+              This offer will be created as pending approval and can only be sent once approved.
+            </HrDialogHint>
+          )}
+        </>
+      }
+    >
+      <HrDialogSections>
+        <HrDialogSection
+          tone="violet"
+          icon={IndianRupee}
+          title="Compensation"
+          hidden={!fields.shows('offeredCtc') && !fields.shows('joiningBonus')}
+        >
+          <HrControlledField setting={fields.field('offeredCtc')} tip="Left blank, the approved CTC is offered.">
+            <Input
+              type="number"
+              inputMode="decimal"
+              className={FIELD}
+              value={offeredCtc}
+              onChange={event => setOfferedCtc(event.target.value)}
+              placeholder={String(proposal.approvedCtc || proposal.proposedCtc || '')}
+            />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('joiningBonus')}>
+            <Input type="number" inputMode="decimal" className={FIELD} value={joiningBonus} onChange={event => setJoiningBonus(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection
+          tone="blue"
+          icon={CalendarClock}
+          title="Joining & validity"
+          hidden={!fields.shows('joiningDate') && !fields.shows('validUntil')}
+        >
+          <HrControlledField setting={fields.field('joiningDate')}>
+            <Input
+              type="date"
+              className={FIELD}
+              value={joiningDate || proposal.proposedJoiningDate || ''}
+              onChange={event => setJoiningDate(event.target.value)}
+            />
+          </HrControlledField>
+          <HrControlledField
+            setting={fields.field('validUntil')}
+            tip={`Defaults to ${settings.offers.defaultValidityDays} days from today.`}
+          >
+            <Input type="date" className={FIELD} value={validUntil} onChange={event => setValidUntil(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection
+          tone="mint"
+          icon={ClipboardList}
+          title="Employment terms"
+          hidden={!fields.shows('probationMonths') && !fields.shows('employmentConditions')}
+        >
+          <HrControlledField setting={fields.field('probationMonths')}>
+            <Input type="number" inputMode="decimal" className={FIELD} value={probationMonths} onChange={event => setProbationMonths(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('employmentConditions')} className="sm:col-span-2">
+            <Textarea rows={3} className={FIELD} value={employmentConditions} onChange={event => setEmploymentConditions(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
+
+/** Inputs under an `HrControlledField` label: the dialog design's field, set off from the label. */
+const FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');
 
 /* ------------------------------------------------------------------------------------------------
  * Record an acceptance (spec sections 30, 31)
@@ -648,10 +717,12 @@ function AcceptOfferDialog({
   const signedCopySetting = settings.offers.requireSignedCopy
     ? { ...fields.field('signedOfferUrl'), visible: true, required: true }
     : fields.field('signedOfferUrl');
+  /** The first required field left empty, checked again on save; shown in the footer as it is filled in. */
+  const gap = fields.missing({ joiningDate: joiningDate || offer.joiningDate, declaration, signedOfferUrl });
+  const signedCopyMissing = Boolean(settings.offers.requireSignedCopy && !signedOfferUrl);
 
   const submit = async () => {
     if (!actor) return;
-    const gap = fields.missing({ joiningDate: joiningDate || offer.joiningDate, declaration, signedOfferUrl });
     if (gap) {
       toast({ title: 'Could not record the acceptance', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -693,51 +764,59 @@ function AcceptOfferDialog({
   };
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Offer accepted — {offer.candidateName}</DialogTitle>
-          <DialogDescription>
-            {offer.offerNumber} · this creates the pre-joining checklist and the joining record.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`Offer accepted — ${offer.candidateName}`}
+      subtitle={`${offer.offerNumber} · this creates the pre-joining checklist and the joining record.`}
+      size="md"
+      preventClose={saving}
+      message={
+        signedCopyMissing ? `${signedCopySetting.label} is required.` : gap ? `${gap} is required.` : 'Ready to record the acceptance.'
+      }
+      messageTone={signedCopyMissing || gap ? 'warn' : 'ok'}
+      actions={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={saving || signedCopyMissing} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Record acceptance
+          </Button>
+        </>
+      }
+    >
+      <HrDialogSections>
+        <HrDialogSection
+          tone="mint"
+          icon={BadgeCheck}
+          title="Acceptance"
+          hidden={!fields.shows('joiningDate') && !fields.shows('declaration') && !signedCopySetting.visible}
+        >
           <HrControlledField setting={fields.field('joiningDate')}>
-            <Input type="date" value={joiningDate || offer.joiningDate} onChange={event => setJoiningDate(event.target.value)} />
+            <Input type="date" className={FIELD} value={joiningDate || offer.joiningDate} onChange={event => setJoiningDate(event.target.value)} />
           </HrControlledField>
-          <HrControlledField setting={fields.field('declaration')}>
+          <HrControlledField setting={signedCopySetting}>
+            <Input className={FIELD} value={signedOfferUrl} onChange={event => setSignedOfferUrl(event.target.value)} placeholder="https://…" />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('declaration')} className="sm:col-span-2">
             <Textarea
               rows={2}
+              className={FIELD}
               value={declaration}
               onChange={event => setDeclaration(event.target.value)}
               placeholder="How the acceptance was received — email, signed copy, verbal confirmation"
             />
           </HrControlledField>
-          <HrControlledField setting={signedCopySetting}>
-            <Input value={signedOfferUrl} onChange={event => setSignedOfferUrl(event.target.value)} placeholder="https://…" />
-          </HrControlledField>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-muted-foreground">
-            <p className="font-medium text-slate-700">What happens next</p>
-            <p className="mt-1">
-              A joining record is created for {joiningDate || offer.joiningDate}, the document checklist is
-              generated, and the T-7 / T-3 / T-1 reminders begin.
-            </p>
-          </div>
-        </div>
+        </HrDialogSection>
+      </HrDialogSections>
 
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            onClick={submit}
-            disabled={saving || (settings.offers.requireSignedCopy && !signedOfferUrl)}
-            className="gap-2"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Record acceptance
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <HrDialogHint title="What happens next">
+        A joining record is created for {joiningDate || offer.joiningDate}, the document checklist is
+        generated, and the T-7 / T-3 / T-1 reminders begin.
+      </HrDialogHint>
+    </HrThemedDialog>
   );
 }
 
@@ -771,41 +850,55 @@ function EmailOfferDialog({ offer, fallbackEmail, onClose }: { offer: HrOffer; f
   };
 
   return (
-    <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Email the offer</DialogTitle>
-          <DialogDescription>
-            {offer.candidateName} · {offer.offerNumber}
-          </DialogDescription>
-        </DialogHeader>
-        <div className={hrDialog.body}>
-          {offer.emailError ? (
-            <HrAlertNotice tone="rose" title="The last attempt failed">
-              {offer.emailError}
-            </HrAlertNotice>
-          ) : lastSent ? (
-            <HrAlertNotice tone="emerald" title="Already emailed">
-              Sent to {offer.sentToEmail || 'the candidate'} on{' '}
-              {lastSent.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-              {offer.emailSentByName ? ` by ${offer.emailSentByName}` : ''}. Sending again sends the same offer and link.
-            </HrAlertNotice>
-          ) : null}
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Candidate’s email</label>
-            <Input type="email" inputMode="email" autoFocus value={to} onChange={event => setTo(event.target.value)} placeholder="name@example.com" />
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              The email carries HR’s message, the link to accept or decline, and the letter as a PDF. Its wording is in HR Settings › Offers.
-            </p>
-          </div>
-        </div>
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => void send()} disabled={sending || !to.trim()} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title="Email the offer"
+      subtitle={`${offer.candidateName} · ${offer.offerNumber}`}
+      size="sm"
+      preventClose={sending}
+      message={to.trim() ? undefined : 'Enter the candidate’s email.'}
+      messageTone="warn"
+      actions={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={sending}>
+            Cancel
+          </Button>
+          <Button onClick={() => void send()} disabled={sending || !to.trim()} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Send email
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      {offer.emailError ? (
+        <HrAlertNotice tone="rose" title="The last attempt failed">
+          {offer.emailError}
+        </HrAlertNotice>
+      ) : lastSent ? (
+        <HrAlertNotice tone="emerald" title="Already emailed">
+          Sent to {offer.sentToEmail || 'the candidate'} on{' '}
+          {lastSent.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+          {offer.emailSentByName ? ` by ${offer.emailSentByName}` : ''}. Sending again sends the same offer and link.
+        </HrAlertNotice>
+      ) : null}
+      <HrDialogSection tone="blue" icon={Mail} title="Send to" columns={1}>
+        <div className="min-w-0">
+          <label className="mb-1 block text-xs font-medium text-slate-700">Candidate’s email</label>
+          <Input
+            type="email"
+            inputMode="email"
+            autoFocus
+            className={HR_DIALOG_FIELD}
+            value={to}
+            onChange={event => setTo(event.target.value)}
+            placeholder="name@example.com"
+          />
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            The email carries HR’s message, the link to accept or decline, and the letter as a PDF. Its wording is in HR Settings › Offers.
+          </p>
+        </div>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

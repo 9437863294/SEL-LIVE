@@ -1,10 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Copy, Loader2, Pencil, Plus, Save, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, Filter, Loader2, Pencil, Plus, Save, SlidersHorizontal, Trash2, Workflow } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -32,7 +31,16 @@ import {
   type HrSettings,
 } from '@/lib/hr-requirement';
 import type { Department, Project, User } from '@/lib/types';
-import { HrAlertNotice, HrPersonOption, HrSection, HR_PERSON_TRIGGER, hrDialog } from './hr-ui';
+import { HrAlertNotice, HrPersonOption, HrSection, HR_PERSON_TRIGGER } from './hr-ui';
+import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogSection,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
 import { HrMultiPicker, type HrPickerOption } from './hr-multi-picker';
 
 /**
@@ -1096,7 +1104,7 @@ function RuleDialog({
     <div className="min-w-0">
       <FieldLabel tip={tip}>{label}</FieldLabel>
       <Select value={triOf(when[key])} onValueChange={value => setWhen(key, value === 'any' ? undefined : value === 'yes')}>
-        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="any">Any</SelectItem>
           <SelectItem value="yes">Yes</SelectItem>
@@ -1109,101 +1117,135 @@ function RuleDialog({
   const listOptions = (values: readonly string[]) => values.map(value => ({ value, label: value }));
   const gradeOptions = listOptions(Array.from(new Set([...grades, ...(when.grades || [])])));
 
+  /** What still stops the rule being applied, checked in the order Apply checks it. */
+  const notReady = !rule.name.trim()
+    ? 'Give the rule a name.'
+    : (rule.stages || []).length === 0
+      ? 'Add at least one stage.'
+      : chainProblem(rule.stages);
+
   const apply = () => {
-    if (!rule.name.trim()) return setError('Give the rule a name.');
-    if ((rule.stages || []).length === 0) return setError('Add at least one stage.');
-    const problem = chainProblem(rule.stages);
-    if (problem) return setError(problem);
+    if (notReady) return setError(notReady);
     onApply({ ...rule, name: rule.name.trim() });
   };
 
+  const conditionCount = Object.values(when).filter(value => value !== undefined && !(Array.isArray(value) && value.length === 0)).length;
+  const stages = rule.stages || [];
+  // Amber while the rule is being filled in; red once Apply has been refused for it.
+  const messageTone = notReady ? (error ? 'error' : 'warn') : 'ok';
+
   return (
-    <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className={cn(hrDialog.contentTall, 'gap-4')}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{isNew ? 'New approval rule' : `Edit rule — ${initial.name}`}</DialogTitle>
-        </DialogHeader>
-
-        <div className={hrDialog.bodyScroll}>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
-            <div className="min-w-0">
-              <FieldLabel>Rule name *</FieldLabel>
-              <Input value={rule.name} onChange={event => setRule(prev => ({ ...prev, name: event.target.value }))} placeholder="e.g. Site engineers on contract" />
-            </div>
-            <label className="flex h-10 items-center gap-2 text-sm text-slate-800">
-              <Switch checked={rule.active !== false} onCheckedChange={value => setRule(prev => ({ ...prev, active: value }))} /> Active
-            </label>
-            <div className="flex h-10 items-center gap-2">
-              <Switch
-                checked={Boolean(rule.fastTrack)}
-                aria-label="Fast track"
-                onCheckedChange={value => setRule(prev => ({ ...prev, fastTrack: value }))}
-              />
-              <span className="text-sm text-slate-800">Fast track</span>
-              <InfoTip label="About fast track">Marks requirements routed by this rule as fast-track hiring in the register and the approval inbox.</InfoTip>
-            </div>
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · CONFIGURATION"
+      title={isNew ? 'New approval rule' : `Edit rule — ${initial.name}`}
+      subtitle="Which requirements the rule matches, and who approves them."
+      size="xl"
+      message={notReady || 'Ready to apply.'}
+      messageTone={messageTone}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="button" onClick={apply} className={HR_DIALOG_PRIMARY}>{isNew ? 'Add rule' : 'Apply'}</Button>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogAsideCard title="Rule at a glance">
+            <HrGlanceRow label="Name" value={rule.name.trim()} />
+            <HrGlanceRow label="Status" value={rule.active !== false ? 'Active' : 'Inactive'} />
+            <HrGlanceRow label="Fast track" value={rule.fastTrack ? 'Yes' : 'No'} />
+            <HrGlanceRow label="Conditions" value={conditionCount ? `${conditionCount} set` : 'Matches every requirement'} />
+            <HrGlanceRow
+              label="Approval chain"
+              value={stages.length ? stages.map(stage => stage.label || HR_APPROVAL_STAGE_LABELS[stage.key]).join(' → ') : undefined}
+            />
+          </HrDialogAsideCard>
+          <HrDialogHint>
+            {isNew ? 'Add rule' : 'Apply'} puts the rule in the matrix; nothing is stored until you press Save on the Approvals tab.
+          </HrDialogHint>
+        </>
+      }
+    >
+      <HrDialogSection tone="violet" icon={SlidersHorizontal} title="Rule" columns={1}>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
+          <div className="min-w-0">
+            <FieldLabel>Rule name *</FieldLabel>
+            <Input
+              className={HR_DIALOG_FIELD}
+              value={rule.name}
+              onChange={event => setRule(prev => ({ ...prev, name: event.target.value }))}
+              placeholder="e.g. Site engineers on contract"
+            />
           </div>
-
-          <div className="rounded-lg border border-slate-200 p-3">
-            <div className="mb-2 flex items-center gap-1">
-              <p className="text-sm font-medium text-slate-800">When</p>
-              <InfoTip label="About conditions">Leave a condition empty or on Any and it does not narrow the rule. A rule with no conditions matches every requirement.</InfoTip>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <ConditionList label="Requirement type" options={listOptions(REQUIREMENT_TYPES)} value={when.requirementTypes || []} onChange={value => setWhen('requirementTypes', value as HrApprovalCondition['requirementTypes'])} />
-              <ConditionList label="Employment type" options={listOptions(EMPLOYMENT_TYPES)} value={when.employmentTypes || []} onChange={value => setWhen('employmentTypes', value as HrApprovalCondition['employmentTypes'])} />
-              <ConditionList label="Priority" options={listOptions(REQUIREMENT_PRIORITIES)} value={when.priorities || []} onChange={value => setWhen('priorities', value as HrApprovalCondition['priorities'])} />
-              <ConditionList
-                label="Grade"
-                options={gradeOptions}
-                value={when.grades || []}
-                emptyText={gradeOptions.length ? 'Any grade' : 'Add grades under Masters to pick them here.'}
-                onChange={value => setWhen('grades', value)}
-              />
-              <ConditionList label="Department" options={directory.departmentOptions} value={when.departmentIds || []} onChange={value => setWhen('departmentIds', value)} />
-              <ConditionList label="Project" options={directory.projectOptions} value={when.projectIds || []} onChange={value => setWhen('projectIds', value)} />
-              {tri('seniorManagement', 'Senior management grade', 'The grade is one of the senior management grades under Masters.')}
-              {tri('salaryIncrease', 'Replacement with a salary increase', 'A replacement offered more than the outgoing employee earned.')}
-              {tri('ctcAboveBand', 'Expected CTC above the band', 'The requirement’s expected CTC is above its grade’s CTC band.')}
-              {tri('withinManpowerPlan', 'Within the manpower plan', 'The manpower plan has room for these positions.')}
-              {tri('aboveSanctionedStrength', 'Above sanctioned strength', 'The positions push the designation past its sanctioned strength.')}
-              <div className="min-w-0">
-                <FieldLabel>At least this many positions</FieldLabel>
-                <Input
-                  type="number"
-                  inputMode="decimal"
-                  value={when.minPositions ?? ''}
-                  placeholder="Any"
-                  onChange={event => setWhen('minPositions', event.target.value === '' ? undefined : Number(event.target.value) || 0)}
-                />
-              </div>
-              <div className="min-w-0">
-                <FieldLabel>Annual cost at least (₹)</FieldLabel>
-                <Input
-                  type="number"
-                  inputMode="decimal"
-                  value={when.minAnnualCost ?? ''}
-                  placeholder="Any"
-                  onChange={event => setWhen('minAnnualCost', event.target.value === '' ? undefined : Number(event.target.value) || 0)}
-                />
-              </div>
-            </div>
+          <label className="flex h-10 items-center gap-2 text-sm text-slate-800">
+            <Switch checked={rule.active !== false} onCheckedChange={value => setRule(prev => ({ ...prev, active: value }))} /> Active
+          </label>
+          <div className="flex h-10 items-center gap-2">
+            <Switch
+              checked={Boolean(rule.fastTrack)}
+              aria-label="Fast track"
+              onCheckedChange={value => setRule(prev => ({ ...prev, fastTrack: value }))}
+            />
+            <span className="text-sm text-slate-800">Fast track</span>
+            <InfoTip label="About fast track">Marks requirements routed by this rule as fast-track hiring in the register and the approval inbox.</InfoTip>
           </div>
-
-          <div>
-            <p className="mb-2 text-sm font-medium text-slate-800">Approval chain</p>
-            <ChainEditor stages={rule.stages || []} canEdit directory={directory} onChange={stages => setRule(prev => ({ ...prev, stages }))} />
-          </div>
-
-          {error && <p className="text-sm font-medium text-rose-700">{error}</p>}
         </div>
+      </HrDialogSection>
 
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={apply}>{isNew ? 'Add rule' : 'Apply'}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <HrDialogSection
+        tone="blue"
+        icon={Filter}
+        title="When"
+        tip="Leave a condition empty or on Any and it does not narrow the rule. A rule with no conditions matches every requirement."
+        columns={3}
+      >
+        <ConditionList label="Requirement type" options={listOptions(REQUIREMENT_TYPES)} value={when.requirementTypes || []} onChange={value => setWhen('requirementTypes', value as HrApprovalCondition['requirementTypes'])} />
+        <ConditionList label="Employment type" options={listOptions(EMPLOYMENT_TYPES)} value={when.employmentTypes || []} onChange={value => setWhen('employmentTypes', value as HrApprovalCondition['employmentTypes'])} />
+        <ConditionList label="Priority" options={listOptions(REQUIREMENT_PRIORITIES)} value={when.priorities || []} onChange={value => setWhen('priorities', value as HrApprovalCondition['priorities'])} />
+        <ConditionList
+          label="Grade"
+          options={gradeOptions}
+          value={when.grades || []}
+          emptyText={gradeOptions.length ? 'Any grade' : 'Add grades under Masters to pick them here.'}
+          onChange={value => setWhen('grades', value)}
+        />
+        <ConditionList label="Department" options={directory.departmentOptions} value={when.departmentIds || []} onChange={value => setWhen('departmentIds', value)} />
+        <ConditionList label="Project" options={directory.projectOptions} value={when.projectIds || []} onChange={value => setWhen('projectIds', value)} />
+        {tri('seniorManagement', 'Senior management grade', 'The grade is one of the senior management grades under Masters.')}
+        {tri('salaryIncrease', 'Replacement with a salary increase', 'A replacement offered more than the outgoing employee earned.')}
+        {tri('ctcAboveBand', 'Expected CTC above the band', 'The requirement’s expected CTC is above its grade’s CTC band.')}
+        {tri('withinManpowerPlan', 'Within the manpower plan', 'The manpower plan has room for these positions.')}
+        {tri('aboveSanctionedStrength', 'Above sanctioned strength', 'The positions push the designation past its sanctioned strength.')}
+        <div className="min-w-0">
+          <FieldLabel>At least this many positions</FieldLabel>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={when.minPositions ?? ''}
+            placeholder="Any"
+            onChange={event => setWhen('minPositions', event.target.value === '' ? undefined : Number(event.target.value) || 0)}
+          />
+        </div>
+        <div className="min-w-0">
+          <FieldLabel>Annual cost at least (₹)</FieldLabel>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={when.minAnnualCost ?? ''}
+            placeholder="Any"
+            onChange={event => setWhen('minAnnualCost', event.target.value === '' ? undefined : Number(event.target.value) || 0)}
+          />
+        </div>
+      </HrDialogSection>
+
+      <HrDialogSection tone="mint" icon={Workflow} title="Approval chain" columns={1}>
+        <ChainEditor stages={stages} canEdit directory={directory} onChange={next => setRule(prev => ({ ...prev, stages: next }))} />
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 

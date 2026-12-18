@@ -5,17 +5,23 @@ import Link from 'next/link';
 import {
   Archive,
   ArrowUpRight,
+  Briefcase,
   CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
   Download,
+  Flag,
   FolderKanban,
+  IndianRupee,
   LayoutGrid,
   List,
+  ListChecks,
   Loader2,
   Lock,
   LogOut,
+  Megaphone,
+  MessageSquareText,
   PauseCircle,
   Phone,
   PhoneOff,
@@ -28,17 +34,10 @@ import {
   UserX,
   Users,
   XCircle,
+  type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -75,8 +74,19 @@ import {
 } from '@/lib/hr-requirement-service';
 import { PIPELINE_ADD_CANDIDATE_FORM, PIPELINE_EXIT_FORM, PIPELINE_SCREENING_FORM } from '@/lib/hr-fields/pipeline';
 import { exportRowsToExcel } from '@/lib/report-excel';
-import { HrDataList, HrEmptyState, HrLoader, hrBadgeTone, hrDialog, type HrListColumn } from './hr-ui';
+import { HrDataList, HrEmptyState, HrLoader, hrBadgeTone, type HrListColumn } from './hr-ui';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
+import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogSection,
+  HrGlanceRow,
+  HrThemedDialog,
+  type HrDialogTone,
+} from './hr-dialog-kit';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HrHeroArt } from './hr-hero';
@@ -84,7 +94,7 @@ import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 
 /** How each way off the board reads in the stage menu and the exited list. */
-const EXIT_ICONS: Partial<Record<string, React.ElementType>> = {
+const EXIT_ICONS: Partial<Record<string, LucideIcon>> = {
   REJECTED: XCircle,
   WITHDRAWN: LogOut,
   NO_RESPONSE: PhoneOff,
@@ -927,6 +937,16 @@ function AddCandidateDialog({
 
   const effectiveRequirement = requirementId || targetRequirement;
   const candidate = candidates.find(row => row.id === candidateId) || null;
+  const chosenRequirement = requirements.find(row => row.id === effectiveRequirement) || null;
+  const gap = fields.missing({ source });
+  /** What still stands between the form and saving, in the order it is filled in; null when it can be saved. */
+  const blocker = !effectiveRequirement
+    ? 'Select a requirement.'
+    : !candidateId
+      ? 'Select a candidate.'
+      : gap
+        ? `${gap} is required.`
+        : null;
 
   /** Candidates already in this requirement's live pipeline are hidden — control rule 63.8. */
   const available = useMemo(() => {
@@ -954,7 +974,6 @@ function AddCandidateDialog({
       toast({ title: 'Select a candidate', variant: 'destructive' });
       return;
     }
-    const gap = fields.missing({ source });
     if (gap) {
       toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -981,79 +1000,96 @@ function AddCandidateDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Add candidate to pipeline</DialogTitle>
-          <DialogDescription>
-            A candidate exists once in the master and applies to as many requirements as needed.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {!requirementId && (
-            <div>
-              <HrFieldLabel setting={fields.field('requirementId')} />
-              <Select value={targetRequirement} onValueChange={setTargetRequirement}>
-                <SelectTrigger><SelectValue placeholder="Select requirement" /></SelectTrigger>
-                <SelectContent className="max-h-64">
-                  {requirements.map(requirement => (
-                    <SelectItem key={requirement.id} value={requirement.id}>
-                      {requirement.requirementNumber} · {requirement.designation}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-
-          <div>
-            <Label className="text-xs">Search candidates</Label>
-            <Input value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, mobile, email, company" />
-          </div>
-
-          <div>
-            <HrFieldLabel setting={fields.field('candidateId')} />
-            <Select value={candidateId} onValueChange={setCandidateId}>
-              <SelectTrigger><SelectValue placeholder={available.length ? 'Select candidate' : 'No matching candidates'} /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                {available.map(row => (
-                  <SelectItem key={row.id} value={row.id}>
-                    {row.name} · {row.mobile || row.email} {row.currentDesignation ? `· ${row.currentDesignation}` : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Not in the list?{' '}
-              <Link href="/hr/candidates" className="font-medium text-indigo-700 underline">
-                Add them to the candidate database
-              </Link>{' '}
-              first.
-            </p>
-          </div>
-
-          <HrControlledField setting={fields.field('source')}>
-            <Select value={source || 'inherit'} onValueChange={value => setSource(value === 'inherit' ? '' : (value as RecruitmentSourceKind))}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="inherit">Use the candidate&apos;s source{candidate ? ` (${candidate.source})` : ''}</SelectItem>
-                {RECRUITMENT_SOURCES.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={saving} className="gap-2">
+    <HrThemedDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title="Add candidate to pipeline"
+      subtitle="A candidate exists once in the master and applies to as many requirements as needed."
+      size="md"
+      preventClose={saving}
+      message={blocker || `${candidate?.name || 'The candidate'} will be added to ${chosenRequirement?.requirementNumber || 'the requirement'}.`}
+      messageTone={blocker ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={submit} disabled={saving} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Add to pipeline
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="blue" icon={Briefcase} title="Requirement" columns={1} hidden={Boolean(requirementId)}>
+        <div className="min-w-0">
+          <HrFieldLabel setting={fields.field('requirementId')} />
+          <Select value={targetRequirement} onValueChange={setTargetRequirement}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue placeholder="Select requirement" />
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              {requirements.map(requirement => (
+                <SelectItem key={requirement.id} value={requirement.id}>
+                  {requirement.requirementNumber} · {requirement.designation}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </HrDialogSection>
+
+      <HrDialogSection tone="violet" icon={Users} title="Candidate">
+        <div className="min-w-0">
+          <Label className="text-xs">Search candidates</Label>
+          <Input
+            className={HR_DIALOG_FIELD}
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            placeholder="Name, mobile, email, company"
+          />
+        </div>
+
+        <div className="min-w-0">
+          <HrFieldLabel setting={fields.field('candidateId')} />
+          <Select value={candidateId} onValueChange={setCandidateId}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue placeholder={available.length ? 'Select candidate' : 'No matching candidates'} />
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              {available.map(row => (
+                <SelectItem key={row.id} value={row.id}>
+                  {row.name} · {row.mobile || row.email} {row.currentDesignation ? `· ${row.currentDesignation}` : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="mt-1 text-[11px] text-[#777c91]">
+            Not in the list?{' '}
+            <Link href="/hr/candidates" className="font-medium text-[#6843b7] underline">
+              Add them to the candidate database
+            </Link>{' '}
+            first.
+          </p>
+        </div>
+      </HrDialogSection>
+
+      <HrDialogSection tone="mint" icon={Megaphone} title="Source" columns={1} hidden={!fields.shows('source')}>
+        <HrControlledField setting={fields.field('source')}>
+          <Select value={source || 'inherit'} onValueChange={value => setSource(value === 'inherit' ? '' : (value as RecruitmentSourceKind))}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="inherit">Use the candidate&apos;s source{candidate ? ` (${candidate.source})` : ''}</SelectItem>
+              {RECRUITMENT_SOURCES.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -1102,22 +1138,29 @@ function ScreeningDialog({
   /** A figure left blank takes the candidate's recorded one when saved, so that counts as filled in. */
   const withFallback = (typed: string, recorded: number | undefined) => typed.trim() || (recorded ? String(recorded) : '');
 
+  /** The first required field still empty, shown in the footer and checked again on save. */
+  const gap = fields.missing({
+    qualificationMatch: form.qualificationMatch,
+    experienceMatch: form.experienceMatch,
+    skillMatch: form.skillMatch,
+    locationWilling: form.locationWilling,
+    siteWilling: form.siteWilling,
+    currentCtc: withFallback(form.currentCtc, candidate?.currentCtc),
+    expectedCtc: withFallback(form.expectedCtc, candidate?.expectedCtc),
+    noticePeriodDays: withFallback(form.noticePeriodDays, candidate?.noticePeriodDays),
+    interviewAvailability: form.interviewAvailability,
+    reasonForChange: form.reasonForChange,
+    communicationAssessment: form.communicationAssessment,
+    recruiterRecommendation: form.recruiterRecommendation,
+  });
+  const figureKeys = ['currentCtc', 'expectedCtc', 'noticePeriodDays'] as const;
+  const showsFigures = figureKeys.some(key => fields.shows(key));
+  const showsPay = showsFigures || fields.shows('interviewAvailability');
+  const showsAssessment = (['reasonForChange', 'communicationAssessment', 'recruiterRecommendation'] as const).some(key => fields.shows(key));
+  const resultLabel = fields.field('result').label;
+
   const submit = async () => {
     if (!actor || !application) return;
-    const gap = fields.missing({
-      qualificationMatch: form.qualificationMatch,
-      experienceMatch: form.experienceMatch,
-      skillMatch: form.skillMatch,
-      locationWilling: form.locationWilling,
-      siteWilling: form.siteWilling,
-      currentCtc: withFallback(form.currentCtc, candidate?.currentCtc),
-      expectedCtc: withFallback(form.expectedCtc, candidate?.expectedCtc),
-      noticePeriodDays: withFallback(form.noticePeriodDays, candidate?.noticePeriodDays),
-      interviewAvailability: form.interviewAvailability,
-      reasonForChange: form.reasonForChange,
-      communicationAssessment: form.communicationAssessment,
-      recruiterRecommendation: form.recruiterRecommendation,
-    });
     if (gap) {
       toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -1159,107 +1202,160 @@ function ScreeningDialog({
   if (!application) return null;
   if (!permissions.can('Screen', 'Pipeline')) {
     return (
-      <Dialog open onOpenChange={onClose}>
-        <DialogContent className={hrDialog.content}>
-          <DialogHeader className={hrDialog.header}>
-            <DialogTitle>Screening</DialogTitle>
-            <DialogDescription>You do not have permission to screen candidates.</DialogDescription>
-          </DialogHeader>
-          <DialogFooter className={hrDialog.footer}>
-            <Button variant="outline" onClick={onClose}>Close</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <HrThemedDialog
+        open
+        onOpenChange={onClose}
+        eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+        title="Screening"
+        subtitle="You do not have permission to screen candidates."
+        size="sm"
+        actions={
+          <Button type="button" variant="outline" onClick={onClose}>
+            Close
+          </Button>
+        }
+      >
+        <HrDialogSection tone="rose" icon={Lock} title="Permission needed" columns={1}>
+          <p className="text-sm text-[#59536e]">
+            Screening {application.candidateName} needs the Screen permission on the Pipeline.
+          </p>
+        </HrDialogSection>
+      </HrThemedDialog>
     );
   }
 
+  const checksMet = shownChecks.filter(key => form[key]).length;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Screen {application.candidateName}</DialogTitle>
-          <DialogDescription>{application.requirementNumber} · {application.designation}</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.bodyGrid}>
-          {shownChecks.length > 0 && (
-            <div className="space-y-2 sm:col-span-2">
-              <div className="flex flex-wrap gap-4">
-                {shownChecks.map(key => {
-                  const setting = fields.field(key);
-                  return (
-                    <div key={key} className="flex items-center gap-1">
-                      <label className="flex items-center gap-2">
-                        <Checkbox checked={form[key]} onCheckedChange={value => set(key, value === true)} />
-                        <span className="text-sm">{setting.label}</span>
-                      </label>
-                      {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <HrControlledField setting={fields.field('currentCtc')}>
-            <Input
-              type="number"
-              inputMode="decimal"
-              value={form.currentCtc}
-              onChange={event => set('currentCtc', event.target.value)}
-              placeholder={candidate?.currentCtc ? String(candidate.currentCtc) : ''}
-            />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('expectedCtc')}>
-            <Input
-              type="number"
-              inputMode="decimal"
-              value={form.expectedCtc}
-              onChange={event => set('expectedCtc', event.target.value)}
-              placeholder={candidate?.expectedCtc ? String(candidate.expectedCtc) : ''}
-            />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('noticePeriodDays')}>
-            <Input
-              type="number"
-              inputMode="decimal"
-              value={form.noticePeriodDays}
-              onChange={event => set('noticePeriodDays', event.target.value)}
-              placeholder={candidate?.noticePeriodDays ? String(candidate.noticePeriodDays) : ''}
-            />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('interviewAvailability')}>
-            <Input value={form.interviewAvailability} onChange={event => set('interviewAvailability', event.target.value)} placeholder="e.g. weekdays after 6pm" />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('reasonForChange')} className="sm:col-span-2">
-            <Textarea rows={2} value={form.reasonForChange} onChange={event => set('reasonForChange', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('communicationAssessment')} className="sm:col-span-2">
-            <Input value={form.communicationAssessment} onChange={event => set('communicationAssessment', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('recruiterRecommendation')} className="sm:col-span-2">
-            <Textarea rows={2} value={form.recruiterRecommendation} onChange={event => set('recruiterRecommendation', event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('result')} className="sm:col-span-2">
-            <Select value={form.result} onValueChange={value => set('result', value as ScreeningResult)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {SCREENING_RESULTS.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`Screen ${application.candidateName}`}
+      subtitle={`${application.requirementNumber} · ${application.designation}`}
+      size="lg"
+      preventClose={saving}
+      onSubmit={() => {
+        if (saving) return;
+        void submit();
+      }}
+      message={gap ? `${gap} is required.` : `Ready to save · ${resultLabel}: ${form.result}`}
+      messageTone={gap ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save screening
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogProfile name={application.candidateName} line={application.designation} placeholder="Candidate" />
+          <HrDialogAsideCard title="At a glance">
+            <HrGlanceRow label="Requirement" value={application.requirementNumber} />
+            {shownChecks.length > 0 && <HrGlanceRow label="Checks met" value={`${checksMet} of ${shownChecks.length}`} />}
+            <HrGlanceRow label={resultLabel} value={form.result} />
+          </HrDialogAsideCard>
+          {showsFigures && (
+            <HrDialogHint title="Left a figure blank?">
+              A blank CTC or notice period takes the figure already recorded on the candidate&apos;s profile when the
+              screening is saved.
+            </HrDialogHint>
+          )}
+        </>
+      }
+    >
+      <HrDialogSection tone="mint" icon={ListChecks} title="Fit checks" hidden={shownChecks.length === 0}>
+        {shownChecks.map(key => {
+          const setting = fields.field(key);
+          return (
+            <div key={key} className="flex min-w-0 items-center gap-1 rounded-[10px] border border-[#e4e4ed] bg-[#fafbfe] px-3 py-2">
+              <label className="flex min-w-0 items-center gap-2">
+                <Checkbox checked={form[key]} onCheckedChange={value => set(key, value === true)} />
+                <span className="text-sm">{setting.label}</span>
+              </label>
+              {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
+            </div>
+          );
+        })}
+      </HrDialogSection>
+
+      <HrDialogSection
+        tone="amber"
+        icon={showsFigures ? IndianRupee : CalendarClock}
+        title={showsFigures ? 'Pay & availability' : 'Availability'}
+        hidden={!showsPay}
+      >
+        <HrControlledField setting={fields.field('currentCtc')}>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={form.currentCtc}
+            onChange={event => set('currentCtc', event.target.value)}
+            placeholder={candidate?.currentCtc ? String(candidate.currentCtc) : ''}
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('expectedCtc')}>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={form.expectedCtc}
+            onChange={event => set('expectedCtc', event.target.value)}
+            placeholder={candidate?.expectedCtc ? String(candidate.expectedCtc) : ''}
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('noticePeriodDays')}>
+          <Input
+            type="number"
+            inputMode="decimal"
+            className={HR_DIALOG_FIELD}
+            value={form.noticePeriodDays}
+            onChange={event => set('noticePeriodDays', event.target.value)}
+            placeholder={candidate?.noticePeriodDays ? String(candidate.noticePeriodDays) : ''}
+          />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('interviewAvailability')}>
+          <Input
+            className={HR_DIALOG_FIELD}
+            value={form.interviewAvailability}
+            onChange={event => set('interviewAvailability', event.target.value)}
+            placeholder="e.g. weekdays after 6pm"
+          />
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="blue" icon={MessageSquareText} title="Assessment" columns={1} hidden={!showsAssessment}>
+        <HrControlledField setting={fields.field('reasonForChange')}>
+          <Textarea rows={2} className={HR_DIALOG_FIELD} value={form.reasonForChange} onChange={event => set('reasonForChange', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('communicationAssessment')}>
+          <Input className={HR_DIALOG_FIELD} value={form.communicationAssessment} onChange={event => set('communicationAssessment', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('recruiterRecommendation')}>
+          <Textarea rows={2} className={HR_DIALOG_FIELD} value={form.recruiterRecommendation} onChange={event => set('recruiterRecommendation', event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="violet" icon={Flag} title={resultLabel} columns={1}>
+        <HrControlledField setting={fields.field('result')}>
+          <Select value={form.result} onValueChange={value => set('result', value as ScreeningResult)}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SCREENING_RESULTS.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -1286,8 +1382,15 @@ function ExitDialog({
 
   if (!target) return null;
 
+  const gap = fields.missing({ reason, remarks });
+  const asksDetails = fields.shows('reason') || fields.shows('remarks');
+  const toPool = target.stage === 'TALENT_POOL';
+  const rejecting = target.stage === 'REJECTED';
+  const negative = rejecting || target.stage === 'NO_SHOW' || target.stage === 'OFFER_REJECTED';
+  const tone: HrDialogTone = negative ? 'rose' : toPool ? 'aqua' : 'amber';
+  const ExitIcon = EXIT_ICONS[target.stage] ?? XCircle;
+
   const submit = async () => {
-    const gap = fields.missing({ reason, remarks });
     if (gap) {
       toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -1300,40 +1403,53 @@ function ExitDialog({
   };
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{hrStatusLabel(target.stage)}</DialogTitle>
-          <DialogDescription>
-            {target.application.candidateName} will leave the pipeline for {target.application.requirementNumber}.
-          </DialogDescription>
-        </DialogHeader>
-
-        {(fields.shows('reason') || fields.shows('remarks') || target.stage === 'TALENT_POOL') && (
-          <div className={hrDialog.body}>
-            <HrControlledField setting={fields.field('reason')}>
-              <Input value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Experience mismatch" />
-            </HrControlledField>
-            <HrControlledField setting={fields.field('remarks')}>
-              <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
-            </HrControlledField>
-            {target.stage === 'TALENT_POOL' && (
-              <p className="text-xs text-muted-foreground">
-                The candidate will also be added to the talent pool, so a future requirement for this
-                designation surfaces them automatically.
-              </p>
-            )}
-          </div>
-        )}
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button variant={target.stage === 'REJECTED' ? 'destructive' : 'default'} onClick={submit} disabled={saving} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={hrStatusLabel(target.stage)}
+      subtitle={`${target.application.candidateName} will leave the pipeline for ${target.application.requirementNumber}.`}
+      size="sm"
+      preventClose={saving}
+      onSubmit={() => {
+        if (saving) return;
+        void submit();
+      }}
+      message={gap ? `${gap} is required.` : undefined}
+      messageTone="warn"
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant={rejecting ? 'destructive' : 'default'}
+            disabled={saving}
+            className={cn('gap-2', !rejecting && HR_DIALOG_PRIMARY)}
+          >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Confirm
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      {(asksDetails || toPool) && (
+        <HrDialogSection tone={tone} icon={ExitIcon} title={asksDetails ? 'Reason' : 'Talent pool'} columns={1}>
+          <HrControlledField setting={fields.field('reason')}>
+            <Input className={HR_DIALOG_FIELD} value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Experience mismatch" />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('remarks')}>
+            <Textarea rows={3} className={HR_DIALOG_FIELD} value={remarks} onChange={event => setRemarks(event.target.value)} />
+          </HrControlledField>
+          {toPool && (
+            <p className="text-xs text-[#777c91]">
+              The candidate will also be added to the talent pool, so a future requirement for this
+              designation surfaces them automatically.
+            </p>
+          )}
+        </HrDialogSection>
+      )}
+    </HrThemedDialog>
   );
 }
 

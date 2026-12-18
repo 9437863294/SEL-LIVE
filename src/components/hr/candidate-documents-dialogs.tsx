@@ -1,12 +1,14 @@
 'use client';
 
 import { useState } from 'react';
+import { FileText, Files, Loader2, Mail, MessageSquareText, StickyNote } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { FormDialog } from '@/components/shared/form-dialog';
 import { InfoTip } from '@/components/shared/info-tip';
 import { useToast } from '@/hooks/use-toast';
+import { useUiText } from '@/hooks/use-company-profile';
 import { cn } from '@/lib/utils';
 import {
   DOCUMENT_LEVELS,
@@ -20,6 +22,7 @@ import {
 } from '@/lib/hr-document-portal';
 import { emailDocumentLink, requestDocumentLink, saveDocumentItem } from '@/lib/hr-document-portal-client';
 import type { PreJoiningDocument } from '@/lib/hr-requirement';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrDialogSections, HrThemedDialog } from './hr-dialog-kit';
 import { HrAdornedInput } from './hr-form-kit';
 import { HrSuggestInput } from './hr-multi-picker';
 
@@ -95,6 +98,7 @@ export function DocumentEditorDialog({
   onClose: () => void;
 }) {
   const { toast } = useToast();
+  const uiText = useUiText();
   const startLimits = document ? documentFileLimits(document) : { min: 1, max: 3 };
   const [name, setName] = useState(document?.documentType || '');
   const [level, setLevel] = useState<DocumentLevel>(document ? documentLevelOf(document) : 'mandatory');
@@ -147,96 +151,126 @@ export function DocumentEditorDialog({
     onClose();
   };
 
+  // Once it can be saved, the footer sums up what the candidate will be asked for.
+  const filesLine = min === max ? `${min} ${min === 1 ? 'file' : 'files'}` : `${min} to ${max} files`;
+
   return (
-    <FormDialog
+    <HrThemedDialog
       open
       onOpenChange={open => !open && onClose()}
-      size="md"
+      eyebrow="PEOPLE & CULTURE · ONBOARDING"
       title={document ? `Edit ${document.documentType}` : 'Add a document'}
-      onSubmit={() => submit()}
-      submitting={saving}
-      submitDisabled={Boolean(problem)}
-      submitLabel={document ? 'Save' : 'Add document'}
-      bodyClassName="space-y-3.5"
+      subtitle={document ? 'Change its name, level, files or due date.' : 'Ask the candidate for one more document.'}
+      size="md"
+      onSubmit={() => {
+        if (saving || problem) return;
+        void submit();
+      }}
+      preventClose={saving}
+      message={problem || `${DOCUMENT_LEVEL_LABELS[level]} · ${filesLine}${dueDate ? ` · due ${dueDate}` : ''}`}
+      messageTone={problem ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            {uiText('cancel')}
+          </Button>
+          <Button type="submit" disabled={saving || Boolean(problem)} className={HR_DIALOG_PRIMARY}>
+            {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+            {document ? 'Save' : 'Add document'}
+          </Button>
+        </>
+      }
     >
-      <div className="min-w-0">
-        <Label className="text-xs">Document *</Label>
-        <HrSuggestInput value={name} onChange={changeName} suggestions={suggestions} placeholder="e.g. Previous Salary Slips" />
-        {duplicate ? <p className="mt-1 text-[11px] text-amber-700">This candidate already has a document with this name.</p> : null}
-      </div>
-
-      <div className="min-w-0">
-        <div className="mb-1 flex items-center gap-1.5">
-          <Label className="text-xs">Level</Label>
-          <InfoTip label="About levels">
-            <span className="block">Priority: {DOCUMENT_LEVEL_TIPS.priority}</span>
-            <span className="mt-1 block">Mandatory: {DOCUMENT_LEVEL_TIPS.mandatory}</span>
-            <span className="mt-1 block">Optional: {DOCUMENT_LEVEL_TIPS.optional}</span>
-          </InfoTip>
-        </div>
-        <DocumentLevelPicker value={level} onChange={setLevel} />
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="min-w-0">
-          <div className="mb-1 flex items-center gap-1.5">
-            <Label className="text-xs">Files needed</Label>
-            <InfoTip label="About files needed">
-              The document counts as uploaded once it has this many files — three months of salary slips is 3.
-            </InfoTip>
+      <HrDialogSections columns={2}>
+        <HrDialogSection tone="violet" icon={FileText} title="Document" columns={1} wide>
+          <div className="min-w-0">
+            <Label className="mb-1 block text-xs">Document *</Label>
+            <HrSuggestInput value={name} onChange={changeName} suggestions={suggestions} placeholder="e.g. Previous Salary Slips" />
+            {duplicate ? <p className="mt-1 text-[11px] text-amber-700">This candidate already has a document with this name.</p> : null}
           </div>
-          <HrAdornedInput
-            type="number"
-            min={1}
-            max={MAX_FILES_PER_DOCUMENT}
-            inputMode="numeric"
-            suffix="files"
-            value={minFiles}
-            onChange={event => {
-              setCountsTouched(true);
-              setMinFiles(event.target.value);
-              if (Number(event.target.value) > Number(maxFiles)) setMaxFiles(event.target.value);
-            }}
-          />
-        </div>
-        <div className="min-w-0">
-          <div className="mb-1 flex items-center gap-1.5">
-            <Label className="text-xs">Most files allowed</Label>
-            <InfoTip label="About most files allowed">The candidate can add files up to this number, for extra pages or older slips.</InfoTip>
+
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5">
+              <Label className="text-xs">Level</Label>
+              <InfoTip label="About levels">
+                <span className="block">Priority: {DOCUMENT_LEVEL_TIPS.priority}</span>
+                <span className="mt-1 block">Mandatory: {DOCUMENT_LEVEL_TIPS.mandatory}</span>
+                <span className="mt-1 block">Optional: {DOCUMENT_LEVEL_TIPS.optional}</span>
+              </InfoTip>
+            </div>
+            <DocumentLevelPicker value={level} onChange={setLevel} />
           </div>
-          <HrAdornedInput
-            type="number"
-            min={1}
-            max={MAX_FILES_PER_DOCUMENT}
-            inputMode="numeric"
-            suffix="files"
-            value={maxFiles}
-            onChange={event => {
-              setCountsTouched(true);
-              setMaxFiles(event.target.value);
-            }}
-          />
-        </div>
-      </div>
+        </HrDialogSection>
 
-      <div className="min-w-0">
-        <div className="mb-1 flex items-center gap-1.5">
-          <Label className="text-xs">Note for the candidate</Label>
-          <InfoTip label="About the note">Shown under the document on the candidate’s page.</InfoTip>
-        </div>
-        <Input value={note} maxLength={200} onChange={event => setNote(event.target.value)} placeholder="e.g. Front and back, in one PDF" />
-      </div>
+        <HrDialogSection tone="blue" icon={Files} title="Files" columns={1}>
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5">
+              <Label className="text-xs">Files needed</Label>
+              <InfoTip label="About files needed">
+                The document counts as uploaded once it has this many files — three months of salary slips is 3.
+              </InfoTip>
+            </div>
+            <HrAdornedInput
+              type="number"
+              min={1}
+              max={MAX_FILES_PER_DOCUMENT}
+              inputMode="numeric"
+              suffix="files"
+              className={HR_DIALOG_FIELD}
+              value={minFiles}
+              onChange={event => {
+                setCountsTouched(true);
+                setMinFiles(event.target.value);
+                if (Number(event.target.value) > Number(maxFiles)) setMaxFiles(event.target.value);
+              }}
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5">
+              <Label className="text-xs">Most files allowed</Label>
+              <InfoTip label="About most files allowed">The candidate can add files up to this number, for extra pages or older slips.</InfoTip>
+            </div>
+            <HrAdornedInput
+              type="number"
+              min={1}
+              max={MAX_FILES_PER_DOCUMENT}
+              inputMode="numeric"
+              suffix="files"
+              className={HR_DIALOG_FIELD}
+              value={maxFiles}
+              onChange={event => {
+                setCountsTouched(true);
+                setMaxFiles(event.target.value);
+              }}
+            />
+          </div>
+        </HrDialogSection>
 
-      <div className="min-w-0 sm:max-w-[14rem]">
-        <div className="mb-1 flex items-center gap-1.5">
-          <Label className="text-xs">Due by</Label>
-          <InfoTip label="About the due date">Optional. Shown to the candidate; mostly for priority documents.</InfoTip>
-        </div>
-        <Input type="date" value={dueDate} onChange={event => setDueDate(event.target.value)} />
-      </div>
+        <HrDialogSection tone="mint" icon={StickyNote} title="For the candidate" columns={1}>
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5">
+              <Label className="text-xs">Note for the candidate</Label>
+              <InfoTip label="About the note">Shown under the document on the candidate’s page.</InfoTip>
+            </div>
+            <Input
+              className={HR_DIALOG_FIELD}
+              value={note}
+              maxLength={200}
+              onChange={event => setNote(event.target.value)}
+              placeholder="e.g. Front and back, in one PDF"
+            />
+          </div>
 
-      {problem && trimmed ? <p className="text-xs text-rose-700">{problem}</p> : null}
-    </FormDialog>
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5">
+              <Label className="text-xs">Due by</Label>
+              <InfoTip label="About the due date">Optional. Shown to the candidate; mostly for priority documents.</InfoTip>
+            </div>
+            <Input type="date" className={HR_DIALOG_FIELD} value={dueDate} onChange={event => setDueDate(event.target.value)} />
+          </div>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
 
@@ -266,6 +300,7 @@ export function EmailLinkDialog({
   onClose: () => void;
 }) {
   const { toast } = useToast();
+  const uiText = useUiText();
   const [to, setTo] = useState(candidateEmail || portal?.sentToEmail || '');
   const [message, setMessage] = useState(portal?.message || '');
   const [sending, setSending] = useState(false);
@@ -300,38 +335,75 @@ export function EmailLinkDialog({
   };
 
   return (
-    <FormDialog
+    <HrThemedDialog
       open
       onOpenChange={open => !open && onClose()}
-      size="md"
+      eyebrow="PEOPLE & CULTURE · ONBOARDING"
       title={`Email the upload link to ${candidateName}`}
-      onSubmit={() => submit()}
-      submitting={sending}
-      submitDisabled={!validAddress}
-      submitLabel="Send email"
-      bodyClassName="space-y-3.5"
-    >
-      <div className="min-w-0">
-        <Label className="text-xs">To *</Label>
-        <Input type="email" value={to} onChange={event => setTo(event.target.value)} placeholder="candidate@example.com" />
-        {!candidateEmail ? (
-          <p className="mt-1 text-[11px] text-amber-700">There is no email on the candidate’s record. The address typed here is used for this email only.</p>
-        ) : null}
-      </div>
-      <div className="min-w-0">
-        <div className="mb-1 flex items-center gap-1.5">
-          <Label className="text-xs">Message on the candidate’s page</Label>
-          <InfoTip label="About the message">Optional. Shown at the top of the upload page, under the standard introduction from HR Settings › Documents.</InfoTip>
-        </div>
-        <Textarea rows={3} value={message} maxLength={600} onChange={event => setMessage(event.target.value)} placeholder="e.g. Please upload the priority documents by Friday." />
-      </div>
-      {state !== 'open' ? (
-        <p className="text-[11px] text-muted-foreground">
-          {state === 'none'
+      subtitle="Confirm the address, and add a message for their upload page if you like."
+      size="md"
+      onSubmit={() => {
+        if (sending || !validAddress) return;
+        void submit();
+      }}
+      preventClose={sending}
+      message={
+        !validAddress
+          ? to.trim()
+            ? 'Enter a valid email address.'
+            : 'Enter the email address to send to.'
+          : state === 'none'
             ? 'A new link is created before the email is sent.'
-            : 'The link is opened again before the email is sent.'}
-        </p>
-      ) : null}
-    </FormDialog>
+            : state !== 'open'
+              ? 'The link is opened again before the email is sent.'
+              : undefined
+      }
+      messageTone={validAddress ? 'muted' : 'warn'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={sending} onClick={onClose}>
+            {uiText('cancel')}
+          </Button>
+          <Button type="submit" disabled={sending || !validAddress} className={HR_DIALOG_PRIMARY}>
+            {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+            Send email
+          </Button>
+        </>
+      }
+    >
+      <HrDialogSections columns={2}>
+        <HrDialogSection tone="blue" icon={Mail} title="Recipient" columns={1}>
+          <div className="min-w-0">
+            <Label className="mb-1 block text-xs">To *</Label>
+            <Input
+              type="email"
+              className={HR_DIALOG_FIELD}
+              value={to}
+              onChange={event => setTo(event.target.value)}
+              placeholder="candidate@example.com"
+            />
+            {!candidateEmail ? (
+              <p className="mt-1 text-[11px] text-amber-700">There is no email on the candidate’s record. The address typed here is used for this email only.</p>
+            ) : null}
+          </div>
+        </HrDialogSection>
+        <HrDialogSection tone="violet" icon={MessageSquareText} title="Message" columns={1}>
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5">
+              <Label className="text-xs">Message on the candidate’s page</Label>
+              <InfoTip label="About the message">Optional. Shown at the top of the upload page, under the standard introduction from HR Settings › Documents.</InfoTip>
+            </div>
+            <Textarea
+              rows={3}
+              className={HR_DIALOG_FIELD}
+              value={message}
+              maxLength={600}
+              onChange={event => setMessage(event.target.value)}
+              placeholder="e.g. Please upload the priority documents by Friday."
+            />
+          </div>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }

@@ -3,16 +3,21 @@
 import { useRef, useState } from 'react';
 import { Loader2, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
 import { HR_DELETABLE, type HrDeletableKind } from '@/lib/hr-delete';
 import { HrControlError, deleteHrRecord } from '@/lib/hr-requirement-service';
 import { cn } from '@/lib/utils';
-import { hrDialog } from './hr-ui';
+import { HR_DIALOG_FIELD, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import { hrOrganizationId, useHrPermissions } from './use-hr-config';
+
+/** The dialog banner's area line, by the screen the record belongs to; Recruitment otherwise. */
+const DELETE_AREA: Partial<Record<string, string>> = {
+  'Manpower Planning': 'MANPOWER PLANNING',
+  'Talent Pool': 'TALENT',
+  Joining: 'ONBOARDING',
+};
 
 /**
  * Delete, for any HR record: shown only to holders of that screen's Delete permission, confirmed
@@ -113,28 +118,41 @@ export function HrDeleteButton({
         </Button>
       )}
 
-      <Dialog open={open} onOpenChange={next => !busy && setOpen(next)}>
-        <DialogContent className={cn(hrDialog.content, 'gap-4')} onClick={event => event.stopPropagation()}>
-          <DialogHeader className={hrDialog.header}>
-            <DialogTitle>Delete {spec.label.toLowerCase()}{name ? ` — ${name}` : ''}?</DialogTitle>
-            <DialogDescription>It disappears from every list. It can be restored from HR Settings › Deleted records.</DialogDescription>
-          </DialogHeader>
-          <div className={hrDialog.body}>
-            <div>
-              <Label className="text-xs">Reason (optional)</Label>
-              <Textarea rows={2} value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Duplicate entry" />
-            </div>
-          </div>
-          <DialogFooter className={hrDialog.footer}>
-            <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" disabled={busy} onClick={() => void confirm()} className="gap-2">
-              {busy && <Loader2 className="h-4 w-4 animate-spin" />} Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Clicks inside the dialog stop here, so a clickable row or card underneath does not open too
+          (the dialog is portalled, but React still bubbles its events up this tree). No box of its own. */}
+      <span className="contents" onClick={event => event.stopPropagation()}>
+        <HrThemedDialog
+          open={open}
+          onOpenChange={setOpen}
+          eyebrow={`PEOPLE & CULTURE · ${DELETE_AREA[spec.page] ?? 'RECRUITMENT'}`}
+          title={`Delete ${spec.label.toLowerCase()}${name ? ` — ${name}` : ''}?`}
+          subtitle="It disappears from every list."
+          size="sm"
+          message="It can be restored from HR Settings › Deleted records."
+          preventClose={busy}
+          actions={
+            <>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => void confirm()} className="gap-2">
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />} Delete
+              </Button>
+            </>
+          }
+        >
+          <HrDialogSection tone="rose" icon={Trash2} title="Reason (optional)" columns={1}>
+            <Textarea
+              rows={2}
+              value={reason}
+              onChange={event => setReason(event.target.value)}
+              placeholder="e.g. Duplicate entry"
+              aria-label="Reason (optional)"
+              className={HR_DIALOG_FIELD}
+            />
+          </HrDialogSection>
+        </HrThemedDialog>
+      </span>
     </>
   );
 }

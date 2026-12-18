@@ -4,13 +4,13 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { Loader2, Mail } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { documentPortalState, type CandidateDocumentPortal } from '@/lib/hr-document-portal';
 import { emailDocumentLink } from '@/lib/hr-document-portal-client';
-import { hrDialog } from './hr-ui';
+import { cn } from '@/lib/utils';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 
 /** The candidate a document link is sent to — what the lists already hold. */
 export interface DocumentLinkCandidate {
@@ -60,42 +60,57 @@ export function SendDocumentLinkDialog({ candidate, onClose }: { candidate: Docu
   };
 
   return (
-    <Dialog open onOpenChange={open => !open && !sending && onClose()}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{sentAt ? 'Resend' : 'Send'} the document upload link</DialogTitle>
-          <DialogDescription>
-            {candidate.name} gets an email with a link to upload their documents — no login needed.
-          </DialogDescription>
-        </DialogHeader>
-        <div className={`${hrDialog.body} space-y-3`}>
-          <div className="space-y-1">
-            <Label htmlFor="document-link-to" className="text-xs">Email to</Label>
-            <Input id="document-link-to" type="email" value={to} onChange={event => setTo(event.target.value)} placeholder="name@example.com" />
-            {!candidate.email && (
-              <p className="text-[11px] text-amber-700">There is no email on the candidate&apos;s record — type the address to send to.</p>
-            )}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {state === 'open'
-              ? sentAt
-                ? `Last sent ${new Date(sentAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}. The same link goes again.`
-                : 'The link is ready; this emails it.'
-              : state === 'none'
-                ? 'No link yet — sending creates one, open for the days set in HR Settings › Documents.'
-                : 'The old link has expired or was closed — sending opens it again.'}{' '}
-            <Link href={`/hr/documents/${candidate.id}`} className="font-medium text-indigo-700 hover:underline">
-              Open documents
-            </Link>
-          </p>
-        </div>
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose} disabled={sending}>Cancel</Button>
-          <Button onClick={() => void send()} disabled={!valid || sending} className="gap-1.5">
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · ONBOARDING"
+      title={`${sentAt ? 'Resend' : 'Send'} the document upload link`}
+      subtitle={`${candidate.name} gets an email with a link to upload their documents — no login needed.`}
+      size="sm"
+      message={valid ? `Sends to ${to.trim()}.` : to.trim() ? 'Enter a valid email address.' : 'Enter the email address to send to.'}
+      messageTone={valid ? 'muted' : 'warn'}
+      preventClose={sending}
+      onSubmit={() => {
+        if (!valid || sending) return;
+        void send();
+      }}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={sending}>Cancel</Button>
+          <Button type="submit" disabled={!valid || sending} className={cn('gap-1.5', HR_DIALOG_PRIMARY)}>
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />} Send link
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="blue" icon={Mail} title="Upload link" columns={1}>
+        <div className="min-w-0">
+          <Label htmlFor="document-link-to" className="text-xs">Email to</Label>
+          <Input
+            id="document-link-to"
+            type="email"
+            value={to}
+            onChange={event => setTo(event.target.value)}
+            placeholder="name@example.com"
+            className={cn(HR_DIALOG_FIELD, 'mt-1.5')}
+          />
+          {!candidate.email && (
+            <p className="mt-1 text-[11px] text-amber-700">There is no email on the candidate&apos;s record — type the address to send to.</p>
+          )}
+        </div>
+        <p className="text-xs text-[#777c91]">
+          {state === 'open'
+            ? sentAt
+              ? `Last sent ${new Date(sentAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}. The same link goes again.`
+              : 'The link is ready; this emails it.'
+            : state === 'none'
+              ? 'No link yet — sending creates one, open for the days set in HR Settings › Documents.'
+              : 'The old link has expired or was closed — sending opens it again.'}{' '}
+          <Link href={`/hr/documents/${candidate.id}`} className="font-medium text-[#6843b7] hover:underline">
+            Open documents
+          </Link>
+        </p>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

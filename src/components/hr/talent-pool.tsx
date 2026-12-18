@@ -2,15 +2,15 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Download, Loader2, Plus, Sparkles } from 'lucide-react';
+import { Download, Loader2, Plus, Sparkles, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { cn } from '@/lib/utils';
 import {
   HR_COLLECTIONS,
   isRecruitingStatus,
@@ -24,6 +24,7 @@ import { HrControlError, addToTalentPool, createApplication } from '@/lib/hr-req
 import { TALENT_POOL_ADD_FORM } from '@/lib/hr-fields/talent-pool';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
   HrCellLink,
@@ -31,7 +32,6 @@ import {
   HrEmptyState,
   HrLoader,
   HrSection,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
@@ -382,11 +382,21 @@ export function AddToPoolDialog({
     return chosen && !list.includes(chosen) ? [chosen, ...list] : list;
   }, [candidates, search, candidateId]);
 
+  const chosenCandidate = candidates.find(row => row.id === candidateId);
+  const gap = fields.missing({ reason });
+  /** What still stands between the form and Add, in the order it is filled in; null when it can be saved. */
+  const blocker = !candidateId
+    ? 'Select a candidate.'
+    : !category
+      ? 'Select a category.'
+      : gap
+        ? `${gap} is required.`
+        : null;
+
   const submit = async () => {
     if (!actor) return;
     const candidate = candidates.find(row => row.id === candidateId);
     if (!candidate) return;
-    const gap = fields.missing({ reason });
     if (gap) {
       toast({ title: 'Could not add', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -410,53 +420,82 @@ export function AddToPoolDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Add to the talent pool</DialogTitle>
-          <DialogDescription>Spec section 48 — keep a good candidate findable for the next requirement.</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          <div>
-            <Label className="text-xs">Search candidates</Label>
-            <Input value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, mobile, designation" />
-          </div>
-          <HrControlledField setting={fields.field('candidateId')}>
-            <Select value={candidateId} onValueChange={setCandidateId}>
-              <SelectTrigger><SelectValue placeholder="Select candidate" /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                {available.map(row => (
-                  <SelectItem key={row.id} value={row.id}>
-                    {row.name}
-                    {row.currentDesignation ? ` · ${row.currentDesignation}` : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('category')}>
-            <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger><SelectValue placeholder="Select category" /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                {categories.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('reason')}>
-            <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder="e.g. Strong 220KV substation background; role went to a stronger candidate." />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !candidateId || !category} className="gap-2">
+    <HrThemedDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      eyebrow="PEOPLE & CULTURE · TALENT"
+      title="Add to the talent pool"
+      subtitle="Keep a good candidate findable for the next requirement."
+      size="md"
+      preventClose={saving}
+      message={blocker || `${chosenCandidate?.name || 'The candidate'} will be kept in the talent pool under ${category}.`}
+      messageTone={blocker ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={submit}
+            disabled={saving || !candidateId || !category}
+            className={cn('gap-2', HR_DIALOG_PRIMARY)}
+          >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Add
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="violet" icon={Users} title="Candidate">
+        <div className="min-w-0">
+          <Label className="text-xs">Search candidates</Label>
+          <Input
+            className={HR_DIALOG_FIELD}
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            placeholder="Name, mobile, designation"
+          />
+        </div>
+        <HrControlledField setting={fields.field('candidateId')}>
+          <Select value={candidateId} onValueChange={setCandidateId}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue placeholder="Select candidate" />
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              {available.map(row => (
+                <SelectItem key={row.id} value={row.id}>
+                  {row.name}
+                  {row.currentDesignation ? ` · ${row.currentDesignation}` : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="mint" icon={Sparkles} title="Pool entry" columns={1}>
+        <HrControlledField setting={fields.field('category')}>
+          <Select value={category} onValueChange={setCategory}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue placeholder="Select category" />
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              {categories.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('reason')}>
+          <Textarea
+            rows={3}
+            className={HR_DIALOG_FIELD}
+            value={reason}
+            onChange={event => setReason(event.target.value)}
+            placeholder="e.g. Strong 220KV substation background; role went to a stronger candidate."
+          />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

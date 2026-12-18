@@ -16,6 +16,7 @@ import {
   FileSignature,
   FileText,
   FolderKanban,
+  Hourglass,
   Loader2,
   Lock,
   MessageSquare,
@@ -33,7 +34,6 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -89,6 +89,7 @@ import {
 } from '@/lib/hr-fields/requirement-actions';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import {
   HrCellLink,
@@ -103,7 +104,6 @@ import {
   Money,
   SensitiveMoney,
   hrBadgeTone,
-  hrDialog,
   hrPriorityBadgeTone,
   hrSlaLabel,
 } from './hr-ui';
@@ -1204,49 +1204,63 @@ function AssignRecruiterDialog({
     }
   };
 
+  const blocked = saving || !primary;
+  const gap = fields.missing({ secondaryRecruiterId: secondary, targetClosureDate: targetDate });
+  const notReady = !primary ? `${fields.field('primaryRecruiterId').label} is required.` : gap ? `${gap} is required.` : null;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Assign recruiter</DialogTitle>
-          <DialogDescription>{requirement.requirementNumber} · {requirement.designation}</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          <HrControlledField setting={fields.field('primaryRecruiterId')}>
-            <Select value={primary} onValueChange={setPrimary}>
-              <SelectTrigger><SelectValue placeholder="Select recruiter" /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                {users.map(row => (
-                  <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('secondaryRecruiterId')}>
-            <Select value={secondary || 'none'} onValueChange={value => setSecondary(value === 'none' ? '' : value)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                <SelectItem value="none">None</SelectItem>
-                {users.map(row => (
-                  <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('targetClosureDate')}>
-            <Input type="date" value={targetDate} onChange={event => setTargetDate(event.target.value)} />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !primary} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title="Assign recruiter"
+      subtitle={`${requirement.requirementNumber} · ${requirement.designation}`}
+      size="md"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={notReady || 'Assigning opens the requirement for sourcing.'}
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={blocked} className={`gap-2 ${HR_DIALOG_PRIMARY}`}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Assign
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="violet" icon={UserCheck} title="Recruiters">
+        <HrControlledField setting={fields.field('primaryRecruiterId')}>
+          <Select value={primary} onValueChange={setPrimary}>
+            <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue placeholder="Select recruiter" /></SelectTrigger>
+            <SelectContent className="max-h-64">
+              {users.map(row => (
+                <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('secondaryRecruiterId')}>
+          <Select value={secondary || 'none'} onValueChange={value => setSecondary(value === 'none' ? '' : value)}>
+            <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
+            <SelectContent className="max-h-64">
+              <SelectItem value="none">None</SelectItem>
+              {users.map(row => (
+                <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="blue" icon={CalendarCheck} title="Target closure" hidden={!fields.shows('targetClosureDate')}>
+        <HrControlledField setting={fields.field('targetClosureDate')}>
+          <Input type="date" className={HR_DIALOG_FIELD} value={targetDate} onChange={event => setTargetDate(event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -1286,38 +1300,51 @@ function HoldDialog({ open, requirementId, onClose }: { open: boolean; requireme
     }
   };
 
+  const blocked = saving || !reason;
+  const gap = fields.missing({ remarks });
+  const notReady = !reason ? `${fields.field('reason').label} is required.` : gap ? `${gap} is required.` : null;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Put the requirement on hold</DialogTitle>
-          <DialogDescription>Spec section 42 — recruitment pauses, nothing is lost.</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          <HrControlledField setting={fields.field('reason')}>
-            <Select value={reason} onValueChange={value => setReason(value as RequirementHoldReason)}>
-              <SelectTrigger><SelectValue placeholder="Select a reason" /></SelectTrigger>
-              <SelectContent>
-                {REQUIREMENT_HOLD_REASONS.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('remarks')}>
-            <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !reason} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title="Put the requirement on hold"
+      subtitle="Spec section 42 — recruitment pauses, nothing is lost."
+      size="sm"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={
+        notReady || (settings.sla.pauseOnHold ? 'The SLA clock pauses while it is on hold.' : 'The SLA clock keeps running while it is on hold.')
+      }
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={blocked} className={`gap-2 ${HR_DIALOG_PRIMARY}`}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Hold
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="amber" icon={Hourglass} title="Hold" columns={1}>
+        <HrControlledField setting={fields.field('reason')}>
+          <Select value={reason} onValueChange={value => setReason(value as RequirementHoldReason)}>
+            <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue placeholder="Select a reason" /></SelectTrigger>
+            <SelectContent>
+              {REQUIREMENT_HOLD_REASONS.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('remarks')}>
+          <Textarea rows={3} className={HR_DIALOG_FIELD} value={remarks} onChange={event => setRemarks(event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -1371,68 +1398,83 @@ function CloseDialog({
     }
   };
 
+  const blocked = saving || closure.blockers.length > 0 || (partial && !reason.trim());
+  const gap = fields.missing({ closureType, reason });
+  const notReady =
+    closure.blockers.length > 0
+      ? 'Clear what is stopping the closure first.'
+      : partial && !reason.trim()
+        ? 'A partial closure needs a reason.'
+        : gap
+          ? `${gap} is required.`
+          : null;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Close {requirement.requirementNumber}</DialogTitle>
-          <DialogDescription>Spec section 38 — checked against live offers and upcoming joinings.</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {closure.blockers.length > 0 && (
-            <HrAlertNotice tone="rose" title="Cannot close yet">
-              <ul className="list-disc pl-4">
-                {closure.blockers.map(blocker => (
-                  <li key={blocker}>{blocker}</li>
-                ))}
-              </ul>
-            </HrAlertNotice>
-          )}
-          {closure.warnings.length > 0 && (
-            <HrAlertNotice tone="amber" title="Before you close">
-              <ul className="list-disc pl-4">
-                {closure.warnings.map(warning => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
-            </HrAlertNotice>
-          )}
-
-          <HrControlledField setting={fields.field('closureType')}>
-            <Select value={closureType} onValueChange={value => setClosureType(value as typeof closureType)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="Fully Filled" disabled={!closure.canCloseFullyFilled}>
-                  Close fully filled
-                </SelectItem>
-                <SelectItem value="Partially Filled">Close partially filled</SelectItem>
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-
-          <HrControlledField setting={reasonSetting}>
-            <Textarea
-              rows={3}
-              value={reason}
-              onChange={event => setReason(event.target.value)}
-              placeholder={partial ? 'Mandatory for a partial closure' : reasonSetting.required ? undefined : 'Optional'}
-            />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            onClick={submit}
-            disabled={saving || closure.blockers.length > 0 || (partial && !reason.trim())}
-            className="gap-2"
-          >
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`Close ${requirement.requirementNumber}`}
+      subtitle="Spec section 38 — checked against live offers and upcoming joinings."
+      size="sm"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={notReady || (partial ? 'Closes with some positions unfilled.' : 'Closes the requirement as fully filled.')}
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={blocked} className={`gap-2 ${HR_DIALOG_PRIMARY}`}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />} Close
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      {closure.blockers.length > 0 && (
+        <HrAlertNotice tone="rose" title="Cannot close yet">
+          <ul className="list-disc pl-4">
+            {closure.blockers.map(blocker => (
+              <li key={blocker}>{blocker}</li>
+            ))}
+          </ul>
+        </HrAlertNotice>
+      )}
+      {closure.warnings.length > 0 && (
+        <HrAlertNotice tone="amber" title="Before you close">
+          <ul className="list-disc pl-4">
+            {closure.warnings.map(warning => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </HrAlertNotice>
+      )}
+
+      <HrDialogSection tone="violet" icon={Lock} title="Closure" columns={1}>
+        <HrControlledField setting={fields.field('closureType')}>
+          <Select value={closureType} onValueChange={value => setClosureType(value as typeof closureType)}>
+            <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="Fully Filled" disabled={!closure.canCloseFullyFilled}>
+                Close fully filled
+              </SelectItem>
+              <SelectItem value="Partially Filled">Close partially filled</SelectItem>
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+
+        <HrControlledField setting={reasonSetting}>
+          <Textarea
+            rows={3}
+            className={HR_DIALOG_FIELD}
+            value={reason}
+            onChange={event => setReason(event.target.value)}
+            placeholder={partial ? 'Mandatory for a partial closure' : reasonSetting.required ? undefined : 'Optional'}
+          />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -1494,62 +1536,77 @@ function CancelDialog({
     }
   };
 
+  const blocked = saving || !reason.trim();
+  const gap = fields.missing({ positionsCancelled: positions, candidateDisposition: disposition });
+  const notReady = !reason.trim() ? `${fields.field('reason').label} is required.` : gap ? `${gap} is required.` : null;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Cancel {requirement.requirementNumber}</DialogTitle>
-          <DialogDescription>
-            Spec section 43 — nothing is deleted; candidates and approvals stay on the record.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          <HrControlledField setting={fields.field('positionsCancelled')}>
-            <Input
-              type="number"
-              inputMode="decimal"
-              min={1}
-              max={balance}
-              value={positions}
-              onChange={event => setPositions(event.target.value)}
-            />
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              {balance} unfilled {balance === 1 ? 'position' : 'positions'} can be cancelled.
-              {partial && ' Cancelling some leaves the requirement open for the rest.'}
-            </p>
-          </HrControlledField>
-
-          {!partial && (
-            <HrControlledField
-              setting={fields.field('candidateDisposition')}
-              tip="The talent pool is the fairer default — the candidate did nothing wrong."
-            >
-              <Select value={disposition} onValueChange={value => setDisposition(value as typeof disposition)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="Talent Pool">Move to the talent pool</SelectItem>
-                  <SelectItem value="Rejected">Mark as rejected</SelectItem>
-                  <SelectItem value="Leave As Is">Leave them as they are</SelectItem>
-                </SelectContent>
-              </Select>
-            </HrControlledField>
-          )}
-
-          <HrControlledField setting={fields.field('reason')}>
-            <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Keep it open</Button>
-          <Button variant="destructive" onClick={submit} disabled={saving || !reason.trim()} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`Cancel ${requirement.requirementNumber}`}
+      subtitle="Spec section 43 — nothing is deleted; candidates and approvals stay on the record."
+      size="sm"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={
+        notReady ||
+        (partial
+          ? `Cancels ${cancelCount} of ${balance} unfilled positions.`
+          : `Cancels every unfilled position (${balance}).`)
+      }
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Keep it open</Button>
+          <Button type="submit" variant="destructive" disabled={blocked} className="gap-2">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
             {partial ? 'Cancel positions' : 'Cancel requirement'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="rose" icon={Ban} title="Cancellation" columns={1}>
+        <HrControlledField setting={fields.field('positionsCancelled')}>
+          <Input
+            type="number"
+            inputMode="decimal"
+            min={1}
+            max={balance}
+            className={HR_DIALOG_FIELD}
+            value={positions}
+            onChange={event => setPositions(event.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            {balance} unfilled {balance === 1 ? 'position' : 'positions'} can be cancelled.
+            {partial && ' Cancelling some leaves the requirement open for the rest.'}
+          </p>
+        </HrControlledField>
+
+        {!partial && (
+          <HrControlledField
+            setting={fields.field('candidateDisposition')}
+            tip="The talent pool is the fairer default — the candidate did nothing wrong."
+          >
+            <Select value={disposition} onValueChange={value => setDisposition(value as typeof disposition)}>
+              <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Talent Pool">Move to the talent pool</SelectItem>
+                <SelectItem value="Rejected">Mark as rejected</SelectItem>
+                <SelectItem value="Leave As Is">Leave them as they are</SelectItem>
+              </SelectContent>
+            </Select>
+          </HrControlledField>
+        )}
+
+        <HrControlledField setting={fields.field('reason')}>
+          <Textarea rows={3} className={HR_DIALOG_FIELD} value={reason} onChange={event => setReason(event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -1603,46 +1660,60 @@ function CostDialog({ open, requirement, onClose }: { open: boolean; requirement
     }
   };
 
+  const blocked = saving || !(Number(amount) > 0);
+  const gap = fields.missing({ head, incurredOn, invoiceRef, remarks });
+  const notReady = !(Number(amount) > 0) ? `Enter the ${fields.field('amount').label.toLowerCase()}.` : gap ? `${gap} is required.` : null;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Add recruitment cost</DialogTitle>
-          <DialogDescription>{requirement.requirementNumber}</DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.bodyGrid}>
-          <HrControlledField setting={fields.field('head')}>
-            <Select value={head} onValueChange={value => setHead(value as RecruitmentCostHead)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {RECRUITMENT_COST_HEADS.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('amount')}>
-            <Input type="number" inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('incurredOn')}>
-            <Input type="date" value={incurredOn} onChange={event => setIncurredOn(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('invoiceRef')}>
-            <Input value={invoiceRef} onChange={event => setInvoiceRef(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('remarks')} className="sm:col-span-2">
-            <Textarea rows={2} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !(Number(amount) > 0)} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title="Add recruitment cost"
+      subtitle={requirement.requirementNumber}
+      size="md"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={notReady || "Adds to this requirement's recruitment cost."}
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={blocked} className={`gap-2 ${HR_DIALOG_PRIMARY}`}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Add
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="mint" icon={CircleDollarSign} title="Cost">
+        <HrControlledField setting={fields.field('head')}>
+          <Select value={head} onValueChange={value => setHead(value as RecruitmentCostHead)}>
+            <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {RECRUITMENT_COST_HEADS.map(value => (
+                <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+        <HrControlledField setting={fields.field('amount')}>
+          <Input type="number" inputMode="decimal" className={HR_DIALOG_FIELD} value={amount} onChange={event => setAmount(event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('incurredOn')}>
+          <Input type="date" className={HR_DIALOG_FIELD} value={incurredOn} onChange={event => setIncurredOn(event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('invoiceRef')}>
+          <Input className={HR_DIALOG_FIELD} value={invoiceRef} onChange={event => setInvoiceRef(event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="blue" icon={MessageSquare} title="Remarks" columns={1} hidden={!fields.shows('remarks')}>
+        <HrControlledField setting={fields.field('remarks')}>
+          <Textarea rows={2} className={HR_DIALOG_FIELD} value={remarks} onChange={event => setRemarks(event.target.value)} />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

@@ -18,6 +18,7 @@ import {
   Mail,
   MailCheck,
   MailX,
+  MessageSquareText,
   UserCheck,
   Users,
   Video,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -77,12 +78,12 @@ import {
   HrEmptyState,
   HrLoader,
   hrBadgeTone,
-  hrDialog,
   hrPersonParts,
   type HrListColumn,
 } from './hr-ui';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HR_PURPLE, HrHeroArt, HrHeroBanner } from './hr-hero';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -1326,60 +1327,90 @@ export function ReasonDialog({
     }
   };
 
+  const dateMissing = showDate && dateRequired && !dateValue;
+  const reasonMissing = showReason && reasonRequired && !reason.trim();
+  // The footer says what is still needed, in the words of the field's own label.
+  const dateName = dateField ? dateField.label : withDateTime ? 'New date & time' : 'Date';
+  const reasonName = reasonField ? reasonField.label : reasonLabel;
+  const sectionTitle = showDate && showReason ? 'When & why' : showDate ? 'When' : reasonName;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{title}</DialogTitle>
-          {description && <DialogDescription>{description}</DialogDescription>}
-        </DialogHeader>
-
-        {(showDate || showReason) && (
-          <div className={hrDialog.body}>
-            {showDate && (
-              <div>
-                {dateField ? (
-                  <HrFieldLabel setting={dateField} />
-                ) : (
-                  <Label className="text-xs">{withDateTime ? 'New date & time *' : 'Date *'}</Label>
-                )}
-                <Input
-                  type={withDateTime ? 'datetime-local' : 'date'}
-                  value={dateValue}
-                  onChange={event => setDateValue(event.target.value)}
-                />
-              </div>
-            )}
-            {showReason && (
-              <div>
-                {reasonField ? (
-                  <HrFieldLabel setting={reasonField} />
-                ) : (
-                  <Label className="text-xs">
-                    {reasonLabel} {optional ? '' : '*'}
-                  </Label>
-                )}
-                <Textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder={placeholder} />
-              </div>
-            )}
-          </div>
-        )}
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+    <HrThemedDialog
+      open
+      onOpenChange={next => {
+        if (!next) onClose();
+      }}
+      title={title}
+      subtitle={description || undefined}
+      size="sm"
+      preventClose={saving}
+      message={dateMissing ? `${dateName} is required.` : reasonMissing ? `${reasonName} is required.` : undefined}
+      messageTone="warn"
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Close
+          </Button>
           <Button
+            type="button"
             variant={destructive ? 'destructive' : 'default'}
             onClick={submit}
-            disabled={saving || (showReason && reasonRequired && !reason.trim()) || (showDate && dateRequired && !dateValue)}
-            className="gap-2"
+            disabled={saving || reasonMissing || dateMissing}
+            className={cn('gap-2', !destructive && HR_DIALOG_PRIMARY)}
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} {confirmLabel}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      {(showDate || showReason) && (
+        <HrDialogSection
+          tone={destructive ? 'rose' : 'violet'}
+          icon={showDate ? CalendarClock : MessageSquareText}
+          title={sectionTitle}
+          columns={1}
+        >
+          {showDate && (
+            <div className="min-w-0">
+              {dateField ? (
+                <HrFieldLabel setting={dateField} />
+              ) : (
+                <Label className="text-xs">{withDateTime ? 'New date & time *' : 'Date *'}</Label>
+              )}
+              <Input
+                type={withDateTime ? 'datetime-local' : 'date'}
+                className={REASON_FIELD}
+                value={dateValue}
+                onChange={event => setDateValue(event.target.value)}
+              />
+            </div>
+          )}
+          {showReason && (
+            <div className="min-w-0">
+              {reasonField ? (
+                <HrFieldLabel setting={reasonField} />
+              ) : (
+                <Label className="text-xs">
+                  {reasonLabel} {optional ? '' : '*'}
+                </Label>
+              )}
+              <Textarea
+                rows={3}
+                className={REASON_FIELD}
+                value={reason}
+                onChange={event => setReason(event.target.value)}
+                placeholder={placeholder}
+              />
+            </div>
+          )}
+        </HrDialogSection>
+      )}
+    </HrThemedDialog>
   );
 }
+
+/** The reason dialog's inputs: the HR dialog fields, spaced below their label like the schedule form's. */
+const REASON_FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');
 
 /** Live pipeline stages, exported for the screens that need to know what "still in play" means. */
 export const LIVE_PIPELINE_STAGES = PIPELINE_STAGES;

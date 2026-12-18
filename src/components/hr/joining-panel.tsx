@@ -3,9 +3,13 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  CalendarCheck,
   CalendarClock,
+  ClipboardList,
   FileSignature,
   FileText,
+  Landmark,
+  ListChecks,
   Loader2,
   Mail,
   ShieldAlert,
@@ -14,12 +18,12 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { cn } from '@/lib/utils';
 import { InfoTip } from '@/components/shared/info-tip';
 import {
   HR_COLLECTIONS,
@@ -56,11 +60,22 @@ import {
   HrMeter,
   SensitiveMoney,
   hrBadgeTone,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { ReasonDialog } from './interview-panel';
 import { HrDeleteButton } from './hr-delete-button';
+import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogProgress,
+  HrDialogSection,
+  HrDialogSections,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
 import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document-link-dialog';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HrHeroBanner } from './hr-hero';
@@ -477,61 +492,72 @@ function OnboardingDialog({
 
   if (!record) return null;
 
+  const stepsDone = onboardingSteps.filter(step => Boolean(record.onboarding?.[step.key])).length;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{record.candidateName} — onboarding</DialogTitle>
-          <DialogDescription>
-            {record.designation} · joined {record.actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {onboardingSteps.length > 0 ? (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {onboardingSteps.map(step => {
-                const done = Boolean(record.onboarding?.[step.key]);
-                const setting = onboardingFields.field(step.key);
-                return (
-                  <div key={step.key} className="flex min-w-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 py-2">
-                    <label className="flex min-w-0 flex-1 items-center gap-2">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4"
-                        checked={done}
-                        disabled={!permissions.can('Manage Onboarding', 'Joining')}
-                        onChange={async event => {
-                          if (!actor) return;
-                          try {
-                            await updateOnboardingStep(record.id, step.key, event.target.checked, actor);
-                          } catch {
-                            toast({ title: 'Could not update the step', variant: 'destructive' });
-                          }
-                        }}
-                      />
-                      <span className={`text-sm ${done ? 'text-slate-500 line-through' : 'text-slate-700'}`}>{setting.label}</span>
-                    </label>
-                    {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="py-4 text-center text-sm text-muted-foreground">Every onboarding step is switched off in HR Settings › Form fields.</p>
-          )}
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button asChild variant="outline" className="gap-1.5">
+    <HrThemedDialog
+      open
+      onOpenChange={next => {
+        if (!next) onClose();
+      }}
+      eyebrow="PEOPLE & CULTURE · ONBOARDING"
+      title={`${record.candidateName} — onboarding`}
+      subtitle={`${record.designation} · joined ${record.actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate}`}
+      size="md"
+      message={
+        onboardingSteps.length > 0
+          ? `${stepsDone} of ${onboardingSteps.length} ${onboardingSteps.length === 1 ? 'step' : 'steps'} done`
+          : undefined
+      }
+      messageTone={onboardingSteps.length > 0 && stepsDone === onboardingSteps.length ? 'ok' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Close
+          </Button>
+          <Button asChild className={cn('gap-1.5', HR_DIALOG_PRIMARY)}>
             <Link href={`/hr/documents/${record.candidateId}`}>
               <FileText className="h-3.5 w-3.5" /> Documents
             </Link>
           </Button>
-          <Button variant="outline" onClick={onClose}>Close</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="mint" icon={ListChecks} title="Onboarding steps">
+        {onboardingSteps.length > 0 ? (
+          onboardingSteps.map(step => {
+            const done = Boolean(record.onboarding?.[step.key]);
+            const setting = onboardingFields.field(step.key);
+            return (
+              <div key={step.key} className="flex min-w-0 items-center gap-1 rounded-[10px] border border-[#e7e5ef] bg-[#fafbfe] px-3 py-2.5">
+                <label className="flex min-w-0 flex-1 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-[#7545d6]"
+                    checked={done}
+                    disabled={!permissions.can('Manage Onboarding', 'Joining')}
+                    onChange={async event => {
+                      if (!actor) return;
+                      try {
+                        await updateOnboardingStep(record.id, step.key, event.target.checked, actor);
+                      } catch {
+                        toast({ title: 'Could not update the step', variant: 'destructive' });
+                      }
+                    }}
+                  />
+                  <span className={`text-sm ${done ? 'text-slate-500 line-through' : 'text-slate-700'}`}>{setting.label}</span>
+                </label>
+                {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
+              </div>
+            );
+          })
+        ) : (
+          <p className="py-4 text-center text-sm text-muted-foreground sm:col-span-2">
+            Every onboarding step is switched off in HR Settings › Form fields.
+          </p>
+        )}
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }
 
@@ -628,111 +654,148 @@ function ConfirmJoiningDialog({
     }
   };
 
+  // The footer's live line: why it cannot go ahead yet, else what it is about to do.
+  const gapNow = fields.missing({ employeeCode, bankAccount, ifsc, pan: pan || candidate?.pan || '', uan, address });
+  const joiningOn = actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate;
+  const settled = summary.verified + summary.waived;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Confirm joining — {record.candidateName}</DialogTitle>
-          <DialogDescription>
-            This creates the employee record and allocates the employee code.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          {blocked ? (
-            <HrAlertNotice tone="rose" title="Documents outstanding">
-              {summary.mandatoryPending} mandatory {summary.mandatoryPending === 1 ? 'document is' : 'documents are'} not yet
-              verified, and this organisation blocks joining until they are. Verify or waive them first.
-            </HrAlertNotice>
-          ) : (
-            !summary.readyForJoining && (
-              <HrAlertNotice tone="amber" title="Documents outstanding">
-                {summary.mandatoryPending} mandatory {summary.mandatoryPending === 1 ? 'document is' : 'documents are'} still
-                pending. You can proceed, but they will remain outstanding against the employee.
-              </HrAlertNotice>
-            )
-          )}
-
-          {/* What will be carried into the employee master (spec section 35). */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">Carried into the employee master</p>
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <HrField label="Name">{record.candidateName}</HrField>
-              <HrField label="Designation">{record.designation}</HrField>
-              <HrField label="Grade">{record.grade || '—'}</HrField>
-              <HrField label="Department">{record.departmentName || '—'}</HrField>
-              <HrField label="Project">{record.projectName || '—'}</HrField>
-              <HrField label="Location">{record.location || '—'}</HrField>
-              <HrField label="Reporting to">{record.reportingToName || '—'}</HrField>
-              <HrField label="CTC">
-                <SensitiveMoney value={record.ctc} canView={permissions.canViewSalary} />
-              </HrField>
-              <HrField label="Mobile">{candidate?.mobile || '—'}</HrField>
-              <HrField label="Email">{candidate?.email || '—'}</HrField>
-              <HrField label="Date of birth">{candidate?.dateOfBirth || '—'}</HrField>
-              <HrField label="Requirement">{record.requirementNumber || '—'}</HrField>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <HrControlledField setting={fields.field('actualJoiningDate')}>
-              <Input
-                type="date"
-                value={actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate}
-                onChange={event => setActualJoiningDate(event.target.value)}
-              />
-            </HrControlledField>
-            <HrControlledField
-              setting={fields.field('employeeCode')}
-              tip="Leave blank to allocate the next code automatically."
-            >
-              <Input
-                value={employeeCode}
-                onChange={event => setEmployeeCode(event.target.value)}
-                placeholder={`Auto — ${settings.general.employeeCodePrefix}${settings.general.employeeCodeStart}`}
-              />
-            </HrControlledField>
-          </div>
-
-          {/* The gaps the candidate master cannot fill (spec section 35). */}
-          {extrasShown && (
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">Missing employee information</p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <HrControlledField setting={fields.field('bankAccount')}>
-                  <Input value={bankAccount} onChange={event => setBankAccount(event.target.value)} />
-                </HrControlledField>
-                <HrControlledField setting={fields.field('ifsc')}>
-                  <Input value={ifsc} onChange={event => setIfsc(event.target.value)} />
-                </HrControlledField>
-                <HrControlledField
-                  setting={fields.field('pan')}
-                  tip={candidate?.pan ? 'Left blank, the PAN on the candidate record is used.' : undefined}
-                >
-                  <Input
-                    value={pan}
-                    onChange={event => setPan(event.target.value.toUpperCase())}
-                    placeholder={candidate?.pan || 'ABCDE1234F'}
-                  />
-                </HrControlledField>
-                <HrControlledField setting={fields.field('uan')}>
-                  <Input value={uan} onChange={event => setUan(event.target.value)} />
-                </HrControlledField>
-                <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
-                  <Textarea rows={2} value={address} onChange={event => setAddress(event.target.value)} />
-                </HrControlledField>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || blocked} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={next => {
+        if (!next) onClose();
+      }}
+      eyebrow="PEOPLE & CULTURE · ONBOARDING"
+      title={`Confirm joining — ${record.candidateName}`}
+      subtitle="This creates the employee record and allocates the employee code."
+      size="lg"
+      preventClose={saving}
+      message={
+        blocked
+          ? `Verify or waive the ${summary.mandatoryPending} mandatory ${summary.mandatoryPending === 1 ? 'document' : 'documents'} first.`
+          : gapNow
+            ? `${gapNow} is required.`
+            : employeeCode.trim()
+              ? `${record.candidateName} joins on ${joiningOn || '—'} as ${employeeCode.trim()}.`
+              : `${record.candidateName} joins on ${joiningOn || '—'}; the next employee code is allocated.`
+      }
+      messageTone={blocked || gapNow ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={submit} disabled={saving || blocked} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Confirm &amp; create employee
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogProfile name={record.candidateName} line={record.designation} />
+          <HrDialogAsideCard title="At a glance">
+            <HrDialogProgress
+              value={settled}
+              max={summary.total}
+              label={summary.total ? `${settled} of ${summary.total} documents verified or waived` : 'No documents on the list'}
+            />
+            <HrGlanceRow label="Mandatory pending" value={summary.mandatoryPending} />
+            <HrGlanceRow label="Joining on" value={joiningOn} />
+            <HrGlanceRow label="Employee code" value={employeeCode.trim() || 'Allocated automatically'} />
+          </HrDialogAsideCard>
+          <HrDialogHint title="Before confirming">
+            Check what is carried into the employee master. Payroll and attendance can be activated once the employee exists.
+          </HrDialogHint>
+        </>
+      }
+    >
+      {blocked ? (
+        <HrAlertNotice tone="rose" title="Documents outstanding">
+          {summary.mandatoryPending} mandatory {summary.mandatoryPending === 1 ? 'document is' : 'documents are'} not yet
+          verified, and this organisation blocks joining until they are. Verify or waive them first.
+        </HrAlertNotice>
+      ) : (
+        !summary.readyForJoining && (
+          <HrAlertNotice tone="amber" title="Documents outstanding">
+            {summary.mandatoryPending} mandatory {summary.mandatoryPending === 1 ? 'document is' : 'documents are'} still
+            pending. You can proceed, but they will remain outstanding against the employee.
+          </HrAlertNotice>
+        )
+      )}
+
+      <HrDialogSections>
+        {/* What will be carried into the employee master (spec section 35). */}
+        <HrDialogSection tone="aqua" icon={ClipboardList} title="Carried into the employee master" columns={1}>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <HrField label="Name">{record.candidateName}</HrField>
+            <HrField label="Designation">{record.designation}</HrField>
+            <HrField label="Grade">{record.grade || '—'}</HrField>
+            <HrField label="Department">{record.departmentName || '—'}</HrField>
+            <HrField label="Project">{record.projectName || '—'}</HrField>
+            <HrField label="Location">{record.location || '—'}</HrField>
+            <HrField label="Reporting to">{record.reportingToName || '—'}</HrField>
+            <HrField label="CTC">
+              <SensitiveMoney value={record.ctc} canView={permissions.canViewSalary} />
+            </HrField>
+            <HrField label="Mobile">{candidate?.mobile || '—'}</HrField>
+            <HrField label="Email">{candidate?.email || '—'}</HrField>
+            <HrField label="Date of birth">{candidate?.dateOfBirth || '—'}</HrField>
+            <HrField label="Requirement">{record.requirementNumber || '—'}</HrField>
+          </div>
+        </HrDialogSection>
+
+        <HrDialogSection tone="violet" icon={CalendarCheck} title="Joining">
+          <HrControlledField setting={fields.field('actualJoiningDate')}>
+            <Input
+              type="date"
+              className={JOINING_FIELD}
+              value={actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate}
+              onChange={event => setActualJoiningDate(event.target.value)}
+            />
+          </HrControlledField>
+          <HrControlledField
+            setting={fields.field('employeeCode')}
+            tip="Leave blank to allocate the next code automatically."
+          >
+            <Input
+              className={JOINING_FIELD}
+              value={employeeCode}
+              onChange={event => setEmployeeCode(event.target.value)}
+              placeholder={`Auto — ${settings.general.employeeCodePrefix}${settings.general.employeeCodeStart}`}
+            />
+          </HrControlledField>
+        </HrDialogSection>
+
+        {/* The gaps the candidate master cannot fill (spec section 35). */}
+        <HrDialogSection tone="mint" icon={Landmark} title="Missing employee information" hidden={!extrasShown}>
+          <HrControlledField setting={fields.field('bankAccount')}>
+            <Input className={JOINING_FIELD} value={bankAccount} onChange={event => setBankAccount(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('ifsc')}>
+            <Input className={JOINING_FIELD} value={ifsc} onChange={event => setIfsc(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField
+            setting={fields.field('pan')}
+            tip={candidate?.pan ? 'Left blank, the PAN on the candidate record is used.' : undefined}
+          >
+            <Input
+              className={JOINING_FIELD}
+              value={pan}
+              onChange={event => setPan(event.target.value.toUpperCase())}
+              placeholder={candidate?.pan || 'ABCDE1234F'}
+            />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('uan')}>
+            <Input className={JOINING_FIELD} value={uan} onChange={event => setUan(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('address')} className="sm:col-span-2">
+            <Textarea rows={2} className={JOINING_FIELD} value={address} onChange={event => setAddress(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
+
+/** The joining dialogs' inputs: the HR dialog fields, spaced below their label. */
+const JOINING_FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');

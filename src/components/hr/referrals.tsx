@@ -2,13 +2,13 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Handshake, Loader2, Plus } from 'lucide-react';
+import { FileText, Handshake, Loader2, Plus, UserCheck, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { cn } from '@/lib/utils';
 import {
   HR_COLLECTIONS,
   hrStatusLabel,
@@ -21,6 +21,7 @@ import { HrControlError, submitReferral } from '@/lib/hr-requirement-service';
 import { REFERRAL_FORM } from '@/lib/hr-fields/referral';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
+import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import {
   HrAlertNotice,
   HrDataList,
@@ -28,7 +29,6 @@ import {
   HrLoader,
   HrSection,
   hrBadgeTone,
-  hrDialog,
   hrPriorityBadgeTone,
   type HrListColumn,
 } from './hr-ui';
@@ -283,9 +283,19 @@ function ReferDialog({
 
   if (!open) return null;
 
+  const gap = fields.missing({ referredByEmployeeId: employeeId, candidateEmail, relationship, resumeUrl, remarks });
+  /** What still stands between the form and Submit, in the order it is filled in; null when it can be sent. */
+  const blocker = !candidateName.trim()
+    ? `Enter the ${fields.field('candidateName').label.toLowerCase()}.`
+    : !candidateMobile.trim()
+      ? `Enter the ${fields.field('candidateMobile').label.toLowerCase()}.`
+      : gap
+        ? `${gap} is required.`
+        : null;
+  const cannotSubmit = saving || !candidateName.trim() || !candidateMobile.trim();
+
   const submit = async () => {
     if (!actor) return;
-    const gap = fields.missing({ referredByEmployeeId: employeeId, candidateEmail, relationship, resumeUrl, remarks });
     if (gap) {
       toast({ title: 'Could not submit the referral', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -327,59 +337,92 @@ function ReferDialog({
   };
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Refer a candidate</DialogTitle>
-          <DialogDescription>
-            {requirement ? `${requirement.designation} · ${requirement.requirementNumber}` : 'A general referral, not tied to one opening.'}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className={hrDialog.body}>
-          <HrControlledField
-            setting={fields.field('referredByEmployeeId')}
-            tip="Needed so the referral reward can be linked to payroll later."
-          >
-            <Select value={employeeId} onValueChange={setEmployeeId}>
-              <SelectTrigger><SelectValue placeholder="Select your employee record" /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                {employees.map(row => (
-                  <SelectItem key={row.id} value={row.id}>
-                    {row.name}
-                    {row.employeeNo || row.employeeId ? ` · ${row.employeeNo || row.employeeId}` : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
-          <HrControlledField setting={fields.field('candidateName')}>
-            <Input value={candidateName} onChange={event => setCandidateName(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('candidateMobile')}>
-            <Input value={candidateMobile} onChange={event => setCandidateMobile(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('candidateEmail')}>
-            <Input type="email" value={candidateEmail} onChange={event => setCandidateEmail(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('relationship')}>
-            <Input value={relationship} onChange={event => setRelationship(event.target.value)} placeholder="e.g. former colleague" />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('resumeUrl')}>
-            <Input value={resumeUrl} onChange={event => setResumeUrl(event.target.value)} placeholder="https://…" />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('remarks')}>
-            <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} placeholder="Why you think they would be a good fit" />
-          </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !candidateName.trim() || !candidateMobile.trim()} className="gap-2">
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · TALENT"
+      title="Refer a candidate"
+      subtitle={requirement ? `${requirement.designation} · ${requirement.requirementNumber}` : 'A general referral, not tied to one opening.'}
+      size="md"
+      preventClose={saving}
+      onSubmit={() => {
+        if (cannotSubmit) return;
+        void submit();
+      }}
+      message={blocker || 'HR will review it and get in touch with the candidate.'}
+      messageTone={blocker ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={cannotSubmit} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />} Submit referral
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      }
+    >
+      <HrDialogSection tone="blue" icon={UserCheck} title="Referred by" columns={1} hidden={!fields.shows('referredByEmployeeId')}>
+        <HrControlledField
+          setting={fields.field('referredByEmployeeId')}
+          tip="Needed so the referral reward can be linked to payroll later."
+        >
+          <Select value={employeeId} onValueChange={setEmployeeId}>
+            <SelectTrigger className={cn(HR_DIALOG_FIELD, 'text-left [&>span]:truncate')}>
+              <SelectValue placeholder="Select your employee record" />
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              {employees.map(row => (
+                <SelectItem key={row.id} value={row.id}>
+                  {row.name}
+                  {row.employeeNo || row.employeeId ? ` · ${row.employeeNo || row.employeeId}` : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection tone="violet" icon={UserPlus} title="Candidate">
+        <HrControlledField setting={fields.field('candidateName')}>
+          <Input className={HR_DIALOG_FIELD} value={candidateName} onChange={event => setCandidateName(event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('candidateMobile')}>
+          <Input className={HR_DIALOG_FIELD} value={candidateMobile} onChange={event => setCandidateMobile(event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('candidateEmail')}>
+          <Input type="email" className={HR_DIALOG_FIELD} value={candidateEmail} onChange={event => setCandidateEmail(event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('relationship')}>
+          <Input
+            className={HR_DIALOG_FIELD}
+            value={relationship}
+            onChange={event => setRelationship(event.target.value)}
+            placeholder="e.g. former colleague"
+          />
+        </HrControlledField>
+      </HrDialogSection>
+
+      <HrDialogSection
+        tone="mint"
+        icon={FileText}
+        title="Resume & remarks"
+        columns={1}
+        hidden={!fields.shows('resumeUrl') && !fields.shows('remarks')}
+      >
+        <HrControlledField setting={fields.field('resumeUrl')}>
+          <Input className={HR_DIALOG_FIELD} value={resumeUrl} onChange={event => setResumeUrl(event.target.value)} placeholder="https://…" />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('remarks')}>
+          <Textarea
+            rows={3}
+            className={HR_DIALOG_FIELD}
+            value={remarks}
+            onChange={event => setRemarks(event.target.value)}
+            placeholder="Why you think they would be a good fit"
+          />
+        </HrControlledField>
+      </HrDialogSection>
+    </HrThemedDialog>
   );
 }

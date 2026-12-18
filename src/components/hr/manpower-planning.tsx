@@ -2,9 +2,8 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Download, Loader2, Pencil, Plus, Target, UserCheck, UserMinus, UserPlus } from 'lucide-react';
+import { AlertTriangle, Briefcase, Building2, Download, Loader2, Pencil, Plus, StickyNote, Target, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -24,11 +23,20 @@ import { exportRowsToExcel } from '@/lib/report-excel';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogSection,
+  HrDialogSections,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
+import {
   HrDataList,
   HrEmptyState,
   HrLoader,
   HrMeter,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
@@ -437,20 +445,100 @@ function PlanDialog({
     }
   };
 
-  return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{plan ? 'Edit plan line' : 'Add plan line'}</DialogTitle>
-          <DialogDescription>
-            Spec section 4 — the sanctioned strength a requisition is checked against.
-          </DialogDescription>
-        </DialogHeader>
+  const blocked = saving || !designation || (scope === 'project' ? !projectId : !departmentId);
+  const gap = fields.missing({
+    scope,
+    departmentId,
+    grade,
+    approvedStrength,
+    existingStrength,
+    plannedAdditional,
+    expectedExits,
+    status,
+    remarks,
+  });
+  const notReady = !designation
+    ? `${fields.field('designation').label} is required.`
+    : scope === 'project' && !projectId
+      ? `${fields.field('projectId').label} is required.`
+      : scope === 'department' && !departmentId
+        ? `${departmentSetting.label} is required.`
+        : gap
+          ? `${gap} is required.`
+          : null;
+  const financialYear = plan?.financialYear || defaultFinancialYear;
+  const scopeName =
+    scope === 'project'
+      ? projects.find(row => row.id === projectId)?.projectName
+      : departments.find(row => row.id === departmentId)?.name;
+  // Sanctioned minus on roll — the vacancy the line authorises (the register adds the live pipeline).
+  const position = summarizeManpowerPosition({
+    approvedStrength: Number(approvedStrength) || 0,
+    existing: Number(existingStrength) || 0,
+  });
+  const strengthKeys = ['approvedStrength', 'existingStrength', 'plannedAdditional', 'expectedExits'] as const;
 
-        <div className={hrDialog.bodyGrid}>
+  return (
+    <HrThemedDialog
+      open
+      onOpenChange={onClose}
+      eyebrow="PEOPLE & CULTURE · MANPOWER PLANNING"
+      title={plan ? 'Edit plan line' : 'Add plan line'}
+      subtitle="Spec section 4 — the sanctioned strength a requisition is checked against."
+      size="lg"
+      preventClose={saving}
+      onSubmit={() => {
+        if (!blocked) void submit();
+      }}
+      message={notReady || (plan ? 'Saving updates this plan line.' : `Adds a line to the ${financialYear} plan.`)}
+      messageTone={notReady ? 'warn' : 'muted'}
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={blocked} className={`gap-2 ${HR_DIALOG_PRIMARY}`}>
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save
+          </Button>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogAsideCard title="Plan line at a glance">
+            <HrGlanceRow label="Financial year" value={financialYear} />
+            <HrGlanceRow label={scope === 'project' ? 'Project' : 'Department'} value={scopeName} />
+            <HrGlanceRow label={fields.field('designation').label} value={designation.trim()} />
+            {fields.shows('grade') && <HrGlanceRow label={fields.field('grade').label} value={grade.trim()} />}
+            {fields.shows('approvedStrength') && (
+              <HrGlanceRow label={fields.field('approvedStrength').label} value={approvedStrength} />
+            )}
+            {fields.shows('existingStrength') && (
+              <HrGlanceRow label={fields.field('existingStrength').label} value={existingStrength} />
+            )}
+            {fields.shows('approvedStrength') && (
+              <HrGlanceRow
+                label="Vacancy"
+                value={
+                  approvedStrength === ''
+                    ? undefined
+                    : position.vacancy < 0
+                      ? `Over by ${-position.vacancy}`
+                      : String(position.vacancy)
+                }
+              />
+            )}
+            {fields.shows('status') && <HrGlanceRow label={fields.field('status').label} value={status} />}
+          </HrDialogAsideCard>
+          <HrDialogHint>
+            Requisitions for this designation are checked against its sanctioned strength. Existing strength is what was known
+            when the plan was set; it is not recounted from the employee master.
+          </HrDialogHint>
+        </>
+      }
+    >
+      <HrDialogSections columns={2}>
+        <HrDialogSection tone="violet" icon={Building2} title="Scope" columns={1}>
           <HrControlledField setting={fields.field('scope')}>
             <Select value={scope} onValueChange={value => setScope(value as typeof scope)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="department">A department</SelectItem>
                 <SelectItem value="project">A project / site</SelectItem>
@@ -460,7 +548,7 @@ function PlanDialog({
 
           <HrControlledField setting={departmentSetting}>
             <Select value={departmentId} onValueChange={setDepartmentId}>
-              <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
+              <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue placeholder="Select department" /></SelectTrigger>
               <SelectContent className="max-h-64">
                 {departments.map(department => (
                   <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>
@@ -470,9 +558,9 @@ function PlanDialog({
           </HrControlledField>
 
           {scope === 'project' && (
-            <HrControlledField setting={fields.field('projectId')} className="sm:col-span-2">
+            <HrControlledField setting={fields.field('projectId')}>
               <Select value={projectId} onValueChange={setProjectId}>
-                <SelectTrigger><SelectValue placeholder="Select project" /></SelectTrigger>
+                <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue placeholder="Select project" /></SelectTrigger>
                 <SelectContent className="max-h-64">
                   {projects.map(project => (
                     <SelectItem key={project.id} value={project.id}>{project.projectName}</SelectItem>
@@ -481,7 +569,9 @@ function PlanDialog({
               </Select>
             </HrControlledField>
           )}
+        </HrDialogSection>
 
+        <HrDialogSection tone="blue" icon={Briefcase} title="Position" columns={1}>
           <HrControlledField setting={fields.field('designation')}>
             <HrSuggestInput
               value={designation}
@@ -494,21 +584,9 @@ function PlanDialog({
           <HrControlledField setting={fields.field('grade')}>
             <HrSuggestInput value={grade} onChange={setGrade} suggestions={settings.masters.grades} placeholder="Pick or type a grade" />
           </HrControlledField>
-          <HrControlledField setting={fields.field('approvedStrength')}>
-            <Input type="number" inputMode="decimal" min={0} value={approvedStrength} onChange={event => setApprovedStrength(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('existingStrength')}>
-            <Input type="number" inputMode="decimal" min={0} value={existingStrength} onChange={event => setExistingStrength(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('plannedAdditional')}>
-            <Input type="number" inputMode="decimal" min={0} value={plannedAdditional} onChange={event => setPlannedAdditional(event.target.value)} />
-          </HrControlledField>
-          <HrControlledField setting={fields.field('expectedExits')}>
-            <Input type="number" inputMode="decimal" min={0} value={expectedExits} onChange={event => setExpectedExits(event.target.value)} />
-          </HrControlledField>
           <HrControlledField setting={fields.field('status')}>
             <Select value={status} onValueChange={value => setStatus(value as HrManpowerPlan['status'])}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger className={HR_DIALOG_FIELD}><SelectValue /></SelectTrigger>
               <SelectContent>
                 {(['Draft', 'Approved', 'Revised', 'Closed'] as const).map(value => (
                   <SelectItem key={value} value={value}>{value}</SelectItem>
@@ -516,22 +594,29 @@ function PlanDialog({
               </SelectContent>
             </Select>
           </HrControlledField>
-          <HrControlledField setting={fields.field('remarks')} className="sm:col-span-2">
-            <Textarea rows={2} value={remarks} onChange={event => setRemarks(event.target.value)} />
-          </HrControlledField>
-        </div>
+        </HrDialogSection>
 
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            onClick={submit}
-            disabled={saving || !designation || (scope === 'project' ? !projectId : !departmentId)}
-            className="gap-2"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        <HrDialogSection tone="mint" icon={Users} title="Strength" wide hidden={!strengthKeys.some(key => fields.shows(key))}>
+          <HrControlledField setting={fields.field('approvedStrength')}>
+            <Input type="number" inputMode="decimal" min={0} className={HR_DIALOG_FIELD} value={approvedStrength} onChange={event => setApprovedStrength(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('existingStrength')}>
+            <Input type="number" inputMode="decimal" min={0} className={HR_DIALOG_FIELD} value={existingStrength} onChange={event => setExistingStrength(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('plannedAdditional')}>
+            <Input type="number" inputMode="decimal" min={0} className={HR_DIALOG_FIELD} value={plannedAdditional} onChange={event => setPlannedAdditional(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField setting={fields.field('expectedExits')}>
+            <Input type="number" inputMode="decimal" min={0} className={HR_DIALOG_FIELD} value={expectedExits} onChange={event => setExpectedExits(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+
+        <HrDialogSection tone="amber" icon={StickyNote} title="Remarks" wide columns={1} hidden={!fields.shows('remarks')}>
+          <HrControlledField setting={fields.field('remarks')}>
+            <Textarea rows={2} className={HR_DIALOG_FIELD} value={remarks} onChange={event => setRemarks(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }

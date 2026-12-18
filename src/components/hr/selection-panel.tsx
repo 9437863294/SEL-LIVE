@@ -3,10 +3,9 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { BadgeCheck, Check, IndianRupee, Loader2, ThumbsDown, TrendingUp, X } from 'lucide-react';
+import { BadgeCheck, CalendarClock, Check, IndianRupee, Loader2, ThumbsDown, TrendingUp, Wallet, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -37,7 +36,19 @@ import {
   type HrActor,
 } from '@/lib/hr-requirement-service';
 import { COMPENSATION_DECISION_FORM, SELECTION_PROPOSAL_FORM } from '@/lib/hr-fields/selection';
+import { cn } from '@/lib/utils';
 import { HrControlledField, useHrFormFields } from './hr-fields';
+import {
+  HR_DIALOG_FIELD,
+  HR_DIALOG_PRIMARY,
+  HrDialogAsideCard,
+  HrDialogHint,
+  HrDialogProfile,
+  HrDialogSection,
+  HrDialogSections,
+  HrGlanceRow,
+  HrThemedDialog,
+} from './hr-dialog-kit';
 import { HrDeleteButton } from './hr-delete-button';
 import { HrAdornedInput } from './hr-form-kit';
 import {
@@ -48,7 +59,6 @@ import {
   HrLoader,
   SensitiveMoney,
   hrBadgeTone,
-  hrDialog,
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
@@ -427,16 +437,19 @@ function ProposalDialog({
   const ctcField =
     !compensationApprovalOn && ctcSetting.label === PROPOSED_CTC_DEFAULT_LABEL ? { ...ctcSetting, label: 'Annual CTC' } : ctcSetting;
 
+  /** The first required field left empty, checked again on save; shown in the footer as it is filled in. */
+  const gap = fields.missing({
+    proposedJoiningDate,
+    noticePeriodDays,
+    relocationRequired,
+    // Only asked for when relocation is ticked.
+    ...(relocationRequired ? { relocationSupport } : {}),
+    specialConditions,
+  });
+  const ctcMissing = !(Number(proposedCtc) > 0);
+
   const submit = async () => {
     if (!actor || !application) return;
-    const gap = fields.missing({
-      proposedJoiningDate,
-      noticePeriodDays,
-      relocationRequired,
-      // Only asked for when relocation is ticked.
-      ...(relocationRequired ? { relocationSupport } : {}),
-      specialConditions,
-    });
     if (gap) {
       toast({ title: 'Could not raise the proposal', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -486,94 +499,104 @@ function ProposalDialog({
 
   if (!application) return null;
 
+  const tolerance = Number(settings.compensation.tolerancePercent) || 0;
+
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>
-            {compensationApprovalOn ? 'Selection proposal' : 'Select & set CTC'} — {application.candidateName}
-          </DialogTitle>
-          <DialogDescription>
-            {application.requirementNumber} · {requirement?.designation} · {requirement?.grade}
-          </DialogDescription>
-        </DialogHeader>
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`${compensationApprovalOn ? 'Selection proposal' : 'Select & set CTC'} — ${application.candidateName}`}
+      subtitle={
+        <>
+          {application.requirementNumber} · {requirement?.designation} · {requirement?.grade}
+        </>
+      }
+      size="lg"
+      preventClose={saving}
+      message={
+        ctcMissing
+          ? `${ctcField.label} is required.`
+          : gap
+            ? `${gap} is required.`
+            : compensationApprovalOn
+              ? 'Ready to raise the proposal.'
+              : 'Ready: once saved, the candidate is ready for an offer.'
+      }
+      messageTone={ctcMissing || gap ? 'warn' : 'ok'}
+      actions={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={saving || ctcMissing} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+            {compensationApprovalOn ? 'Raise proposal' : 'Save — ready for offer'}
+          </Button>
+        </>
+      }
+      aside={
+        <>
+          <HrDialogProfile
+            name={application.candidateName}
+            line={[requirement?.designation, requirement?.grade].filter(Boolean).join(' · ')}
+          />
+          <HrDialogAsideCard title="At a glance">
+            <HrGlanceRow label="Current CTC" value={<SensitiveMoney value={candidate?.currentCtc} canView={permissions.canViewSalary} />} />
+            <HrGlanceRow label="Expected CTC" value={<SensitiveMoney value={candidate?.expectedCtc} canView={permissions.canViewSalary} />} />
+            <HrGlanceRow
+              label="Budgeted CTC"
+              value={<SensitiveMoney value={requirement?.budget?.expectedCtc} canView={permissions.canViewSalary} />}
+            />
+            <HrGlanceRow
+              label="Approved band"
+              value={permissions.canViewSalary && bandMax > 0 ? `${hrCurrency(bandMin)} – ${hrCurrency(bandMax)}` : '₹ ••••'}
+            />
+            <HrGlanceRow label="Interview score" value={application.latestInterviewScore ? `${application.latestInterviewScore}/5` : undefined} />
+            <HrGlanceRow label="Panel recommendation" value={application.panelRecommendation} />
+            <HrGlanceRow label="Notice period" value={candidate?.noticePeriodDays ? `${candidate.noticePeriodDays} days` : undefined} />
+            <HrGlanceRow label="Source" value={application.source} />
+          </HrDialogAsideCard>
+          <HrDialogHint>
+            {compensationApprovalOn
+              ? `A CTC ${tolerance > 0 ? `more than ${tolerance}% ` : ''}above the approved band needs compensation approval${
+                  approvalChain ? ` (${approvalChain})` : ''
+                }; the offer stays locked until it clears.`
+              : 'Compensation approval is switched off, so this CTC is final: once saved, the candidate is ready for an offer.'}
+          </HrDialogHint>
+        </>
+      }
+    >
+      {application.panelRecommendation === 'Not Recommended' && (
+        <HrAlertNotice tone="rose" title="Panel did not recommend">
+          The interview panel did not recommend this candidate. Selecting them anyway is possible, but
+          the panel&apos;s view stays on the record.
+        </HrAlertNotice>
+      )}
 
-        <div className={hrDialog.body}>
-          <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 lg:grid-cols-4">
-            <HrField label="Current CTC">
-              <SensitiveMoney value={candidate?.currentCtc} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Expected CTC">
-              <SensitiveMoney value={candidate?.expectedCtc} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Budgeted CTC">
-              <SensitiveMoney value={requirement?.budget?.expectedCtc} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Approved band">
-              {permissions.canViewSalary && bandMax > 0 ? `${hrCurrency(bandMin)} – ${hrCurrency(bandMax)}` : '₹ ••••'}
-            </HrField>
-            <HrField label="Interview score">{application.latestInterviewScore ? `${application.latestInterviewScore}/5` : '—'}</HrField>
-            <HrField label="Panel recommendation">{application.panelRecommendation || '—'}</HrField>
-            <HrField label="Notice period">
-              {candidate?.noticePeriodDays ? `${candidate.noticePeriodDays} days` : '—'}
-            </HrField>
-            <HrField label="Source">{application.source}</HrField>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <HrControlledField
-              setting={ctcField}
-              tip={
-                compensationApprovalOn
-                  ? undefined
-                  : 'Compensation approval is switched off in HR Settings › Approvals, so this CTC is final: once saved, the candidate is ready for an offer.'
-              }
-            >
+      <HrDialogSections>
+        <HrDialogSection tone="violet" icon={IndianRupee} title="Compensation" columns={1}>
+          <HrControlledField
+            setting={ctcField}
+            tip={
+              compensationApprovalOn
+                ? undefined
+                : 'Compensation approval is switched off in HR Settings › Approvals, so this CTC is final: once saved, the candidate is ready for an offer.'
+            }
+          >
+            <div className="mt-1.5">
               <HrAdornedInput
                 prefix="₹"
                 suffix="a year"
                 type="number"
                 inputMode="decimal"
+                className={HR_DIALOG_FIELD}
                 value={proposedCtc}
                 onChange={event => setProposedCtc(event.target.value)}
               />
-              <CtcHint annual={Number(proposedCtc) || 0} currentCtc={candidate?.currentCtc} increase={increase} />
-            </HrControlledField>
-            <HrControlledField setting={fields.field('proposedJoiningDate')}>
-              <Input type="date" value={proposedJoiningDate} onChange={event => setProposedJoiningDate(event.target.value)} />
-            </HrControlledField>
-            <HrControlledField
-              setting={fields.field('noticePeriodDays')}
-              tip="Left blank, the candidate’s notice period on their record is used."
-            >
-              <Input
-                type="number"
-                inputMode="decimal"
-                value={noticePeriodDays}
-                onChange={event => setNoticePeriodDays(event.target.value)}
-                placeholder={candidate?.noticePeriodDays ? String(candidate.noticePeriodDays) : ''}
-              />
-            </HrControlledField>
-            {relocation.visible && (
-              <div className="flex items-end">
-                <div className="flex items-center gap-1 pb-2">
-                  <label className="flex items-center gap-2">
-                    <Checkbox checked={relocationRequired} onCheckedChange={value => setRelocationRequired(value === true)} />
-                    <span className="text-sm">{relocation.label}</span>
-                  </label>
-                  {relocation.help ? <InfoTip label={`About “${relocation.label}”`}>{relocation.help}</InfoTip> : null}
-                </div>
-              </div>
-            )}
-            {relocationRequired && (
-              <HrControlledField setting={fields.field('relocationSupport')} className="sm:col-span-2">
-                <Input value={relocationSupport} onChange={event => setRelocationSupport(event.target.value)} />
-              </HrControlledField>
-            )}
-            <HrControlledField setting={fields.field('specialConditions')} className="sm:col-span-2">
-              <Textarea rows={2} value={specialConditions} onChange={event => setSpecialConditions(event.target.value)} />
-            </HrControlledField>
-          </div>
+            </div>
+            <CtcHint annual={Number(proposedCtc) || 0} currentCtc={candidate?.currentCtc} increase={increase} />
+          </HrControlledField>
 
           {Number(proposedCtc) > 0 && bandMax > 0 && (
             evaluation.requiresApproval && !compensationApprovalOn ? (
@@ -593,26 +616,63 @@ function ProposalDialog({
               </HrAlertNotice>
             )
           )}
+        </HrDialogSection>
 
-          {application.panelRecommendation === 'Not Recommended' && (
-            <HrAlertNotice tone="rose" title="Panel did not recommend">
-              The interview panel did not recommend this candidate. Selecting them anyway is possible, but
-              the panel&apos;s view stays on the record.
-            </HrAlertNotice>
+        <HrDialogSection
+          tone="blue"
+          icon={CalendarClock}
+          title="Joining terms"
+          hidden={
+            !fields.shows('proposedJoiningDate') &&
+            !fields.shows('noticePeriodDays') &&
+            !relocation.visible &&
+            !relocationRequired &&
+            !fields.shows('specialConditions')
+          }
+        >
+          <HrControlledField setting={fields.field('proposedJoiningDate')}>
+            <Input type="date" className={FIELD} value={proposedJoiningDate} onChange={event => setProposedJoiningDate(event.target.value)} />
+          </HrControlledField>
+          <HrControlledField
+            setting={fields.field('noticePeriodDays')}
+            tip="Left blank, the candidate’s notice period on their record is used."
+          >
+            <Input
+              type="number"
+              inputMode="decimal"
+              className={FIELD}
+              value={noticePeriodDays}
+              onChange={event => setNoticePeriodDays(event.target.value)}
+              placeholder={candidate?.noticePeriodDays ? String(candidate.noticePeriodDays) : ''}
+            />
+          </HrControlledField>
+          {relocation.visible && (
+            <div className="flex items-end">
+              <div className="flex items-center gap-1 pb-2">
+                <label className="flex items-center gap-2">
+                  <Checkbox checked={relocationRequired} onCheckedChange={value => setRelocationRequired(value === true)} />
+                  <span className="text-sm">{relocation.label}</span>
+                </label>
+                {relocation.help ? <InfoTip label={`About “${relocation.label}”`}>{relocation.help}</InfoTip> : null}
+              </div>
+            </div>
           )}
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !(Number(proposedCtc) > 0)} className="gap-2">
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {compensationApprovalOn ? 'Raise proposal' : 'Save — ready for offer'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          {relocationRequired && (
+            <HrControlledField setting={fields.field('relocationSupport')} className="sm:col-span-2">
+              <Input className={FIELD} value={relocationSupport} onChange={event => setRelocationSupport(event.target.value)} />
+            </HrControlledField>
+          )}
+          <HrControlledField setting={fields.field('specialConditions')} className="sm:col-span-2">
+            <Textarea rows={2} className={FIELD} value={specialConditions} onChange={event => setSpecialConditions(event.target.value)} />
+          </HrControlledField>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
+
+/** Inputs under an `HrControlledField` label: the dialog design's field, set off from the label. */
+const FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');
 
 const PROPOSED_CTC_DEFAULT_LABEL = SELECTION_PROPOSAL_FORM.fields.find(field => field.key === 'proposedCtc')?.label || '';
 
@@ -692,18 +752,50 @@ function CompensationEntryDialog({
     }
   };
 
-  return (
-    <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className={hrDialog.contentWide}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Set CTC — {proposal.candidateName}</DialogTitle>
-          <DialogDescription>
-            {proposal.requirementNumber} · {proposal.designation} · {proposal.grade}
-          </DialogDescription>
-        </DialogHeader>
+  const ctcMissing = !(annual > 0);
 
-        <div className={hrDialog.body}>
-          <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 lg:grid-cols-4">
+  return (
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · RECRUITMENT"
+      title={`Set CTC — ${proposal.candidateName}`}
+      subtitle={
+        <>
+          {proposal.requirementNumber} · {proposal.designation} · {proposal.grade}
+        </>
+      }
+      size="md"
+      preventClose={saving}
+      message={ctcMissing ? 'Annual CTC is required.' : `Ready: once saved, ${proposal.candidateName} is ready for an offer.`}
+      messageTone={ctcMissing ? 'warn' : 'ok'}
+      actions={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={saving || ctcMissing} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save — ready for offer
+          </Button>
+        </>
+      }
+    >
+      {proposal.status === 'PENDING_COMPENSATION_APPROVAL' && (
+        <HrAlertNotice tone="amber" title="An approval is still pending">
+          This proposal was sent for compensation approval before it was switched off. Saving withdraws that approval and
+          sets the CTC below instead.
+        </HrAlertNotice>
+      )}
+      {proposal.status === 'REJECTED' && (
+        <HrAlertNotice tone="rose" title="The earlier figure was rejected">
+          {proposal.rejectionReason ? `The approvers rejected it: “${proposal.rejectionReason}”. ` : 'The approvers rejected it. '}
+          Compensation approval is now switched off, so saving sets the CTC below.
+        </HrAlertNotice>
+      )}
+
+      <HrDialogSections>
+        <HrDialogSection tone="blue" icon={Wallet} title="On record" columns={1}>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <HrField label="Current CTC">
               <SensitiveMoney value={proposal.currentCtc} canView={permissions.canViewSalary} />
             </HrField>
@@ -717,75 +809,59 @@ function CompensationEntryDialog({
               {permissions.canViewSalary && bandMax > 0 ? `${hrCurrency(proposal.bandMin || 0)} – ${hrCurrency(bandMax)}` : '—'}
             </HrField>
           </div>
+        </HrDialogSection>
 
-          {proposal.status === 'PENDING_COMPENSATION_APPROVAL' && (
-            <HrAlertNotice tone="amber" title="An approval is still pending">
-              This proposal was sent for compensation approval before it was switched off. Saving withdraws that approval and
-              sets the CTC below instead.
-            </HrAlertNotice>
-          )}
-          {proposal.status === 'REJECTED' && (
-            <HrAlertNotice tone="rose" title="The earlier figure was rejected">
-              {proposal.rejectionReason ? `The approvers rejected it: “${proposal.rejectionReason}”. ` : 'The approvers rejected it. '}
-              Compensation approval is now switched off, so saving sets the CTC below.
-            </HrAlertNotice>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-700">
-                Annual CTC <span className="text-rose-600">*</span>
-                <InfoTip label="About the annual CTC">
-                  Compensation approval is switched off in HR Settings › Approvals, so this CTC is final. It is what the offer
-                  carries, and an offer cannot go above it.
-                </InfoTip>
-              </label>
-              <HrAdornedInput
-                prefix="₹"
-                suffix="a year"
-                type="number"
-                inputMode="decimal"
-                autoFocus
-                value={annualCtc}
-                onChange={event => setAnnualCtc(event.target.value)}
-              />
-              <CtcHint annual={annual} currentCtc={proposal.currentCtc} increase={increase} />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Proposed joining date</label>
-              <Input type="date" value={joiningDate} onChange={event => setJoiningDate(event.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-700">Note (optional)</label>
-              <Textarea
-                rows={2}
-                value={remarks}
-                onChange={event => setRemarks(event.target.value)}
-                placeholder="For example, matched the candidate’s counter-offer"
-              />
-            </div>
+        <HrDialogSection tone="violet" icon={IndianRupee} title="Compensation">
+          <div className="min-w-0">
+            <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-700">
+              Annual CTC <span className="text-rose-600">*</span>
+              <InfoTip label="About the annual CTC">
+                Compensation approval is switched off in HR Settings › Approvals, so this CTC is final. It is what the offer
+                carries, and an offer cannot go above it.
+              </InfoTip>
+            </label>
+            <HrAdornedInput
+              prefix="₹"
+              suffix="a year"
+              type="number"
+              inputMode="decimal"
+              autoFocus
+              className={HR_DIALOG_FIELD}
+              value={annualCtc}
+              onChange={event => setAnnualCtc(event.target.value)}
+            />
+            <CtcHint annual={annual} currentCtc={proposal.currentCtc} increase={increase} />
+          </div>
+          <div className="min-w-0">
+            <label className="mb-1 block text-xs font-medium text-slate-700">Proposed joining date</label>
+            <Input type="date" className={HR_DIALOG_FIELD} value={joiningDate} onChange={event => setJoiningDate(event.target.value)} />
+          </div>
+          <div className="min-w-0 sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium text-slate-700">Note (optional)</label>
+            <Textarea
+              rows={2}
+              className={HR_DIALOG_FIELD}
+              value={remarks}
+              onChange={event => setRemarks(event.target.value)}
+              placeholder="For example, matched the candidate’s counter-offer"
+            />
           </div>
 
           {annual > 0 && bandMax > 0 && (
-            evaluation.withinBand ? (
-              <HrAlertNotice tone="emerald" title="Within band">{evaluation.message}</HrAlertNotice>
-            ) : (
-              <HrAlertNotice tone="amber" title={evaluation.severity}>
-                {evaluation.requiresApproval ? `CTC exceeds the approved band by ${evaluation.variancePercent}%.` : evaluation.message} This is recorded
-                on the proposal; no approval is needed while compensation approval is off.
-              </HrAlertNotice>
-            )
+            <div className="sm:col-span-2">
+              {evaluation.withinBand ? (
+                <HrAlertNotice tone="emerald" title="Within band">{evaluation.message}</HrAlertNotice>
+              ) : (
+                <HrAlertNotice tone="amber" title={evaluation.severity}>
+                  {evaluation.requiresApproval ? `CTC exceeds the approved band by ${evaluation.variancePercent}%.` : evaluation.message} This is recorded
+                  on the proposal; no approval is needed while compensation approval is off.
+                </HrAlertNotice>
+              )}
+            </div>
           )}
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || !(annual > 0)} className="gap-2">
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />} Save — ready for offer
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
 
@@ -821,15 +897,15 @@ function CompensationDecisionDialog({
   // A rejection is recorded with its reason, so on Reject the remarks are shown and required whatever HR set.
   const remarksSetting =
     action === 'Reject' ? { ...fields.field('remarks'), visible: true, required: true } : fields.field('remarks');
+  /** On Approve, the first required field left empty (checked again on save); a rejection needs its reason. */
+  const approveGap = action === 'Approve' ? fields.missing({ approvedCtc, remarks }) : null;
+  const reasonMissing = action === 'Reject' && !remarks.trim();
 
   const submit = async () => {
     if (!actor) return;
-    if (action === 'Approve') {
-      const gap = fields.missing({ approvedCtc, remarks });
-      if (gap) {
-        toast({ title: 'Could not record the decision', description: `${gap} is required.`, variant: 'destructive' });
-        return;
-      }
+    if (approveGap) {
+      toast({ title: 'Could not record the decision', description: `${approveGap} is required.`, variant: 'destructive' });
+      return;
     }
     setSaving(true);
     try {
@@ -859,33 +935,60 @@ function CompensationDecisionDialog({
   };
 
   return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.content}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>
-            {action === 'Approve' ? 'Approve compensation' : 'Reject compensation'} — {approval.candidateName}
-          </DialogTitle>
-          <DialogDescription>
-            {approval.currentStageLabel} · proposed{' '}
-            {permissions.canViewSalary ? hrCurrency(approval.proposedCtc) : '₹ ••••'}
-            {approval.variancePercent ? ` · ${approval.variancePercent}% above band` : ''}
-          </DialogDescription>
-        </DialogHeader>
+    <HrThemedDialog
+      open
+      onOpenChange={open => !open && onClose()}
+      eyebrow="PEOPLE & CULTURE · APPROVALS"
+      title={`${action === 'Approve' ? 'Approve compensation' : 'Reject compensation'} — ${approval.candidateName}`}
+      subtitle={
+        <>
+          {approval.currentStageLabel} · proposed{' '}
+          {permissions.canViewSalary ? hrCurrency(approval.proposedCtc) : '₹ ••••'}
+          {approval.variancePercent ? ` · ${approval.variancePercent}% above band` : ''}
+        </>
+      }
+      size="sm"
+      preventClose={saving}
+      message={reasonMissing ? `${remarksSetting.label} is required.` : approveGap ? `${approveGap} is required.` : undefined}
+      messageTone="warn"
+      actions={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            variant={action === 'Reject' ? 'destructive' : 'default'}
+            onClick={submit}
+            disabled={saving || reasonMissing}
+            className={cn('gap-2', action === 'Approve' && HR_DIALOG_PRIMARY)}
+          >
+            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : action === 'Reject' ? <ThumbsDown className="h-4 w-4" /> : <Check className="h-4 w-4" />}
+            {action}
+          </Button>
+        </>
+      }
+    >
+      <HrDialogSections>
+        <HrDialogSection tone="blue" icon={Wallet} title="The figures">
+          <HrField label="Proposed">
+            <SensitiveMoney value={approval.proposedCtc} canView={permissions.canViewSalary} />
+          </HrField>
+          <HrField label="Budgeted">
+            <SensitiveMoney value={approval.budgetedCtc} canView={permissions.canViewSalary} />
+          </HrField>
+          <HrField label="Band maximum">
+            <SensitiveMoney value={approval.bandMax} canView={permissions.canViewSalary} />
+          </HrField>
+          <HrField label="Variance">{approval.variancePercent ? `+${approval.variancePercent}%` : '—'}</HrField>
+        </HrDialogSection>
 
-        <div className={hrDialog.body}>
-          <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-            <HrField label="Proposed">
-              <SensitiveMoney value={approval.proposedCtc} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Budgeted">
-              <SensitiveMoney value={approval.budgetedCtc} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Band maximum">
-              <SensitiveMoney value={approval.bandMax} canView={permissions.canViewSalary} />
-            </HrField>
-            <HrField label="Variance">{approval.variancePercent ? `+${approval.variancePercent}%` : '—'}</HrField>
-          </div>
-
+        <HrDialogSection
+          tone={action === 'Reject' ? 'rose' : 'mint'}
+          icon={action === 'Reject' ? ThumbsDown : Check}
+          title="Your decision"
+          columns={1}
+          hidden={!(action === 'Approve' && fields.shows('approvedCtc')) && !remarksSetting.visible}
+        >
           {action === 'Approve' && (
             <HrControlledField
               setting={fields.field('approvedCtc')}
@@ -894,6 +997,7 @@ function CompensationDecisionDialog({
               <Input
                 type="number"
                 inputMode="decimal"
+                className={FIELD}
                 value={approvedCtc}
                 onChange={event => setApprovedCtc(event.target.value)}
                 placeholder={String(approval.proposedCtc)}
@@ -902,23 +1006,10 @@ function CompensationDecisionDialog({
           )}
 
           <HrControlledField setting={remarksSetting}>
-            <Textarea rows={3} value={remarks} onChange={event => setRemarks(event.target.value)} />
+            <Textarea rows={3} className={FIELD} value={remarks} onChange={event => setRemarks(event.target.value)} />
           </HrControlledField>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            variant={action === 'Reject' ? 'destructive' : 'default'}
-            onClick={submit}
-            disabled={saving || (action === 'Reject' && !remarks.trim())}
-            className="gap-2"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : action === 'Reject' ? <ThumbsDown className="h-4 w-4" /> : <Check className="h-4 w-4" />}
-            {action}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </HrDialogSection>
+      </HrDialogSections>
+    </HrThemedDialog>
   );
 }
