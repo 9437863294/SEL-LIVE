@@ -167,10 +167,17 @@ export default function CandidateDatabase() {
       header: 'Actions',
       mobile: 'footer',
       cell: row => (
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           <Button asChild size="sm" variant="outline">
             <Link href={`/hr/candidates/${row.id}`}>Open</Link>
           </Button>
+          {permissions.can('View', 'Pre-Joining') && (
+            <Button asChild size="sm" variant="ghost" className="gap-1" title="Documents: ask for them and send the upload link">
+              <Link href={`/hr/documents/${row.id}`}>
+                <FileText className="h-3.5 w-3.5" /> Documents
+              </Link>
+            </Button>
+          )}
           {permissions.can('Set Do Not Hire', 'Candidates') && (
             <Button size="sm" variant="ghost" className={row.doNotHire ? 'text-emerald-700' : 'text-rose-700'} onClick={() => setFlagFor(row)}>
               {row.doNotHire ? 'Clear flag' : <ShieldAlert className="h-3.5 w-3.5" />}

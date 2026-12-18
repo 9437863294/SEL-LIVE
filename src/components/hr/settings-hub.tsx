@@ -5,7 +5,6 @@ import { Loader2, Plus, Save, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
@@ -27,7 +26,8 @@ import { OfferEmailSettingsSection } from './settings-offer-email';
 import { HrInterviewOfficeHubSettings } from './settings-interview-office-hub';
 import { HrMastersSettings } from './settings-masters';
 import { HrDeletedRecords } from './settings-deleted-records';
-import { HrChipToggle, HrTagInput } from './hr-multi-picker';
+import { HrDocumentSettings } from './settings-documents';
+import { HrChipToggle } from './hr-multi-picker';
 
 /** Who an escalation level can notify, in words. */
 const ESCALATION_AUDIENCES = [
@@ -594,130 +594,12 @@ export default function HrSettingsHub() {
 
         {/* ── Documents ── */}
         <TabsContent value="documents">
-          <HrSection
-            title="Pre-joining document checklist"
-            description="Spec sections 31 to 33."
-            actions={<SaveButton section="documents" label="Document checklist" />}
-          >
-            <label className="mb-3 flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-slate-800">Block joining while mandatory documents are outstanding</span>
-                <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                  Off by default — HR can proceed and the gaps stay flagged against the employee.
-                </span>
-              </span>
-              <Switch
-                checked={draft.documents.blockJoiningOnPendingDocuments}
-                disabled={!canEdit}
-                onCheckedChange={value =>
-                  setDraft(prev => ({ ...prev, documents: { ...prev.documents, blockJoiningOnPendingDocuments: value } }))
-                }
-              />
-            </label>
-
-            <div className="mb-3">
-              <Label className="text-xs">Reminder days before joining</Label>
-              <HrTagInput
-                disabled={!canEdit}
-                value={draft.documents.reminderDays.map(String)}
-                suggestions={['30', '14', '7', '5', '3', '2', '1', '0']}
-                placeholder="Days before joining, then Enter"
-                validate={entry => {
-                  const days = Math.round(Number(entry));
-                  return Number.isFinite(days) && days >= 0 && days <= 365 ? String(days) : null;
-                }}
-                onChange={days =>
-                  setDraft(prev => ({
-                    ...prev,
-                    documents: {
-                      ...prev.documents,
-                      reminderDays: days.map(Number).sort((a, b) => b - a),
-                    },
-                  }))
-                }
-              />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                T-minus offsets; 0 is the joining day itself.
-              </p>
-            </div>
-
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <Label className="text-xs">Checklist</Label>
-                {canEdit && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="gap-1.5"
-                    onClick={() =>
-                      setDraft(prev => ({
-                        ...prev,
-                        documents: {
-                          ...prev.documents,
-                          checklist: [...prev.documents.checklist, { documentType: '', mandatory: true }],
-                        },
-                      }))
-                    }
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add document
-                  </Button>
-                )}
-              </div>
-              <div className="space-y-2">
-                {draft.documents.checklist.map((item, index) => (
-                  <div key={index} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_10rem_auto]">
-                    <Input
-                      disabled={!canEdit}
-                      value={item.documentType}
-                      placeholder="Document type"
-                      onChange={event =>
-                        setDraft(prev => {
-                          const checklist = [...prev.documents.checklist];
-                          checklist[index] = { ...checklist[index], documentType: event.target.value };
-                          return { ...prev, documents: { ...prev.documents, checklist } };
-                        })
-                      }
-                    />
-                    <Select
-                      value={item.mandatory ? 'mandatory' : 'optional'}
-                      disabled={!canEdit}
-                      onValueChange={value =>
-                        setDraft(prev => {
-                          const checklist = [...prev.documents.checklist];
-                          checklist[index] = { ...checklist[index], mandatory: value === 'mandatory' };
-                          return { ...prev, documents: { ...prev.documents, checklist } };
-                        })
-                      }
-                    >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="mandatory">Mandatory</SelectItem>
-                        <SelectItem value="optional">Optional</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {canEdit && (
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="text-rose-700"
-                        onClick={() =>
-                          setDraft(prev => ({
-                            ...prev,
-                            documents: {
-                              ...prev.documents,
-                              checklist: prev.documents.checklist.filter((_, i) => i !== index),
-                            },
-                          }))
-                        }
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </HrSection>
+          <HrDocumentSettings
+            value={draft.documents}
+            onChange={documents => setDraft(prev => ({ ...prev, documents }))}
+            canEdit={canEdit}
+            actions={<SaveButton section="documents" label="Document settings" />}
+          />
         </TabsContent>
 
         {/* ── Interviews ── */}

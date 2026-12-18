@@ -3,15 +3,11 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-  BadgeCheck,
   CalendarClock,
-  Check,
-  FileCheck2,
   FileSignature,
   FileText,
   Loader2,
   ShieldAlert,
-  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -29,7 +25,6 @@ import {
   dueJoiningReminders,
   summarizeDocumentChecklist,
   type Candidate,
-  type DocumentVerificationStatus,
   type HrSettings,
   type JoiningRecord,
   type PreJoiningDocument,
@@ -40,14 +35,11 @@ import {
   confirmJoining,
   markNotJoined,
   postponeJoining,
-  recordDocumentUpload,
   updateOnboardingStep,
-  verifyDocument,
   type HrActor,
 } from '@/lib/hr-requirement-service';
+import { documentLevelOf, isRequiredLevel } from '@/lib/hr-document-portal';
 import {
-  DOCUMENT_ATTACH_FORM,
-  DOCUMENT_VERIFICATION_FORM,
   JOINING_CONFIRM_FORM,
   JOINING_NOT_JOINED_FORM,
   JOINING_POSTPONE_FORM,
@@ -61,7 +53,6 @@ import {
   HrField,
   HrLoader,
   HrMeter,
-  HrSection,
   SensitiveMoney,
   hrBadgeTone,
   hrDialog,
@@ -123,7 +114,7 @@ export default function JoiningPanel({
 
   const defaultStatusFilter = mode === 'pre-joining' ? 'documents' : 'upcoming';
   const [statusFilter, setStatusFilter] = useState(defaultStatusFilter);
-  const [checklistFor, setChecklistFor] = useState<JoiningRecord | null>(null);
+  const [onboardingFor, setOnboardingFor] = useState<JoiningRecord | null>(null);
   const [confirmFor, setConfirmFor] = useState<JoiningRecord | null>(null);
   const [postponeFor, setPostponeFor] = useState<JoiningRecord | null>(null);
   const [notJoinedFor, setNotJoinedFor] = useState<{ record: JoiningRecord; outcome: 'NOT_JOINED' | 'OFFER_CANCELLED' } | null>(null);
@@ -146,7 +137,7 @@ export default function JoiningPanel({
         .map(record => {
           const checklist = documentsByJoining.get(record.id) || [];
           const summary = summarizeDocumentChecklist(
-            checklist.map(item => ({ status: item.status, mandatory: item.mandatory })),
+            checklist.map(item => ({ status: item.status, mandatory: isRequiredLevel(documentLevelOf(item)) })),
           );
           const joiningDate = record.revisedJoiningDate || record.plannedJoiningDate;
           const remindersDue = dueJoiningReminders({
@@ -248,8 +239,13 @@ export default function JoiningPanel({
         if (row.status === 'JOINED') {
           return (
             <div className="flex flex-wrap gap-1.5">
-              <Button size="sm" variant="outline" onClick={() => setChecklistFor(row)}>
+              <Button size="sm" variant="outline" onClick={() => setOnboardingFor(row)}>
                 Onboarding
+              </Button>
+              <Button asChild size="sm" variant="ghost" className="gap-1">
+                <Link href={`/hr/documents/${row.candidateId}`}>
+                  <FileText className="h-3.5 w-3.5" /> Documents
+                </Link>
               </Button>
               {appointmentButton}
               {deleteButton}
@@ -266,11 +262,13 @@ export default function JoiningPanel({
         }
         return (
           <div className="flex flex-wrap gap-1.5">
-            <Button size="sm" variant="outline" className="gap-1" onClick={() => setChecklistFor(row)}>
-              <FileText className="h-3.5 w-3.5" /> Documents
-              {row.summary.mandatoryPending > 0 && (
-                <Badge variant="neutral" className="ml-1 h-4 px-1 text-[10px]">{row.summary.mandatoryPending}</Badge>
-              )}
+            <Button asChild size="sm" variant="outline" className="gap-1">
+              <Link href={`/hr/documents/${row.candidateId}`} title={`${row.summary.verified + row.summary.waived} of ${row.summary.total} done`}>
+                <FileText className="h-3.5 w-3.5" /> Documents
+                {row.summary.mandatoryPending > 0 && (
+                  <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800">{row.summary.mandatoryPending}</span>
+                )}
+              </Link>
             </Button>
             {permissions.can('Confirm Joining', 'Joining') && (
               <Button size="sm" className="gap-1" onClick={() => setConfirmFor(row)}>
@@ -363,7 +361,7 @@ export default function JoiningPanel({
         </div>
       </TableCard>
 
-      <ChecklistDialog record={checklistFor} settings={settings} actor={actor} onClose={() => setChecklistFor(null)} />
+      <OnboardingDialog record={onboardingFor} settings={settings} actor={actor} onClose={() => setOnboardingFor(null)} />
 
       <ConfirmJoiningDialog
         record={confirmFor}
@@ -426,10 +424,10 @@ export default function JoiningPanel({
 }
 
 /* ------------------------------------------------------------------------------------------------
- * Document checklist and verification (spec sections 31, 32)
+ * Onboarding (spec section 36). Documents live on their own page: /hr/documents/[candidateId].
  * ---------------------------------------------------------------------------------------------- */
 
-function ChecklistDialog({
+function OnboardingDialog({
   record,
   settings,
   actor,
@@ -443,227 +441,64 @@ function ChecklistDialog({
 }) {
   const { toast } = useToast();
   const permissions = useHrPermissions();
-  const attachFields = useHrFormFields(settings, DOCUMENT_ATTACH_FORM);
-  const verificationFields = useHrFormFields(settings, DOCUMENT_VERIFICATION_FORM);
   const onboardingFields = useHrFormFields(settings, ONBOARDING_FORM);
   const onboardingSteps = ONBOARDING_STEPS.filter(step => onboardingFields.shows(step.key));
-  const { rows: documents } = useHrCollection<PreJoiningDocument>(HR_COLLECTIONS.preJoining);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [uploadFor, setUploadFor] = useState<PreJoiningDocument | null>(null);
-  const [verifyFor, setVerifyFor] = useState<{ document: PreJoiningDocument; status: DocumentVerificationStatus } | null>(null);
-
-  const checklist = useMemo(
-    () => documents.filter(document => document.joiningRecordId === record?.id).sort((a, b) => (a.documentType || '').localeCompare(b.documentType || '')),
-    [documents, record],
-  );
-
-  const summary = summarizeDocumentChecklist(checklist.map(item => ({ status: item.status, mandatory: item.mandatory })));
 
   if (!record) return null;
 
-  const setStatus = async (document: PreJoiningDocument, status: DocumentVerificationStatus) => {
-    if (status === 'VERIFIED' || status === 'UNDER_VERIFICATION') {
-      if (!actor) return;
-      setBusyId(document.id);
-      try {
-        await verifyDocument(document.id, { status: status as 'VERIFIED' | 'UNDER_VERIFICATION' }, actor);
-      } catch (error) {
-        toast({
-          title: 'Could not update',
-          description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
-          variant: 'destructive',
-        });
-      } finally {
-        setBusyId(null);
-      }
-      return;
-    }
-    // Rejections, re-upload requests and waivers all need a written remark (spec section 32).
-    setVerifyFor({ document, status });
-  };
-
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className={hrDialog.contentWide}>
+      <DialogContent className={hrDialog.content}>
         <DialogHeader className={hrDialog.header}>
-          <DialogTitle>{record.candidateName} — pre-joining documents</DialogTitle>
+          <DialogTitle>{record.candidateName} — onboarding</DialogTitle>
           <DialogDescription>
-            {record.designation} · joining {record.revisedJoiningDate || record.plannedJoiningDate}
+            {record.designation} · joined {record.actualJoiningDate || record.revisedJoiningDate || record.plannedJoiningDate}
           </DialogDescription>
         </DialogHeader>
 
         <div className={hrDialog.body}>
-          <HrMeter
-            label="Checklist completion"
-            percent={summary.completionPercent}
-            hint={
-              summary.readyForJoining
-                ? 'All mandatory documents are verified or waived.'
-                : `${summary.mandatoryPending} mandatory ${summary.mandatoryPending === 1 ? 'document' : 'documents'} outstanding.`
-            }
-          />
-
-          {record.status === 'JOINED' && onboardingSteps.length > 0 && (
-            <HrSection title="Onboarding" description="Spec section 36 — the triggers that follow joining.">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {onboardingSteps.map(step => {
-                  const done = Boolean(record.onboarding?.[step.key]);
-                  const setting = onboardingFields.field(step.key);
-                  return (
-                    <div key={step.key} className="flex min-w-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 py-2">
-                      <label className="flex min-w-0 flex-1 items-center gap-2">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4"
-                          checked={done}
-                          disabled={!permissions.can('Manage Onboarding', 'Joining')}
-                          onChange={async event => {
-                            if (!actor) return;
-                            try {
-                              await updateOnboardingStep(record.id, step.key, event.target.checked, actor);
-                            } catch {
-                              toast({ title: 'Could not update the step', variant: 'destructive' });
-                            }
-                          }}
-                        />
-                        <span className={`text-sm ${done ? 'text-slate-500 line-through' : 'text-slate-700'}`}>{setting.label}</span>
-                      </label>
-                      {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </HrSection>
+          {onboardingSteps.length > 0 ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {onboardingSteps.map(step => {
+                const done = Boolean(record.onboarding?.[step.key]);
+                const setting = onboardingFields.field(step.key);
+                return (
+                  <div key={step.key} className="flex min-w-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 py-2">
+                    <label className="flex min-w-0 flex-1 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4"
+                        checked={done}
+                        disabled={!permissions.can('Manage Onboarding', 'Joining')}
+                        onChange={async event => {
+                          if (!actor) return;
+                          try {
+                            await updateOnboardingStep(record.id, step.key, event.target.checked, actor);
+                          } catch {
+                            toast({ title: 'Could not update the step', variant: 'destructive' });
+                          }
+                        }}
+                      />
+                      <span className={`text-sm ${done ? 'text-slate-500 line-through' : 'text-slate-700'}`}>{setting.label}</span>
+                    </label>
+                    {setting.help ? <InfoTip label={`About “${setting.label}”`}>{setting.help}</InfoTip> : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="py-4 text-center text-sm text-muted-foreground">Every onboarding step is switched off in HR Settings › Form fields.</p>
           )}
-
-          <div className="space-y-2">
-            {checklist.map(document => (
-              <div key={document.id} className="rounded-lg border border-slate-200 bg-white p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-800">
-                      {document.documentType}
-                      {document.mandatory && <span className="ml-1 text-rose-600">*</span>}
-                    </p>
-                    {document.verificationRemarks && (
-                      <p className="mt-0.5 text-[11px] text-amber-700">{document.verificationRemarks}</p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <StatusBadge status={document.status} tone={hrBadgeTone(document.status)}>
-                      {hrStatusLabel(document.status)}
-                    </StatusBadge>
-                    {busyId === document.id ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                    ) : (
-                      <>
-                        {document.fileUrl && (
-                          <Button asChild size="sm" variant="ghost">
-                            <a href={document.fileUrl} target="_blank" rel="noreferrer">View</a>
-                          </Button>
-                        )}
-                        {permissions.can('Upload', 'Pre-Joining') && (
-                          <Button size="sm" variant="outline" className="gap-1" onClick={() => setUploadFor(document)}>
-                            <Upload className="h-3.5 w-3.5" /> {document.fileUrl ? 'Replace' : 'Upload'}
-                          </Button>
-                        )}
-                        {permissions.can('Verify', 'Pre-Joining') && (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button size="sm" variant="ghost">…</Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => setStatus(document, 'VERIFIED')}>
-                                <Check className="mr-2 h-3.5 w-3.5" /> Verified
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => setStatus(document, 'UNDER_VERIFICATION')}>
-                                <FileCheck2 className="mr-2 h-3.5 w-3.5" /> Under verification
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => setStatus(document, 'REUPLOAD_REQUIRED')}>
-                                <Upload className="mr-2 h-3.5 w-3.5" /> Re-upload required
-                              </DropdownMenuItem>
-                              <DropdownMenuItem className="text-rose-700" onClick={() => setStatus(document, 'REJECTED')}>
-                                <X className="mr-2 h-3.5 w-3.5" /> Rejected
-                              </DropdownMenuItem>
-                              {permissions.can('Waive', 'Pre-Joining') && (
-                                <DropdownMenuItem onClick={() => setStatus(document, 'WAIVED')}>
-                                  <BadgeCheck className="mr-2 h-3.5 w-3.5" /> Waive
-                                </DropdownMenuItem>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
-
-            {checklist.length === 0 && (
-              <p className="py-6 text-center text-sm text-muted-foreground">
-                No checklist has been generated for this candidate.
-              </p>
-            )}
-          </div>
         </div>
 
         <DialogFooter className={hrDialog.footer}>
+          <Button asChild variant="outline" className="gap-1.5">
+            <Link href={`/hr/documents/${record.candidateId}`}>
+              <FileText className="h-3.5 w-3.5" /> Documents
+            </Link>
+          </Button>
           <Button variant="outline" onClick={onClose}>Close</Button>
         </DialogFooter>
-
-        {/* A URL field rather than a file picker: uploads across this app go through the shared
-            storage helper and each module's document screen, and this dialog records the result. */}
-        <ReasonDialog
-          open={Boolean(uploadFor)}
-          title={`Attach ${uploadFor?.documentType || 'document'}`}
-          reasonField={attachFields.field('fileUrl')}
-          placeholder="https://…"
-          confirmLabel="Attach"
-          onClose={() => setUploadFor(null)}
-          onConfirm={async url => {
-            if (!actor || !uploadFor) return;
-            try {
-              await recordDocumentUpload(uploadFor.id, { fileUrl: url.trim(), fileName: uploadFor.documentType }, actor);
-              toast({ title: 'Document attached' });
-              setUploadFor(null);
-            } catch (error) {
-              toast({
-                title: 'Could not attach',
-                description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
-                variant: 'destructive',
-              });
-            }
-          }}
-        />
-
-        <ReasonDialog
-          open={Boolean(verifyFor)}
-          title={verifyFor ? `${verifyFor.document.documentType} — ${verifyFor.status.replace(/_/g, ' ').toLowerCase()}` : ''}
-          reasonField={verificationFields.field('remarks')}
-          placeholder="e.g. Relieving letter is unclear; please upload a readable copy."
-          confirmLabel="Save"
-          destructive={verifyFor?.status === 'REJECTED'}
-          onClose={() => setVerifyFor(null)}
-          onConfirm={async remarks => {
-            if (!actor || !verifyFor) return;
-            try {
-              await verifyDocument(
-                verifyFor.document.id,
-                { status: verifyFor.status as 'REJECTED' | 'REUPLOAD_REQUIRED' | 'WAIVED', remarks },
-                actor,
-              );
-              toast({ title: 'Document updated' });
-              setVerifyFor(null);
-            } catch (error) {
-              toast({
-                title: 'Could not update',
-                description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
-                variant: 'destructive',
-              });
-            }
-          }}
-        />
       </DialogContent>
     </Dialog>
   );

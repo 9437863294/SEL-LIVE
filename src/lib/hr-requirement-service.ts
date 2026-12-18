@@ -18,7 +18,7 @@ import {
  * a candidate added without a date of birth, failed with "Unsupported field value: undefined".
  */
 import { addDoc, runTransaction, setDoc, updateDoc, writeBatch } from '@/lib/firestore-safe-writes';
-import { db } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
 import { withCreateAudit, withUpdateAudit, type AuditActor } from '@/lib/audit-fields';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotification } from '@/lib/notifications';
@@ -111,7 +111,7 @@ import {
   type StageApproverContext,
 } from '@/lib/hr-requirement';
 import type { CandidateInviteChoice, HrDocKind, InterviewAttendance } from '@/lib/hr-policy';
-import { sanitizeDocumentPortalSettings } from '@/lib/hr-document-portal';
+import { checklistEntryOf, documentLevelOf, documentPortalSettingsOf, isRequiredLevel, sanitizeDocumentPortalSettings } from '@/lib/hr-document-portal';
 import { resolveInterviewSeating } from '@/lib/hr-interview-meeting';
 
 /**
@@ -3913,7 +3913,7 @@ async function acceptOfferUnguarded(
   offerId: string,
   input: { declaration?: string; signedOfferUrl?: string; acceptanceIp?: string; joiningDate?: string },
   actor: HrActor,
-): Promise<{ joiningRecordId: string; documentsCreated: number }> {
+): Promise<{ joiningRecordId: string; documentsCreated: number; documentLink: { emailedTo: string | null; error: string | null } | null }> {
   const acting = requireActor(actor);
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.offers, offerId));
   if (!snapshot.exists()) throw new HrControlError('Offer not found.');
@@ -4018,7 +4018,33 @@ async function acceptOfferUnguarded(
   });
 
   await refreshRequirementCounters(offer.requirementId);
-  return { joiningRecordId, documentsCreated };
+
+  // HR Settings › Documents › "Email the link when the candidate accepts the offer". Best effort:
+  // the acceptance is recorded whatever happens to the email.
+  let documentLink: { emailedTo: string | null; error: string | null } | null = null;
+  const portalSettings = documentPortalSettingsOf(settings);
+  if (portalSettings.enabled && portalSettings.autoSendOnOfferAccepted) {
+    try {
+      const { emailDocumentLink } = await import('@/lib/hr-document-portal-client');
+      const outcome = await emailDocumentLink({ candidateId: offer.candidateId });
+      documentLink = outcome.ok ? { emailedTo: outcome.to, error: null } : { emailedTo: null, error: outcome.error };
+    } catch (error) {
+      documentLink = { emailedTo: null, error: error instanceof Error ? error.message : 'The upload link could not be emailed.' };
+    }
+    await logHrActivity({
+      actor: acting,
+      entityType: 'candidate',
+      entityId: offer.candidateId,
+      requirementId: offer.requirementId,
+      action: documentLink.emailedTo ? 'Document upload link emailed' : 'Document upload link not emailed',
+      summary: documentLink.emailedTo
+        ? `${offer.candidateName}'s upload link emailed to ${documentLink.emailedTo} on acceptance`
+        : `${offer.candidateName}'s upload link was not emailed on acceptance`,
+      remarks: documentLink.error || undefined,
+    }).catch(() => undefined);
+  }
+
+  return { joiningRecordId, documentsCreated, documentLink };
 }
 
 async function rejectOfferUnguarded(offerId: string, reason: string, actor: HrActor): Promise<void> {
@@ -4110,7 +4136,15 @@ async function withdrawOfferUnguarded(offerId: string, reason: string, actor: Hr
  * Pre-joining (spec sections 31–33)
  * ---------------------------------------------------------------------------------------------- */
 
-/** Creates the checklist for an accepted offer (spec section 31). */
+/**
+ * Creates the checklist for an accepted offer (spec section 31), from HR Settings › Documents: each
+ * document with its level, note and file counts (`checklistEntryOf`).
+ *
+ * A candidate may already have documents — asked for before the offer on their documents page, or
+ * uploaded through their link. Those are not asked for twice: a checklist entry whose name the
+ * candidate already has is skipped, and the existing rows are adopted into this joining (given its
+ * offer and joining record) so its readiness counts them. Returns how many rows were created.
+ */
 export async function generatePreJoiningChecklist(
   input: { offerId: string; joiningRecordId: string; employmentType?: HrOffer['employmentType'] },
   actor: HrActor,
@@ -4123,27 +4157,71 @@ export async function generatePreJoiningChecklist(
   if (!offerSnapshot.exists()) throw new HrControlError('Offer not found.');
   const offer = { id: offerSnapshot.id, ...offerSnapshot.data() } as HrOffer;
 
-  const applicable = (settings.documents.checklist || []).filter(
-    item => !item.appliesTo?.length || item.appliesTo.includes(input.employmentType || offer.employmentType),
-  );
-  if (applicable.length === 0) return 0;
+  const existingSnapshot = await getDocs(
+    query(
+      collection(db, HR_COLLECTIONS.preJoining),
+      where('organizationId', '==', acting.organizationId),
+      where('candidateId', '==', offer.candidateId),
+    ),
+  ).catch(() => null);
+  const existing = (existingSnapshot?.docs || [])
+    .map(entry => ({ id: entry.id, ...entry.data() }) as PreJoiningDocument & { isDeleted?: boolean })
+    .filter(row => row.isDeleted !== true);
+  const alreadyAsked = new Set(existing.map(row => (row.documentType || '').trim().toLowerCase()));
 
-  const batch = writeBatch(db);
-  for (const item of applicable) {
-    batch.set(doc(collection(db, HR_COLLECTIONS.preJoining)), {
-      organizationId: acting.organizationId,
-      requirementId: offer.requirementId,
-      applicationId: offer.applicationId,
-      candidateId: offer.candidateId,
-      offerId: offer.id,
-      joiningRecordId: input.joiningRecordId,
-      documentType: item.documentType,
-      mandatory: item.mandatory !== false,
-      status: 'PENDING' satisfies DocumentVerificationStatus,
-      ...withCreateAudit(acting),
+  const employmentType = input.employmentType || offer.employmentType;
+  const applicable = (settings.documents.checklist || [])
+    .map(checklistEntryOf)
+    .filter(item => item.documentType.trim())
+    .filter(item => !item.appliesTo.length || item.appliesTo.includes(employmentType))
+    .filter(item => !alreadyAsked.has(item.documentType.trim().toLowerCase()));
+
+  if (applicable.length > 0) {
+    const batch = writeBatch(db);
+    applicable.forEach((item, index) => {
+      batch.set(doc(collection(db, HR_COLLECTIONS.preJoining)), {
+        organizationId: acting.organizationId,
+        requirementId: offer.requirementId,
+        applicationId: offer.applicationId,
+        candidateId: offer.candidateId,
+        offerId: offer.id,
+        joiningRecordId: input.joiningRecordId,
+        documentType: item.documentType.trim(),
+        mandatory: item.mandatory,
+        level: item.level,
+        ...(item.note.trim() ? { note: item.note.trim() } : {}),
+        minFiles: item.minFiles,
+        maxFiles: item.maxFiles,
+        addedBy: 'checklist',
+        addedByName: acting.userName,
+        order: index,
+        status: 'PENDING' satisfies DocumentVerificationStatus,
+        ...withCreateAudit(acting),
+      });
     });
+    await batch.commit();
   }
-  await batch.commit();
+
+  // Link the candidate's earlier rows (asked for before the offer) to this joining. On the server:
+  // the preJoining rule keeps offerId and joiningRecordId fixed on a browser write. Best effort —
+  // the acceptance stands either way, and the rows stay on the candidate's documents page.
+  const orphans = existing.filter(row => !row.offerId || !row.joiningRecordId);
+  if (orphans.length > 0) {
+    try {
+      const user = auth.currentUser;
+      const response = user
+        ? await fetch('/api/hr/documents/adopt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
+            body: JSON.stringify({ offerId: offer.id, joiningRecordId: input.joiningRecordId }),
+          })
+        : null;
+      if (!response?.ok) console.warn(`[hr] Earlier document rows could not be linked to joining ${input.joiningRecordId}.`);
+    } catch (error) {
+      console.warn('[hr] Earlier document rows could not be linked to the joining', error);
+    }
+  }
+
   return applicable.length;
 }
 
@@ -4219,11 +4297,13 @@ export async function refreshJoiningDocumentState(joiningRecordId: string): Prom
   if (!joiningSnapshot.exists()) return;
   const joining = joiningSnapshot.data() as JoiningRecord;
 
+  // Removed rows do not count, and the level decides what is required (priority and mandatory) —
+  // the same as refreshJoiningDocumentStateAdmin, which runs after a candidate's upload.
   const summary = summarizeDocumentChecklist(
-    documentSnapshot.docs.map(entry => {
-      const data = entry.data() as PreJoiningDocument;
-      return { status: data.status, mandatory: data.mandatory };
-    }),
+    documentSnapshot.docs
+      .map(entry => entry.data() as PreJoiningDocument & { isDeleted?: boolean })
+      .filter(data => data.isDeleted !== true)
+      .map(data => ({ status: data.status, mandatory: isRequiredLevel(documentLevelOf(data)) })),
   );
 
   // Only the pre-joining statuses move on document progress; a joined or cancelled record stays put.

@@ -666,7 +666,17 @@ function AcceptOfferDialog({
       );
       toast({
         title: 'Acceptance recorded',
-        description: `Pre-joining checklist created with ${result.documentsCreated} documents.`,
+        description: [
+          `Pre-joining checklist created with ${result.documentsCreated} documents.`,
+          result.documentLink?.emailedTo
+            ? `The document upload link was emailed to ${result.documentLink.emailedTo}.`
+            : result.documentLink?.error
+              ? `The upload link was not emailed: ${result.documentLink.error} Send it from the candidate's documents page.`
+              : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+        variant: result.documentLink?.error ? 'destructive' : undefined,
       });
       setDeclaration('');
       setSignedOfferUrl('');

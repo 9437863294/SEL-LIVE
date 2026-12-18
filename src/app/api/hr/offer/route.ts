@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import {
@@ -14,6 +14,17 @@ import {
 import { getCompanyProfile } from '@/lib/company-profile-server';
 import type { RenderedOfferLetter } from '@/lib/hr-offer-letter';
 import { loadIssuedOfferLetter } from '@/lib/hr-offer-server';
+import { documentPortalSettingsOf, type DocumentChecklistEntry } from '@/lib/hr-document-portal';
+import {
+  candidateDocumentContext,
+  ensureOpenDocumentPortal,
+  loadCandidate,
+  loadCandidateDocuments,
+  publicBaseUrl,
+  seedCandidateChecklist,
+  sendDocumentPortalEmail,
+} from '@/lib/hr-document-portal-server';
+import { isEmailAddress } from '@/lib/hr-offer-email';
 
 /**
  * The candidate offer portal's server side (spec section 30).
@@ -254,31 +265,26 @@ export async function POST(request: Request) {
     });
   });
 
-  const checklist = settings?.documents?.checklist?.length ? settings.documents.checklist : DEFAULT_DOCUMENT_CHECKLIST;
-  const applicable = checklist.filter(
-    item => !item.appliesTo?.length || item.appliesTo.includes(offer.employmentType),
-  );
-  if (applicable.length > 0) {
-    const batch = db.batch();
-    for (const item of applicable) {
-      batch.set(db.collection(HR_COLLECTIONS.preJoining).doc(), {
-        organizationId: offer.organizationId,
-        requirementId: offer.requirementId,
-        applicationId: offer.applicationId,
-        candidateId: offer.candidateId,
-        offerId: offer.id,
-        joiningRecordId: joiningRef.id,
-        documentType: item.documentType,
-        mandatory: item.mandatory !== false,
-        status: 'PENDING',
-        createdAt: FieldValue.serverTimestamp(),
-        createdBy: actor.userId,
-        createdByName: actor.userName,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    await batch.commit();
-  }
+  /*
+   * The pre-joining checklist (src/lib/hr-document-portal-server.ts): the settings' documents the
+   * candidate does not have yet, each with its level, note and file counts — and the documents HR
+   * asked for before the offer now belong to this offer and joining record, so nothing is asked twice.
+   */
+  const checklist: DocumentChecklistEntry[] = settings?.documents?.checklist?.length ? settings.documents.checklist : DEFAULT_DOCUMENT_CHECKLIST;
+  const seeded = await seedCandidateChecklist(db, {
+    organizationId: offer.organizationId,
+    candidateId: offer.candidateId,
+    checklist,
+    employmentType: offer.employmentType,
+    context: {
+      applicationId: offer.applicationId || null,
+      requirementId: offer.requirementId || null,
+      offerId: offer.id,
+      joiningRecordId: joiningRef.id,
+    },
+    actor,
+  });
+  const documentsCreated = seeded.created + seeded.adopted;
 
   if (offer.applicationId) {
     await db.collection(HR_COLLECTIONS.applications).doc(offer.applicationId).update({
@@ -293,5 +299,40 @@ export async function POST(request: Request) {
     `${offer.candidateName} accepted ${offer.offerNumber}; joining ${offer.joiningDate}.`,
   );
 
-  return NextResponse.json({ ok: true, status: 'ACCEPTED', documentsCreated: applicable.length });
+  // The candidate's document upload link, emailed straight away when HR Settings › Documents says
+  // so. After the response: the candidate's acceptance never waits on, or fails because of, an email.
+  const portalSettings = documentPortalSettingsOf(settings);
+  if (portalSettings.enabled && portalSettings.autoSendOnOfferAccepted) {
+    const baseUrl = publicBaseUrl(request);
+    after(async () => {
+      try {
+        const found = await loadCandidate(db, offer.candidateId);
+        const to = (found?.candidate.email || offer.candidateEmail || '').trim();
+        if (!found || !isEmailAddress(to)) return;
+        const { portal } = await ensureOpenDocumentPortal({ candidateRef: found.ref, candidate: found.candidate, settings: portalSettings, actor });
+        const [company, context, items] = await Promise.all([
+          getCompanyProfile().catch(() => null),
+          candidateDocumentContext(db, offer.organizationId, offer.candidateId),
+          loadCandidateDocuments(db, offer.organizationId, offer.candidateId),
+        ]);
+        const outcome = await sendDocumentPortalEmail(db, {
+          candidateRef: found.ref,
+          candidate: { ...found.candidate, documentPortal: portal },
+          portal,
+          to,
+          settings: portalSettings,
+          company,
+          baseUrl,
+          actor,
+          context,
+          items,
+        });
+        if (!outcome.ok) console.error('[hr/offer] the document link email was not delivered:', outcome.error);
+      } catch (error) {
+        console.error('[hr/offer] the document link could not be sent after acceptance', error);
+      }
+    });
+  }
+
+  return NextResponse.json({ ok: true, status: 'ACCEPTED', documentsCreated });
 }
