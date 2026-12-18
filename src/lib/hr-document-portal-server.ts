@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { FieldValue, type DocumentReference } from 'firebase-admin/firestore';
 import type { getFirebaseAdminBucket, getFirebaseAdminFirestore } from '@/lib/firebase-admin';
-import { companyEmailSignature, companyLetterheadHtml, type CompanyProfile } from '@/lib/company-profile';
+import { companyEmailSignature, type CompanyProfile } from '@/lib/company-profile';
 import { sendEmail } from '@/lib/mail';
+import { loadEmailLogo, mailAttachmentOf, publicEmailBase } from '@/lib/email-inline-images';
+import { emailInitials, hrEmailBadge, hrEmailButton, renderHrEmailFrame, type HrEmailFrameCompany } from '@/lib/hr-email-frame';
 import {
   DEFAULT_DOCUMENT_CHECKLIST,
   HR_COLLECTIONS,
@@ -305,16 +307,23 @@ export function buildDocumentPortalView(input: {
   };
 }
 
-/** The upload-link email: HR's message, the button, and what is still wanted, by level. */
+/** Colours of each level's heading in the email's list. */
+const LEVEL_EMAIL_COLOURS: Record<DocumentLevel, string> = { priority: '#a43d69', mandatory: '#1f5fa8', optional: '#596781' };
+
+/**
+ * The upload-link email: HR's message, the button, and what is still wanted, by level — in the
+ * frame the offer email uses (hr-email-frame.ts): full width, logo on top, blue headline band,
+ * the company's signature in the footer.
+ */
 export function buildDocumentRequestEmail(input: {
   settings: HrDocumentPortalSettings;
   values: Record<string, string | number>;
   url: string;
   items: ReadonlyArray<Pick<PortalDocumentRow, 'documentType' | 'level' | 'mandatory' | 'minFiles' | 'maxFiles' | 'status' | 'isDeleted'>>;
   signature?: string;
-  letterheadHtml?: string;
+  /** The header's logo and name; without one the company placeholder's name and initials show. */
+  company?: HrEmailFrameCompany;
 }): { subject: string; html: string; text: string } {
-  const font = 'font-family:Arial,Helvetica,sans-serif;color:#0f172a;';
   const values = { ...input.values, link: input.url };
   const subject = fillDocumentTokens(input.settings.email.subject, values).replace(/\s+/g, ' ').trim() || 'Documents required';
   const paragraphs = fillDocumentTokens(input.settings.email.message, values)
@@ -331,25 +340,42 @@ export function buildDocumentRequestEmail(input: {
     return `${item.documentType}${min > 1 ? ` (${min} files)` : ''}`;
   };
 
-  const html: string[] = [`<div style="${font}font-size:14px;line-height:1.6;max-width:680px;margin:0 auto;">`];
-  if (input.letterheadHtml) html.push(`<div style="margin-bottom:20px;">${input.letterheadHtml}</div>`);
-  for (const part of paragraphs) html.push(`<p style="margin:0 0 12px;">${part.split('\n').map(escapeHtml).join('<br>')}</p>`);
-  html.push(
-    `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:20px 0;"><tr><td style="border-radius:6px;background:#4f46e5;">` +
-      `<a href="${escapeHtml(input.url)}" style="display:inline-block;padding:12px 22px;color:#ffffff;font-weight:bold;text-decoration:none;font-size:14px;">${escapeHtml(input.settings.email.buttonLabel)}</a>` +
-      `</td></tr></table>` +
-      `<p style="margin:0 0 16px;font-size:12px;color:#475569;">If the button does not open, copy this address into your browser:<br><a href="${escapeHtml(input.url)}" style="color:#4f46e5;word-break:break-all;">${escapeHtml(input.url)}</a></p>`,
-  );
+  const companyName = (input.company?.name || String(input.values.company ?? '')).trim();
+  const headline = fillDocumentTokens(input.settings.email.headline, values)
+    .split('\n')
+    .map(line => escapeHtml(line.trim()))
+    .filter(Boolean)
+    .join('<br>');
+
+  const body: string[] = [hrEmailBadge('DOCUMENTS REQUESTED')];
+  for (const part of paragraphs) body.push(`<p style="margin:0 0 12px;font-size:14px">${part.split('\n').map(escapeHtml).join('<br>')}</p>`);
+  body.push(hrEmailButton(input.url, input.settings.email.buttonLabel));
   if (groups.length) {
-    html.push('<div style="margin:8px 0 16px;padding:14px 16px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;">');
-    for (const group of groups) {
-      html.push(`<p style="margin:0 0 4px;font-weight:bold;font-size:13px;">${escapeHtml(DOCUMENT_LEVEL_CANDIDATE_LABELS[group.level])}</p>`);
-      html.push(`<ul style="margin:0 0 10px;padding-left:18px;font-size:13px;">${group.rows.map(row => `<li>${escapeHtml(describe(row))}</li>`).join('')}</ul>`);
-    }
-    html.push('</div>');
+    body.push(
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:8px 0 6px;background:#f6f8fc;border:1px solid #e1e7f0;border-radius:12px"><tr><td style="padding:16px 18px">' +
+        '<strong style="font-size:15px;color:#23334d">Documents we need</strong>' +
+        groups
+          .map(
+            group =>
+              `<p style="margin:12px 0 4px;font-size:12px;font-weight:bold;letter-spacing:1px;color:${LEVEL_EMAIL_COLOURS[group.level]}">${escapeHtml(
+                DOCUMENT_LEVEL_CANDIDATE_LABELS[group.level].toUpperCase(),
+              )}</p>` +
+              group.rows.map(row => `<p style="margin:0 0 4px;font-size:13px">&#10003;&nbsp; ${escapeHtml(describe(row))}</p>`).join(''),
+          )
+          .join('') +
+        '</td></tr></table>',
+    );
   }
-  if (input.signature) html.push(`<p style="margin:24px 0 0;font-size:12px;color:#475569;">${input.signature.split('\n').map(escapeHtml).join('<br>')}</p>`);
-  html.push('</div>');
+
+  const html = renderHrEmailFrame({
+    title: subject,
+    company: { ...(input.company ?? {}), name: companyName },
+    eyebrow: input.settings.email.eyebrow,
+    headlineHtml: headline,
+    subLine: `Document request · ${emailInitials(companyName)}`,
+    bodyHtml: body.join(''),
+    footerLines: (input.signature || '').split('\n'),
+  });
 
   const text = [
     ...paragraphs,
@@ -358,7 +384,7 @@ export function buildDocumentRequestEmail(input: {
     ...(input.signature ? [input.signature] : []),
   ].join('\n\n');
 
-  return { subject, html: html.join(''), text };
+  return { subject, html, text };
 }
 
 /** The public address of the app, for the link the email carries. */
@@ -704,16 +730,19 @@ export async function sendDocumentPortalEmail(
       items: input.items,
       url,
     });
+    // The logo travels inside the email (a linked one never shows in Gmail when sent from localhost).
+    const logo = await loadEmailLogo(input.company?.logoUrl, { bases: [publicEmailBase(), input.baseUrl] });
     const email = buildDocumentRequestEmail({
       settings: input.settings,
       values,
       url,
       items: input.items,
       signature: input.company ? companyEmailSignature(input.company) : undefined,
-      letterheadHtml: input.company ? companyLetterheadHtml(input.company) : undefined,
+      company: { name: input.company?.legalName || String(values.company ?? ''), tagline: input.company?.tagline || '', logoUrl: logo.src },
     });
     const result = (await sendEmail({
       to: input.to,
+      ...(logo.image ? { attachments: [mailAttachmentOf(logo.image)] } : {}),
       cc: input.settings.email.cc.filter(address => address.toLowerCase() !== input.to.toLowerCase()),
       replyTo: input.settings.email.replyTo || input.settings.contactEmail || undefined,
       subject: email.subject,

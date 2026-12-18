@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import {
   INLINE_IMAGE_MAX_BYTES,
   clearInlineImageCache,
+  loadEmailLogo,
   loadInlineEmailImage,
+  mailAttachmentOf,
   publicEmailBase,
 } from '../src/lib/email-inline-images.ts';
 
@@ -72,4 +74,31 @@ test('a failed download is not fatal', async () => {
     throw new Error('network down');
   };
   assert.equal(await loadInlineEmailImage('/logo.png', 'x', 'x', { bases: ['https://seltech.store'], fetcher }), null);
+});
+
+test("the email logo: the company's own, else the app's, else a link", async () => {
+  clearInlineImageCache();
+  const bases = ['https://seltech.store'];
+  const fetcher = fakeFetch({
+    'https://cdn.example.com/own.png': { body: PNG, type: 'image/png' },
+    'https://seltech.store/logo.png': { body: PNG, type: 'image/png' },
+  });
+  const own = await loadEmailLogo('https://cdn.example.com/own.png', { bases, fetcher });
+  assert.equal(own.src, 'cid:sel-company-logo');
+  assert.equal(own.image.cid, 'sel-company-logo');
+
+  const svg = await loadEmailLogo('https://cdn.example.com/missing.svg', { bases, fetcher });
+  assert.equal(svg.src, 'cid:sel-company-logo', 'falls back to the app logo');
+
+  clearInlineImageCache();
+  const offline = async () => {
+    throw new Error('offline');
+  };
+  assert.deepEqual(await loadEmailLogo('', { bases, fetcher: offline, publicBase: 'https://seltech.store' }), { image: null, src: 'https://seltech.store/logo.png' });
+  assert.equal((await loadEmailLogo('https://cdn.example.com/own.png', { bases, fetcher: offline })).src, 'https://cdn.example.com/own.png');
+
+  const attachment = mailAttachmentOf(own.image);
+  assert.equal(attachment.cid, 'sel-company-logo');
+  assert.equal(attachment.contentDisposition, 'inline');
+  assert.ok(Buffer.isBuffer(attachment.content));
 });

@@ -15,6 +15,7 @@ import {
   type OfferLetterFacts,
   type RenderedOfferLetter,
 } from './hr-offer-letter';
+import { emailInitials, hrEmailBadge, hrEmailButton, renderHrEmailFrame, type HrEmailFrameCompany } from './hr-email-frame';
 
 export interface HrOfferEmailSettings {
   /** Email the candidate as the offer is sent. Off, HR emails it from the offer's row when ready. */
@@ -32,6 +33,10 @@ export interface HrOfferEmailSettings {
   cc: string[];
   /** Where the candidate's replies go; the sending mailbox when blank. */
   replyTo: string;
+  /** The small capitals line in the blue band; blank hides it. */
+  eyebrow: string;
+  /** The big line in the blue band: tokens, **bold**; a line break where wanted. */
+  headline: string;
 }
 
 export const DEFAULT_OFFER_EMAIL_SETTINGS: HrOfferEmailSettings = {
@@ -47,6 +52,8 @@ export const DEFAULT_OFFER_EMAIL_SETTINGS: HrOfferEmailSettings = {
   includeLetter: false,
   cc: [],
   replyTo: '',
+  eyebrow: 'PEOPLE & CULTURE · RECRUITMENT',
+  headline: 'Congratulations,\n{candidateName}!',
 };
 
 const EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
@@ -69,6 +76,8 @@ export function sanitizeOfferEmailSettings(raw: unknown): HrOfferEmailSettings {
       ? Array.from(new Set(source.cc.filter(isEmailAddress).map(entry => entry.trim().toLowerCase()))).slice(0, 10)
       : base.cc,
     replyTo: isEmailAddress(source.replyTo) ? source.replyTo.trim() : '',
+    eyebrow: text(source.eyebrow, base.eyebrow, 80),
+    headline: text(source.headline, base.headline, 200).trim() || base.headline,
   };
 }
 
@@ -178,6 +187,9 @@ export function offerLetterText(letter: RenderedOfferLetter): string {
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** The company as the email's header and footer show it. */
+export type OfferEmailCompany = HrEmailFrameCompany;
+
 export interface BuiltOfferEmail {
   subject: string;
   html: string;
@@ -187,7 +199,10 @@ export interface BuiltOfferEmail {
 /**
  * The offer email for one offer. `offerLink` is the portal address, or null when the candidate
  * portal is switched off (the email then says to reply instead). `signature` is plain text, one line
- * each; `letterheadHtml` is the company's own (already escaped) header.
+ * each, shown in the footer; `letterheadHtml` is the company's own (already escaped) header.
+ *
+ * Laid out like the interview email (hr-interview-email.ts): full width of the reading pane, the
+ * logo and company name on top, a blue band with the headline, the message, a dark footer.
  */
 export function buildOfferEmail(input: {
   settings: HrOfferEmailSettings;
@@ -197,6 +212,7 @@ export function buildOfferEmail(input: {
   offerLink: string | null;
   signature?: string;
   letterheadHtml?: string;
+  company?: OfferEmailCompany;
 }): BuiltOfferEmail {
   const { settings, facts, edition, letter, offerLink } = input;
   const values = offerLetterTokens(facts, edition);
@@ -204,25 +220,31 @@ export function buildOfferEmail(input: {
   const subject = tidy(runsText(renderLetterText(settings.subject, values)).replace(/\s+/g, ' ')).trim() || `Offer of employment — ${facts.designation}`;
   const message = paragraphs(settings.message).map(part => tidyRuns(renderLetterText(part, values)));
 
-  const html: string[] = [`<div style="${FONT}font-size:14px;line-height:1.6;max-width:720px;margin:0 auto;">`];
-  for (const runs of message) html.push(`<p style="margin:0 0 12px;">${runsHtml(runs)}</p>`);
-  if (offerLink) {
-    html.push(
-      `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:20px 0;"><tr><td style="border-radius:6px;background:#4f46e5;">` +
-        `<a href="${escapeHtml(offerLink)}" style="display:inline-block;padding:12px 22px;color:#ffffff;font-weight:bold;text-decoration:none;font-size:14px;">${escapeHtml(settings.buttonLabel)}</a>` +
-        `</td></tr></table>` +
-        `<p style="margin:0 0 16px;font-size:12px;color:#475569;">If the button does not open, copy this address into your browser:<br><a href="${escapeHtml(offerLink)}" style="color:#4f46e5;word-break:break-all;">${escapeHtml(offerLink)}</a></p>`,
-    );
-  }
+  const company: OfferEmailCompany = input.company ?? { name: facts.companyName || '' };
+  const companyName = (company.name || facts.companyName || '').trim();
+  const headline = settings.headline
+    .split('\n')
+    .map(line => runsHtml(tidyRuns(renderLetterText(line, values))))
+    .join('<br>');
+
+  const body: string[] = [hrEmailBadge('OFFER OF EMPLOYMENT')];
+  for (const runs of message) body.push(`<p style="margin:0 0 12px;font-size:14px">${runsHtml(runs)}</p>`);
+  if (offerLink) body.push(hrEmailButton(offerLink, settings.buttonLabel));
   if (settings.includeLetter) {
-    html.push(
-      `<div style="margin-top:24px;padding:24px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;">${offerLetterHtml(letter, input.letterheadHtml)}</div>`,
+    body.push(
+      `<div style="margin-top:24px;padding:24px;border:1px solid #e1e7f0;border-radius:12px;background:#ffffff;">${offerLetterHtml(letter, input.letterheadHtml)}</div>`,
     );
   }
-  if (input.signature) {
-    html.push(`<p style="margin:24px 0 0;font-size:12px;color:#475569;">${input.signature.split('\n').map(escapeHtml).join('<br>')}</p>`);
-  }
-  html.push('</div>');
+
+  const html = renderHrEmailFrame({
+    title: subject,
+    company: { ...company, name: companyName },
+    eyebrow: settings.eyebrow,
+    headlineHtml: headline,
+    subLine: `Offer of employment · ${emailInitials(companyName)}`,
+    bodyHtml: body.join(''),
+    footerLines: (input.signature || '').split('\n'),
+  });
 
   const text = [
     ...message.map(runs => runsText(runs)),
@@ -234,5 +256,5 @@ export function buildOfferEmail(input: {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  return { subject, html: html.join(''), text };
+  return { subject, html, text };
 }

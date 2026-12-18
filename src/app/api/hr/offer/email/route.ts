@@ -21,6 +21,7 @@ import { letterheadImageType, letterPdfFileName, renderLetterPdf, type PdfLetter
 import { letterRunsText } from '@/lib/hr-offer-letter';
 import { loadIssuedOfferLetter } from '@/lib/hr-offer-server';
 import { sendEmail } from '@/lib/mail';
+import { loadEmailLogo, mailAttachmentOf, publicEmailBase } from '@/lib/email-inline-images';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -144,6 +145,10 @@ export async function POST(request: Request) {
       }
     }
 
+    // The logo travels inside the email: a linked picture never shows in Gmail when the email was
+    // sent from a developer PC (localhost), and Outlook hides linked pictures until allowed.
+    const logo = await loadEmailLogo(issued.company.logoUrl, { bases: [publicEmailBase(), new URL(request.url).origin] });
+
     const email = buildOfferEmail({
       // A PDF that could not be made puts the letter in the body instead, so it always arrives.
       settings: { ...settings, includeLetter: settings.includeLetter || (settings.attachPdf && attachments.length === 0) },
@@ -153,11 +158,12 @@ export async function POST(request: Request) {
       offerLink: portalOn ? `${publicBaseUrl(request)}/offer/${offer.portalToken}` : null,
       signature: companyEmailSignature(issued.company),
       letterheadHtml: issued.letter.page?.printLetterhead === false ? '' : companyLetterheadHtml(issued.company),
+      company: { name: issued.company.legalName || '', tagline: issued.company.tagline || '', logoUrl: logo.src },
     });
 
     const result = await sendEmail({
       to,
-      attachments,
+      attachments: [...attachments, ...(logo.image ? [mailAttachmentOf(logo.image)] : [])],
       cc: settings.cc.filter(address => address.toLowerCase() !== to.toLowerCase()),
       replyTo: settings.replyTo || undefined,
       subject: email.subject,

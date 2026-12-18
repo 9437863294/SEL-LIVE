@@ -119,3 +119,32 @@ test('PDF file names and logo types', () => {
   assert.equal(letterheadImageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'jpg');
   assert.equal(letterheadImageType(new Uint8Array([0x3c, 0x73, 0x76, 0x67])), null);
 });
+
+test('the offer email fills the reading pane, with the logo, headline band and company footer', () => {
+  const edition = { ...defaultOfferLetterEdition(DEFAULT_OFFER_LETTER_TEMPLATE, offer, null, '2026-12-17'), referenceNo: 'SEL/2026-27/HR/425' };
+  const facts = offerLetterFacts(offer, null, company);
+  const email = buildOfferEmail({
+    settings: DEFAULT_OFFER_EMAIL_SETTINGS,
+    facts,
+    edition,
+    letter: renderOfferLetter(facts, edition),
+    offerLink: 'https://seltech.store/offer/abc123',
+    signature: 'Sample Engineering Limited\nBhubaneswar',
+    company: { name: 'Sample Engineering Limited', tagline: 'Electrical Engineers', logoUrl: 'cid:sel-company-logo' },
+  });
+  assert.ok(!email.html.includes('max-width'), 'no fixed-width column');
+  assert.match(email.html, /<img src="cid:sel-company-logo"/);
+  assert.ok(email.html.includes('Electrical Engineers'));
+  assert.ok(email.html.includes('PEOPLE &amp; CULTURE · RECRUITMENT'));
+  assert.ok(email.html.includes('Congratulations,<br>Sample &lt;Person&gt;!'), 'headline filled and escaped');
+  assert.ok(email.html.includes('OFFER OF EMPLOYMENT'));
+  assert.ok(email.html.includes('<strong style="font-size:16px;color:#fff">Sample Engineering Limited</strong><br><span style="font-size:12px">Bhubaneswar</span>'), 'signature in the footer');
+
+  const noLogo = sample();
+  assert.ok(!noLogo.html.includes('<img'), 'without a logo the initials show');
+  assert.ok(noLogo.html.includes('>SEL</span>'));
+
+  const custom = sanitizeOfferEmailSettings({ eyebrow: '', headline: '   ' });
+  assert.equal(custom.eyebrow, '', 'the band label can be hidden');
+  assert.equal(custom.headline, DEFAULT_OFFER_EMAIL_SETTINGS.headline, 'a blank headline falls back');
+});

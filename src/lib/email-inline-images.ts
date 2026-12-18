@@ -128,6 +128,37 @@ export async function loadInlineEmailImage(
   return null;
 }
 
+export const EMAIL_LOGO_CID = 'sel-company-logo';
+const DEFAULT_LOGO_PATH = '/logo.png';
+
+/**
+ * The company logo for an email header: the Company Profile logo attached, else the app's own
+ * `/logo.png` attached; when neither can be fetched, a link (https only) the reader may still load.
+ * `src` goes in the <img>; `image` goes with the email (see mailAttachmentOf).
+ */
+export async function loadEmailLogo(
+  companyLogo: string | null | undefined,
+  options: LoadInlineImageOptions & { publicBase?: string },
+): Promise<{ image: InlineEmailImage | null; src: string }> {
+  const own = (companyLogo || '').trim();
+  const image =
+    (own ? await loadInlineEmailImage(own, EMAIL_LOGO_CID, 'company-logo', options) : null) ??
+    (await loadInlineEmailImage(DEFAULT_LOGO_PATH, EMAIL_LOGO_CID, 'company-logo', options));
+  if (image) return { image, src: `cid:${EMAIL_LOGO_CID}` };
+  return { image: null, src: /^https:\/\//i.test(own) ? own : `${options.publicBase || publicEmailBase()}${DEFAULT_LOGO_PATH}` };
+}
+
+/** An attached picture in the shape the mailer (nodemailer) takes: inline, referenced by its cid. */
+export function mailAttachmentOf(image: InlineEmailImage) {
+  return {
+    filename: image.filename,
+    content: Buffer.from(image.content),
+    contentType: image.contentType,
+    cid: image.cid,
+    contentDisposition: 'inline' as const,
+  };
+}
+
 /** For tests: forget fetched pictures. */
 export function clearInlineImageCache(): void {
   cache.clear();

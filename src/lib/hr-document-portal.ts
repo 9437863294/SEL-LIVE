@@ -282,6 +282,10 @@ export interface HrDocumentPortalSettings {
     buttonLabel: string;
     cc: string[];
     replyTo: string;
+    /** The small capitals line in the email's blue band; blank hides it. */
+    eyebrow: string;
+    /** The big line in the blue band: placeholders work; a line break where wanted. */
+    headline: string;
   };
 }
 
@@ -326,6 +330,8 @@ export const DEFAULT_DOCUMENT_PORTAL_SETTINGS: HrDocumentPortalSettings = {
     buttonLabel: 'Upload your documents',
     cc: [],
     replyTo: '',
+    eyebrow: 'PEOPLE & CULTURE · RECRUITMENT',
+    headline: 'Please share\nyour documents.',
   },
 };
 
@@ -369,6 +375,8 @@ export function sanitizeDocumentPortalSettings(raw: unknown): HrDocumentPortalSe
       buttonLabel: text(email.buttonLabel, base.email.buttonLabel) || base.email.buttonLabel,
       cc: Array.isArray(email.cc) ? email.cc.filter((entry): entry is string => typeof entry === 'string' && entry.includes('@')).map(entry => entry.trim()) : base.email.cc,
       replyTo: text(email.replyTo, base.email.replyTo).trim(),
+      eyebrow: text(email.eyebrow, base.email.eyebrow).slice(0, 80),
+      headline: text(email.headline, base.email.headline).slice(0, 200).trim() || base.email.headline,
     },
   };
 }

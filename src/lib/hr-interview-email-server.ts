@@ -10,7 +10,7 @@ import {
   type InterviewEmailKind,
 } from './hr-interview-email';
 import { guestGetsLink, meetingPlace, safeMapUrl } from './office-hub-guests';
-import { loadInlineEmailImage, publicEmailBase, type InlineEmailImage } from './email-inline-images';
+import { loadEmailLogo, loadInlineEmailImage, publicEmailBase, type InlineEmailImage } from './email-inline-images';
 import type { MeetingGuest, OfficeHubMeeting } from './office-hub-model';
 
 /**
@@ -34,9 +34,7 @@ export type InterviewGuestRenderer = (guest: Pick<MeetingGuest, 'name' | 'email'
 
 const appBaseUrl = () => (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_BASE_URL || 'https://seltech.store').replace(/\/+$/, '');
 
-const LOGO_CID = 'sel-company-logo';
 const HEADER_CID = 'sel-interview-header';
-const DEFAULT_LOGO_PATH = '/logo.png';
 
 /** "Remote · Google Meet", "At office · in person", … — the interview as this candidate attends it. */
 function modeLabelFor(interview: Pick<Interview, 'mode' | 'candidateAttendance'>, meetingUrl: string | null): string {
@@ -67,21 +65,14 @@ export async function interviewGuestRenderer(db: Firestore, meeting: OfficeHubMe
   const publicBase = publicEmailBase();
   const bases = [publicBase, appBaseUrl()];
   const linkOf = (source: string) => (source.startsWith('/') && !source.startsWith('//') ? `${publicBase}${source}` : source);
-  const companyLogo = (company?.logoUrl || '').trim();
   // No picture under the headline unless HR set one (the tower banner was removed at the user's request).
   const headerSource = (settings.headerImageUrl || '').trim();
-  const [logoImage, headerImage] = await Promise.all([
-    (async () =>
-      (companyLogo ? await loadInlineEmailImage(companyLogo, LOGO_CID, 'company-logo', { bases }) : null) ??
-      (await loadInlineEmailImage(DEFAULT_LOGO_PATH, LOGO_CID, 'company-logo', { bases })))(),
+  const [logo, headerImage] = await Promise.all([
+    loadEmailLogo(company?.logoUrl, { bases, publicBase }),
     headerSource ? loadInlineEmailImage(headerSource, HEADER_CID, 'interview-header', { bases }) : Promise.resolve(null),
   ]);
-  const inlineImages = [logoImage, headerImage].filter((image): image is InlineEmailImage => image !== null);
-  const logoUrl = logoImage
-    ? `cid:${LOGO_CID}`
-    : companyLogo && /^https:\/\//i.test(companyLogo)
-      ? companyLogo
-      : linkOf(DEFAULT_LOGO_PATH);
+  const inlineImages = [logo.image, headerImage].filter((image): image is InlineEmailImage => image !== null);
+  const logoUrl = logo.src;
   const headerImageUrl = headerImage ? `cid:${HEADER_CID}` : headerSource ? linkOf(headerSource) : null;
 
   const remoteCandidate = candidateAttendanceOf(interview) === 'remote';

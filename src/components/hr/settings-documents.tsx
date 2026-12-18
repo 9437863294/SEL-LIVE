@@ -419,6 +419,16 @@ export function HrDocumentSettings({
             <Caption label="Subject" />
             <Input disabled={!canEdit || linkOff} value={portal.email.subject} onChange={event => setEmail({ subject: event.target.value })} />
           </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="min-w-0">
+              <Caption label="Band label" tip="The small capitals line at the top of the email's blue band, under your logo. Leave blank to hide it." />
+              <Input disabled={!canEdit || linkOff} value={portal.email.eyebrow} onChange={event => setEmail({ eyebrow: event.target.value })} />
+            </div>
+            <div className="min-w-0">
+              <Caption label="Headline" tip="The big line in the email's blue band. Placeholders work, e.g. {firstName}. Press Enter for a second line." />
+              <Textarea rows={2} disabled={!canEdit || linkOff} value={portal.email.headline} onChange={event => setEmail({ headline: event.target.value })} />
+            </div>
+          </div>
           <div className="min-w-0">
             <Caption label="Message" tip="The upload button goes under this message." />
             <Textarea rows={8} disabled={!canEdit || linkOff} value={portal.email.message} onChange={event => setEmail({ message: event.target.value })} />

@@ -339,3 +339,30 @@ test('the email carries the button, the address and what is still wanted, escape
   assert.ok(email.text.includes('Upload your documents: https://seltech.store/documents/abc'));
   assert.ok(email.text.includes('Needed first:\n- PAN'));
 });
+
+test('the upload-link email fills the reading pane, with the logo, headline band and company footer', () => {
+  const email = buildDocumentRequestEmail({
+    settings,
+    values: { firstName: 'Asha', designation: 'Site Engineer', company: 'Sample Engineering Limited', requiredCount: 1, documentCount: 1, expiresOn: '17 January 2027' },
+    url: 'https://seltech.store/documents/abc',
+    items: [{ documentType: 'PAN', level: 'priority', status: 'PENDING' }],
+    signature: 'Sample Engineering Limited\nBhubaneswar',
+    company: { name: 'Sample Engineering Limited', tagline: 'Electrical Engineers', logoUrl: 'cid:sel-company-logo' },
+  });
+  assert.ok(!email.html.includes('max-width'), 'no fixed-width column');
+  assert.match(email.html, /<img src="cid:sel-company-logo"/);
+  assert.ok(email.html.includes('Please share<br>your documents.'));
+  assert.ok(email.html.includes('Document request · SEL'));
+  assert.ok(email.html.includes('DOCUMENTS REQUESTED'));
+  assert.ok(email.html.includes('Documents we need'));
+  assert.ok(email.html.includes('NEEDED FIRST'));
+  assert.ok(email.html.includes('<br><span style="font-size:12px">Bhubaneswar</span>'), 'signature in the footer');
+  assert.ok(!/welcome/i.test(email.html), 'never welcomes a candidate as a joiner');
+
+  const plain = buildDocumentRequestEmail({ settings, values: { company: 'SEL Group' }, url: 'https://x.example/d', items: [] });
+  assert.ok(!plain.html.includes('<img'), 'without a logo the initials show');
+
+  const custom = sanitizeDocumentPortalSettings({ email: { eyebrow: '', headline: ' ' } });
+  assert.equal(custom.email.eyebrow, '');
+  assert.equal(custom.email.headline, DEFAULT_DOCUMENT_PORTAL_SETTINGS.email.headline);
+});

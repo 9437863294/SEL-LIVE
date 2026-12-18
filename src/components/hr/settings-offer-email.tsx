@@ -60,6 +60,8 @@ export function OfferEmailSettingsSection({
                   subject: DEFAULT_OFFER_EMAIL_SETTINGS.subject,
                   message: DEFAULT_OFFER_EMAIL_SETTINGS.message,
                   buttonLabel: DEFAULT_OFFER_EMAIL_SETTINGS.buttonLabel,
+                  eyebrow: DEFAULT_OFFER_EMAIL_SETTINGS.eyebrow,
+                  headline: DEFAULT_OFFER_EMAIL_SETTINGS.headline,
                 })
               }
             >
@@ -110,6 +112,16 @@ export function OfferEmailSettingsSection({
         <div>
           <FieldLabel>Subject</FieldLabel>
           <Input disabled={!canEdit} value={value.subject} onChange={event => set('subject', event.target.value)} />
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="min-w-0">
+            <FieldLabel tip="The small capitals line at the top of the blue band, under your logo. Leave blank to hide it.">Band label</FieldLabel>
+            <Input disabled={!canEdit} value={value.eyebrow} onChange={event => set('eyebrow', event.target.value)} />
+          </div>
+          <div className="min-w-0">
+            <FieldLabel tip="The big line in the blue band. Tokens work, e.g. {candidateName}. Press Enter for a second line.">Headline</FieldLabel>
+            <Textarea rows={2} disabled={!canEdit} value={value.headline} onChange={event => set('headline', event.target.value)} />
+          </div>
         </div>
         <div>
           <FieldLabel tip="Above the button. A blank line starts a new paragraph.">Message</FieldLabel>
