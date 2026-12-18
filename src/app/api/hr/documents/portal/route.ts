@@ -6,9 +6,11 @@ import { DOCUMENT_PORTAL_TOKEN_PATTERN, documentPortalState } from '@/lib/hr-doc
 import {
   buildDocumentPortalView,
   candidateDocumentContext,
+  candidatePortalActor,
   findCandidateByPortalToken,
   loadCandidateDocuments,
   loadPortalSettings,
+  logPortalActivity,
 } from '@/lib/hr-document-portal-server';
 
 export const runtime = 'nodejs';
@@ -68,5 +70,50 @@ export async function GET(request: Request) {
   } catch (error) {
     console.error('[hr/documents/portal] failed', error);
     return NextResponse.json({ error: 'Your documents could not be loaded. Please try again in a minute.', company }, { status: 500 });
+  }
+}
+
+/**
+ * `POST /api/hr/documents/portal { token, action: 'submit' }` — the candidate's "Submit documents":
+ * they tell HR they have sent everything. Files are saved as they are picked, so this sends nothing
+ * itself; it records when they said so (shown on the candidate's documents page in HR) and leaves an
+ * HR activity entry. Token only, like the rest of the page; repeating it just moves the time on.
+ */
+export async function POST(request: Request) {
+  const body = (await request.json().catch(() => null)) as { token?: unknown; action?: unknown } | null;
+  const token = typeof body?.token === 'string' ? body.token.trim().toLowerCase() : '';
+  if (body?.action !== 'submit') return NextResponse.json({ error: 'Unknown request.' }, { status: 400 });
+  if (!DOCUMENT_PORTAL_TOKEN_PATTERN.test(token)) return NextResponse.json({ error: NOT_VALID, state: 'invalid' }, { status: 404 });
+
+  try {
+    const db = getFirebaseAdminFirestore();
+    const found = await findCandidateByPortalToken(db, token);
+    if (!found) return NextResponse.json({ error: NOT_VALID, state: 'invalid' }, { status: 404 });
+    const { ref, candidate } = found;
+    const { portal: settings } = await loadPortalSettings(db, candidate.organizationId);
+    const state = settings.enabled ? documentPortalState(candidate.documentPortal) : 'closed';
+    if (state === 'expired') return NextResponse.json({ error: EXPIRED, state }, { status: 410 });
+    if (state !== 'open') return NextResponse.json({ error: CLOSED, state: 'closed' }, { status: 410 });
+
+    const items = await loadCandidateDocuments(db, candidate.organizationId, candidate.id);
+    const live = items.filter(row => row.isDeleted !== true);
+    const sent = live.filter(row => (row.files?.length ?? 0) > 0).length;
+    const submittedAt = new Date().toISOString();
+    await ref.update({
+      'documentPortal.submittedAt': submittedAt,
+      'documentPortal.submittedCount': FieldValue.increment(1),
+    });
+    await logPortalActivity(db, {
+      organizationId: candidate.organizationId,
+      entityType: 'candidate',
+      entityId: candidate.id,
+      action: 'Candidate submitted documents',
+      summary: `${candidate.name || 'The candidate'} marked their documents as submitted (${sent} of ${live.length} with files)`,
+      actor: candidatePortalActor(candidate),
+    });
+    return NextResponse.json({ ok: true, submittedAt });
+  } catch (error) {
+    console.error('[hr/documents/portal] submit failed', error);
+    return NextResponse.json({ error: 'That did not go through. Please try again in a minute.' }, { status: 500 });
   }
 }

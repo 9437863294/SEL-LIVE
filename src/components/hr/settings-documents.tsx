@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { InfoTip } from '@/components/shared/info-tip';
@@ -12,6 +13,7 @@ import {
   DEFAULT_DOCUMENT_PORTAL_SETTINGS,
   DOCUMENT_FILE_KIND_LABELS,
   DOCUMENT_PORTAL_TOKENS,
+  DOCUMENT_PORTAL_WELCOME_FROM_LABELS,
   MAX_FILES_PER_DOCUMENT,
   checklistEntryOf,
   isRequiredLevel,
@@ -19,6 +21,7 @@ import {
   type DocumentChecklistEntry,
   type DocumentFileKind,
   type DocumentLevel,
+  type DocumentPortalWelcomeFrom,
   type HrDocumentPortalSettings,
 } from '@/lib/hr-document-portal';
 import { DEFAULT_DOCUMENT_CHECKLIST, EMPLOYMENT_TYPES, type HrSettings } from '@/lib/hr-requirement';
@@ -349,6 +352,40 @@ export function HrDocumentSettings({
           <div className="min-w-0">
             <Caption label="Introduction on the page" tip={`Shown at the top of the candidate’s page. Placeholders: ${DOCUMENT_PORTAL_TOKENS.map(token => `{${token}}`).join(' ')}`} />
             <Textarea rows={3} disabled={!canEdit || linkOff} value={portal.pageIntro} onChange={event => setPortal({ pageIntro: event.target.value })} />
+          </div>
+
+          <div className="min-w-0">
+            <Caption
+              label="Welcome as a new joiner"
+              tip="From when the page says “Welcome to the team”, shows the joining date and the onboarding journey. Before that it is a plain document request, so nobody who has not been appointed is welcomed."
+            />
+            <Select
+              disabled={!canEdit || linkOff}
+              value={portal.welcomeFrom}
+              onValueChange={value => setPortal({ welcomeFrom: value as DocumentPortalWelcomeFrom })}
+            >
+              <SelectTrigger className="text-left [&>span]:truncate"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {(Object.keys(DOCUMENT_PORTAL_WELCOME_FROM_LABELS) as DocumentPortalWelcomeFrom[]).map(key => (
+                  <SelectItem key={key} value={key}>{DOCUMENT_PORTAL_WELCOME_FROM_LABELS[key]}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="min-w-0">
+              <Caption label="Welcome line" tip="The small line above “Hello, {name}!” once the candidate is welcomed as a new joiner (the setting above). Before that the page says “Documents requested”." />
+              <Input disabled={!canEdit || linkOff} value={portal.welcomeLine} placeholder="Welcome to the team" onChange={event => setPortal({ welcomeLine: event.target.value })} />
+            </div>
+            <div className="min-w-0">
+              <Caption label="Company card headline" tip="The headline on the dark company card beside the documents. Each sentence goes on its own line." />
+              <Input disabled={!canEdit || linkOff} value={portal.companyHeadline} placeholder="Building connections. Powering progress." onChange={event => setPortal({ companyHeadline: event.target.value })} />
+            </div>
+          </div>
+          <div className="min-w-0">
+            <Caption label="Need assistance text" tip="Shown under “Need assistance?” with the contact details below." />
+            <Textarea rows={2} disabled={!canEdit || linkOff} value={portal.supportText} onChange={event => setPortal({ supportText: event.target.value })} />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

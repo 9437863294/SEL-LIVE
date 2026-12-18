@@ -1,10 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
-  CalendarClock,
-  CheckCircle2,
+  ArrowRight,
+  CalendarDays,
+  Check,
+  Clock,
   FileText,
   Info,
   Link2Off,
@@ -15,14 +17,12 @@ import {
   Plus,
   ShieldCheck,
   TimerOff,
-  UploadCloud,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { CompanyLetterhead } from '@/components/shared/company-letterhead';
-import type { CompanyProfile } from '@/lib/company-profile';
+import { formatCompanyAddress, type CompanyProfile } from '@/lib/company-profile';
 import {
   DOCUMENT_FILE_KIND_LABELS,
   DOCUMENT_LEVEL_CANDIDATE_LABELS,
@@ -36,40 +36,51 @@ import {
 import { cn } from '@/lib/utils';
 
 /**
- * The candidate's document upload page (`/documents/<token>`, src/lib/hr-document-portal.ts).
+ * The candidate's document upload page (`/documents/<token>`, src/lib/hr-document-portal.ts), laid
+ * out from the user's "Candidate onboarding" prototype: the company's header, a company card and the
+ * onboarding journey beside the documents, a welcome banner, a progress ring, filter tabs, document
+ * cards in two columns, and a submit bar.
  *
  * Public and unauthenticated: the candidate has no login, so everything goes through
- * `/api/hr/documents/portal` and `/api/hr/documents/upload|files`, and the token in the address is
- * the only credential. Built for a phone first — most candidates open the email there and upload a
- * photo straight from the camera — under the company's own letterhead.
+ * `/api/hr/documents/portal` and `/api/hr/documents/upload|files`, and the token in the address is the
+ * only credential. Files are saved the moment they are picked; "Submit documents" only tells HR the
+ * candidate has finished. Phone first — most candidates open the email there and photograph the
+ * document — and always light (`keep-light`): the candidate has no theme setting.
  */
 
 type LinkState = 'invalid' | 'expired' | 'closed';
+type Filter = 'all' | 'pending' | 'done';
 
-const STATUS: Record<DocumentPortalItemView['status'], { label: string; className: string }> = {
-  PENDING: { label: 'To upload', className: 'bg-slate-100 text-slate-700 ring-slate-200' },
-  UPLOADED: { label: 'Sent — awaiting review', className: 'bg-sky-50 text-sky-800 ring-sky-200' },
-  UNDER_VERIFICATION: { label: 'Being checked', className: 'bg-indigo-50 text-indigo-800 ring-indigo-200' },
-  VERIFIED: { label: 'Accepted', className: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
-  REJECTED: { label: 'Please upload again', className: 'bg-rose-50 text-rose-800 ring-rose-200' },
-  REUPLOAD_REQUIRED: { label: 'Please upload again', className: 'bg-rose-50 text-rose-800 ring-rose-200' },
-  WAIVED: { label: 'Not needed', className: 'bg-slate-100 text-slate-600 ring-slate-200' },
-};
+const INK = '#17243c';
+const MUTED = '#65758a';
 
-const SECTIONS: Array<{ key: DocumentLevel | 'mine'; title: string; hint: string }> = [
-  { key: 'priority', title: DOCUMENT_LEVEL_CANDIDATE_LABELS.priority, hint: 'Please send these first.' },
-  { key: 'mandatory', title: DOCUMENT_LEVEL_CANDIDATE_LABELS.mandatory, hint: 'Needed before you join.' },
-  { key: 'optional', title: DOCUMENT_LEVEL_CANDIDATE_LABELS.optional, hint: 'Send these if you have them.' },
-  { key: 'mine', title: 'Added by you', hint: 'Documents you chose to send.' },
+/** Icon tiles cycle through these (tile background, icon colour), as in the prototype. */
+const TILE_COLOURS: Array<[string, string]> = [
+  ['#e6efff', '#3264c7'],
+  ['#e0f6ef', '#16846d'],
+  ['#fff0d9', '#a96a13'],
+  ['#f0e8ff', '#8052c2'],
+  ['#e6f2ff', '#28689e'],
+  ['#ffe9ef', '#b74f77'],
+];
+
+const GROUPS: Array<{ key: DocumentLevel | 'mine'; title: string; hint: string }> = [
+  { key: 'priority', title: DOCUMENT_LEVEL_CANDIDATE_LABELS.priority, hint: 'Please send these first' },
+  { key: 'mandatory', title: DOCUMENT_LEVEL_CANDIDATE_LABELS.mandatory, hint: 'Needed before you join' },
+  { key: 'optional', title: DOCUMENT_LEVEL_CANDIDATE_LABELS.optional, hint: 'Send these if you have them' },
+  { key: 'mine', title: 'Added by you', hint: 'Documents you chose to send' },
 ];
 
 /** A document the candidate still owes: nothing sent yet, too few files, or a re-upload asked for. */
 const isOutstanding = (item: DocumentPortalItemView) => item.status === 'PENDING' || item.status === 'REJECTED' || item.status === 'REUPLOAD_REQUIRED';
 
-const prettyDate = (value: string | null | undefined) => {
+/** Counts toward "required": priority and mandatory documents HR asked for and has not waived. */
+const isRequired = (item: DocumentPortalItemView) => item.level !== 'optional' && item.addedBy !== 'candidate' && item.status !== 'WAIVED';
+
+const prettyDate = (value: string | null | undefined, month: 'short' | 'long' = 'short') => {
   if (!value) return '';
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00`) : new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('en-IN', { day: 'numeric', month, year: 'numeric' });
 };
 
 const shortDate = (value: string | null | undefined) => {
@@ -81,6 +92,17 @@ const shortDate = (value: string | null | undefined) => {
 async function readError(response: Response, fallback: string): Promise<string> {
   const data = (await response.json().catch(() => ({}))) as { error?: unknown };
   return typeof data.error === 'string' && data.error ? data.error : fallback;
+}
+
+/** "SEL" from "Siddhartha Engineering Limited": the mark shown when the company has no logo. */
+function initialsOf(name: string): string {
+  const letters = name
+    .split(/\s+/)
+    .filter(word => /^[A-Za-z]/.test(word))
+    .slice(0, 3)
+    .map(word => word[0].toUpperCase())
+    .join('');
+  return letters || 'HR';
 }
 
 export function DocumentPortalPage({ token }: { token: string }) {
@@ -124,28 +146,73 @@ export function DocumentPortalPage({ token }: { token: string }) {
     void load();
   }, [load]);
 
-  const companyName = company?.legalName || 'the company';
-
   return (
-    <div className="keep-light min-h-screen bg-slate-50 text-slate-900">
-      <div className="mx-auto w-full max-w-3xl px-3 py-4 sm:px-6 sm:py-8">
-        {company && (
-          <div className="mb-4 rounded-2xl border border-slate-200 bg-white px-4 py-4 shadow-sm sm:px-6">
-            <CompanyLetterhead profile={company} compact />
-          </div>
-        )}
-
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-16 text-sm text-slate-600 shadow-sm">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading your documents…
-          </div>
-        ) : failure ? (
+    <div className="keep-light min-h-screen text-[15px] leading-normal" style={{ background: '#f3f6fb', color: INK }}>
+      <PortalHeader company={company} welcome={view?.welcome === true} />
+      {loading ? (
+        <div className="mx-auto mt-10 flex max-w-md items-center justify-center gap-2 rounded-2xl border border-[#e4e9f1] bg-white px-4 py-14 text-sm text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading your documents…
+        </div>
+      ) : failure ? (
+        <div className="mx-auto max-w-2xl px-4 py-8">
           <LinkProblem failure={failure} company={company} onRetry={() => void load()} />
-        ) : view ? (
-          <PortalBody view={view} token={token} companyName={companyName} onChanged={() => load(true)} />
-        ) : null}
-      </div>
+        </div>
+      ) : view ? (
+        <PortalBody view={view} token={token} company={company} onChanged={() => load(true)} />
+      ) : null}
     </div>
+  );
+}
+
+/* ── header ───────────────────────────────────────────────────────────────────────────────────── */
+
+/** The app's own logo (public/logo.png), used when Settings › Company Profile has no logo uploaded. */
+const APP_LOGO = '/logo.png';
+
+function PortalHeader({ company, welcome }: { company: CompanyProfile | null; welcome: boolean }) {
+  const name = company?.legalName || 'Candidate portal';
+  const [logoFailed, setLogoFailed] = useState(false);
+  const logo = company?.logoUrl || APP_LOGO;
+  const note = company?.design?.letterhead?.headerNote?.trim();
+  return (
+    // Pinned: the company stays in view while the candidate scrolls the documents.
+    <header className="sticky top-0 z-30 border-b border-[#e4e9f1] bg-white shadow-[0_1px_0_rgba(23,36,60,0.02)]">
+      <div className="flex h-[60px] w-full items-center justify-between gap-4 px-4 sm:h-[76px] sm:px-7">
+        <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+          {!logoFailed ? (
+            // The company's logo: Company Profile's upload, else the app's own. next/image would need
+            // the upload's host allow-listed, and the logo is shown at one small size anyway.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={logo}
+              alt={`${name} logo`}
+              onError={() => setLogoFailed(true)}
+              className="h-10 w-auto max-w-[110px] shrink-0 object-contain sm:h-[60px] sm:max-w-[150px]"
+            />
+          ) : (
+            <div
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-sm font-extrabold tracking-tight text-white sm:h-[46px] sm:w-[46px] sm:text-base"
+              style={{ background: '#164d99' }}
+              aria-hidden="true"
+            >
+              {initialsOf(name)}
+            </div>
+          )}
+          <div className="min-w-0 border-l border-[#e4e9f1] pl-3 sm:pl-4">
+            {note && <small className="hidden truncate text-[10px] font-semibold uppercase tracking-wide text-[#405cc1] md:block">{note}</small>}
+            <strong className="block truncate text-[13px] sm:text-[17px]">{name}</strong>
+            {company?.tagline && (
+              <small className="hidden truncate text-xs sm:block" style={{ color: MUTED }}>
+                {company.tagline}
+              </small>
+            )}
+          </div>
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-semibold sm:text-xs" style={{ background: '#e9f7f1', color: '#177552' }}>
+          <span aria-hidden="true">●</span> {welcome ? 'Onboarding portal' : 'Candidate portal'}
+        </span>
+      </div>
+    </header>
   );
 }
 
@@ -170,8 +237,8 @@ function LinkProblem({
           ? 'This link is not valid'
           : 'Something went wrong';
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white px-5 py-10 text-center shadow-sm sm:px-10">
-      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100">
+    <div className="rounded-[20px] border border-[#e4e9f1] bg-white px-5 py-10 text-center sm:px-10">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#edf2f8]">
         <Icon className="h-6 w-6 text-slate-600" />
       </div>
       <h1 className="mt-4 text-lg font-semibold">{title}</h1>
@@ -182,14 +249,14 @@ function LinkProblem({
         </Button>
       )}
       {(company?.email || company?.phone) && (
-        <div className="mt-6 flex flex-col items-center justify-center gap-2 text-sm text-slate-700 sm:flex-row sm:gap-5">
+        <div className="mt-6 flex flex-col items-center justify-center gap-2 text-sm sm:flex-row sm:gap-5">
           {company.email && (
-            <a href={`mailto:${company.email}`} className="inline-flex items-center gap-1.5 text-indigo-700 hover:underline">
+            <a href={`mailto:${company.email}`} className="inline-flex items-center gap-1.5 text-[#2356b3] hover:underline">
               <Mail className="h-4 w-4" /> {company.email}
             </a>
           )}
           {company.phone && (
-            <a href={`tel:${company.phone.replace(/\s+/g, '')}`} className="inline-flex items-center gap-1.5 text-indigo-700 hover:underline">
+            <a href={`tel:${company.phone.replace(/\s+/g, '')}`} className="inline-flex items-center gap-1.5 text-[#2356b3] hover:underline">
               <Phone className="h-4 w-4" /> {company.phone}
             </a>
           )}
@@ -204,165 +271,439 @@ function LinkProblem({
 function PortalBody({
   view,
   token,
-  companyName,
+  company,
   onChanged,
 }: {
   view: DocumentPortalView;
   token: string;
-  companyName: string;
+  company: CompanyProfile | null;
   onChanged: () => Promise<void>;
 }) {
-  const required = view.items.filter(item => item.level !== 'optional' && item.addedBy !== 'candidate' && item.status !== 'WAIVED');
-  const requiredDone = required.filter(item => !isOutstanding(item)).length;
-  const percent = required.length ? Math.round((requiredDone / required.length) * 100) : 100;
-  const allDone = required.length > 0 && requiredDone === required.length;
-  const kinds = view.allowedKinds.map(kind => DOCUMENT_FILE_KIND_LABELS[kind]).join(', ');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedAt, setSubmittedAt] = useState<string | null>(view.submittedAt);
+  const [submitMessage, setSubmitMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const companyName = company?.legalName || 'the company';
 
-  const grouped = useMemo(
+  const required = view.items.filter(isRequired);
+  const requiredDone = required.filter(item => !isOutstanding(item)).length;
+  const requiredLeft = required.length - requiredDone;
+  const percent = required.length ? Math.round((requiredDone / required.length) * 100) : view.items.some(item => item.files.length) ? 100 : 0;
+  const settled = required.filter(item => item.status === 'VERIFIED').length;
+  const anySent = view.items.some(item => item.files.length > 0);
+  const readyToSubmit = required.length ? requiredLeft === 0 : anySent;
+  // The journey: sending (1) until every required document is in, then HR verifying (2), then joining (3).
+  const step = requiredLeft > 0 || !anySent ? 1 : required.length && settled === required.length ? 3 : 2;
+
+  const counts = {
+    all: view.items.length,
+    pending: view.items.filter(item => item.canUpload && isOutstanding(item)).length,
+    done: view.items.filter(item => !isOutstanding(item)).length,
+  };
+  const shown = (item: DocumentPortalItemView) =>
+    filter === 'all' ? true : filter === 'pending' ? item.canUpload && isOutstanding(item) : !isOutstanding(item);
+
+  const groups = useMemo(
     () =>
-      SECTIONS.map(section => ({
-        ...section,
-        items: view.items.filter(item =>
-          section.key === 'mine' ? item.addedBy === 'candidate' : item.addedBy !== 'candidate' && item.level === section.key,
-        ),
-      })).filter(section => section.items.length > 0),
+      GROUPS.map(group => ({
+        ...group,
+        items: view.items.filter(item => (group.key === 'mine' ? item.addedBy === 'candidate' : item.addedBy !== 'candidate' && item.level === group.key)),
+      })).filter(group => group.items.length > 0),
     [view.items],
   );
+  // Tile colours follow the document's place in the whole list, so filtering does not repaint them.
+  const colourIndex = useMemo(() => new Map(view.items.map((item, index) => [item.id, index])), [view.items]);
+  const kinds = view.allowedKinds.map(kind => DOCUMENT_FILE_KIND_LABELS[kind]).join(', ');
+
+  const submit = async () => {
+    setSubmitting(true);
+    setSubmitMessage(null);
+    try {
+      const response = await fetch('/api/hr/documents/portal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, action: 'submit' }),
+      });
+      if (!response.ok) {
+        setSubmitMessage({ text: await readError(response, 'That did not go through. Please try again.'), error: true });
+        return;
+      }
+      const data = (await response.json().catch(() => ({}))) as { submittedAt?: string };
+      setSubmittedAt(data.submittedAt || new Date().toISOString());
+      setSubmitMessage({ text: `Thank you. ${companyName} HR has been told your documents are ready to verify.`, error: false });
+    } catch {
+      setSubmitMessage({ text: 'That did not go through. Check your connection and try again.', error: true });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
-    <div className="space-y-4">
-      {/* Hero */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="h-1.5 bg-indigo-600" />
-        <div className="space-y-4 px-4 py-5 sm:px-6">
-          <div>
-            <h1 className="text-xl font-semibold sm:text-2xl">Hello {view.firstName},</h1>
-            <p className="mt-0.5 text-sm text-slate-600">
-              {view.designation ? (
+    <div className="my-3.5 flex w-full flex-col gap-4 px-4 sm:my-6 sm:px-7 md:grid md:grid-cols-[235px_minmax(0,1fr)] md:items-start md:gap-4 lg:grid-cols-[310px_minmax(0,1fr)] lg:gap-6 2xl:grid-cols-[340px_minmax(0,1fr)]">
+      {/* On a phone the side column dissolves: the company card leads, the journey and help follow the documents. */}
+      {/* From a tablet up the side column stays put under the header and scrolls on its own if it is taller than the screen. */}
+      <aside className="contents md:sticky md:top-[92px] md:flex md:max-h-[calc(100vh-108px)] md:flex-col md:gap-[18px] md:self-start md:overflow-y-auto md:pb-1">
+        <CompanyCard company={company} headline={view.texts.headline} welcome={view.welcome} className="order-first shrink-0 md:order-none" />
+        <JourneyCard step={step} welcome={view.welcome} className="order-last shrink-0 md:order-none" />
+        <SupportCard view={view} className="order-last shrink-0 md:order-none" />
+      </aside>
+
+      <main className="min-w-0">
+        {/* Welcome */}
+        <section
+          className="relative overflow-hidden rounded-[22px] border border-[#dfe7fa] p-5 sm:p-7"
+          style={{ background: 'linear-gradient(115deg,#e5efff,#f3edff 72%,#e6f7f5)' }}
+        >
+          <HeroArt className="absolute right-2 top-4 w-[76px] opacity-90 sm:right-5 sm:w-[110px] lg:w-[140px]" />
+          <div className="relative max-w-[82%] sm:max-w-[76%]">
+            <Eyebrow className="text-[#405cc1]">{view.welcome ? view.texts.welcome : 'Documents requested'}</Eyebrow>
+            <h1 className="my-2 text-[25px] font-bold leading-tight tracking-tight sm:text-[32px]">Hello, {view.firstName}!</h1>
+            <p className="text-[#52637e]">
+              {view.welcome ? (
                 <>
-                  Documents for your <span className="font-medium text-slate-800">{view.designation}</span> position at {companyName}
+                  We&apos;re excited to welcome you{view.designation ? <> as <strong className="text-[#17243c]">{view.designation}</strong></> : null}. Complete your
+                  documents to prepare for your first day.
                 </>
               ) : (
-                <>Documents for {companyName}</>
+                <>
+                  {companyName} HR has asked for the documents below{view.designation ? <> for the <strong className="text-[#17243c]">{view.designation}</strong> position</> : null}.
+                  Please upload them here.
+                </>
               )}
             </p>
           </div>
-
-          <div className="flex flex-wrap gap-2 text-xs">
-            {view.joiningDate && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
-                <CalendarClock className="h-3.5 w-3.5" /> Joining {prettyDate(view.joiningDate)}
-              </span>
+          <div className="relative mt-5 flex flex-wrap gap-2">
+            {view.welcome && view.joiningDate && (
+              <DateChip icon={<CalendarDays className="h-3.5 w-3.5" />}>
+                Joining: <b>{prettyDate(view.joiningDate)}</b>
+              </DateChip>
             )}
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
-              <TimerOff className="h-3.5 w-3.5" /> {view.expiresAt ? `Link open until ${prettyDate(view.expiresAt)}` : 'Link open until HR closes it'}
-            </span>
-          </div>
-
-          {required.length > 0 && (
-            <div>
-              <div className="flex items-baseline justify-between gap-3 text-sm">
-                <span className="font-medium text-slate-800">
-                  {requiredDone} of {required.length} required document{required.length === 1 ? '' : 's'} sent
-                </span>
-                <span className="text-xs text-slate-500">{percent}%</span>
-              </div>
-              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100">
-                <div className={cn('h-full rounded-full transition-all', allDone ? 'bg-emerald-500' : 'bg-indigo-600')} style={{ width: `${percent}%` }} />
-              </div>
-              {allDone && (
-                <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" /> Thank you — every required document is with HR.
-                </p>
+            <DateChip icon={<Clock className="h-3.5 w-3.5" />}>
+              {view.expiresAt ? (
+                <>
+                  Link expires: <b>{prettyDate(view.expiresAt)}</b>
+                </>
+              ) : (
+                'Link open until HR closes it'
               )}
-            </div>
-          )}
-
-          {view.message && (
-            <div className="rounded-xl border-l-4 border-indigo-300 bg-indigo-50/60 px-3 py-2 text-sm text-slate-800">
-              <p className="whitespace-pre-line">{view.message}</p>
-            </div>
-          )}
-          {view.intro && <p className="whitespace-pre-line text-sm leading-relaxed text-slate-600">{view.intro}</p>}
-          <p className="flex items-start gap-1.5 text-xs text-slate-500">
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>
-              Accepted: {kinds}, up to {view.maxFileMb} MB each. On a phone you can take a photo of the document.
-            </span>
-          </p>
-        </div>
-      </section>
-
-      {view.items.length === 0 && !view.allowAdditions && (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-600">
-          HR has not listed any documents yet. Please check back later.
-        </div>
-      )}
-
-      {grouped.map(section => (
-        <section key={section.key} className="space-y-2">
-          <div className="flex items-baseline justify-between gap-3 px-1">
-            <h2 className={cn('text-sm font-semibold', section.key === 'priority' ? 'text-amber-800' : 'text-slate-800')}>
-              {section.title}
-              <span className="ml-1.5 font-normal text-slate-500">· {section.items.length}</span>
-            </h2>
-            <span className="text-xs text-slate-500">{section.hint}</span>
+            </DateChip>
           </div>
-          <div className="grid grid-cols-1 gap-2">
-            {section.items.map(item => (
-              <DocumentCard key={item.id} item={item} token={token} view={view} onChanged={onChanged} />
-            ))}
+          {view.message && (
+            <p className="relative mt-4 whitespace-pre-line rounded-xl border border-white bg-white/75 px-3.5 py-2.5 text-sm text-[#304363]">{view.message}</p>
+          )}
+        </section>
+
+        {/* Progress */}
+        <section className="mt-[18px] flex items-center gap-4 rounded-[17px] border border-[#e4e9f1] bg-white p-3.5 sm:gap-[18px] sm:p-5">
+          <ProgressRing percent={percent} />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold">Your document checklist</h2>
+            <p className="mb-2 mt-0.5 text-[13px] text-[#66758b]" aria-live="polite">
+              {required.length
+                ? `${requiredDone} of ${required.length} required document${required.length === 1 ? '' : 's'} sent${settled ? ` · ${settled} verified by HR` : ''}`
+                : view.items.length
+                  ? 'Every document here is optional — send what you have.'
+                  : 'HR has not listed any documents yet.'}
+            </p>
+            <div
+              className="h-[7px] overflow-hidden rounded-xl bg-[#eaf0f8]"
+              role="progressbar"
+              aria-label="Required documents sent"
+              aria-valuemin={0}
+              aria-valuemax={required.length || 1}
+              aria-valuenow={requiredDone}
+            >
+              <div className="h-full rounded-xl transition-all duration-300" style={{ width: `${percent}%`, background: 'linear-gradient(90deg,#3764e5,#20b6ab)' }} />
+            </div>
           </div>
         </section>
-      ))}
 
-      {view.allowAdditions && view.additionsLeft > 0 && <AddDocumentCard token={token} view={view} onChanged={onChanged} />}
-
-      {/* Contact and privacy */}
-      <footer className="space-y-3 rounded-2xl border border-slate-200 bg-white px-4 py-4 text-sm shadow-sm sm:px-6">
-        <div>
-          <p className="font-medium text-slate-800">Questions? Contact {view.contact.name}</p>
-          <div className="mt-1.5 flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:gap-5">
-            {view.contact.email && (
-              <a href={`mailto:${view.contact.email}`} className="inline-flex min-w-0 items-center gap-1.5 text-indigo-700 hover:underline">
-                <Mail className="h-4 w-4 shrink-0" /> <span className="truncate">{view.contact.email}</span>
-              </a>
-            )}
-            {view.contact.phone && (
-              <a href={`tel:${view.contact.phone.replace(/\s+/g, '')}`} className="inline-flex items-center gap-1.5 text-indigo-700 hover:underline">
-                <Phone className="h-4 w-4 shrink-0" /> {view.contact.phone}
-              </a>
-            )}
+        {/* Documents */}
+        {/* The list heading and its filter stay under the pinned header while the documents scroll. */}
+        <div className="sticky top-[60px] z-20 -mx-1 mb-2 mt-4 flex flex-wrap items-center justify-between gap-2.5 px-1 py-2.5 sm:top-[76px]" style={{ background: '#f3f6fb' }}>
+          <h2 className="text-[19px] font-bold">
+            Documents <small className="text-xs font-normal" style={{ color: MUTED }}>· {view.items.length}</small>
+          </h2>
+          <div className="flex gap-1 rounded-[10px] bg-[#e8edf5] p-1" role="group" aria-label="Filter documents">
+            {(['all', 'pending', 'done'] as const).map(key => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+                className={cn(
+                  'rounded-[7px] px-2.5 py-1.5 text-xs transition-colors',
+                  filter === key ? 'bg-white font-bold text-[#1d4fa4] shadow-sm' : 'text-[#5c6b80] hover:text-[#1d4fa4]',
+                )}
+              >
+                {key === 'all' ? 'All' : key === 'pending' ? 'Pending' : 'Done'} <span className="opacity-70">{counts[key]}</span>
+              </button>
+            ))}
           </div>
         </div>
-        <p className="flex items-start gap-1.5 border-t border-slate-100 pt-3 text-xs text-slate-500">
-          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+
+        <div className="mb-3.5 flex items-start gap-2.5 rounded-[11px] border border-[#dce9fc] bg-[#eaf3ff] px-3.5 py-2.5 text-xs text-[#315a92]">
+          <Info className="mt-px h-4 w-4 shrink-0" />
+          <span>
+            {kinds} · Maximum {view.maxFileMb} MB per file. Use your phone camera to capture a clear image. Each file is saved as soon as you choose it.
+          </span>
+        </div>
+        {view.intro && <p className="mb-3.5 whitespace-pre-line text-sm leading-relaxed text-[#52637e]">{view.intro}</p>}
+
+        <div className="space-y-5">
+          {groups.map(group => {
+            const items = group.items.filter(shown);
+            if (!items.length) return null;
+            return (
+              <section key={group.key} aria-label={group.title}>
+                {groups.length > 1 && (
+                  <div className="mb-2 flex items-baseline justify-between gap-3 px-0.5">
+                    <h3 className={cn('text-[13px] font-bold uppercase tracking-wide', group.key === 'priority' ? 'text-[#a96a13]' : 'text-[#53657e]')}>
+                      {group.title} <span className="font-normal normal-case tracking-normal" style={{ color: MUTED }}>· {items.length}</span>
+                    </h3>
+                    <span className="text-[11px]" style={{ color: MUTED }}>
+                      {group.hint}
+                    </span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-[13px] lg:grid-cols-2 2xl:grid-cols-3">
+                  {items.map(item => (
+                    <DocumentCard
+                      key={item.id}
+                      item={item}
+                      token={token}
+                      view={view}
+                      colours={TILE_COLOURS[(colourIndex.get(item.id) ?? 0) % TILE_COLOURS.length]}
+                      onChanged={onChanged}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+          {groups.every(group => !group.items.some(shown)) && (
+            <p className="rounded-2xl border border-dashed border-[#cbd7e9] bg-white px-4 py-8 text-center text-sm" style={{ color: MUTED }}>
+              {filter === 'pending' ? 'Nothing pending — well done.' : filter === 'done' ? 'Nothing sent yet.' : 'HR has not listed any documents yet. Please check back later.'}
+            </p>
+          )}
+          {view.allowAdditions && view.additionsLeft > 0 && filter !== 'done' && <AddDocumentCard token={token} view={view} onChanged={onChanged} />}
+        </div>
+
+        {/* Submit */}
+        <section className="mt-5 flex flex-col items-stretch justify-between gap-4 rounded-2xl border border-[#e1e7f0] bg-white px-5 py-[17px] sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <strong className="text-sm">
+              {readyToSubmit
+                ? submittedAt
+                  ? `Submitted to HR on ${prettyDate(submittedAt, 'long')}`
+                  : 'All required documents are ready'
+                : `Complete the required documents · ${requiredLeft} left`}
+            </strong>
+            <div>
+              <small className="text-xs" style={{ color: MUTED }}>
+                {readyToSubmit
+                  ? submittedAt
+                    ? 'HR will verify them and contact you. You can still add or replace files until a document is verified.'
+                    : 'Your files are already saved. Press Submit to let HR know you have finished.'
+                  : 'Your files are saved as you go — come back any time before the link expires.'}
+              </small>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void submit()}
+            disabled={!readyToSubmit || submitting}
+            className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] px-[19px] py-3 text-sm font-bold transition-colors disabled:cursor-not-allowed"
+            style={readyToSubmit && !submitting ? { background: '#2758c7', color: '#fff' } : { background: '#dce3ef', color: '#75839a' }}
+          >
+            {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            {submittedAt && readyToSubmit ? 'Tell HR again' : 'Submit documents'} <ArrowRight className="h-4 w-4" />
+          </button>
+        </section>
+        {submitMessage && (
+          <p role="status" className={cn('mt-3 text-[13px]', submitMessage.error ? 'text-rose-700' : 'text-[#325a97]')}>
+            {submitMessage.text}
+          </p>
+        )}
+
+      </main>
+
+      {/* Last on every screen — after the journey and help cards on a phone. */}
+      <footer className="order-last px-2 pb-6 pt-2 text-center text-[11px] text-[#8490a2] md:col-span-2">
+        <p className="inline-flex items-start gap-1.5 text-left">
+          <ShieldCheck className="mt-px h-3.5 w-3.5 shrink-0 text-emerald-600" />
           <span>Your documents go only to {companyName} HR. They are stored privately and used only for your hiring and joining.</span>
         </p>
+        <p className="mt-2">{companyName} · {view.welcome ? 'Candidate onboarding' : 'Candidate documents'}</p>
       </footer>
     </div>
   );
 }
 
+/* ── side column ──────────────────────────────────────────────────────────────────────────────── */
+
+function CompanyCard({ company, headline, welcome, className }: { company: CompanyProfile | null; headline: string; welcome: boolean; className?: string }) {
+  const address = company ? formatCompanyAddress(company) : '';
+  return (
+    <section className={cn('overflow-hidden rounded-[20px] text-white', className)} style={{ background: '#102b51' }}>
+      <div className="hidden h-[110px] md:block lg:h-[130px]" style={{ background: 'linear-gradient(140deg,#173d72,#176b91)' }}>
+        <TowerArt />
+      </div>
+      <div className="px-[18px] py-[15px] md:p-[23px]">
+        <Eyebrow className="text-[#7dd9da]">{welcome ? 'Your new workplace' : 'About us'}</Eyebrow>
+        {/* One sentence a line, as the prototype breaks it. */}
+        <h2 className="my-1.5 whitespace-pre-line text-[19px] font-bold leading-tight md:my-2.5 md:text-2xl">{headline.replace(/\.\s+(?=\S)/g, '.\n')}</h2>
+        {company?.tagline && <p className="my-1.5 text-[13px] text-[#c2d2e6]">{company.tagline}</p>}
+        {address && (
+          <>
+            <hr className="my-4 hidden border-0 border-t md:block" style={{ borderColor: 'rgba(255,255,255,0.14)' }} />
+            <small className="mt-3 block text-[11px] font-semibold tracking-wide text-[#8fc6e2] md:mt-0">HEAD OFFICE</small>
+            <p className="mt-1 whitespace-pre-line text-[13px] text-[#c2d2e6]">{address}</p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function JourneyCard({ step, welcome, className }: { step: 1 | 2 | 3; welcome: boolean; className?: string }) {
+  // Joining is promised only to a candidate who has been appointed (see DocumentPortalView.welcome).
+  const steps = welcome ? ['Document submission', 'HR verification', 'Joining formalities'] : ['Document submission', 'HR verification', 'HR gets back to you'];
+  return (
+    <section className={cn('rounded-[17px] border border-[#e4e9f1] bg-white p-5', className)}>
+      <h3 className="mb-3.5 text-[15px] font-bold">{welcome ? 'Your onboarding journey' : 'What happens next'}</h3>
+      <ol className="space-y-3.5">
+        {steps.map((label, index) => {
+          const number = index + 1;
+          const done = number < step;
+          const active = number === step;
+          return (
+            <li key={label} className={cn('flex items-center gap-3 text-[13px]', active ? 'font-bold text-[#145ac0]' : done ? 'text-[#14734c]' : 'text-[#53657e]')}>
+              <span
+                className="grid h-[29px] w-[29px] shrink-0 place-items-center rounded-full text-xs font-bold"
+                style={done ? { background: '#e4f8ee', color: '#14734c' } : active ? { background: '#e0edff', color: '#145ac0' } : { background: '#edf2f8', color: '#74849b' }}
+              >
+                {done ? <Check className="h-3.5 w-3.5" /> : number}
+              </span>
+              {label}
+              {active && <span className="sr-only">(current step)</span>}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function SupportCard({ view, className }: { view: DocumentPortalView; className?: string }) {
+  return (
+    <section className={cn('rounded-[17px] border border-[#e4e9f1] bg-white p-5 text-[13px] text-[#53657e]', className)}>
+      <h3 className="mb-2 text-[15px] font-bold text-[#17243c]">Need assistance?</h3>
+      <p className="whitespace-pre-line">{view.texts.support}</p>
+      <div className="mt-3 space-y-1.5">
+        <p className="font-semibold text-[#17243c]">{view.contact.name}</p>
+        {view.contact.email && (
+          <a href={`mailto:${view.contact.email}`} className="flex min-w-0 items-center gap-1.5 text-[#2356b3] hover:underline">
+            <Mail className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{view.contact.email}</span>
+          </a>
+        )}
+        {view.contact.phone && (
+          <a href={`tel:${view.contact.phone.replace(/\s+/g, '')}`} className="flex items-center gap-1.5 text-[#2356b3] hover:underline">
+            <Phone className="h-3.5 w-3.5 shrink-0" /> {view.contact.phone}
+          </a>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /* ── one document ─────────────────────────────────────────────────────────────────────────────── */
+
+function statusChip(item: DocumentPortalItemView): { label: string; background: string; color: string } {
+  switch (item.status) {
+    case 'VERIFIED':
+      return { label: '✓ Verified', background: '#e4f8ee', color: '#14734c' };
+    case 'UPLOADED':
+      return { label: '✓ Sent', background: '#e4f8ee', color: '#14734c' };
+    case 'UNDER_VERIFICATION':
+      return { label: 'Being checked', background: '#e8eeff', color: '#3550b5' };
+    case 'REJECTED':
+    case 'REUPLOAD_REQUIRED':
+      return { label: 'Upload again', background: '#ffe9e9', color: '#b42318' };
+    case 'WAIVED':
+      return { label: 'Not needed', background: '#f0f3f8', color: '#65758b' };
+    default:
+      if (item.files.length > 0) return { label: `${item.files.length} of ${item.minFiles} sent`, background: '#fff4e0', color: '#a96a13' };
+      return item.level === 'priority'
+        ? { label: DOCUMENT_LEVEL_CANDIDATE_LABELS.priority, background: '#fff0d9', color: '#a96a13' }
+        : { label: item.addedBy === 'candidate' ? 'Added by you' : DOCUMENT_LEVEL_CANDIDATE_LABELS[item.level], background: '#f0f3f8', color: '#65758b' };
+  }
+}
+
+/** Which picture a document gets, from its name. */
+function iconKind(name: string): 'id' | 'home' | 'bank' | 'edu' | 'photo' | 'file' {
+  const lower = name.toLowerCase();
+  if (/photo|picture/.test(lower)) return 'photo';
+  if (/address|residen|utility/.test(lower)) return 'home';
+  if (/bank|salary|slip|pf\b|esic|uan|cheque|passbook|statement|form 16/.test(lower)) return 'bank';
+  if (/education|qualif|degree|mark|diploma|certificat|school|college/.test(lower)) return 'edu';
+  if (/aadhaar|aadhar|pan\b|pan card|passport|visa|voter|licen[cs]e|identity|\bid\b/.test(lower)) return 'id';
+  return 'file';
+}
+
+function DocIcon({ kind }: { kind: ReturnType<typeof iconKind> }) {
+  const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  return (
+    <svg viewBox="0 0 24 24" className="h-[23px] w-[23px]" aria-hidden="true" {...common}>
+      {kind === 'id' && (
+        <>
+          <rect x="3" y="5" width="18" height="14" rx="3" />
+          <circle cx="9" cy="11" r="2" />
+          <path d="M6 16c0-4 6-4 6 0m3-6h3m-3 4h3" />
+        </>
+      )}
+      {kind === 'home' && <path d="m3 10 9-7 9 7v10H3zm6 10v-7h6v7" />}
+      {kind === 'bank' && <path d="m3 8 9-5 9 5v2H3zm2 11h14M7 10v7m5-7v7m5-7v7M3 21h18" />}
+      {kind === 'edu' && <path d="m2 8 10-5 10 5-10 5zm4 2v6q6 5 12 0v-6m4-2v8" />}
+      {kind === 'photo' && (
+        <>
+          <rect x="3" y="5" width="18" height="15" rx="3" />
+          <circle cx="12" cy="11" r="3" />
+          <path d="m5 18 4-4 3 3 4-5 5 6" />
+        </>
+      )}
+      {kind === 'file' && <path d="M5 3h9l5 5v13H5zm9 0v6h5M8 13h8m-8 4h8" />}
+    </svg>
+  );
+}
 
 function DocumentCard({
   item,
   token,
   view,
+  colours,
   onChanged,
 }: {
   item: DocumentPortalItemView;
   token: string;
   view: DocumentPortalView;
+  colours: [string, string];
   onChanged: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState<'upload' | string | null>(null);
   const [error, setError] = useState('');
-  const status = STATUS[item.status] ?? STATUS.PENDING;
+  const chip = statusChip(item);
   const room = Math.max(0, item.maxFiles - item.files.length);
   const multi = item.minFiles > 1 || item.maxFiles > 1;
   const outstanding = isOutstanding(item);
+  const settledLook = item.status === 'VERIFIED' || item.status === 'UPLOADED';
+
+  const subline = [
+    item.addedBy === 'candidate' ? 'Added by you' : DOCUMENT_LEVEL_CANDIDATE_LABELS[item.level],
+    item.minFiles > 1 ? `${item.minFiles} files needed${item.maxFiles > item.minFiles ? `, up to ${item.maxFiles}` : ''}` : item.maxFiles > 1 ? `Up to ${item.maxFiles} files` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const upload = async (picked: File[]) => {
     setError('');
@@ -421,67 +762,71 @@ function DocumentCard({
   return (
     <article
       className={cn(
-        'min-w-0 rounded-xl border bg-white px-3.5 py-3 shadow-sm sm:px-4',
-        item.remarks ? 'border-rose-200' : item.level === 'priority' && outstanding ? 'border-amber-200' : 'border-slate-200',
+        'min-w-0 rounded-2xl border bg-white p-4 transition-shadow hover:shadow-[0_4px_18px_rgba(23,58,112,0.06)]',
+        item.remarks ? 'border-rose-200' : item.level === 'priority' && outstanding ? 'border-[#f3d9a8]' : 'border-[#e1e7f0] hover:border-[#a9bce6]',
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <h3 className="break-words text-[15px] font-semibold text-slate-900">{item.documentType}</h3>
-          {multi && (
-            <div className="mt-0.5 text-xs text-slate-500">
-              {item.minFiles > 1
-                ? `${Math.min(item.files.length, item.minFiles)} of ${item.minFiles} files${item.maxFiles > item.minFiles ? ` · up to ${item.maxFiles}` : ''}`
-                : `Up to ${item.maxFiles} files`}
-            </div>
-          )}
+      <div className="flex items-center gap-[11px]">
+        <div className="grid h-[42px] w-[42px] shrink-0 place-items-center rounded-xl" style={{ background: colours[0], color: colours[1] }}>
+          <DocIcon kind={iconKind(item.documentType)} />
         </div>
-        <span className={cn('shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset', status.className)}>{status.label}</span>
+        <div className="min-w-0 flex-1">
+          <h4 className="break-words text-sm font-semibold leading-snug">{item.documentType}</h4>
+          <small className="block text-[11px]" style={{ color: MUTED }}>
+            {subline}
+          </small>
+        </div>
+        <span className="ml-auto shrink-0 whitespace-nowrap rounded-full px-[7px] py-1 text-[10px] font-semibold" style={{ background: chip.background, color: chip.color }}>
+          {chip.label}
+        </span>
       </div>
 
-      {(item.note || item.dueDate) && (
-        <div className="mt-2 space-y-1 text-xs text-slate-600">
+      {(item.note || (item.dueDate && outstanding)) && (
+        <div className="mt-2.5 space-y-1 text-xs text-[#53657e]">
           {item.note && (
-            <div className="flex items-start gap-1.5">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <p className="flex items-start gap-1.5">
+              <Info className="mt-px h-3.5 w-3.5 shrink-0 text-[#9aa8bb]" />
               <span className="whitespace-pre-line">{item.note}</span>
-            </div>
+            </p>
           )}
           {item.dueDate && outstanding && (
-            <div className={cn('flex items-center gap-1.5', item.level === 'priority' ? 'text-amber-800' : '')}>
-              <CalendarClock className="h-3.5 w-3.5 shrink-0" /> Please send by {prettyDate(item.dueDate)}
-            </div>
+            <p className={cn('flex items-center gap-1.5', item.level === 'priority' ? 'font-medium text-[#a96a13]' : '')}>
+              <CalendarDays className="h-3.5 w-3.5 shrink-0" /> Please send by {prettyDate(item.dueDate, 'long')}
+            </p>
           )}
         </div>
       )}
 
       {item.remarks && (
-        <div className="mt-2 flex items-start gap-2 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-900">
+        <div className="mt-2.5 flex items-start gap-2 rounded-[10px] bg-rose-50 px-3 py-2 text-[13px] text-rose-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0">
-            <div className="font-medium">HR asked for this again</div>
+            <div className="font-semibold">HR asked for this again</div>
             <div className="whitespace-pre-line text-rose-800">{item.remarks}</div>
           </div>
         </div>
       )}
 
       {item.minFiles > 1 && (
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#eaf0f8]" aria-hidden="true">
           <div
-            className={cn('h-full rounded-full', item.files.length >= item.minFiles ? 'bg-emerald-500' : 'bg-indigo-500')}
-            style={{ width: `${Math.min(100, Math.round((item.files.length / item.minFiles) * 100))}%` }}
+            className="h-full rounded-full"
+            style={{
+              width: `${Math.min(100, Math.round((item.files.length / item.minFiles) * 100))}%`,
+              background: item.files.length >= item.minFiles ? '#20b6ab' : '#3764e5',
+            }}
           />
         </div>
       )}
 
       {item.files.length > 0 && (
-        <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-100">
+        <ul className="mt-2.5 space-y-1.5">
           {item.files.map(file => (
-            <li key={file.id} className="flex min-w-0 items-center gap-2 px-2.5 py-2">
-              <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+            <li key={file.id} className={cn('flex min-w-0 items-center gap-2 rounded-[10px] border px-2.5 py-1.5', settledLook ? 'border-[#d5efe2] bg-[#f4fbf7]' : 'border-[#e4e9f1] bg-[#f8faff]')}>
+              <FileText className="h-4 w-4 shrink-0 text-[#7d8ca3]" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm text-slate-800">{file.fileName}</div>
-                <div className="text-[11px] text-slate-500">
+                <div className="truncate text-[13px]">{file.fileName}</div>
+                <div className="text-[11px]" style={{ color: MUTED }}>
                   {formatFileSize(file.fileSize)}
                   {shortDate(file.uploadedAt) ? ` · ${shortDate(file.uploadedAt)}` : ''}
                 </div>
@@ -492,9 +837,10 @@ function DocumentCard({
                   onClick={() => void remove(file.id)}
                   disabled={busy !== null}
                   aria-label={`Remove ${file.fileName}`}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-[#a34444] transition-colors hover:bg-rose-50 disabled:opacity-50"
                 >
-                  {busy === file.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}
+                  {busy === file.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+                  <span className="hidden sm:inline">Remove</span>
                 </button>
               )}
             </li>
@@ -504,7 +850,7 @@ function DocumentCard({
 
       {item.canUpload && room > 0 && (
         <DropZone
-          className="mt-2"
+          className="mt-[13px]"
           multiple={room > 1}
           accept={documentAcceptAttribute(view.allowedKinds)}
           busy={busy === 'upload'}
@@ -512,25 +858,30 @@ function DocumentCard({
           label={
             item.files.length === 0
               ? multi
-                ? `Choose ${item.minFiles > 1 ? `${item.minFiles} files` : 'files'} or take photos`
-                : 'Choose a file or take a photo'
+                ? `Choose ${item.minFiles > 1 ? `${item.minFiles} files` : 'files'} / take photos`
+                : 'Choose file / take photo'
               : `Add ${room === 1 ? 'one more file' : 'more files'}`
           }
+          hint={item.files.length === 0 ? 'or drag and drop here' : `${room} more allowed`}
           onFiles={files => void upload(files)}
         />
       )}
       {item.canUpload && room === 0 && item.files.length > 0 && (
-        <p className="mt-2 text-xs text-slate-500">
+        <p className="mt-2 text-xs" style={{ color: MUTED }}>
           {item.status === 'REUPLOAD_REQUIRED' || item.status === 'REJECTED'
             ? item.maxFiles === 1
-              ? 'Remove the old file with ✕, then upload the new one.'
-              : 'Remove the file HR asked about with ✕, then upload the new copy.'
+              ? 'Remove the old file, then upload the new one.'
+              : 'Remove the file HR asked about, then upload the new copy.'
             : item.maxFiles === 1
-              ? 'File received. To send a different one, remove it with ✕ first.'
-              : `All ${item.maxFiles} files received. To replace one, remove it with ✕ first.`}
+              ? 'File received. To send a different one, remove it first.'
+              : `All ${item.maxFiles} files received. To replace one, remove it first.`}
         </p>
       )}
-      {error && <p className="mt-2 text-sm text-rose-700">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-[#b42318]">
+          {error}
+        </p>
+      )}
     </article>
   );
 }
@@ -592,20 +943,24 @@ function AddDocumentCard({ token, view, onChanged }: { token: string; view: Docu
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-4 text-sm font-medium text-indigo-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40"
+        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-[#cbd7e9] bg-white px-4 py-4 text-sm font-semibold text-[#355fbd] transition-colors hover:border-[#4974df] hover:bg-[#f3f7ff]"
       >
         <Plus className="h-4 w-4" /> Add another document
-        <span className="font-normal text-slate-500">({view.additionsLeft} left)</span>
+        <span className="font-normal" style={{ color: MUTED }}>
+          ({view.additionsLeft} left)
+        </span>
       </button>
     );
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-indigo-200 bg-white px-3.5 py-3 shadow-sm sm:px-4">
+    <section className="space-y-3 rounded-2xl border border-[#c9d8f5] bg-white p-4">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h3 className="text-[15px] font-semibold">Add another document</h3>
-          <p className="text-xs text-slate-500">Anything else you would like HR to have.</p>
+          <h4 className="text-sm font-semibold">Add another document</h4>
+          <p className="text-xs" style={{ color: MUTED }}>
+            Anything else you would like HR to have.
+          </p>
         </div>
         <button
           type="button"
@@ -616,51 +971,58 @@ function AddDocumentCard({ token, view, onChanged }: { token: string; view: Docu
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="grid grid-cols-1 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="block min-w-0">
-          <span className="mb-1 block text-xs font-medium text-slate-700">Document name</span>
+          <span className="mb-1 block text-xs font-medium text-[#304363]">Document name</span>
           <Input value={name} onChange={event => setName(event.target.value)} maxLength={80} placeholder="For example, Driving licence" />
         </label>
         <label className="block min-w-0">
-          <span className="mb-1 block text-xs font-medium text-slate-700">Note for HR (optional)</span>
-          <Textarea rows={2} value={note} onChange={event => setNote(event.target.value)} maxLength={400} />
+          <span className="mb-1 block text-xs font-medium text-[#304363]">Note for HR (optional)</span>
+          <Textarea rows={1} className="min-h-10" value={note} onChange={event => setNote(event.target.value)} maxLength={400} />
         </label>
       </div>
-      {files.length > 0 ? (
-        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-100">
+      {files.length > 0 && (
+        <ul className="space-y-1.5">
           {files.map((file, index) => (
-            <li key={`${file.name}-${index}`} className="flex min-w-0 items-center gap-2 px-2.5 py-2">
-              <FileText className="h-4 w-4 shrink-0 text-slate-400" />
-              <span className="min-w-0 flex-1 truncate text-sm">{file.name}</span>
-              <span className="shrink-0 text-[11px] text-slate-500">{formatFileSize(file.size)}</span>
+            <li key={`${file.name}-${index}`} className="flex min-w-0 items-center gap-2 rounded-[10px] border border-[#e4e9f1] bg-[#f8faff] px-2.5 py-1.5">
+              <FileText className="h-4 w-4 shrink-0 text-[#7d8ca3]" />
+              <span className="min-w-0 flex-1 truncate text-[13px]">{file.name}</span>
+              <span className="shrink-0 text-[11px]" style={{ color: MUTED }}>
+                {formatFileSize(file.size)}
+              </span>
               <button
                 type="button"
                 onClick={() => setFiles(current => current.filter((_, position) => position !== index))}
                 aria-label={`Remove ${file.name}`}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#a34444] hover:bg-rose-50"
               >
                 <X className="h-4 w-4" />
               </button>
             </li>
           ))}
         </ul>
-      ) : null}
+      )}
       {files.length < 5 && (
         <DropZone
           multiple
           accept={documentAcceptAttribute(view.allowedKinds)}
           busy={false}
           disabled={busy}
-          label={files.length ? 'Add more files' : 'Choose files or take a photo'}
+          label={files.length ? 'Add more files' : 'Choose files / take photo'}
+          hint="or drag and drop here"
           onFiles={picked => setFiles(current => [...current, ...picked].slice(0, 5))}
         />
       )}
-      {error && <p className="text-sm text-rose-700">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-[#b42318]">
+          {error}
+        </p>
+      )}
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
           Cancel
         </Button>
-        <Button onClick={() => void submit()} disabled={busy} className="gap-2">
+        <Button onClick={() => void submit()} disabled={busy} className="gap-2 bg-[#2758c7] hover:bg-[#1f4aa9]">
           {busy && <Loader2 className="h-4 w-4 animate-spin" />} Send document
         </Button>
       </div>
@@ -676,6 +1038,7 @@ function DropZone({
   busy,
   disabled,
   label,
+  hint,
   onFiles,
   className,
 }: {
@@ -684,6 +1047,7 @@ function DropZone({
   busy: boolean;
   disabled: boolean;
   label: string;
+  hint: string;
   onFiles: (files: File[]) => void;
   className?: string;
 }) {
@@ -711,14 +1075,16 @@ function DropZone({
         onDragLeave={() => setOver(false)}
         onDrop={drop}
         className={cn(
-          'flex w-full min-w-0 items-center justify-center gap-2 rounded-lg border-2 border-dashed px-3 py-3.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-          over ? 'border-indigo-400 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40',
+          'block w-full min-w-0 rounded-[10px] border border-dashed px-1.5 py-3 text-center text-xs font-semibold text-[#355fbd] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#3464dd] disabled:cursor-not-allowed disabled:opacity-60',
+          over ? 'border-[#4974df] bg-[#e7efff]' : 'border-[#cbd7e9] bg-[#f8faff] hover:border-[#4974df] hover:bg-[#e7efff]',
           className,
         )}
       >
-        {busy ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <UploadCloud className="h-4 w-4 shrink-0 text-indigo-600" />}
-        <span className="min-w-0 truncate font-medium">{busy ? 'Uploading…' : label}</span>
-        <span className="hidden shrink-0 text-xs text-slate-500 sm:inline">{busy ? '' : 'or drag here'}</span>
+        <span className="inline-flex max-w-full items-center justify-center gap-1.5">
+          {busy ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <Plus className="h-3.5 w-3.5 shrink-0" />}
+          <span className="truncate">{busy ? 'Uploading…' : label}</span>
+        </span>
+        {!busy && <small className="mt-0.5 block text-[11px] font-normal text-[#6b7ea3]">{hint}</small>}
       </button>
       <input
         ref={input}
@@ -735,5 +1101,69 @@ function DropZone({
         }}
       />
     </>
+  );
+}
+
+/* ── small pieces ─────────────────────────────────────────────────────────────────────────────── */
+
+function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn('text-[11px] font-bold uppercase tracking-[1.7px]', className)}>{children}</div>;
+}
+
+function DateChip({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-[10px] border border-white bg-white/75 px-[11px] py-2 text-xs text-[#435675]">
+      {icon}
+      <span>{children}</span>
+    </span>
+  );
+}
+
+function ProgressRing({ percent }: { percent: number }) {
+  return (
+    <div
+      className="grid h-[74px] w-[74px] shrink-0 place-items-center rounded-full"
+      style={{ background: `conic-gradient(#3464dd ${percent}%, #eaf0f8 ${percent}%)` }}
+      aria-hidden="true"
+    >
+      <span className="grid h-[59px] w-[59px] place-items-center rounded-full bg-white text-lg font-extrabold">{percent}%</span>
+    </div>
+  );
+}
+
+/** Transmission towers at dusk — the company card's picture (from the prototype). */
+function TowerArt() {
+  return (
+    <svg viewBox="0 0 310 168" preserveAspectRatio="xMidYMid slice" className="h-full w-full" role="img" aria-label="Illustration of power transmission towers">
+      <circle cx="242" cy="43" r="31" fill="#f5d58b" opacity=".9" />
+      <path d="M0 130 Q70 81 137 125 T310 110 V168 H0" fill="#225d83" />
+      <path d="M0 145 Q95 110 170 144 T310 132 V168 H0" fill="#123c61" />
+      <g stroke="#d3ecf5" strokeWidth="2" fill="none">
+        <path d="M95 151 L125 27 155 151 M105 110 H145 M111 83 H139 M116 60 H134 M105 110 L139 83 M145 110 L111 83 M95 151 L145 110 M155 151 L105 110 M125 27 V14 M92 60 H158 M84 83 H166" />
+        <path d="M224 150 L242 75 260 150 M230 125 H254 M235 103 H249 M230 125 L249 103 M254 125 L235 103 M218 103 H266 M221 90 H263" />
+        <path d="M92 60 Q30 95 0 70 M158 60 Q190 108 221 90 M166 83 Q194 122 218 103 M266 103 Q288 128 310 112" opacity=".6" />
+      </g>
+      <g fill="#80d9df">
+        <circle cx="92" cy="60" r="3" />
+        <circle cx="158" cy="60" r="3" />
+        <circle cx="84" cy="83" r="3" />
+        <circle cx="166" cy="83" r="3" />
+      </g>
+    </svg>
+  );
+}
+
+/** A document with a tick — the welcome banner's picture (from the prototype). */
+function HeroArt({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 140 120" className={className} aria-hidden="true">
+      <circle cx="73" cy="58" r="54" fill="#d7e3ff" />
+      <rect x="40" y="15" width="72" height="88" rx="10" fill="#a8bafa" transform="rotate(12 76 59)" />
+      <rect x="24" y="15" width="72" height="92" rx="10" fill="white" stroke="#b9c9ef" />
+      <rect x="35" y="29" width="27" height="7" rx="3" fill="#7d9af0" />
+      <path d="M37 49h43M37 60h32M37 71h43M37 82h25" stroke="#c9d7f2" strokeWidth="5" strokeLinecap="round" />
+      <circle cx="100" cy="88" r="22" fill="#35b49d" />
+      <path d="m90 88 7 7 13-15" fill="none" stroke="white" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }

@@ -605,6 +605,7 @@ function UploadLinkCard({
     facts.push(portal.openCount ? `Opened ${portal.openCount} time${portal.openCount === 1 ? '' : 's'}, last on ${shortDate(portal.lastOpenedAt)}` : 'Not opened yet');
   }
   if (portal?.lastUploadAt) facts.push(`Last upload ${shortDate(portal.lastUploadAt)}`);
+  if (portal?.submittedAt) facts.push(`Candidate submitted their documents on ${shortDate(portal.submittedAt)}`);
 
   return (
     <HrSection

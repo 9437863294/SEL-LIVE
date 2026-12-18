@@ -219,6 +219,10 @@ export interface CandidateDocumentContext {
   designation: string | null;
   joiningDate: string | null;
   employmentType: string | null;
+  /** The candidate accepted the offer (a live joining record or an ACCEPTED offer). */
+  offerAccepted: boolean;
+  /** The appointment letter is issued on the joining record, or the candidate has joined. */
+  appointed: boolean;
 }
 
 /** "18 January 2027", in India's calendar. */
@@ -256,7 +260,7 @@ export function documentTokenValues(input: {
 /** The candidate's page, from what the server has read. */
 export function buildDocumentPortalView(input: {
   candidate: Pick<Candidate, 'name'>;
-  context: Pick<CandidateDocumentContext, 'designation' | 'joiningDate'>;
+  context: Pick<CandidateDocumentContext, 'designation' | 'joiningDate'> & Partial<Pick<CandidateDocumentContext, 'offerAccepted' | 'appointed'>>;
   portal: CandidateDocumentPortal;
   settings: HrDocumentPortalSettings;
   company: Pick<CompanyProfile, 'legalName' | 'email' | 'phone'> | null;
@@ -264,11 +268,19 @@ export function buildDocumentPortalView(input: {
 }): DocumentPortalView {
   const items = sortDocuments(input.items.filter(row => row.isDeleted !== true));
   const added = items.filter(row => row.addedBy === 'candidate').length;
+  // Nobody is welcomed as a new joiner before the stage HR chose (by default, the appointment letter).
+  const welcome =
+    input.settings.welcomeFrom === 'offer-accepted'
+      ? input.context.offerAccepted === true
+      : input.settings.welcomeFrom === 'appointment'
+        ? input.context.appointed === true
+        : false;
   return {
     candidateName: input.candidate.name || 'Candidate',
     firstName: firstNameOf(input.candidate.name),
     designation: input.context.designation,
-    joiningDate: input.context.joiningDate,
+    // A joining date is a promise of a job: shown only once the candidate is welcomed as a joiner.
+    joiningDate: welcome ? input.context.joiningDate : null,
     expiresAt: input.portal.expiresAt,
     message: (input.portal.message || '').trim() || null,
     intro: fillDocumentTokens(input.settings.pageIntro, documentTokenValues({ ...input, items })),
@@ -281,6 +293,13 @@ export function buildDocumentPortalView(input: {
       email: input.settings.contactEmail || input.company?.email || '',
       phone: input.settings.contactPhone || input.company?.phone || '',
     },
+    texts: {
+      welcome: input.settings.welcomeLine,
+      headline: input.settings.companyHeadline,
+      support: input.settings.supportText,
+    },
+    submittedAt: input.portal.submittedAt || null,
+    welcome,
     items: items.map(documentPortalItemView),
   };
 }
@@ -452,6 +471,8 @@ export async function candidateDocumentContext(db: AdminDb, organizationId: stri
       null,
     employmentType:
       liveJoining?.employmentType || (typeof offer?.employmentType === 'string' ? offer.employmentType : null) || null,
+    offerAccepted: Boolean(liveJoining || acceptedOffer),
+    appointed: Boolean(liveJoining && (liveJoining.appointmentLetter?.referenceNo || liveJoining.status === 'JOINED')),
   };
 }
 

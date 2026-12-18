@@ -199,6 +199,9 @@ export interface CandidateDocumentPortal {
   lastOpenedAt?: string | null;
   openCount?: number;
   lastUploadAt?: string | null;
+  /** When the candidate pressed "Submit documents" — telling HR they have sent everything. */
+  submittedAt?: string | null;
+  submittedCount?: number;
   closedAt?: string | null;
   closedByName?: string | null;
 }
@@ -224,6 +227,14 @@ export const DOCUMENT_PORTAL_TOKEN_PATTERN = /^[a-f0-9]{48}$/;
 
 export type DocumentFileKind = 'pdf' | 'image' | 'word';
 
+export type DocumentPortalWelcomeFrom = 'appointment' | 'offer-accepted' | 'never';
+
+export const DOCUMENT_PORTAL_WELCOME_FROM_LABELS: Record<DocumentPortalWelcomeFrom, string> = {
+  appointment: 'Once the appointment letter is issued',
+  'offer-accepted': 'Once the offer is accepted',
+  never: 'Never — always a plain document request',
+};
+
 export const DOCUMENT_FILE_KIND_LABELS: Record<DocumentFileKind, string> = {
   pdf: 'PDF',
   image: 'Photos (JPG, PNG)',
@@ -246,6 +257,19 @@ export interface HrDocumentPortalSettings {
   autoSendOnOfferAccepted: boolean;
   /** The paragraph at the top of the candidate's page; `{tokens}` as in the email. */
   pageIntro: string;
+  /**
+   * From when the page treats the candidate as a new joiner — "Welcome to the team", the joining
+   * date, "Your onboarding journey": `'appointment'` once the appointment letter is issued (or they
+   * have joined), `'offer-accepted'` once they accept the offer, `'never'`. Before that the page is
+   * a plain document request, so nobody is welcomed who has not been appointed.
+   */
+  welcomeFrom: DocumentPortalWelcomeFrom;
+  /** The small line above "Hello {name}" once the candidate is welcomed as a new joiner. */
+  welcomeLine: string;
+  /** The headline on the company card beside the documents. */
+  companyHeadline: string;
+  /** The "Need assistance?" text under the contact details. */
+  supportText: string;
   /** Shown on the page as "Questions? Contact …"; blank uses the company profile's contact. */
   contactName: string;
   contactEmail: string;
@@ -285,6 +309,10 @@ export const DEFAULT_DOCUMENT_PORTAL_SETTINGS: HrDocumentPortalSettings = {
   autoSendOnOfferAccepted: true,
   pageIntro:
     'Please upload the documents listed below. Start with the ones marked “Needed first”. You can come back to this page any time before the link expires.',
+  welcomeFrom: 'appointment',
+  welcomeLine: 'Welcome to the team',
+  companyHeadline: 'Building connections. Powering progress.',
+  supportText: 'Contact your HR representative if you have questions about the documents or need help uploading.',
   contactName: '',
   contactEmail: '',
   contactPhone: '',
@@ -321,6 +349,13 @@ export function sanitizeDocumentPortalSettings(raw: unknown): HrDocumentPortalSe
     allowedKinds: kinds.length ? Array.from(new Set(kinds)) : base.allowedKinds,
     autoSendOnOfferAccepted: typeof saved.autoSendOnOfferAccepted === 'boolean' ? saved.autoSendOnOfferAccepted : base.autoSendOnOfferAccepted,
     pageIntro: text(saved.pageIntro, base.pageIntro),
+    welcomeFrom:
+      saved.welcomeFrom === 'appointment' || saved.welcomeFrom === 'offer-accepted' || saved.welcomeFrom === 'never'
+        ? saved.welcomeFrom
+        : base.welcomeFrom,
+    welcomeLine: text(saved.welcomeLine, base.welcomeLine),
+    companyHeadline: text(saved.companyHeadline, base.companyHeadline),
+    supportText: text(saved.supportText, base.supportText),
     contactName: text(saved.contactName, base.contactName).trim(),
     contactEmail: text(saved.contactEmail, base.contactEmail).trim(),
     contactPhone: text(saved.contactPhone, base.contactPhone).trim(),
@@ -462,7 +497,22 @@ export interface DocumentPortalView {
   maxFileMb: number;
   allowedKinds: DocumentFileKind[];
   contact: { name: string; email: string; phone: string };
+  /** HR Settings › Documents › candidate page wording. */
+  texts: { welcome: string; headline: string; support: string };
+  /**
+   * Whether the page speaks to a new joiner (welcome, joining date, onboarding journey) — only from
+   * the stage HR Settings › Documents names. False: a plain document request.
+   */
+  welcome: boolean;
+  /** When the candidate last pressed "Submit documents". */
+  submittedAt: string | null;
   items: DocumentPortalItemView[];
+}
+
+/** `POST /api/hr/documents/portal { token, action: 'submit' }` — the candidate tells HR they are done. */
+export interface DocumentPortalSubmitRequest {
+  token: string;
+  action: 'submit';
 }
 
 /* ── the HR API's requests (src/lib/hr-document-portal-client.ts calls these) ─────────────────── */
