@@ -2,10 +2,31 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Ban, Briefcase, Download, FileText, GraduationCap, IndianRupee, Loader2, Mail, Megaphone, Plus, ShieldAlert, Sparkles, User, Users } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import {
+  ArrowUpRight,
+  Ban,
+  Briefcase,
+  Download,
+  FileText,
+  GraduationCap,
+  IndianRupee,
+  LayoutGrid,
+  List,
+  Loader2,
+  Mail,
+  Megaphone,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  ShieldAlert,
+  Star,
+  User,
+  Users,
+} from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -25,6 +46,8 @@ import { CANDIDATE_DO_NOT_HIRE_FORM, CANDIDATE_FORM } from '@/lib/hr-fields/cand
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document-link-dialog';
+import { AddToPoolDialog } from './talent-pool';
+import { cn } from '@/lib/utils';
 import type { UploadedResume } from '@/lib/hr-resume';
 import { ResumeUploadField } from './resume-file';
 import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
@@ -42,9 +65,6 @@ import {
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { PageHeader } from '@/components/shared/page-header';
-import { FilterBar } from '@/components/shared/filter-bar';
-import { StatusBadge } from '@/components/shared/status-badge';
-import { TableCard } from '@/components/shared/table-card';
 
 /**
  * The candidate database of spec section 19 — one profile per person, never one per application.
@@ -57,6 +77,67 @@ import { TableCard } from '@/components/shared/table-card';
  * expensive mistake.
  */
 
+type CandidateTab = 'all' | 'pool' | 'applied';
+type CandidateSort = 'new' | 'name' | 'experience';
+type CandidateView = 'table' | 'cards';
+
+/** Avatar and figure tints (background, ink), as in the user's "Candidate Database" design. */
+const CANDIDATE_TONES: Array<[string, string]> = [
+  ['#ede6ff', '#6840c5'],
+  ['#def6ed', '#167c62'],
+  ['#e1efff', '#3268ac'],
+  ['#fff0db', '#a66a1b'],
+  ['#fce3ef', '#a53b69'],
+];
+
+const candidateInitials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(word => word[0]?.toUpperCase() || '')
+    .join('') || '?';
+
+/** A steady tint per candidate, so a person keeps their colour however the list is sorted. */
+function candidateTone(id: string): [string, string] {
+  let hash = 0;
+  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return CANDIDATE_TONES[hash % CANDIDATE_TONES.length];
+}
+
+const CANDIDATE_ART_CSS = `
+.sel-cdb-cloud{animation:sel-cdb-drift 15s ease-in-out infinite alternate}
+.sel-cdb-pulse{stroke-dasharray:5 65;animation:sel-cdb-flow 4s linear infinite}
+@keyframes sel-cdb-drift{to{transform:translateX(35px)}}
+@keyframes sel-cdb-flow{to{stroke-dashoffset:-140}}
+@media (prefers-reduced-motion:reduce){.sel-cdb-art *{animation:none!important}}
+`;
+
+/** The banner's picture: towers, a skyline and an energy pulse on the lines (from the design). */
+function CandidateHeroArt() {
+  return (
+    <div className="sel-cdb-art pointer-events-none absolute bottom-0 right-0 -z-10 h-full w-[65%] opacity-50 sm:w-[55%] sm:opacity-100" aria-hidden="true">
+      <style>{CANDIDATE_ART_CSS}</style>
+      <svg viewBox="0 0 650 200" preserveAspectRatio="xMaxYMax slice" className="h-full w-full">
+        <circle cx="490" cy="55" r="40" fill="#ffdd98" />
+        <g className="sel-cdb-cloud" fill="#fff" opacity=".75">
+          <path d="M320 42q0-10 15-10q15-26 35 0q25-6 28 10zM520 23q10-18 25-8q20-20 35 8z" />
+        </g>
+        <path d="M0 155Q150 70 300 139T650 95V200H0Z" fill="#c4b9e7" />
+        <g fill="#aaa3d4">
+          <path d="M260 158V91H285V158M290 158V75H324V158M330 158V110H360V158M555 158V93H584V158M590 158V65H620V158" />
+        </g>
+        <g stroke="#69649e" strokeWidth="2" fill="none">
+          <path d="M365 174L410 15L455 174M376 135H444L387 95H433L376 135M387 95L421 55H399L433 95M399 55L410 15L421 55M404 35L373 49H447L416 35M396 70L365 84H455L424 70" />
+          <path d="M0 52Q170 150 373 49M447 49Q550 114 650 35M0 84Q175 183 365 84M455 84Q550 152 650 70" />
+        </g>
+        <path className="sel-cdb-pulse" d="M0 52Q170 150 373 49M447 49Q550 114 650 35" fill="none" stroke="#fff5c4" strokeWidth="4" />
+        <path d="M0 184Q200 150 350 180T650 158V200H0Z" fill="#8e8bc4" />
+      </svg>
+    </div>
+  );
+}
+
 export default function CandidateDatabase() {
   const { settings, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
@@ -65,11 +146,15 @@ export default function CandidateDatabase() {
 
   const [search, setSearch] = useState('');
   const [source, setSource] = useState('all');
-  const [poolOnly, setPoolOnly] = useState(false);
+  const [tab, setTab] = useState<CandidateTab>('all');
+  const [sort, setSort] = useState<CandidateSort>('new');
+  const [view, setView] = useState<CandidateView>('table');
   const [addOpen, setAddOpen] = useState(false);
   const [flagFor, setFlagFor] = useState<Candidate | null>(null);
   // The candidate whose document upload link is being emailed from a row.
   const [linkFor, setLinkFor] = useState<Candidate | null>(null);
+  // The candidate being added to the talent pool from a row.
+  const [poolFor, setPoolFor] = useState<Candidate | null>(null);
 
   const applicationCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -81,9 +166,9 @@ export default function CandidateDatabase() {
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return candidates
+    const rows = candidates
       .filter(candidate => (source === 'all' ? true : candidate.source === source))
-      .filter(candidate => (poolOnly ? candidate.inTalentPool : true))
+      .filter(candidate => (tab === 'pool' ? candidate.inTalentPool : tab === 'applied' ? (applicationCounts.get(candidate.id) || 0) > 0 : true))
       .filter(candidate =>
         term
           ? [
@@ -100,210 +185,417 @@ export default function CandidateDatabase() {
               .toLowerCase()
               .includes(term)
           : true,
-      )
-      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  }, [candidates, search, source, poolOnly]);
+      );
+    if (sort === 'name') return rows.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    if (sort === 'experience') return rows.sort((a, b) => (b.totalExperienceYears || 0) - (a.totalExperienceYears || 0));
+    return rows.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+  }, [candidates, search, source, tab, sort, applicationCounts]);
 
-  const columns: Array<HrListColumn<Candidate>> = [
-    {
-      header: 'Candidate',
-      mobile: 'title',
-      cell: row => (
+  const poolCategories = useMemo(() => Array.from(new Set(settings.masters.talentPoolCategories)).sort(), [settings.masters.talentPoolCategories]);
+
+  const canAdd = permissions.can('Add', 'Candidates');
+  const canExport = permissions.can('Export', 'Candidates');
+  const canDocuments = permissions.can('View', 'Pre-Joining');
+  const canSendLink = permissions.can('Send Reminder', 'Pre-Joining');
+  const canFlag = permissions.can('Set Do Not Hire', 'Candidates');
+  const canPool = permissions.can('Add', 'Talent Pool');
+  const filtersOn = search.trim() !== '' || source !== 'all' || tab !== 'all' || sort !== 'new';
+
+  const stats = [
+    { label: 'Total candidates', value: candidates.length, icon: Users, tone: CANDIDATE_TONES[0] },
+    { label: 'Talent pool', value: candidates.filter(row => row.inTalentPool).length, icon: Star, tone: CANDIDATE_TONES[1] },
+    { label: 'Applications', value: applications.length, icon: FileText, tone: CANDIDATE_TONES[2] },
+    { label: 'Upload link sent', value: candidates.filter(row => row.documentPortal?.emailSentAt).length, icon: Send, tone: CANDIDATE_TONES[3] },
+  ];
+
+  const exportRows = () =>
+    exportRowsToExcel(
+      'Candidate Database',
+      filtered.map(row => ({
+        'Candidate ID': row.candidateNumber,
+        Name: row.name,
+        Mobile: row.mobile,
+        Email: row.email,
+        'Current Company': row.currentCompany || '',
+        'Current Designation': row.currentDesignation || '',
+        Location: row.currentLocation || '',
+        'Total Experience': row.totalExperienceYears || '',
+        'Relevant Experience': row.relevantExperienceYears || '',
+        'Notice Period (days)': row.noticePeriodDays || '',
+        Qualification: row.qualification || '',
+        Skills: (row.skills || []).join(', '),
+        Source: row.source,
+        Applications: applicationCounts.get(row.id) || 0,
+        'Talent Pool': row.inTalentPool ? 'Yes' : 'No',
+      })),
+    );
+
+  const person = (row: Candidate) => {
+    const [tint, ink] = candidateTone(row.id);
+    return (
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[11px] text-xs font-bold" style={{ background: tint, color: ink }} aria-hidden="true">
+          {candidateInitials(row.name || '')}
+        </span>
         <div className="min-w-0">
-          <Link href={`/hr/candidates/${row.id}`} className="block truncate font-medium text-slate-800 hover:text-indigo-700 hover:underline">
+          <Link href={`/hr/candidates/${row.id}`} className="block truncate font-semibold text-[#20263e] hover:text-[#7045d5] hover:underline">
             {row.name}
           </Link>
-          <p className="truncate text-xs text-muted-foreground">{row.candidateNumber}</p>
+          <span className="block truncate text-[11.5px] text-[#68738a]">{row.candidateNumber}</span>
+        </div>
+      </div>
+    );
+  };
+
+  const noticePill = (days?: number | null) =>
+    days ? (
+      <span
+        className="inline-block whitespace-nowrap rounded-full px-[9px] py-[3px] text-[11px] font-semibold"
+        style={days <= 15 ? { background: '#def6ed', color: '#167c62' } : { background: '#fff0db', color: '#a66a1b' }}
+      >
+        {days} days
+      </span>
+    ) : (
+      '—'
+    );
+
+  const flags = (row: Candidate) => (
+    <div className="flex flex-wrap gap-1">
+      {row.inTalentPool && (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-[#def6ed] px-[9px] py-[3px] text-[11px] font-semibold text-[#167c62]">
+          <Star className="h-3 w-3" /> Pool
+        </span>
+      )}
+      {row.isInternal && <span className="whitespace-nowrap rounded-full bg-[#e1efff] px-[9px] py-[3px] text-[11px] font-semibold text-[#3268ac]">Internal</span>}
+      {row.doNotHire && (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-[#fce3ef] px-[9px] py-[3px] text-[11px] font-semibold text-[#a53b69]">
+          <Ban className="h-3 w-3" /> Do not hire
+        </span>
+      )}
+      {!row.inTalentPool && !row.isInternal && !row.doNotHire && <span className="text-muted-foreground">—</span>}
+    </div>
+  );
+
+  // Open and Documents stay in sight; the rest sit in the ⋯ menu, as in the design. Delete keeps its
+  // own button because it confirms in a dialog of its own.
+  const rowActions = (row: Candidate) => {
+    const menu = canSendLink || canFlag || (canPool && !row.inTalentPool && !row.doNotHire) || row.inTalentPool;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button asChild size="sm" variant="outline" className="h-8 gap-1 rounded-[9px] px-2.5 text-xs">
+          <Link href={`/hr/candidates/${row.id}`}>
+            Open <ArrowUpRight className="h-3.5 w-3.5" />
+          </Link>
+        </Button>
+        {canDocuments && (
+          <Button asChild size="sm" variant="outline" className="h-8 gap-1 rounded-[9px] px-2.5 text-xs" title="Documents: ask for them and send the upload link">
+            <Link href={`/hr/documents/${row.id}`}>
+              <FileText className="h-3.5 w-3.5" /> Docs
+            </Link>
+          </Button>
+        )}
+        {menu && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="outline" className="h-8 w-8 rounded-[9px] p-0" aria-label={`More actions for ${row.name}`}>
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[200px]">
+              {canSendLink && (
+                <DropdownMenuItem onClick={() => setLinkFor(row)}>
+                  <Mail className="mr-2 h-3.5 w-3.5" /> {documentLinkButtonLabel(row)}
+                </DropdownMenuItem>
+              )}
+              {canPool && !row.inTalentPool && !row.doNotHire && (
+                <DropdownMenuItem onClick={() => setPoolFor(row)}>
+                  <Star className="mr-2 h-3.5 w-3.5" /> Add to talent pool
+                </DropdownMenuItem>
+              )}
+              {row.inTalentPool && (
+                <DropdownMenuItem asChild>
+                  <Link href="/hr/talent-pool">
+                    <Star className="mr-2 h-3.5 w-3.5" /> View in talent pool
+                  </Link>
+                </DropdownMenuItem>
+              )}
+              {canFlag && (
+                <DropdownMenuItem className={row.doNotHire ? 'text-emerald-700' : 'text-rose-700'} onClick={() => setFlagFor(row)}>
+                  <ShieldAlert className="mr-2 h-3.5 w-3.5" /> {row.doNotHire ? 'Clear the do-not-hire flag' : 'Flag do not hire'}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        <HrDeleteButton kind="candidate" id={row.id} name={row.name} />
+      </div>
+    );
+  };
+
+  const columns: Array<HrListColumn<Candidate>> = [
+    { header: 'Candidate', mobile: 'title', cell: person },
+    {
+      header: 'Contact',
+      className: 'hidden md:table-cell',
+      cell: row => (
+        <div className="min-w-0">
+          <span className="block truncate">{row.mobile || '—'}</span>
+          <span className="block truncate text-[11.5px] text-[#68738a]">{row.email || ''}</span>
         </div>
       ),
     },
-    { header: 'Mobile', cell: row => row.mobile || '—' },
-    { header: 'Email', className: 'hidden xl:table-cell', cell: row => row.email || '—' },
     {
       header: 'Current role',
       className: 'hidden lg:table-cell',
       cell: row => (
         <div className="min-w-0">
-          <p className="truncate text-sm">{row.currentDesignation || '—'}</p>
-          <p className="truncate text-xs text-muted-foreground">{row.currentCompany || ''}</p>
+          <span className="block truncate font-semibold">{row.currentDesignation || '—'}</span>
+          <span className="block truncate text-[11.5px] text-[#68738a]">{row.currentCompany || ''}</span>
         </div>
       ),
     },
-    {
-      header: 'Experience',
-      align: 'right',
-      cell: row => (row.totalExperienceYears ? `${row.totalExperienceYears} yrs` : '—'),
-    },
+    { header: 'Experience', align: 'right', cell: row => (row.totalExperienceYears ? `${row.totalExperienceYears} yrs` : '—') },
     {
       header: 'Expected CTC',
       align: 'right',
       className: 'hidden lg:table-cell',
       cell: row => <SensitiveMoney value={row.expectedCtc} canView={permissions.canViewSalary} />,
     },
-    { header: 'Notice', align: 'right', className: 'hidden xl:table-cell', cell: row => (row.noticePeriodDays ? `${row.noticePeriodDays}d` : '—') },
-    { header: 'Source', cell: row => row.source },
+    { header: 'Notice', className: 'hidden xl:table-cell', cell: row => noticePill(row.noticePeriodDays) },
+    { header: 'Source', className: 'hidden xl:table-cell', cell: row => row.source },
     {
       header: 'Applications',
       align: 'right',
-      cell: row => <span className="tabular-nums">{applicationCounts.get(row.id) || 0}</span>,
-    },
-    {
-      header: 'Flags',
-      mobile: 'aside',
       cell: row => (
-        <div className="flex flex-wrap gap-1">
-          {row.inTalentPool && (
-            <Badge variant="outline" className="gap-1">
-              <Sparkles className="h-3 w-3" /> Pool
-            </Badge>
-          )}
-          {row.isInternal && <Badge variant="outline">Internal</Badge>}
-          {row.doNotHire && (
-            <StatusBadge tone="danger">
-              <Ban className="h-3 w-3" /> Do not hire
-            </StatusBadge>
-          )}
-        </div>
+        <span className="inline-block rounded-full bg-[#e1efff] px-[9px] py-[3px] text-[11px] font-semibold tabular-nums text-[#3268ac]">
+          {applicationCounts.get(row.id) || 0}
+        </span>
       ),
     },
-    {
-      header: 'Actions',
-      mobile: 'footer',
-      cell: row => (
-        <div className="flex flex-wrap gap-1.5">
-          <Button asChild size="sm" variant="outline">
-            <Link href={`/hr/candidates/${row.id}`}>Open</Link>
-          </Button>
-          {permissions.can('View', 'Pre-Joining') && (
-            <Button asChild size="sm" variant="ghost" className="gap-1" title="Documents: ask for them and send the upload link">
-              <Link href={`/hr/documents/${row.id}`}>
-                <FileText className="h-3.5 w-3.5" /> Documents
-              </Link>
-            </Button>
-          )}
-          {permissions.can('Send Reminder', 'Pre-Joining') && (
-            <Button size="sm" variant="ghost" className="gap-1" onClick={() => setLinkFor(row)} title={documentLinkButtonLabel(row)}>
-              <Mail className="h-3.5 w-3.5" /> <span className="sr-only sm:not-sr-only">{documentLinkButtonLabel(row)}</span>
-            </Button>
-          )}
-          {permissions.can('Set Do Not Hire', 'Candidates') && (
-            <Button size="sm" variant="ghost" className={row.doNotHire ? 'text-emerald-700' : 'text-rose-700'} onClick={() => setFlagFor(row)}>
-              {row.doNotHire ? 'Clear flag' : <ShieldAlert className="h-3.5 w-3.5" />}
-            </Button>
-          )}
-          <HrDeleteButton kind="candidate" id={row.id} name={row.name} />
-        </div>
-      ),
-    },
+    { header: 'Flags', mobile: 'aside', cell: flags },
+    { header: 'Actions', mobile: 'footer', cell: rowActions },
   ];
 
   if (loading || configLoading) return <HrLoader label="Loading candidates…" />;
 
-  return (
-    <div>
-      <PageHeader
-        title="Candidate Database"
-        description={`${filtered.length} of ${candidates.length} candidates`}
-        actions={
-          <>
-            {permissions.can('Export', 'Candidates') && (
-              <Button
-                variant="outline"
-                className="gap-2"
-                onClick={() =>
-                  exportRowsToExcel(
-                    'Candidate Database',
-                    filtered.map(row => ({
-                      'Candidate ID': row.candidateNumber,
-                      Name: row.name,
-                      Mobile: row.mobile,
-                      Email: row.email,
-                      'Current Company': row.currentCompany || '',
-                      'Current Designation': row.currentDesignation || '',
-                      Location: row.currentLocation || '',
-                      'Total Experience': row.totalExperienceYears || '',
-                      'Relevant Experience': row.relevantExperienceYears || '',
-                      'Notice Period (days)': row.noticePeriodDays || '',
-                      Qualification: row.qualification || '',
-                      Skills: (row.skills || []).join(', '),
-                      Source: row.source,
-                      Applications: applicationCounts.get(row.id) || 0,
-                      'Talent Pool': row.inTalentPool ? 'Yes' : 'No',
-                    })),
-                  )
-                }
-              >
-                <Download className="h-4 w-4" /> Export
-              </Button>
-            )}
-            {permissions.can('Add', 'Candidates') && (
-              <Button className="gap-2" onClick={() => setAddOpen(true)}>
-                <Plus className="h-4 w-4" /> Add Candidate
-              </Button>
-            )}
-          </>
-        }
-      />
+  const empty = (
+    <HrEmptyState
+      icon={Users}
+      title="No candidates match"
+      description="Add a candidate once and apply them to as many requirements as you need."
+      action={
+        canAdd ? (
+          <Button size="sm" className="gap-2 bg-[#7045d5] hover:bg-[#6239c4]" onClick={() => setAddOpen(true)}>
+            <Plus className="h-4 w-4" /> Add candidate
+          </Button>
+        ) : undefined
+      }
+    />
+  );
 
-      <TableCard
-        title="Candidates"
-        count={filtered.length}
-        total={candidates.length}
-        noun="candidate"
-        toolbar={
-          <FilterBar
-            search={{ value: search, onChange: setSearch, placeholder: 'Name, mobile, email, company, skill…' }}
-            activeCount={(source !== 'all' ? 1 : 0) + (poolOnly ? 1 : 0)}
-            onClear={() => {
+  return (
+    <div className="keep-light">
+      <PageHeader title="Candidate Database" />
+
+      {/* Banner */}
+      <section className="relative isolate overflow-hidden rounded-[22px] px-4 pb-16 pt-5 sm:px-[30px] sm:pb-[55px] sm:pt-[25px]" style={{ background: 'linear-gradient(110deg,#e9e1ff,#f5e7f2 60%,#ffe8c8)' }}>
+        <CandidateHeroArt />
+        <div className="text-[11px] font-bold tracking-[1.6px] text-[#6843b9]">PEOPLE &amp; CULTURE · RECRUITMENT</div>
+        <h1 className="my-1 text-[26px] font-bold tracking-[-1px] text-[#20263e] sm:text-[32px]">Candidate database</h1>
+        <p className="text-[#68738a]">Discover talent. Build your next great team.</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {canAdd && (
+            <Button className="gap-2 bg-[#7045d5] hover:bg-[#6239c4]" onClick={() => setAddOpen(true)}>
+              <Plus className="h-4 w-4" /> Add candidate
+            </Button>
+          )}
+          {canExport && (
+            <Button variant="outline" className="gap-2 bg-white" onClick={exportRows}>
+              <Download className="h-4 w-4" /> Export
+            </Button>
+          )}
+        </div>
+      </section>
+
+      {/* Figures, overlapping the banner */}
+      <section className="relative mx-2 -mt-[25px] mb-4 grid grid-cols-2 gap-2 sm:mx-5 sm:-mt-[30px] sm:mb-[22px] sm:gap-3.5 lg:grid-cols-4">
+        {stats.map(stat => (
+          <article key={stat.label} className="flex min-w-0 items-center gap-2 rounded-2xl border border-[#e8e6f0] bg-white p-2.5 shadow-[0_5px_15px_rgba(48,38,94,0.03)] sm:gap-[13px] sm:p-[15px]">
+            <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[13px] sm:h-11 sm:w-11" style={{ background: stat.tone[0], color: stat.tone[1] }}>
+              <stat.icon className="h-4 w-4 sm:h-5 sm:w-5" />
+            </span>
+            <div className="min-w-0">
+              <small className="block truncate text-xs text-[#68738a]">{stat.label}</small>
+              <strong className="block text-xl font-bold leading-tight tabular-nums text-[#20263e] sm:text-[25px]">{stat.value}</strong>
+            </div>
+          </article>
+        ))}
+      </section>
+
+      {/* Directory */}
+      <section className="overflow-hidden rounded-[18px] border border-[#e4e5ee] bg-white shadow-[0_8px_25px_rgba(48,38,94,0.03)]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-3 sm:px-5 sm:py-[18px]">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-[#20263e]">Candidate directory</h2>
+            <small className="text-xs text-[#68738a]">
+              {candidates.length} candidate{candidates.length === 1 ? '' : 's'} in your database
+            </small>
+          </div>
+          <div className="flex gap-1.5" role="group" aria-label="Show candidates as">
+            {(['table', 'cards'] as const).map(mode => (
+              <Button
+                key={mode}
+                size="sm"
+                variant="outline"
+                aria-pressed={view === mode}
+                onClick={() => setView(mode)}
+                className={cn('h-8 gap-1.5 rounded-[9px] text-xs', view === mode && 'border-[#7045d5] bg-[#7045d5] text-white hover:bg-[#6239c4] hover:text-white')}
+              >
+                {mode === 'table' ? <List className="h-3.5 w-3.5" /> : <LayoutGrid className="h-3.5 w-3.5" />}
+                {mode === 'table' ? 'Table' : 'Cards'}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex gap-[5px] overflow-x-auto px-3 pb-2.5 sm:px-5 sm:pb-3" role="group" aria-label="Which candidates">
+          {(
+            [
+              ['all', 'All candidates'],
+              ['pool', 'Talent pool'],
+              ['applied', 'With applications'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={tab === key}
+              onClick={() => setTab(key)}
+              className={cn(
+                'shrink-0 rounded-[9px] px-3 py-2 text-sm font-semibold transition-colors',
+                tab === key ? 'bg-[#ede6ff] text-[#6840c5]' : 'bg-[#f5f5fa] text-[#38405a] hover:bg-[#ede6ff]',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-y border-[#ececf4] bg-[#fafafe] px-3 py-3 sm:px-5">
+          <div className="relative min-w-full flex-1 sm:min-w-[220px] sm:max-w-[370px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#68738a]" />
+            <Input
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+              placeholder="Search name, role, mobile, email or company…"
+              aria-label="Search candidates"
+              className="bg-white pl-8"
+            />
+          </div>
+          <Select value={source} onValueChange={setSource}>
+            <SelectTrigger aria-label="Source" className="w-auto min-w-[150px] bg-white">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              <SelectItem value="all">All sources</SelectItem>
+              {RECRUITMENT_SOURCES.map(value => (
+                <SelectItem key={value} value={value}>
+                  {value}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={sort} onValueChange={value => setSort(value as CandidateSort)}>
+            <SelectTrigger aria-label="Sort candidates" className="w-auto min-w-[160px] bg-white">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="new">Newest first</SelectItem>
+              <SelectItem value="name">Name A–Z</SelectItem>
+              <SelectItem value="experience">Experience high–low</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-10 gap-1.5 bg-white"
+            disabled={!filtersOn}
+            onClick={() => {
               setSearch('');
               setSource('all');
-              setPoolOnly(false);
+              setTab('all');
+              setSort('new');
             }}
           >
-            <Select value={source} onValueChange={setSource}>
-              <SelectTrigger aria-label="Source"><SelectValue /></SelectTrigger>
-              <SelectContent className="max-h-64">
-                <SelectItem value="all">All sources</SelectItem>
-                {RECRUITMENT_SOURCES.map(value => (
-                  <SelectItem key={value} value={value}>{value}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <label className="flex items-center gap-2">
-              <Checkbox checked={poolOnly} onCheckedChange={value => setPoolOnly(value === true)} />
-              <span className="text-sm">Talent pool only</span>
-            </label>
-          </FilterBar>
-        }
-      >
-        <div className="p-3 sm:p-0">
-          <HrDataList
-            frameless
-            rows={filtered}
-            columns={columns}
-            rowClassName={row => (row.doNotHire ? 'bg-rose-50/40' : undefined)}
-            empty={
-              <HrEmptyState
-                icon={Users}
-                title="No candidates match"
-                description="Add a candidate once and apply them to as many requirements as you need."
-                action={
-                  permissions.can('Add', 'Candidates') ? (
-                    <Button size="sm" className="gap-2" onClick={() => setAddOpen(true)}>
-                      <Plus className="h-4 w-4" /> Add Candidate
-                    </Button>
-                  ) : undefined
-                }
-              />
-            }
-          />
+            <RotateCcw className="h-3.5 w-3.5" /> Reset
+          </Button>
         </div>
-      </TableCard>
+
+        {view === 'table' ? (
+          <div className="p-3 sm:p-0">
+            <HrDataList frameless rows={filtered} columns={columns} rowClassName={row => (row.doNotHire ? 'bg-rose-50/40' : undefined)} empty={empty} />
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="p-6">{empty}</div>
+        ) : (
+          <div className="grid grid-cols-1 gap-[13px] p-3 sm:grid-cols-2 sm:p-[18px] xl:grid-cols-3 2xl:grid-cols-4">
+            {filtered.map(row => (
+              <article key={row.id} className={cn('min-w-0 rounded-[15px] border border-[#e5e5ef] p-4', row.doNotHire && 'bg-rose-50/40')}>
+                {person(row)}
+                <div className="mt-3 min-w-0">
+                  <span className="block truncate font-semibold text-[#20263e]">{row.currentDesignation || '—'}</span>
+                  <span className="block truncate text-[11.5px] text-[#68738a]">{row.currentCompany || ''}</span>
+                </div>
+                <dl className="my-4 grid grid-cols-2 gap-2">
+                  <div>
+                    <dt className="text-[11px] text-[#68738a]">Experience</dt>
+                    <dd className="font-semibold">{row.totalExperienceYears ? `${row.totalExperienceYears} yrs` : '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#68738a]">Expected CTC</dt>
+                    <dd className="font-semibold">
+                      <SensitiveMoney value={row.expectedCtc} canView={permissions.canViewSalary} />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#68738a]">Notice</dt>
+                    <dd className="font-semibold">{row.noticePeriodDays ? `${row.noticePeriodDays} days` : '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#68738a]">Applications</dt>
+                    <dd className="font-semibold tabular-nums">{applicationCounts.get(row.id) || 0}</dd>
+                  </div>
+                </dl>
+                <span className="block truncate text-[11.5px] text-[#68738a]">{[row.mobile, row.email].filter(Boolean).join(' · ') || '—'}</span>
+                <div className="mt-2">{flags(row)}</div>
+                <div className="mt-3.5">{rowActions(row)}</div>
+              </article>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-between gap-2 px-3 py-3.5 text-xs text-[#68738a] sm:px-5">
+          <span>
+            Showing {filtered.length} of {candidates.length} candidate{candidates.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      </section>
 
       <AddCandidateDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} settings={settings} />
 
       <DoNotHireDialog candidate={flagFor} onClose={() => setFlagFor(null)} settings={settings} />
       <SendDocumentLinkDialog candidate={linkFor} onClose={() => setLinkFor(null)} />
+      {poolFor && (
+        <AddToPoolDialog
+          key={poolFor.id}
+          open
+          onOpenChange={open => !open && setPoolFor(null)}
+          candidates={candidates}
+          categories={poolCategories}
+          settings={settings}
+          initialCandidateId={poolFor.id}
+        />
+      )}
     </div>
   );
 }

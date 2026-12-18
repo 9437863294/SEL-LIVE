@@ -860,8 +860,7 @@
   .dark :where(.bg-emerald-200\/50:not(.keep-light, .keep-light *)) {
     background-color: rgb(16 185 129 / 0.156);
   }
-  .dark :where(.border-emerald-200:not(.keep-light, .keep-light *)),
-  .dark :where(.border-emerald-200\/80:not(.keep-light, .keep-light *)) {
+  .dark :where(.border-emerald-200:not(.keep-light, .keep-light *)) {
     border-color: rgb(16 185 129 / 0.400);
   }
   .dark :where(.ring-emerald-200:not(.keep-light, .keep-light *)),

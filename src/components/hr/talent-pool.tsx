@@ -342,23 +342,29 @@ export default function TalentPool() {
   );
 }
 
-function AddToPoolDialog({
+/**
+ * Adds a candidate to the talent pool. Exported for the Candidate Database's row menu, which opens it
+ * with `initialCandidateId` already chosen (mount it with a `key` per candidate so the choice resets).
+ */
+export function AddToPoolDialog({
   open,
   onOpenChange,
   candidates,
   categories,
   settings,
+  initialCandidateId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   candidates: Candidate[];
   categories: string[];
   settings: HrSettings;
+  initialCandidateId?: string;
 }) {
   const { toast } = useToast();
   const { actor } = useHrConfig();
   const fields = useHrFormFields(settings, TALENT_POOL_ADD_FORM);
-  const [candidateId, setCandidateId] = useState('');
+  const [candidateId, setCandidateId] = useState(initialCandidateId || '');
   const [category, setCategory] = useState('');
   const [reason, setReason] = useState('');
   const [search, setSearch] = useState('');
@@ -366,11 +372,14 @@ function AddToPoolDialog({
 
   const available = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return candidates
+    const list = candidates
       .filter(row => !row.doNotHire)
       .filter(row => (term ? [row.name, row.mobile, row.currentDesignation].filter(Boolean).join(' ').toLowerCase().includes(term) : true))
       .slice(0, 50);
-  }, [candidates, search]);
+    // The chosen candidate stays listed even when the first 50 do not include them.
+    const chosen = candidates.find(row => row.id === candidateId);
+    return chosen && !list.includes(chosen) ? [chosen, ...list] : list;
+  }, [candidates, search, candidateId]);
 
   const submit = async () => {
     if (!actor) return;
