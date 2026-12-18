@@ -751,8 +751,7 @@
   .dark :where(.bg-green-50:not(.keep-light, .keep-light *)) {
     background-color: rgb(34 197 94 / 0.120);
   }
-  .dark :where(.bg-green-50\/50:not(.keep-light, .keep-light *)),
-  .dark :where(.bg-green-50\/60:not(.keep-light, .keep-light *)) {
+  .dark :where(.bg-green-50\/50:not(.keep-light, .keep-light *)) {
     background-color: rgb(34 197 94 / 0.072);
   }
   .dark :where(.bg-green-50\/70:not(.keep-light, .keep-light *)) {
