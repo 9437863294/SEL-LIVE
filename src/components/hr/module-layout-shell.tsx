@@ -43,6 +43,20 @@ type NavItem = {
 
 const dashboardMatch = (path: string) => path === '/hr' || path === '/hr/dashboard';
 
+/** A candidate's documents page is part of Pre-Joining, so its sidebar entry stays highlighted there. */
+const preJoiningMatch = (path: string) =>
+  path === '/hr/pre-joining' || path.startsWith('/hr/pre-joining/') || path.startsWith('/hr/documents/');
+
+/**
+ * Pages with no sidebar entry of their own, and the permission (View on one of these resources)
+ * that opens them. Without an entry here such a page is refused to everyone, because the page gate
+ * only knows sidebar entries. A candidate's documents page (/hr/documents/[candidateId]) is opened
+ * from Pre-Joining and from the Candidates list, and holds their documents: Pre-Joining › View.
+ */
+const EXTRA_PAGES: Array<{ prefix: string; resources: string[] }> = [
+  { prefix: '/hr/documents/', resources: ['Pre-Joining'] },
+];
+
 /**
  * Navigation grouped exactly as spec section 62 lays it out — Manpower, then Recruitment, then
  * Talent, then Reports and Settings — which is also the order a vacancy actually travels.
@@ -63,7 +77,7 @@ const navItems: NavItem[] = [
   { id: 'my-interviews', href: '/hr/interviews/my', label: 'My Interviews', resource: 'My Interviews', icon: UserRound, tone: 'purple', group: 'recruitment' },
   { id: 'selection', href: '/hr/selection', label: 'Selection', resource: 'Selection', icon: BadgeCheck, tone: 'lime', group: 'recruitment' },
   { id: 'offers', href: '/hr/offers', label: 'Offers', resource: 'Offers', icon: FileSignature, tone: 'orange', group: 'recruitment' },
-  { id: 'pre-joining', href: '/hr/pre-joining', label: 'Pre-Joining', resource: 'Pre-Joining', icon: FileText, tone: 'rose', group: 'recruitment' },
+  { id: 'pre-joining', href: '/hr/pre-joining', label: 'Pre-Joining', resource: 'Pre-Joining', icon: FileText, tone: 'rose', group: 'recruitment', match: preJoiningMatch },
   { id: 'joining', href: '/hr/joining', label: 'Joining', resource: 'Joining', icon: UserPlus, tone: 'green', group: 'recruitment' },
 
   { id: 'talent-pool', href: '/hr/talent-pool', label: 'Talent Pool', resource: 'Talent Pool', icon: Sparkles, tone: 'yellow', group: 'talent' },
@@ -140,6 +154,9 @@ export default function HrLayoutShell({ children }: { children: React.ReactNode 
     // prefix; 'My HR Tasks' is a view of work the user already has permission to act on.
     safePathname === '/hr/tasks' ||
     ALWAYS_VISIBLE.some(href => safePathname.startsWith(href)) ||
+    EXTRA_PAGES.some(
+      page => safePathname.startsWith(page.prefix) && page.resources.some(resource => can('View', `${HR_PERMISSION_MODULE}.${resource}`)),
+    ) ||
     visibleItems.some(item => matchesPath(safePathname, item.href));
 
   // The phone's bottom bar: the day-to-day screens, raising a requirement in the middle, and
