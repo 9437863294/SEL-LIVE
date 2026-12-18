@@ -379,9 +379,13 @@ export function HrDocumentSettings({
               <Input disabled={!canEdit || linkOff} value={portal.welcomeLine} placeholder="Welcome to the team" onChange={event => setPortal({ welcomeLine: event.target.value })} />
             </div>
             <div className="min-w-0">
-              <Caption label="Company card headline" tip="The headline on the dark company card beside the documents. Each sentence goes on its own line." />
+              <Caption label="Banner caption" tip="The line over the animated skyline in the candidate page’s welcome banner." />
               <Input disabled={!canEdit || linkOff} value={portal.companyHeadline} placeholder="Building connections. Powering progress." onChange={event => setPortal({ companyHeadline: event.target.value })} />
             </div>
+          </div>
+          <div className="min-w-0">
+            <Caption label="About panel headline" tip="The headline of the dark “About” panel beside the documents, above your tagline and head-office address." />
+            <Input disabled={!canEdit || linkOff} value={portal.aboutHeadline} placeholder="Engineering a connected tomorrow." onChange={event => setPortal({ aboutHeadline: event.target.value })} />
           </div>
           <div className="min-w-0">
             <Caption label="Need assistance text" tip="Shown under “Need assistance?” with the contact details below." />

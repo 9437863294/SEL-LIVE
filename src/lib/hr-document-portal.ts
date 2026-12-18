@@ -266,8 +266,10 @@ export interface HrDocumentPortalSettings {
   welcomeFrom: DocumentPortalWelcomeFrom;
   /** The small line above "Hello {name}" once the candidate is welcomed as a new joiner. */
   welcomeLine: string;
-  /** The headline on the company card beside the documents. */
+  /** The caption over the animated skyline in the welcome banner. */
   companyHeadline: string;
+  /** The headline of the "About" panel beside the documents. */
+  aboutHeadline: string;
   /** The "Need assistance?" text under the contact details. */
   supportText: string;
   /** Shown on the page as "Questions? Contact …"; blank uses the company profile's contact. */
@@ -310,8 +312,9 @@ export const DEFAULT_DOCUMENT_PORTAL_SETTINGS: HrDocumentPortalSettings = {
   pageIntro:
     'Please upload the documents listed below. Start with the ones marked “Needed first”. You can come back to this page any time before the link expires.',
   welcomeFrom: 'appointment',
-  welcomeLine: 'Welcome to the team',
+  welcomeLine: 'A new chapter starts here',
   companyHeadline: 'Building connections. Powering progress.',
+  aboutHeadline: 'Engineering a connected tomorrow.',
   supportText: 'Contact your HR representative if you have questions about the documents or need help uploading.',
   contactName: '',
   contactEmail: '',
@@ -355,6 +358,7 @@ export function sanitizeDocumentPortalSettings(raw: unknown): HrDocumentPortalSe
         : base.welcomeFrom,
     welcomeLine: text(saved.welcomeLine, base.welcomeLine),
     companyHeadline: text(saved.companyHeadline, base.companyHeadline),
+    aboutHeadline: text(saved.aboutHeadline, base.aboutHeadline),
     supportText: text(saved.supportText, base.supportText),
     contactName: text(saved.contactName, base.contactName).trim(),
     contactEmail: text(saved.contactEmail, base.contactEmail).trim(),
@@ -498,7 +502,7 @@ export interface DocumentPortalView {
   allowedKinds: DocumentFileKind[];
   contact: { name: string; email: string; phone: string };
   /** HR Settings › Documents › candidate page wording. */
-  texts: { welcome: string; headline: string; support: string };
+  texts: { welcome: string; headline: string; about: string; support: string };
   /**
    * Whether the page speaks to a new joiner (welcome, joining date, onboarding journey) — only from
    * the stage HR Settings › Documents names. False: a plain document request.

@@ -296,6 +296,7 @@ export function buildDocumentPortalView(input: {
     texts: {
       welcome: input.settings.welcomeLine,
       headline: input.settings.companyHeadline,
+      about: input.settings.aboutHeadline,
       support: input.settings.supportText,
     },
     submittedAt: input.portal.submittedAt || null,
