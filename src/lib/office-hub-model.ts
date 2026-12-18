@@ -338,6 +338,8 @@ export interface OfficeHubMeeting extends OfficeHubAuditFields {
   location?: string | null;
   room?: string | null;
   address?: string | null;
+  /** A map link for the venue (Google Maps), sent beside the place in every invitation. */
+  mapUrl?: string | null;
 
   organizerId: string;
   organizerName: string;

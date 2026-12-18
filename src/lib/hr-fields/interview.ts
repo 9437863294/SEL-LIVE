@@ -30,7 +30,12 @@ export const INTERVIEW_SCHEDULE_FORM = defineHrForm({
     },
     { key: 'scheduledAt', label: 'Date & time', locked: true, note: 'The panel is notified of this time.' },
     { key: 'durationMinutes', label: 'Duration (minutes)', note: '45 minutes when hidden or left blank.' },
-    { key: 'location', label: 'Venue', note: 'Asked for in-person, walk-in and hybrid interviews.' },
+    { key: 'location', label: 'Venue', note: 'Asked for in-person, walk-in and hybrid interviews. Starts from HR Settings › Interviews › Default venue.' },
+    {
+      key: 'locationMapUrl',
+      label: 'Map link',
+      note: 'A Google Maps link to the venue, sent with the address in the candidate’s and the panel’s invitations. Starts from HR Settings › Interviews.',
+    },
     {
       key: 'meetingLink',
       label: 'Meeting link',

@@ -593,6 +593,8 @@ export interface Interview extends HrAuditFields {
   durationMinutes?: number;
   /** The venue, for in-person, walk-in and hybrid interviews. */
   location?: string;
+  /** A map link to the venue (Google Maps), sent with it in the invitations. */
+  locationMapUrl?: string;
   /** The video link: typed, or the Google Meet link Office Hub created. */
   meetingLink?: string;
   /**
@@ -1125,6 +1127,11 @@ export interface HrInterviewOfficeHubSettings {
   meetingType: string;
   /** Filled in as the venue of a new in-person or hybrid interview. */
   defaultVenue: string;
+  /**
+   * A Google Maps link to the default venue, filled in beside it on a new interview and sent with the
+   * address in the candidate's and the panel's invitations.
+   */
+  venueMapUrl: string;
 }
 
 export const DEFAULT_INTERVIEW_OFFICE_HUB_SETTINGS: HrInterviewOfficeHubSettings = {
@@ -1139,7 +1146,8 @@ export const DEFAULT_INTERVIEW_OFFICE_HUB_SETTINGS: HrInterviewOfficeHubSettings
   joinAccess: 'invited',
   reminderOffsets: [1440, 60],
   meetingType: 'Interview',
-  defaultVenue: '',
+  defaultVenue: 'Siddhartha Engineering Limited, Plot No 1015, NH-5, Nayapalli, Bhubaneswar, Odisha 751012',
+  venueMapUrl: 'https://maps.app.goo.gl/SnmtBCmnHbS6m83M7',
 };
 
 export interface HrSettings {

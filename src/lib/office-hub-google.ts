@@ -518,6 +518,7 @@ export interface GoogleEventInput {
         | 'location'
         | 'room'
         | 'address'
+        | 'mapUrl'
         | 'recurrence'
         | 'reminderOffsets'
         | 'meetingType'
@@ -689,6 +690,7 @@ export function googleEventDescription(input: GoogleEventInput): string {
   const text = (input.meeting.description ?? '').trim();
   if (text) parts.push(text);
   if (input.meeting.reference) parts.push(`Reference: ${input.meeting.reference}`);
+  if (input.meeting.mapUrl && input.meeting.mode !== 'Online') parts.push(`Location map: ${input.meeting.mapUrl}`);
   if (input.meetingUrl) parts.push(`Agenda, minutes and attendance: ${input.meetingUrl}`);
   parts.push('Created by Office Hub. Respond in Office Hub so attendance is recorded.');
   return parts.join('\n\n');

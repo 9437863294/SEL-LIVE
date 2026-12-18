@@ -97,6 +97,12 @@ export function viewerJoinMode(
   return remote.includes(userId) ? 'remote' : 'in-person';
 }
 
+/** A map link as stored: an http(s) address of sensible length, else null (nothing else is linked). */
+export function safeMapUrl(value: unknown): string | null {
+  const url = typeof value === 'string' ? value.trim() : '';
+  return url && url.length <= 500 && /^https?:\/\/\S+$/i.test(url) ? url : null;
+}
+
 /** The venue in one line: room, location, address. */
 export const meetingPlace = (meeting: Pick<OfficeHubMeeting, 'room' | 'location' | 'address'>): string =>
   [meeting.room, meeting.location, meeting.address].map((part) => (part || '').trim()).filter(Boolean).join(', ');
@@ -130,7 +136,7 @@ export const GUEST_NO_LINK_NOTE = 'The organiser will send you the joining detai
 export function renderGuestEmail(
   meeting: Pick<
     OfficeHubMeeting,
-    'title' | 'guestTitle' | 'date' | 'startTime' | 'endTime' | 'timeZone' | 'mode' | 'googleMeetUrl' | 'meetingUrl' | 'room' | 'location' | 'address' | 'organizerName'
+    'title' | 'guestTitle' | 'date' | 'startTime' | 'endTime' | 'timeZone' | 'mode' | 'googleMeetUrl' | 'meetingUrl' | 'room' | 'location' | 'address' | 'organizerName' | 'mapUrl'
   >,
   guest: Pick<MeetingGuest, 'name' | 'email' | 'withLink'>,
   kind: GuestEmailKind,
@@ -144,7 +150,9 @@ export function renderGuestEmail(
   const place = meetingPlace(meeting);
   const hasVenue = meeting.mode !== 'Online';
   const rows: Array<[string, string]> = [['When', when]];
+  const mapUrl = hasVenue ? safeMapUrl(meeting.mapUrl) : null;
   if (hasVenue) rows.push(['Venue', place || 'To be confirmed']);
+  if (mapUrl) rows.push(['Location map', mapUrl]);
   if (meeting.mode !== 'Offline' && withLink) rows.push(['Join online', joinUrl || 'The link will follow']);
   rows.push(['Contact', meeting.organizerName || '']);
   const note = !withLink && !hasVenue && kind !== 'cancelled' ? GUEST_NO_LINK_NOTE : '';
@@ -169,7 +177,11 @@ export function renderGuestEmail(
           .map(
             ([label, value]) =>
               `<tr><td style="padding:4px 12px 4px 0;color:#6b7280;vertical-align:top">${escapeGuestHtml(label)}</td><td style="padding:4px 0">${
-                label === 'Join online' && joinUrl ? `<a href="${escapeGuestHtml(joinUrl)}">${escapeGuestHtml(joinUrl)}</a>` : escapeGuestHtml(value)
+                label === 'Join online' && joinUrl
+                  ? `<a href="${escapeGuestHtml(joinUrl)}">${escapeGuestHtml(joinUrl)}</a>`
+                  : label === 'Location map' && mapUrl
+                    ? `<a href="${escapeGuestHtml(mapUrl)}">Open in Google Maps</a>`
+                    : escapeGuestHtml(value)
               }</td></tr>`,
           )
           .join('')}</table>`;

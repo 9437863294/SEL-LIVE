@@ -206,6 +206,12 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
  * values the screens offer: a hand-edited or older document with an unknown answer falls back to the
  * default instead of leaving the schedule form with a value none of its options matches.
  */
+/** A venue map link as stored on an interview: an http(s) address, else blank. */
+function mapUrlOf(value: string | null | undefined): string {
+  const url = (value || '').trim();
+  return /^https?:\/\/\S+$/i.test(url) ? url : '';
+}
+
 function interviewOfficeHubOverDefaults(
   base: HrSettings['interviews']['officeHub'],
   saved: Partial<HrSettings['interviews']['officeHub']> | undefined,
@@ -221,6 +227,15 @@ function interviewOfficeHubOverDefaults(
     typeof merged.candidateEmailTitle === 'string' && merged.candidateEmailTitle.trim()
       ? merged.candidateEmailTitle
       : base.candidateEmailTitle;
+  // A venue and its map left blank fall back to the shipped ones (the head office); a map link that
+  // is not an http(s) address is dropped rather than sent.
+  merged.defaultVenue = typeof merged.defaultVenue === 'string' && merged.defaultVenue.trim() ? merged.defaultVenue : base.defaultVenue;
+  merged.venueMapUrl =
+    typeof merged.venueMapUrl === 'string' && merged.venueMapUrl.trim()
+      ? /^https?:\/\/\S+$/i.test(merged.venueMapUrl.trim())
+        ? merged.venueMapUrl.trim()
+        : ''
+      : base.venueMapUrl;
   merged.reminderOffsets = Array.isArray(merged.reminderOffsets)
     ? merged.reminderOffsets.map(Number).filter(minutes => Number.isFinite(minutes) && minutes > 0)
     : base.reminderOffsets;
@@ -2464,6 +2479,8 @@ async function scheduleInterviewUnguarded(
     scheduledAt: string;
     durationMinutes?: number;
     location?: string;
+    /** A map link to the venue (Google Maps). */
+    locationMapUrl?: string;
     meetingLink?: string;
     interviewerIds: string[];
     interviewerNames?: string[];
@@ -2513,6 +2530,7 @@ async function scheduleInterviewUnguarded(
     scheduledAt: input.scheduledAt,
     durationMinutes: input.durationMinutes || 45,
     location: input.location || '',
+    locationMapUrl: mapUrlOf(input.locationMapUrl),
     meetingLink: input.meetingLink || '',
     interviewerIds: input.interviewerIds,
     interviewerNames: input.interviewerNames || [],
@@ -2581,6 +2599,7 @@ async function scheduleInterviewUnguarded(
         scheduledAt: input.scheduledAt,
         durationMinutes: input.durationMinutes || 45,
         location: input.location || '',
+        locationMapUrl: mapUrlOf(input.locationMapUrl),
         meetingLink: input.meetingLink || '',
         interviewerIds: input.interviewerIds,
         candidateAttendance: seating.candidateAttendance,
@@ -2616,7 +2635,7 @@ async function scheduleInterviewUnguarded(
             ? `You join remotely: ${link}`
             : 'You join remotely; the link will follow.'
           : venue
-            ? `At office: ${venue}`
+            ? `At office: ${venue}${mapUrlOf(input.locationMapUrl) ? ` (map: ${mapUrlOf(input.locationMapUrl)})` : ''}`
             : 'At office.';
       await notifyHr({
         event: 'interviewScheduled',

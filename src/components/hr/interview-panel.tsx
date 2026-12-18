@@ -488,6 +488,7 @@ export function ScheduleDialog({
   const [scheduledAt, setScheduledAt] = useState('');
   const [durationMinutes, setDurationMinutes] = useState('45');
   const [location, setLocation] = useState(officeHub.defaultVenue || '');
+  const [locationMapUrl, setLocationMapUrl] = useState(officeHub.venueMapUrl || '');
   const [meetingLink, setMeetingLink] = useState('');
   const [addToOfficeHub, setAddToOfficeHub] = useState(officeHub.enabled);
   const [interviewerIds, setInterviewerIds] = useState<string[]>([]);
@@ -635,7 +636,7 @@ export function ScheduleDialog({
       round,
       mode,
       durationMinutes,
-      ...(hasVenue ? { location } : {}),
+      ...(hasVenue ? { location, locationMapUrl } : {}),
       ...(hasVideo && !meetLinkMade ? { meetingLink } : {}),
     });
     if (gap) {
@@ -655,6 +656,7 @@ export function ScheduleDialog({
           scheduledAt,
           durationMinutes: Number(durationMinutes) || 45,
           location: hasVenue ? location : '',
+          locationMapUrl: hasVenue ? locationMapUrl.trim() : '',
           meetingLink: hasVideo ? meetingLink : '',
           interviewerIds,
           interviewerNames: interviewerIds.map(nameOf),
@@ -819,6 +821,24 @@ export function ScheduleDialog({
         {hasVenue && (
           <HrControlledField setting={fields.field('location')} className="sm:col-span-2">
             <Input value={location} onChange={event => setLocation(event.target.value)} placeholder="Office, site or room" />
+          </HrControlledField>
+        )}
+        {hasVenue && fields.shows('locationMapUrl') && (
+          <HrControlledField
+            setting={fields.field('locationMapUrl')}
+            className="sm:col-span-2"
+            tip="Sent with the address in the candidate’s and the panel’s invitations, as “Open in Google Maps”."
+          >
+            <Input
+              value={locationMapUrl}
+              onChange={event => setLocationMapUrl(event.target.value)}
+              placeholder="https://maps.app.goo.gl/…"
+              inputMode="url"
+              aria-invalid={Boolean(locationMapUrl.trim()) && !/^https?:\/\/\S+$/i.test(locationMapUrl.trim())}
+            />
+            {Boolean(locationMapUrl.trim()) && !/^https?:\/\/\S+$/i.test(locationMapUrl.trim()) && (
+              <p className="mt-1 text-[11px] text-rose-700">Paste the whole link, starting with https://</p>
+            )}
           </HrControlledField>
         )}
         {hasVideo && (

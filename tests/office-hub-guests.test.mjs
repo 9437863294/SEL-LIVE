@@ -10,6 +10,7 @@ import {
   officeHubEmailsGuest,
   remoteParticipantIdsOf,
   renderGuestEmail,
+  safeMapUrl,
   sanitizeParticipantJoinModes,
   viewerJoinMode,
 } from '../src/lib/office-hub-guests.ts';
@@ -147,4 +148,24 @@ test('viewerJoinMode: said on hybrid meetings, implied otherwise', () => {
   assert.equal(viewerJoinMode({ ...hybrid, remoteParticipantIds: null }, 'u1'), null, 'nothing assumed when unsaid');
   assert.equal(viewerJoinMode({ mode: 'Online', participantUserIds: [] }, 'u1'), 'remote');
   assert.equal(viewerJoinMode({ mode: 'Offline', participantUserIds: [] }, 'u1'), 'in-person');
+});
+
+test('renderGuestEmail: an at-office interview carries the address and the map link', () => {
+  const map = 'https://maps.app.goo.gl/SnmtBCmnHbS6m83M7';
+  const address = 'Siddhartha Engineering Limited, Plot No 1015, NH-5, Nayapalli, Bhubaneswar, Odisha 751012';
+  const email = renderGuestEmail(meeting({ mode: 'Offline', room: null, location: address, mapUrl: map }), { name: 'Rakesh', email: 'r@x.com', withLink: false }, 'invitation', null);
+  assert.ok(email.html.includes('Plot No 1015'), 'the address');
+  assert.ok(email.html.includes(`href="${map}"`) && email.html.includes('Open in Google Maps'), 'the map link');
+  assert.ok(email.text.includes(`Location map: ${map}`));
+  // An online meeting has no venue, so no map; a bad link is never linked.
+  assert.ok(!renderGuestEmail(meeting({ mode: 'Online', mapUrl: map }), { name: 'R', email: 'r@x.com' }, 'invitation', null).html.includes('Google Maps'));
+  assert.ok(!renderGuestEmail(meeting({ mode: 'Offline', mapUrl: 'javascript:alert(1)' }), { name: 'R', email: 'r@x.com' }, 'invitation', null).html.includes('Google Maps'));
+});
+
+test('safeMapUrl: only http(s) links are kept', () => {
+  assert.equal(safeMapUrl(' https://maps.app.goo.gl/x '), 'https://maps.app.goo.gl/x');
+  assert.equal(safeMapUrl('javascript:alert(1)'), null);
+  assert.equal(safeMapUrl('maps.app.goo.gl/x'), null);
+  assert.equal(safeMapUrl(''), null);
+  assert.equal(safeMapUrl(undefined), null);
 });

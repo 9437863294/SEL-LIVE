@@ -140,7 +140,7 @@ import { OFFICE_HUB_BASE_PATH } from './office-hub-permissions';
 import { todayInZone, type IsoDate } from './office-hub-time';
 import { registerNotificationProvider } from './office-hub-integrations';
 import { googleSyncPlan } from './office-hub-google';
-import { cleanMeetingGuests, remoteParticipantIdsOf, sanitizeParticipantJoinModes } from './office-hub-guests';
+import { cleanMeetingGuests, remoteParticipantIdsOf, safeMapUrl, sanitizeParticipantJoinModes } from './office-hub-guests';
 
 /* ── the actor ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -894,6 +894,8 @@ export interface CreateMeetingInput {
   location?: string | null;
   room?: string | null;
   address?: string | null;
+  /** A map link for the venue (see `OfficeHubMeeting.mapUrl`); anything but an http(s) address is dropped. */
+  mapUrl?: string | null;
   organizerId: string;
   organizerName: string;
   selection: ParticipantSelection;
@@ -996,6 +998,7 @@ export async function createMeeting(
     meetingUrl: input.meetingUrl ?? null,
     meetingPasscode: input.meetingPasscode ?? null,
     location: input.location ?? null,
+    mapUrl: safeMapUrl(input.mapUrl),
     room: input.room ?? null,
     address: input.address ?? null,
     organizerId: input.organizerId,
@@ -1413,6 +1416,7 @@ export async function updateMeeting(
 
   const update: Record<string, unknown> = clean({ ...patch });
   delete update.selection;
+  if (patch.mapUrl !== undefined) update.mapUrl = safeMapUrl(patch.mapUrl);
   // Join modes live on the participant rows (and, denormalised, in `remoteParticipantIds`).
   delete update.participantJoinModes;
   if (patch.guestTitle !== undefined) update.guestTitle = (patch.guestTitle || '').trim() || null;

@@ -199,7 +199,22 @@ export function HrInterviewOfficeHubSettings({
               <Label className="text-xs">Default venue</Label>
               <InfoTip label="About the default venue">Filled in on a new in-person or hybrid interview; it can be changed there.</InfoTip>
             </div>
-            <Input disabled={!canEdit} value={value.defaultVenue} placeholder="e.g. Head office, Conference room 2" onChange={event => set('defaultVenue', event.target.value)} />
+            <Input disabled={!canEdit} value={value.defaultVenue} placeholder="Company name, full address with PIN code" onChange={event => set('defaultVenue', event.target.value)} />
+          </div>
+          <div className="min-w-0">
+            <div className="flex h-4 items-center gap-1">
+              <Label className="text-xs">Venue map link</Label>
+              <InfoTip label="About the venue map link">
+                A Google Maps link to the venue. Filled in beside the venue on a new interview and sent with the address in the candidate’s and the panel’s invitations as “Open in Google Maps”.
+              </InfoTip>
+            </div>
+            <Input
+              disabled={!canEdit}
+              value={value.venueMapUrl}
+              placeholder="https://maps.app.goo.gl/…"
+              inputMode="url"
+              onChange={event => set('venueMapUrl', event.target.value)}
+            />
           </div>
         </div>
       </div>

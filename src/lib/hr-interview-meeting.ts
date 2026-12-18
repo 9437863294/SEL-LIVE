@@ -275,6 +275,7 @@ export async function createInterviewMeeting(
     | 'scheduledAt'
     | 'durationMinutes'
     | 'location'
+    | 'locationMapUrl'
     | 'meetingLink'
     | 'interviewerIds'
     | 'candidateAttendance'
@@ -323,6 +324,7 @@ export async function createInterviewMeeting(
         onlinePlatform,
         meetingUrl: typedLink || null,
         location: interviewHasVenue(interview.mode) ? (interview.location || '').trim() || null : null,
+        mapUrl: interviewHasVenue(interview.mode) ? (interview.locationMapUrl || '').trim() || null : null,
         organizerId: actor.userId,
         organizerName: actor.userName,
         selection: { userIds: interview.interviewerIds, teamIds: [], departmentIds: [] },

@@ -481,7 +481,7 @@ export function renderMeetingEmail(
   input: {
     meeting: Pick<
       OfficeHubMeeting,
-      'title' | 'date' | 'startTime' | 'endTime' | 'timeZone' | 'mode' | 'meetingUrl' | 'location' | 'room' | 'organizerName' | 'meetingType'
+      'title' | 'date' | 'startTime' | 'endTime' | 'timeZone' | 'mode' | 'meetingUrl' | 'location' | 'room' | 'organizerName' | 'meetingType' | 'mapUrl'
     >;
     recipientName: string;
     baseUrl: string;
@@ -501,6 +501,9 @@ export function renderMeetingEmail(
   const details = [
     row('When', when),
     row('Where', where),
+    ...(meeting.mode !== 'Online' && meeting.mapUrl && /^https?:\/\//i.test(meeting.mapUrl)
+      ? [row('Map', `<a href="${meeting.mapUrl.replace(/"/g, '%22')}">Open in Google Maps</a>`)]
+      : []),
     row('Organizer', meeting.organizerName),
     row('Type', meeting.meetingType),
   ].join('');

@@ -480,6 +480,15 @@ export default function MeetingDetailPage() {
                 icon={MapPin}
                 title={`You're at the venue: ${meetingPlace(meeting) || 'to be confirmed'}`}
                 description="Whoever joins remotely uses the video link."
+                action={
+                  meeting.mapUrl ? (
+                    <Button asChild size="sm" variant="outline">
+                      <a href={meeting.mapUrl} target="_blank" rel="noopener noreferrer">
+                        Open map
+                      </a>
+                    </Button>
+                  ) : undefined
+                }
               />
             );
           }

@@ -153,6 +153,16 @@ export default function MyInterviews() {
                         : 'You join remotely — the link will follow'
                       : `At office — ${venue || 'venue to be confirmed'}`}
                 </span>
+                {!remote && !byPhone && interview.locationMapUrl && (
+                  <a
+                    href={interview.locationMapUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 font-medium text-indigo-700 hover:underline"
+                  >
+                    Map
+                  </a>
+                )}
               </div>
             </div>
 
