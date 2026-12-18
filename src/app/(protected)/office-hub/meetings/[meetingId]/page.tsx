@@ -99,6 +99,7 @@ import {
   getMom,
 } from '@/lib/office-hub-service';
 import { syncGoogleMeet } from '@/lib/office-hub-google-client';
+import { guestGetsLink, meetingPlace, viewerJoinMode } from '@/lib/office-hub-guests';
 import { useOfficeHub, useOfficeHubAction, useOfficeHubQuery } from '@/components/office-hub/hooks';
 import {
   MeetingModeBadge,
@@ -435,6 +436,56 @@ export default function MeetingDetailPage() {
         />
       )}
 
+      {/*
+        A hybrid meeting tells each participant where they sit: the joining link up front for whoever
+        joins remotely, the venue for whoever comes in. Only when the organiser said (an interview's
+        panel, from HR); otherwise nothing is assumed.
+      */}
+      {meeting.mode === 'Hybrid' &&
+        meeting.status !== 'Cancelled' &&
+        meeting.status !== 'Completed' &&
+        (() => {
+          // My own invitation row is exact (a participant nobody placed has none); the meeting's
+          // remote list is the fallback while the rows load.
+          const myRow = participants.find((participant) => participant.userId === viewer.userId);
+          const mine = myRow ? myRow.joinMode ?? null : viewerJoinMode(meeting, viewer.userId);
+          if (mine === 'remote') {
+            return (
+              <OfficeHubCallout
+                tone="indigo"
+                icon={Video}
+                title="You join remotely"
+                description={
+                  join?.canJoin && join.url
+                    ? 'Join by the video link. The others meet at the venue.'
+                    : join?.reason ?? 'The joining link is not ready yet.'
+                }
+                action={
+                  join?.canJoin && join.url ? (
+                    <Button size="sm" asChild className="gap-1.5">
+                      <a href={join.url} target="_blank" rel="noopener noreferrer">
+                        <Video className="h-3.5 w-3.5" />
+                        Join meeting
+                      </a>
+                    </Button>
+                  ) : undefined
+                }
+              />
+            );
+          }
+          if (mine === 'in-person') {
+            return (
+              <OfficeHubCallout
+                tone="indigo"
+                icon={MapPin}
+                title={`You're at the venue: ${meetingPlace(meeting) || 'to be confirmed'}`}
+                description="Whoever joins remotely uses the video link."
+              />
+            );
+          }
+          return null;
+        })()}
+
       {/* A participant whose own zone differs sees what their clock will read (§59). */}
       {viewerZone?.shifted && (
         <OfficeHubCallout
@@ -567,10 +618,20 @@ export default function MeetingDetailPage() {
                 <OfficeHubField label="Guests">
                   <div className="space-y-0.5">
                     {meeting.externalGuests!.map(guest => (
-                      <p key={guest.email} className="break-all">
+                      <div key={guest.email} className="break-all">
                         {guest.name}
                         {guest.name !== guest.email && <span className="text-muted-foreground"> · {guest.email}</span>}
-                      </p>
+                        {meeting.mode !== 'Offline' && (
+                          <span
+                            className={cn(
+                              'ml-1.5 inline-flex whitespace-nowrap rounded-full px-1.5 py-px text-[10.5px] font-medium',
+                              guestGetsLink(guest) ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-600',
+                            )}
+                          >
+                            {guestGetsLink(guest) ? 'Gets the link' : 'Venue details only'}
+                          </span>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </OfficeHubField>

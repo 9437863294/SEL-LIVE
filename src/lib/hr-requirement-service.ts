@@ -110,7 +110,9 @@ import {
   type SelectionProposal,
   type StageApproverContext,
 } from '@/lib/hr-requirement';
-import type { HrDocKind } from '@/lib/hr-policy';
+import type { CandidateInviteChoice, HrDocKind, InterviewAttendance } from '@/lib/hr-policy';
+import { sanitizeDocumentPortalSettings } from '@/lib/hr-document-portal';
+import { resolveInterviewSeating } from '@/lib/hr-interview-meeting';
 
 /**
  * Write-side service for HR Requirement Management.
@@ -182,17 +184,47 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
       appointmentLetter: sanitizeOfferLetterTemplate(saved.offers?.appointmentLetter, DEFAULT_APPOINTMENT_LETTER_TEMPLATE),
       email: sanitizeOfferEmailSettings(saved.offers?.email),
     },
-    documents: { ...base.documents, ...(saved.documents || {}) },
+    documents: {
+      ...base.documents,
+      ...(saved.documents || {}),
+      portal: sanitizeDocumentPortalSettings(saved.documents?.portal),
+    },
     interviews: {
       ...base.interviews,
       ...(saved.interviews || {}),
-      officeHub: { ...base.interviews.officeHub, ...(saved.interviews?.officeHub || {}) },
+      officeHub: interviewOfficeHubOverDefaults(base.interviews.officeHub, saved.interviews?.officeHub),
     },
     notifications: { ...base.notifications, ...(saved.notifications || {}) },
     referrals: { ...base.referrals, ...(saved.referrals || {}) },
     masters: mastersOverDefaults(base.masters, saved.masters),
     fields: { ...(saved.fields || {}) },
   };
+}
+
+/**
+ * HR Settings › Interviews › Office Hub meetings over the shipped values, the choices held to the
+ * values the screens offer: a hand-edited or older document with an unknown answer falls back to the
+ * default instead of leaving the schedule form with a value none of its options matches.
+ */
+function interviewOfficeHubOverDefaults(
+  base: HrSettings['interviews']['officeHub'],
+  saved: Partial<HrSettings['interviews']['officeHub']> | undefined,
+): HrSettings['interviews']['officeHub'] {
+  const merged = { ...base, ...(saved || {}) };
+  const oneOf = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
+    allowed.includes(value as T) ? (value as T) : fallback;
+  merged.candidateLinkDefault = oneOf(merged.candidateLinkDefault, ['auto', 'ask', 'always', 'never'] as const, base.candidateLinkDefault);
+  merged.defaultCandidateAttendance = oneOf(merged.defaultCandidateAttendance, ['office', 'remote'] as const, base.defaultCandidateAttendance);
+  merged.defaultPanelAttendance = oneOf(merged.defaultPanelAttendance, ['office', 'remote'] as const, base.defaultPanelAttendance);
+  merged.joinAccess = oneOf(merged.joinAccess, ['invited', 'open'] as const, base.joinAccess);
+  merged.candidateEmailTitle =
+    typeof merged.candidateEmailTitle === 'string' && merged.candidateEmailTitle.trim()
+      ? merged.candidateEmailTitle
+      : base.candidateEmailTitle;
+  merged.reminderOffsets = Array.isArray(merged.reminderOffsets)
+    ? merged.reminderOffsets.map(Number).filter(minutes => Number.isFinite(minutes) && minutes > 0)
+    : base.reminderOffsets;
+  return merged;
 }
 
 /**
@@ -2435,6 +2467,12 @@ async function scheduleInterviewUnguarded(
     meetingLink?: string;
     interviewerIds: string[];
     interviewerNames?: string[];
+    /** Where the candidate sits; defaults to what the mode implies. */
+    candidateAttendance?: InterviewAttendance;
+    /** Where each panel member sits, by user id — asked on a hybrid interview. */
+    panelAttendance?: Record<string, InterviewAttendance>;
+    /** What the candidate is emailed; defaults from HR Settings › Interviews. */
+    candidateInvite?: CandidateInviteChoice;
     /** Raise an Office Hub meeting for it; defaults to HR Settings › Interviews. */
     addToOfficeHub?: boolean;
   },
@@ -2452,6 +2490,10 @@ async function scheduleInterviewUnguarded(
   if (requirement && !isRecruitingStatus(requirement.status)) {
     throw new HrControlError('Interviews cannot be scheduled against a requirement that is not recruiting.');
   }
+
+  const settings = await loadHrSettings(acting.organizationId);
+  // Who sits where, and what the candidate is emailed: the form's answers over HR Settings' defaults.
+  const seating = resolveInterviewSeating(input, settings.interviews.officeHub);
 
   const interviewNumber = await allocateHrNumber(acting.organizationId, 'interview');
   const roundNumber = input.roundNumber || (Number(application.interviewCount) || 0) + 1;
@@ -2474,6 +2516,9 @@ async function scheduleInterviewUnguarded(
     meetingLink: input.meetingLink || '',
     interviewerIds: input.interviewerIds,
     interviewerNames: input.interviewerNames || [],
+    candidateAttendance: seating.candidateAttendance,
+    panelAttendance: seating.panelAttendance,
+    candidateInvite: seating.candidateInvite,
     expectedFeedbackCount: input.interviewerIds.length,
     status: 'SCHEDULED',
     ...withCreateAudit(acting),
@@ -2504,10 +2549,14 @@ async function scheduleInterviewUnguarded(
     requirementId: application.requirementId,
     action: 'Interview scheduled',
     summary: `${input.round} for ${application.candidateName} on ${input.scheduledAt}`,
-    newValue: { interviewers: input.interviewerIds, mode: input.mode },
+    newValue: {
+      interviewers: input.interviewerIds,
+      mode: input.mode,
+      candidateAttendance: seating.candidateAttendance,
+      panelAttendance: seating.panelAttendance,
+      candidateInvite: seating.candidateInvite,
+    },
   });
-
-  const settings = await loadHrSettings(acting.organizationId);
 
   /*
    * The interview's Office Hub meeting: in person, online (with a Meet link) or hybrid, the panel as
@@ -2534,6 +2583,9 @@ async function scheduleInterviewUnguarded(
         location: input.location || '',
         meetingLink: input.meetingLink || '',
         interviewerIds: input.interviewerIds,
+        candidateAttendance: seating.candidateAttendance,
+        panelAttendance: seating.panelAttendance,
+        candidateInvite: seating.candidateInvite,
       },
       settings,
       acting,
@@ -2551,18 +2603,34 @@ async function scheduleInterviewUnguarded(
   }
 
   // The panel hears from Office Hub when it raised the meeting (with the link and the calendar
-  // entry); otherwise from HR, as before.
-  if (!officeHubMeetingId) await notifyHr({
-    event: 'interviewScheduled',
-    settings,
-    organizationId: acting.organizationId,
-    recipients: { userIds: input.interviewerIds },
-    title: `Interview scheduled: ${application.candidateName}`,
-    body: `${input.round} on ${input.scheduledAt} (${input.mode}) for ${application.designation || 'a role'} — ${application.requirementNumber}.`,
-    link: '/hr/interviews/my',
-    itemId: ref.id,
-    itemRef: interviewNumber,
-  });
+  // entry); otherwise from HR — those at the office told the venue, those remote the link.
+  if (!officeHubMeetingId) {
+    const venue = (input.location || '').trim();
+    const link = (input.meetingLink || '').trim();
+    for (const place of ['office', 'remote'] as const) {
+      const userIds = input.interviewerIds.filter(userId => seating.panelAttendance[userId] === place);
+      if (!userIds.length) continue;
+      const where =
+        place === 'remote'
+          ? link
+            ? `You join remotely: ${link}`
+            : 'You join remotely; the link will follow.'
+          : venue
+            ? `At office: ${venue}`
+            : 'At office.';
+      await notifyHr({
+        event: 'interviewScheduled',
+        settings,
+        organizationId: acting.organizationId,
+        recipients: { userIds },
+        title: `Interview scheduled: ${application.candidateName}`,
+        body: `${input.round} on ${input.scheduledAt} for ${application.designation || 'a role'} — ${application.requirementNumber}. ${where}`,
+        link: '/hr/interviews/my',
+        itemId: ref.id,
+        itemRef: interviewNumber,
+      });
+    }
+  }
 
   await refreshRequirementCounters(application.requirementId);
   return { id: ref.id, interviewNumber, officeHubMeetingId, warnings };

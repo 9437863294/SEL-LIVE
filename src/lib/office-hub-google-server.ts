@@ -1337,9 +1337,11 @@ export async function syncMeetingToGoogle(input: {
     };
   });
   // Outside guests (an interview's candidate): on the event too, so Google sends them the
-  // invitation and lets them into a Meet that only invited people may enter.
+  // invitation and lets them into a Meet that only invited people may enter. Not a guest told the
+  // venue only (withLink: false): Google's invitation always carries the Meet link, so Office Hub
+  // emails that guest itself, without it.
   for (const guest of Array.isArray(meeting.externalGuests) ? meeting.externalGuests : []) {
-    if (guest && typeof guest.email === 'string' && guest.email.includes('@')) {
+    if (guest && typeof guest.email === 'string' && guest.email.includes('@') && guest.withLink !== false) {
       attendees.push({ email: guest.email, name: typeof guest.name === 'string' ? guest.name : null, attendanceRole: 'Required' });
     }
   }

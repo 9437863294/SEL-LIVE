@@ -1,16 +1,23 @@
 'use client';
 
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
 import {
+  CANDIDATE_INVITE_LABELS,
+  INTERVIEW_ATTENDANCE_LABELS,
+  INTERVIEW_MODE_LABELS,
+  defaultCandidateInvite,
   interviewHasVenue,
   interviewHasVideo,
   interviewMeetingMode,
   interviewMeetingSlot,
+  interviewerAttendance,
+  type CandidateInviteChoice,
+  type HrInterviewOfficeHubSettings,
   type HrSettings,
   type Interview,
+  type InterviewAttendance,
+  type InterviewMode,
 } from '@/lib/hr-requirement';
-import type { OfficeHubPerson } from '@/lib/office-hub-model';
+import type { MeetingGuest, OfficeHubPerson, ParticipantJoinMode } from '@/lib/office-hub-model';
 
 /**
  * An HR interview as an Office Hub meeting.
@@ -23,11 +30,168 @@ import type { OfficeHubPerson } from '@/lib/office-hub-model';
  * meeting the same way.
  *
  * Office Hub stays the one place that writes meetings: this module calls its service rather than
- * writing meeting documents itself. It is loaded on demand, so HR's screens do not carry Office Hub
- * until somebody schedules. Nothing here throws: the interview is the record that matters, and a
- * meeting that could not be raised comes back as a warning for the scheduler, never as a failed
- * interview.
+ * writing meeting documents itself. Office Hub's service is imported on demand, so HR's screens do
+ * not carry it until somebody schedules. Nothing here throws: the interview is the record that
+ * matters, and a meeting that could not be raised comes back as a warning for the scheduler, never
+ * as a failed interview.
+ *
+ * Who sits where: on a hybrid interview the candidate and each panel member are at the office or
+ * remote, and the candidate is emailed with the meeting link, without it, or not at all, as the
+ * scheduler answered. A candidate told "without the link" goes to Office Hub as a guest with
+ * `withLink: false`, which keeps them off the Google Calendar event — Google's invitation would carry
+ * the Meet link.
+ *
+ * The decisions are the pure functions below (tested in tests/hr-interview-meeting.test.mjs);
+ * Firebase and Office Hub are imported only when a meeting is actually raised.
  */
+
+const VALID_ATTENDANCE: readonly InterviewAttendance[] = ['office', 'remote'];
+const VALID_INVITES: readonly CandidateInviteChoice[] = ['link', 'details', 'none'];
+
+/** Where everyone sits and what the candidate is told, settled for one interview. */
+export interface InterviewSeating {
+  candidateAttendance: InterviewAttendance;
+  /** One entry per interviewer, nobody else. */
+  panelAttendance: Record<string, InterviewAttendance>;
+  candidateInvite: CandidateInviteChoice;
+}
+
+/**
+ * Settles where the candidate and each interviewer sit, and what the candidate is emailed, from the
+ * schedule form's answers and HR Settings › Interviews › Office Hub meetings.
+ *
+ * - The mode decides for an interview that is not hybrid: everyone at the office for an in-person
+ *   or walk-in interview, everyone remote for a video or phone one — a stray answer cannot put a
+ *   "remote" interviewer on an interview that has no link.
+ * - On a hybrid interview each answer stands; one not given takes the settings' default.
+ * - The candidate's email follows the form's answer, else the settings' default (none when the
+ *   default is "ask every time" and nobody answered). There is no link to send without video, so
+ *   "with the link" becomes "without".
+ */
+export function resolveInterviewSeating(
+  input: {
+    mode: InterviewMode | string;
+    interviewerIds: readonly string[];
+    candidateAttendance?: InterviewAttendance | null;
+    panelAttendance?: Record<string, InterviewAttendance> | null;
+    candidateInvite?: CandidateInviteChoice | null;
+  },
+  config: Pick<HrInterviewOfficeHubSettings, 'inviteCandidate' | 'candidateLinkDefault' | 'defaultCandidateAttendance' | 'defaultPanelAttendance'>,
+): InterviewSeating {
+  const meetingMode = interviewMeetingMode(input.mode);
+  const hybrid = meetingMode === 'Hybrid';
+  const fixed: InterviewAttendance | null = hybrid ? null : meetingMode === 'Online' ? 'remote' : 'office';
+  const valid = (value: unknown): value is InterviewAttendance => VALID_ATTENDANCE.includes(value as InterviewAttendance);
+
+  const candidateAttendance: InterviewAttendance =
+    fixed ?? (valid(input.candidateAttendance) ? input.candidateAttendance : config.defaultCandidateAttendance === 'remote' ? 'remote' : 'office');
+
+  const panelAttendance: Record<string, InterviewAttendance> = {};
+  for (const userId of input.interviewerIds) {
+    if (!userId) continue;
+    const answer = input.panelAttendance?.[userId];
+    panelAttendance[userId] =
+      fixed ?? (valid(answer) ? answer : config.defaultPanelAttendance === 'remote' ? 'remote' : 'office');
+  }
+
+  const hasVideo = interviewHasVideo(input.mode);
+  let candidateInvite: CandidateInviteChoice =
+    (VALID_INVITES.includes(input.candidateInvite as CandidateInviteChoice) ? input.candidateInvite : null) ??
+    defaultCandidateInvite({
+      candidate: candidateAttendance,
+      hasVideo,
+      inviteCandidate: config.inviteCandidate,
+      linkDefault: config.candidateLinkDefault,
+    }) ??
+    'none';
+  if (candidateInvite === 'link' && !hasVideo) candidateInvite = 'details';
+
+  return { candidateAttendance, panelAttendance, candidateInvite };
+}
+
+/**
+ * The candidate as the meeting's outside guest: with the link, told the details only (kept off the
+ * Google event), or not on the meeting at all. Nobody without an email address.
+ */
+export function interviewCandidateGuests(
+  choice: CandidateInviteChoice,
+  candidate: { name: string; email?: string | null },
+): MeetingGuest[] {
+  const email = (candidate.email || '').trim();
+  if (choice === 'none' || !email) return [];
+  const name = (candidate.name || '').trim() || email;
+  return choice === 'details' ? [{ name, email, withLink: false }] : [{ name, email }];
+}
+
+/** Where each interviewer sits, as Office Hub's join modes. Only the panel; the organizer is left unsaid. */
+export function interviewJoinModes(interview: {
+  mode: InterviewMode | string;
+  interviewerIds: readonly string[];
+  panelAttendance?: Record<string, InterviewAttendance> | null;
+}): Record<string, ParticipantJoinMode> {
+  const modes: Record<string, ParticipantJoinMode> = {};
+  for (const userId of interview.interviewerIds) {
+    if (!userId) continue;
+    modes[userId] = interviewerAttendance(interview, userId) === 'remote' ? 'remote' : 'in-person';
+  }
+  return modes;
+}
+
+/**
+ * The title the candidate's email carries, from HR Settings' template. Tokens: {designation}
+ * {round} {candidate} {requirement}; a blank template, or one that fills to nothing, falls back to
+ * "Interview for <designation> — <round>".
+ */
+export function interviewGuestTitle(
+  template: string | null | undefined,
+  facts: { designation?: string | null; round: string; candidateName?: string | null; requirementNumber?: string | null },
+): string {
+  const values: Record<string, string> = {
+    designation: (facts.designation || '').trim() || 'the position',
+    round: (facts.round || '').trim(),
+    candidate: (facts.candidateName || '').trim(),
+    requirement: (facts.requirementNumber || '').trim(),
+  };
+  const fallback = `Interview for ${values.designation} — ${values.round}`;
+  const filled = (template || '')
+    .replace(/\{(designation|round|candidate|requirement)\}/g, (_match, key: string) => values[key] ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    // A token that filled to nothing can leave a separator hanging at either end.
+    .replace(/^(\s|—|–|-|·|,|:)+/, '')
+    .replace(/(\s|—|–|-|·|,|:)+$/, '');
+  return filled || fallback;
+}
+
+/** The meeting's description: the candidate, the position, the panel and where each sits. */
+export function interviewMeetingDescription(
+  interview: Pick<Interview, 'candidateName' | 'designation' | 'requirementNumber' | 'round' | 'mode' | 'interviewNumber' | 'interviewerIds'> & {
+    panelAttendance?: Record<string, InterviewAttendance> | null;
+  },
+  seating: Pick<InterviewSeating, 'candidateAttendance' | 'candidateInvite'>,
+  panelNames: Record<string, string>,
+): string {
+  const hybrid = interviewMeetingMode(interview.mode) === 'Hybrid';
+  const where = (place: InterviewAttendance) => INTERVIEW_ATTENDANCE_LABELS[place].toLowerCase();
+  const panel = interview.interviewerIds
+    .filter(Boolean)
+    .map(userId => {
+      const name = panelNames[userId] || 'Interviewer';
+      return hybrid ? `${name} (${where(interviewerAttendance(interview, userId))})` : name;
+    });
+  const modeLabel = INTERVIEW_MODE_LABELS[interview.mode as InterviewMode] || String(interview.mode);
+  return [
+    `Candidate: ${interview.candidateName}${hybrid ? ` (${where(seating.candidateAttendance)})` : ''}`,
+    interview.designation ? `Position: ${interview.designation}` : '',
+    interview.requirementNumber ? `Requirement: ${interview.requirementNumber}` : '',
+    `Round: ${interview.round} · ${modeLabel}`,
+    panel.length ? `Panel: ${panel.join(', ')}` : '',
+    `Candidate email: ${CANDIDATE_INVITE_LABELS[seating.candidateInvite].toLowerCase()}`,
+    `Interview: ${interview.interviewNumber} (HR & Recruitment)`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 export interface InterviewMeetingActor {
   userId: string;
@@ -48,6 +212,7 @@ export interface InterviewMeetingOutcome {
 /** The panel as Office Hub people, read from `users` — Office Hub's own directory needs its grants. */
 async function panelPeople(userIds: string[]): Promise<OfficeHubPerson[]> {
   const unique = Array.from(new Set(userIds.filter(Boolean)));
+  const [{ doc, getDoc }, { db }] = await Promise.all([import('firebase/firestore'), import('@/lib/firebase')]);
   const rows = await Promise.all(
     unique.map(async userId => {
       try {
@@ -100,13 +265,29 @@ const timeZone = () => {
 export async function createInterviewMeeting(
   interview: Pick<
     Interview,
-    'id' | 'interviewNumber' | 'candidateName' | 'designation' | 'requirementNumber' | 'round' | 'mode' | 'scheduledAt' | 'durationMinutes' | 'location' | 'meetingLink' | 'interviewerIds'
+    | 'id'
+    | 'interviewNumber'
+    | 'candidateName'
+    | 'designation'
+    | 'requirementNumber'
+    | 'round'
+    | 'mode'
+    | 'scheduledAt'
+    | 'durationMinutes'
+    | 'location'
+    | 'meetingLink'
+    | 'interviewerIds'
+    | 'candidateAttendance'
+    | 'panelAttendance'
+    | 'candidateInvite'
   >,
   settings: Pick<HrSettings, 'interviews'>,
   actor: InterviewMeetingActor,
   options: { candidateEmail?: string | null } = {},
 ): Promise<InterviewMeetingOutcome> {
   const config = settings.interviews.officeHub;
+  // Settled again here so a caller that did not answer gets the same defaults the service applies.
+  const seating = resolveInterviewSeating(interview, config);
   const typedLink = (interview.meetingLink || '').trim();
   const slot = interviewMeetingSlot(interview.scheduledAt, interview.durationMinutes);
   if (!slot) {
@@ -125,20 +306,13 @@ export async function createInterviewMeeting(
       panelPeople([actor.userId, ...interview.interviewerIds]),
     ]);
 
+    const panelNames = Object.fromEntries(people.map(person => [person.userId, person.name]));
     const result = await createMeeting(
       { userId: actor.userId, userName: actor.userName, userEmail: actor.userEmail ?? null, organizationId: actor.organizationId },
       {
         title: `Interview: ${interview.candidateName} — ${interview.round}`,
         meetingType: config.meetingType || 'Interview',
-        description: [
-          `Candidate: ${interview.candidateName}`,
-          interview.designation ? `Position: ${interview.designation}` : '',
-          interview.requirementNumber ? `Requirement: ${interview.requirementNumber}` : '',
-          `Round: ${interview.round} · ${interview.mode}`,
-          `Interview: ${interview.interviewNumber} (HR & Recruitment)`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        description: interviewMeetingDescription({ ...interview, panelAttendance: seating.panelAttendance }, seating, panelNames),
         priority: 'Medium',
         status: 'Scheduled',
         date: slot.date,
@@ -156,7 +330,14 @@ export async function createInterviewMeeting(
         tags: ['HR Interview'],
         emailInvitations: config.emailInvitations,
         joinAccess: mode === 'Offline' ? null : config.joinAccess,
-        externalGuests: config.inviteCandidate && candidateEmail ? [{ name: interview.candidateName, email: candidateEmail }] : [],
+        externalGuests: interviewCandidateGuests(seating.candidateInvite, { name: interview.candidateName, email: candidateEmail }),
+        guestTitle: interviewGuestTitle(config.candidateEmailTitle, {
+          designation: interview.designation,
+          round: interview.round,
+          candidateName: interview.candidateName,
+          requirementNumber: interview.requirementNumber,
+        }),
+        participantJoinModes: interviewJoinModes({ ...interview, panelAttendance: seating.panelAttendance }),
         hrInterviewId: interview.id,
         hrInterviewRef: interview.interviewNumber,
       },
@@ -166,7 +347,11 @@ export async function createInterviewMeeting(
     const meeting = await getMeeting(result.meetingId).catch(() => null);
     const meetingLink = (meeting?.googleMeetUrl || meeting?.meetingUrl || typedLink || '').trim();
     const warnings = [...result.warnings];
-    if (config.inviteCandidate && !candidateEmail) warnings.push('The candidate has no email address, so they were not invited.');
+    if (seating.candidateInvite !== 'none' && !candidateEmail) {
+      warnings.push('The candidate has no email address, so they were not invited.');
+    } else if (seating.candidateInvite === 'link' && !meetingLink) {
+      warnings.push('The candidate was emailed without a link — no meeting link was created. Share it once it exists.');
+    }
     return { meetingId: result.meetingId, meetingLink, warnings, error: null };
   } catch (error) {
     return { meetingId: null, meetingLink: typedLink, warnings: [], error: explain(error) };

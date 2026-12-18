@@ -222,6 +222,97 @@ export const INTERVIEW_MODE_CHOICES: Array<{ mode: InterviewMode; title: string;
   { mode: 'Hybrid', title: 'Both', detail: 'At office, plus a video link' },
 ];
 
+/** Where one person sits for an interview: at the office (the venue) or remotely (the video link). */
+export type InterviewAttendance = 'office' | 'remote';
+
+export const INTERVIEW_ATTENDANCE_LABELS: Record<InterviewAttendance, string> = {
+  office: 'At office',
+  remote: 'Remote',
+};
+
+/**
+ * What the candidate is emailed about the interview — asked on the schedule form, never assumed:
+ * `'link'` the date, time and venue (if any) with the meeting link; `'details'` the date, time and
+ * venue without the link (a candidate coming to the office while part of the panel joins by video);
+ * `'none'` nothing — HR tells them another way.
+ */
+export type CandidateInviteChoice = 'link' | 'details' | 'none';
+
+export const CANDIDATE_INVITE_LABELS: Record<CandidateInviteChoice, string> = {
+  link: 'Email with the meeting link',
+  details: 'Email without the link',
+  none: "Don't email",
+};
+
+/**
+ * How the schedule form pre-answers "send the meeting link to the candidate?" (HR Settings ›
+ * Interviews › Office Hub meetings): `'auto'` with the link when the candidate joins remotely and
+ * without it when they come to the office; `'ask'` nothing picked, so the scheduler must answer;
+ * `'always'` / `'never'` the link always / never by default.
+ */
+export type CandidateLinkDefault = 'auto' | 'ask' | 'always' | 'never';
+
+/**
+ * The interview's mode from where everyone sits: everyone at the office is `'In Person'`, everyone
+ * remote is `'Video'`, and any mix is `'Hybrid'` (a venue and a video link).
+ */
+export function interviewModeForAttendance(
+  candidate: InterviewAttendance,
+  panel: readonly InterviewAttendance[],
+): InterviewMode {
+  const everyone = [candidate, ...panel];
+  if (everyone.every(place => place === 'office')) return 'In Person';
+  if (everyone.every(place => place === 'remote')) return 'Video';
+  return 'Hybrid';
+}
+
+/**
+ * Where one panel member sits, for any interview: their own answer on a hybrid interview, else what
+ * the mode implies (everyone remote on a video or phone interview, everyone at the office otherwise).
+ */
+export function interviewerAttendance(
+  interview: { mode: InterviewMode | string; panelAttendance?: Record<string, InterviewAttendance> | null },
+  userId: string,
+): InterviewAttendance {
+  const own = interview.panelAttendance?.[userId];
+  if (own === 'office' || own === 'remote') return own;
+  return interviewMeetingMode(interview.mode) === 'Online' ? 'remote' : 'office';
+}
+
+/** Where the candidate sits, for any interview (older interviews carry no answer). */
+export function candidateAttendanceOf(interview: {
+  mode: InterviewMode | string;
+  candidateAttendance?: InterviewAttendance | null;
+}): InterviewAttendance {
+  if (interview.candidateAttendance === 'office' || interview.candidateAttendance === 'remote') return interview.candidateAttendance;
+  return interviewMeetingMode(interview.mode) === 'Online' ? 'remote' : 'office';
+}
+
+/**
+ * The schedule form's starting answer to "what is the candidate emailed?", or null when the
+ * scheduler must pick (`'ask'`). Without a video link there is no link to send, so the choice is
+ * only whether to email the details; `inviteCandidate` off means "don't email" by default.
+ */
+export function defaultCandidateInvite(input: {
+  candidate: InterviewAttendance;
+  hasVideo: boolean;
+  inviteCandidate: boolean;
+  linkDefault: CandidateLinkDefault;
+}): CandidateInviteChoice | null {
+  if (!input.inviteCandidate) return 'none';
+  if (!input.hasVideo) return 'details';
+  switch (input.linkDefault) {
+    case 'ask':
+      return null;
+    case 'always':
+      return 'link';
+    case 'never':
+      return 'details';
+    default:
+      return input.candidate === 'remote' ? 'link' : 'details';
+  }
+}
+
 /** The Office Hub meeting mode an interview runs in: a venue, a video link, or both. */
 export function interviewMeetingMode(mode: InterviewMode | string): 'Online' | 'Offline' | 'Hybrid' {
   if (mode === 'Video' || mode === 'Telephonic') return 'Online';

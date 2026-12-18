@@ -43,6 +43,24 @@ export const INTERVIEW_SCHEDULE_FORM = defineHrForm({
       note: 'Raises an Office Hub meeting for the interview. Shown when HR Settings › Interviews has Office Hub meetings on.',
     },
     { key: 'interviewerIds', label: 'Panel', locked: true, note: 'The interviewers; each gets the feedback form.' },
+    {
+      key: 'candidateAttendance',
+      label: 'Candidate joins',
+      noRequired: true,
+      note: 'Asked when the mode is Both: whether the candidate comes to the office or joins by the video link. Defaults to HR Settings › Interviews › Office Hub meetings when hidden.',
+    },
+    {
+      key: 'panelAttendance',
+      label: 'Who joins from where',
+      noRequired: true,
+      note: 'Asked when the mode is Both: At office or Remote for each interviewer. Remote interviewers join by the link from Office Hub. Defaults to HR Settings › Interviews › Office Hub meetings when hidden.',
+    },
+    {
+      key: 'candidateInvite',
+      label: 'Email the candidate',
+      noRequired: true,
+      note: 'With the meeting link, without it (date, time and venue only), or not at all. Pre-answered from HR Settings › Interviews › Office Hub meetings; when hidden, that default is used, or no email when the setting asks every time.',
+    },
   ],
 });
 

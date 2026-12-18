@@ -1,8 +1,25 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ElementType } from 'react';
 import Link from 'next/link';
-import { CalendarCheck, CalendarClock, CalendarPlus, Loader2, UserCheck, Users, Video, X } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
+import {
+  AlertTriangle,
+  Building2,
+  CalendarCheck,
+  CalendarClock,
+  CalendarPlus,
+  Info,
+  Loader2,
+  Mail,
+  MailCheck,
+  MailX,
+  UserCheck,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
+import { db } from '@/lib/firebase';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -17,17 +34,26 @@ import { FormDialog } from '@/components/shared/form-dialog';
 import type { PersonLike } from '@/lib/people-directory';
 import { HrFormSection, HrPeoplePicker } from './hr-form-kit';
 import {
+  CANDIDATE_INVITE_LABELS,
   HR_COLLECTIONS,
+  INTERVIEW_ATTENDANCE_LABELS,
   INTERVIEW_MODE_CHOICES,
   INTERVIEW_MODE_LABELS,
   INTERVIEW_ROUNDS,
+  candidateAttendanceOf,
+  defaultCandidateInvite,
+  interviewerAttendance,
   interviewHasVenue,
   interviewHasVideo,
+  interviewMeetingMode,
+  interviewModeForAttendance,
   PIPELINE_STAGES,
   type CandidateApplication,
+  type CandidateInviteChoice,
   type HrRequirement,
   type HrSettings,
   type Interview,
+  type InterviewAttendance,
   type InterviewMode,
   type InterviewRound,
   hrStatusLabel,
@@ -47,6 +73,7 @@ import {
   HrLoader,
   hrBadgeTone,
   hrDialog,
+  hrPersonParts,
   type HrListColumn,
 } from './hr-ui';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
@@ -66,6 +93,10 @@ import { TableCard } from '@/components/shared/table-card';
  * interviewers a restricted view of the candidate and section 26 forbids the recruiter from editing
  * what they submit.
  */
+
+/** At office / Remote / Both for the three modes the form offers; older modes in words. */
+const modeTitle = (mode: InterviewMode | string) =>
+  INTERVIEW_MODE_CHOICES.find(choice => choice.mode === mode)?.title || INTERVIEW_MODE_LABELS[mode as InterviewMode] || mode;
 
 const formatWhen = (value: string | undefined) => {
   if (!value) return '—';
@@ -141,12 +172,63 @@ export default function InterviewPanel({
       ),
     },
     { header: 'Round', cell: row => `${row.round}${row.roundNumber ? ` (${row.roundNumber})` : ''}` },
-    { header: 'Mode', className: 'hidden lg:table-cell', cell: row => row.mode },
+    { header: 'Mode', className: 'hidden lg:table-cell', cell: row => modeTitle(row.mode) },
     { header: 'Scheduled', cell: row => formatWhen(row.scheduledAt) },
     {
       header: 'Panel',
       className: 'hidden xl:table-cell',
-      cell: row => (row.interviewerNames?.length ? row.interviewerNames.join(', ') : `${row.interviewerIds?.length || 0} interviewer(s)`),
+      cell: row => {
+        const ids = row.interviewerIds || [];
+        if (!ids.length) return row.interviewerNames?.length ? row.interviewerNames.join(', ') : '0 interviewer(s)';
+        // On a hybrid interview, who joins by video; on the others everyone sits in the same place.
+        const hybrid = interviewMeetingMode(row.mode) === 'Hybrid';
+        return (
+          <span>
+            {ids.map((id, index) => {
+              const remote = hybrid && interviewerAttendance(row, id) === 'remote';
+              return (
+                <span key={id}>
+                  {index > 0 && ', '}
+                  <span className="inline-flex items-center gap-0.5">
+                    {row.interviewerNames?.[index] || 'Interviewer'}
+                    {remote && (
+                      <>
+                        <Video className="h-3 w-3 text-indigo-600" aria-hidden="true" />
+                        <span className="sr-only"> (remote)</span>
+                      </>
+                    )}
+                  </span>
+                </span>
+              );
+            })}
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Candidate invite',
+      className: 'hidden lg:table-cell',
+      cell: row => {
+        if (!row.candidateInvite) return <span className="text-muted-foreground">—</span>;
+        // The candidate is emailed through the Office Hub meeting: none raised, nothing went.
+        const emailed = row.candidateInvite !== 'none' && Boolean(row.officeHubMeetingId);
+        const text = !emailed
+          ? 'Not emailed'
+          : row.candidateInvite === 'link'
+            ? 'Link sent'
+            : interviewHasVenue(row.mode)
+              ? 'Venue only'
+              : 'No link';
+        const title =
+          !emailed && row.candidateInvite !== 'none'
+            ? 'No Office Hub meeting was raised, so nothing was emailed.'
+            : CANDIDATE_INVITE_LABELS[row.candidateInvite];
+        return (
+          <span className={cn('text-xs', emailed ? 'text-slate-700' : 'text-muted-foreground')} title={title}>
+            {text}
+          </span>
+        );
+      },
     },
     {
       header: 'Score',
@@ -397,20 +479,28 @@ export function ScheduleDialog({
 }) {
   const { toast } = useToast();
   const fields = useHrFormFields(settings, INTERVIEW_SCHEDULE_FORM);
+  const officeHub = settings.interviews.officeHub;
+  const defaultCandidatePlace: InterviewAttendance = officeHub.defaultCandidateAttendance === 'remote' ? 'remote' : 'office';
+  const defaultPanelPlace: InterviewAttendance = officeHub.defaultPanelAttendance === 'remote' ? 'remote' : 'office';
   const [applicationId, setApplicationId] = useState('');
   const [round, setRound] = useState<InterviewRound>('HR Round');
   const [mode, setMode] = useState<InterviewMode>('In Person');
   const [scheduledAt, setScheduledAt] = useState('');
   const [durationMinutes, setDurationMinutes] = useState('45');
-  const officeHub = settings.interviews.officeHub;
   const [location, setLocation] = useState(officeHub.defaultVenue || '');
   const [meetingLink, setMeetingLink] = useState('');
   const [addToOfficeHub, setAddToOfficeHub] = useState(officeHub.enabled);
   const [interviewerIds, setInterviewerIds] = useState<string[]>([]);
-  const hasVenue = interviewHasVenue(mode);
-  const hasVideo = interviewHasVideo(mode);
-  // Online or hybrid, going to Office Hub, with Meet links on: a blank link is filled in for them.
-  const meetLinkMade = hasVideo && officeHub.enabled && addToOfficeHub && officeHub.createMeetLink;
+  /** Where the candidate sits on a Both interview; At office and Remote decide it themselves. */
+  const [candidateChoice, setCandidateChoice] = useState<InterviewAttendance>(defaultCandidatePlace);
+  /** Each interviewer's own answer on a Both interview; anyone not set sits at the settings' default. */
+  const [panelChoice, setPanelChoice] = useState<Record<string, InterviewAttendance>>({});
+  /**
+   * The scheduler's own answer to "what is the candidate emailed?". Null until they pick, so the
+   * pre-answer keeps following the mode and where the candidate sits; once picked, it stays.
+   */
+  const [pickedInvite, setPickedInvite] = useState<CandidateInviteChoice | null>(null);
+  const [contact, setContact] = useState<{ candidateId: string; email: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
 
   /**
@@ -428,10 +518,119 @@ export function ScheduleDialog({
       .sort((a, b) => (a.candidateName || '').localeCompare(b.candidateName || ''));
   }, [applications, requirementId]);
 
+  const application = eligible.find(row => row.id === applicationId) || null;
+  const candidateId = application?.candidateId || '';
+  const candidateName = application?.candidateName || 'The candidate';
+
+  // The candidate's email, read once per candidate, so the invitation says where it goes — or that
+  // it cannot go anywhere. Applications do not carry it.
+  useEffect(() => {
+    if (!open || !candidateId) return;
+    let live = true;
+    getDoc(doc(db, HR_COLLECTIONS.candidates, candidateId))
+      .then(snapshot => {
+        if (!live) return;
+        const email = snapshot.exists() ? String((snapshot.data() as { email?: string }).email || '').trim() : '';
+        setContact({ candidateId, email });
+      })
+      .catch(() => {
+        if (live) setContact({ candidateId, email: null });
+      });
+    return () => {
+      live = false;
+    };
+  }, [open, candidateId]);
+  // undefined while it is read; null when it could not be read; '' when the record has none.
+  const candidateEmail = contact && contact.candidateId === candidateId ? contact.email : undefined;
+
+  /* Who sits where. At office and Remote put everyone in one place; Both asks each person. */
+  const isBoth = mode === 'Hybrid';
+  const candidatePlace: InterviewAttendance = isBoth ? candidateChoice : candidateAttendanceOf({ mode });
+  const placeOf = (userId: string): InterviewAttendance =>
+    isBoth ? panelChoice[userId] || defaultPanelPlace : interviewerAttendance({ mode }, userId);
+  // A Both interview where everyone ends up in one place is saved as that place, so no Meet link is
+  // made that nobody uses and no venue is asked for that nobody visits.
+  const effectiveMode: InterviewMode = isBoth ? interviewModeForAttendance(candidatePlace, interviewerIds.map(placeOf)) : mode;
+  const hasVenue = interviewHasVenue(effectiveMode);
+  const hasVideo = interviewHasVideo(effectiveMode);
+  const officeHubOn = officeHub.enabled && addToOfficeHub;
+  // Online or hybrid, going to Office Hub, with Meet links on: a blank link is filled in for them.
+  const meetLinkMade = hasVideo && officeHubOn && officeHub.createMeetLink;
+
+  /* What the candidate is emailed — asked whenever the interview goes to Office Hub. */
+  const inviteSetting = fields.field('candidateInvite');
+  const showInvite = officeHubOn && inviteSetting.visible;
+  const inviteDefault = defaultCandidateInvite({
+    candidate: candidatePlace,
+    hasVideo,
+    inviteCandidate: officeHub.inviteCandidate,
+    linkDefault: officeHub.candidateLinkDefault || 'auto',
+  });
+  // With no video link there is no link to send: a "with the link" pick reads as "email them".
+  const picked: CandidateInviteChoice | null = pickedInvite === 'link' && !hasVideo ? 'details' : pickedInvite;
+  const shownInvite: CandidateInviteChoice | null = picked ?? inviteDefault;
+  const inviteUnanswered = showInvite && shownInvite === null;
+  const candidateInvite: CandidateInviteChoice = !officeHubOn ? 'none' : showInvite ? (shownInvite ?? 'none') : (inviteDefault ?? 'none');
+  const inviteRenamed = inviteSetting.label !== DEFAULT_INVITE_LABEL;
+  const inviteQuestion = inviteRenamed
+    ? inviteSetting.label
+    : hasVideo
+      ? 'Send the meeting link to the candidate?'
+      : 'Email the candidate the date, time and venue?';
+  const inviteOptions: Array<{ value: CandidateInviteChoice; title: string; detail: string; icon: ElementType }> = hasVideo
+    ? [
+        { value: 'link', title: 'Yes, with the link', detail: hasVenue ? 'Date, time, venue and link' : 'Date, time and the link', icon: MailCheck },
+        { value: 'details', title: 'Without the link', detail: hasVenue ? 'Date, time and venue only' : 'Date and time only', icon: Mail },
+        { value: 'none', title: "Don't email", detail: 'You tell them yourself', icon: MailX },
+      ]
+    : [
+        { value: 'details', title: 'Yes, email them', detail: 'Date, time and venue', icon: MailCheck },
+        { value: 'none', title: "Don't email", detail: 'You tell them yourself', icon: MailX },
+      ];
+
+  /* One line that reads the whole arrangement back before it is saved. */
+  const nameOf = (userId: string) => users.find(row => row.id === userId)?.name || 'Interviewer';
+  const remoteNames = interviewerIds.filter(id => placeOf(id) === 'remote').map(nameOf);
+  const officeNames = interviewerIds.filter(id => placeOf(id) === 'office').map(nameOf);
+  const linkWhere = officeHubOn ? ' (the link is in Office Hub)' : '';
+  const summary: string[] = [];
+  if (effectiveMode === 'Hybrid') {
+    if (remoteNames.length) summary.push(`${joinNames(remoteNames)} ${remoteNames.length === 1 ? 'joins' : 'join'} remotely${linkWhere}`);
+    if (officeNames.length) summary.push(`${joinNames(officeNames)} at office`);
+  } else if (interviewerIds.length) {
+    summary.push(hasVideo ? `Panel joins remotely${linkWhere}` : effectiveMode === 'Telephonic' ? 'Panel by phone' : 'Panel at office');
+  }
+  const candidateGets = inviteUnanswered
+    ? 'choose what they are emailed'
+    : candidateInvite === 'none'
+      ? 'not emailed'
+      : candidateInvite === 'link'
+        ? 'gets the link by email'
+        : hasVenue
+          ? 'gets the venue only'
+          : 'gets the date and time only';
+  summary.push(`${application ? candidateName : 'Candidate'} ${candidatePlace === 'remote' ? 'joins remotely' : 'at office'} — ${candidateGets}`);
+  if (isBoth && interviewerIds.length && effectiveMode !== 'Hybrid') {
+    summary.push(`Everyone is ${hasVideo ? 'remote' : 'at the office'}, so it is saved as ${hasVideo ? 'Remote' : 'At office'}`);
+  }
+
+  const reset = () => {
+    setApplicationId('');
+    setInterviewerIds([]);
+    setScheduledAt('');
+    setPanelChoice({});
+    setPickedInvite(null);
+    setCandidateChoice(defaultCandidatePlace);
+  };
+
   const submit = async () => {
     if (!actor) return;
-    // The venue and the link are asked by mode, so only what is on screen is checked — and not the
-    // link when Office Hub is about to make one.
+    if (inviteUnanswered) {
+      toast({ title: 'One question left', description: `${inviteQuestion} Choose an answer.`, variant: 'destructive' });
+      return;
+    }
+    // The venue and the link are asked by where people sit, so only what is on screen is checked —
+    // and not the link when Office Hub is about to make one.
     const gap = fields.missing({
       round,
       mode,
@@ -445,34 +644,48 @@ export function ScheduleDialog({
     }
     setSaving(true);
     try {
+      const panelAttendance: Record<string, InterviewAttendance> = Object.fromEntries(
+        interviewerIds.map(id => [id, placeOf(id)] as const),
+      );
       const result = await scheduleInterview(
         {
           applicationId,
           round,
-          mode,
+          mode: effectiveMode,
           scheduledAt,
           durationMinutes: Number(durationMinutes) || 45,
           location: hasVenue ? location : '',
           meetingLink: hasVideo ? meetingLink : '',
           interviewerIds,
-          interviewerNames: interviewerIds.map(id => users.find(row => row.id === id)?.name || 'Interviewer'),
-          addToOfficeHub: officeHub.enabled && addToOfficeHub,
+          interviewerNames: interviewerIds.map(nameOf),
+          candidateAttendance: candidatePlace,
+          panelAttendance,
+          candidateInvite,
+          addToOfficeHub: officeHubOn,
         },
         actor,
       );
+      const candidateNote = !result.officeHubMeetingId
+        ? ''
+        : candidateInvite === 'link'
+          ? 'The candidate is emailed the link'
+          : candidateInvite === 'details'
+            ? `The candidate is emailed the date, time${hasVenue ? ' and venue' : ''}`
+            : '';
       toast({
         title: 'Interview scheduled',
         description: [
           result.officeHubMeetingId
             ? 'Added to Office Hub: the panel has its invitation and calendar entry'
             : 'The panel has been notified',
+          candidateNote,
           ...result.warnings,
-        ].join('. '),
-        variant: result.warnings.length && !result.officeHubMeetingId && addToOfficeHub ? 'destructive' : undefined,
+        ]
+          .filter(Boolean)
+          .join('. '),
+        variant: result.warnings.length && !result.officeHubMeetingId && officeHubOn ? 'destructive' : undefined,
       });
-      setApplicationId('');
-      setInterviewerIds([]);
-      setScheduledAt('');
+      reset();
       onOpenChange(false);
     } catch (error) {
       toast({
@@ -495,10 +708,10 @@ export function ScheduleDialog({
       onOpenChange={onOpenChange}
       size="lg"
       title="Schedule interview"
-      description="Who is interviewed, when and where, and who sits on the panel."
+      description="Who is interviewed, when and where, who sits on the panel, and what the candidate is told."
       onSubmit={() => submit()}
       submitting={saving}
-      submitDisabled={!applicationId || interviewerIds.length === 0 || !scheduledAt}
+      submitDisabled={!applicationId || interviewerIds.length === 0 || !scheduledAt || inviteUnanswered}
       submitLabel="Schedule interview"
       bodyClassName="space-y-3"
     >
@@ -514,26 +727,37 @@ export function ScheduleDialog({
             </Button>
           </div>
         ) : (
-          <HrControlledField setting={fields.field('applicationId')}>
-            <Select value={applicationId} onValueChange={setApplicationId}>
-              <SelectTrigger className="text-left [&>span]:truncate">
-                <SelectValue placeholder={`Choose one of ${eligible.length} candidate${eligible.length === 1 ? '' : 's'}`} />
-              </SelectTrigger>
-              <SelectContent className="max-h-72">
-                {eligible.map(application => {
-                  const requirement = requirements.find(row => row.id === application.requirementId);
-                  return (
-                    <SelectItem key={application.id} value={application.id} textValue={application.candidateName}>
-                      <span className="font-medium">{application.candidateName}</span>
-                      <span className="text-muted-foreground">
-                        {' '}· {requirement?.requirementNumber || application.requirementNumber} · {hrStatusLabel(application.stage)}
-                      </span>
-                    </SelectItem>
-                  );
-                })}
-              </SelectContent>
-            </Select>
-          </HrControlledField>
+          <>
+            <HrControlledField setting={fields.field('applicationId')}>
+              <Select value={applicationId} onValueChange={setApplicationId}>
+                <SelectTrigger className="text-left [&>span]:truncate">
+                  <SelectValue placeholder={`Choose one of ${eligible.length} candidate${eligible.length === 1 ? '' : 's'}`} />
+                </SelectTrigger>
+                <SelectContent className="max-h-72">
+                  {eligible.map(row => {
+                    const requirement = requirements.find(entry => entry.id === row.requirementId);
+                    return (
+                      <SelectItem key={row.id} value={row.id} textValue={row.candidateName}>
+                        <span className="font-medium">{row.candidateName}</span>
+                        <span className="text-muted-foreground">
+                          {' '}· {requirement?.requirementNumber || row.requirementNumber} · {hrStatusLabel(row.stage)}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            </HrControlledField>
+            {isBoth && fields.shows('candidateAttendance') && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                <HrFieldLabel
+                  setting={fields.field('candidateAttendance')}
+                  tip="At office: the candidate comes to the venue. Remote: they join by the video link."
+                />
+                <AttendanceToggle value={candidateChoice} onChange={setCandidateChoice} label="Where the candidate joins" />
+              </div>
+            )}
+          </>
         )}
       </HrFormSection>
 
@@ -615,18 +839,18 @@ export function ScheduleDialog({
             <div className="min-w-0">
               <HrFieldLabel
                 setting={fields.field('addToOfficeHub')}
-                tip="The panel get an Office Hub invitation, reminders and a calendar entry; the candidate is invited by email when HR Settings › Interviews says so."
+                tip="The panel get an Office Hub invitation, reminders and a calendar entry, and see the interview in their Office Hub schedule. Remote interviewers join from there."
               />
               <p className="text-[11px] text-muted-foreground">
                 {addToOfficeHub
-                  ? hasVenue && hasVideo
+                  ? effectiveMode === 'Hybrid'
                     ? 'At the office, with a video link for whoever joins remotely'
                     : hasVideo
                       ? 'Online, with a video link'
-                      : mode === 'Telephonic'
+                      : effectiveMode === 'Telephonic'
                         ? 'Remote, by phone'
                         : 'In person, at the venue'
-                  : 'Not added to Office Hub'}
+                  : 'Not added to Office Hub — no calendar entry, and the candidate is not emailed'}
               </p>
             </div>
             <Switch checked={addToOfficeHub} onCheckedChange={setAddToOfficeHub} aria-label="Add to Office Hub" />
@@ -639,8 +863,158 @@ export function ScheduleDialog({
           <HrFieldLabel setting={fields.field('interviewerIds')} className="mb-1" />
           <HrPeoplePicker people={users} value={interviewerIds} onChange={setInterviewerIds} emptyText="Choose at least one interviewer." />
         </div>
+        {isBoth && fields.shows('panelAttendance') && (
+          <div className="min-w-0">
+            <HrFieldLabel
+              setting={fields.field('panelAttendance')}
+              className="mb-1"
+              tip="Remote interviewers join by the video link from their Office Hub schedule; those at the office use the venue."
+            />
+            {interviewerIds.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
+                Choose the panel, then mark who joins remotely.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {interviewerIds.map(id => {
+                  const person = users.find(row => row.id === id);
+                  const parts = person ? hrPersonParts(person) : { code: '', name: 'Former user', detail: '' };
+                  return (
+                    <li key={id} className="flex items-center justify-between gap-2 px-2.5 py-2">
+                      <span className="min-w-0 truncate text-xs">
+                        {parts.code && <span className="tabular-nums text-muted-foreground">{parts.code} · </span>}
+                        <span className="font-medium text-slate-800">{parts.name}</span>
+                        {parts.detail && <span className="text-muted-foreground"> · {parts.detail}</span>}
+                      </span>
+                      <AttendanceToggle
+                        value={placeOf(id)}
+                        onChange={place => setPanelChoice(current => ({ ...current, [id]: place }))}
+                        label={`Where ${parts.name} joins`}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
       </HrFormSection>
+
+      <HrFormSection
+        icon={Mail}
+        title="Candidate's invitation"
+        columns={1}
+        hidden={!showInvite}
+        tip="With the link, the candidate can join the video call. Without it they are told the date, time and venue — for a candidate coming to the office while part of the panel joins by video. The pre-answer comes from HR Settings › Interviews › Office Hub meetings."
+      >
+        <div className="min-w-0">
+          <HrFieldLabel setting={{ ...inviteSetting, label: inviteQuestion, required: inviteDefault === null }} />
+          <div
+            role="radiogroup"
+            aria-label={inviteQuestion}
+            className={cn('mt-1 grid gap-2', hasVideo ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2')}
+          >
+            {inviteOptions.map(option => {
+              const on = shownInvite === option.value;
+              const Icon = option.icon;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => setPickedInvite(option.value)}
+                  className={cn(
+                    'min-w-0 rounded-lg border px-2.5 py-2 text-left transition-colors',
+                    on ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 bg-white hover:border-indigo-300',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-800">
+                    <Icon className={cn('h-3.5 w-3.5 shrink-0', on ? 'text-indigo-600' : 'text-slate-400')} aria-hidden="true" />
+                    <span className="truncate">{option.title}</span>
+                  </span>
+                  <span className="block truncate text-[11px] text-muted-foreground">{option.detail}</span>
+                </button>
+              );
+            })}
+          </div>
+          {inviteUnanswered && <p className="mt-1.5 text-[11px] font-medium text-amber-700">Choose one to schedule the interview.</p>}
+          {application && shownInvite && shownInvite !== 'none' && candidateEmail && (
+            <p className="mt-1.5 truncate text-[11px] text-muted-foreground">
+              To {candidateName} · {candidateEmail}
+            </p>
+          )}
+          {application && shownInvite && shownInvite !== 'none' && candidateEmail === '' && (
+            <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700">
+              <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                No email address is on file for {candidateName}, so they cannot be emailed.{' '}
+                <Link href={`/hr/candidates/${candidateId}`} className="underline">
+                  Add it
+                </Link>
+              </span>
+            </p>
+          )}
+          {hasVideo && candidatePlace === 'remote' && shownInvite && shownInvite !== 'link' && (
+            <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700">
+              <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{candidateName} joins remotely but will not be sent the link — share it with them yourself.</span>
+            </p>
+          )}
+        </div>
+      </HrFormSection>
+
+      <div className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+        <p className="min-w-0">{summary.join(' · ')}</p>
+      </div>
     </FormDialog>
+  );
+}
+
+/** The field's shipped label: a renamed field shows its own words in place of the contextual question. */
+const DEFAULT_INVITE_LABEL =
+  INTERVIEW_SCHEDULE_FORM.fields.find(field => field.key === 'candidateInvite')?.label || 'Email the candidate';
+
+/** "Priya", "Priya and Ravi", "Priya, Ravi and Amit". */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] || '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** At office | Remote, as a compact two-way switch that fits beside a name on a phone. */
+function AttendanceToggle({
+  value,
+  onChange,
+  label,
+}: {
+  value: InterviewAttendance;
+  onChange: (value: InterviewAttendance) => void;
+  label: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5">
+      {(['office', 'remote'] as const).map(place => {
+        const on = value === place;
+        const Icon = place === 'office' ? Building2 : Video;
+        return (
+          <button
+            key={place}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onChange(place)}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
+              on ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+            )}
+          >
+            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+            {INTERVIEW_ATTENDANCE_LABELS[place]}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

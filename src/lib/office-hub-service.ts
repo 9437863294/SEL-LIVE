@@ -73,6 +73,7 @@ import {
   type InvitationResponse,
   type MeetingGuest,
   type MeetingJoinAccess,
+  type ParticipantJoinMode,
   type MeetingStatus,
   type MomStage,
   type OfficeHubActionItem,
@@ -139,6 +140,7 @@ import { OFFICE_HUB_BASE_PATH } from './office-hub-permissions';
 import { todayInZone, type IsoDate } from './office-hub-time';
 import { registerNotificationProvider } from './office-hub-integrations';
 import { googleSyncPlan } from './office-hub-google';
+import { cleanMeetingGuests, remoteParticipantIdsOf, sanitizeParticipantJoinModes } from './office-hub-guests';
 
 /* ── the actor ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -203,17 +205,12 @@ function clean<T extends Record<string, unknown>>(value: T): T {
   return output as T;
 }
 
-/** Outside guests kept only when they have an email, trimmed and de-duplicated by address. */
+/**
+ * Outside guests kept only when they have an email, trimmed and de-duplicated by address; a guest
+ * told the venue only keeps `withLink: false` (see `cleanMeetingGuests`).
+ */
 function cleanGuests(guests: readonly MeetingGuest[] | null | undefined): MeetingGuest[] {
-  const seen = new Set<string>();
-  const result: MeetingGuest[] = [];
-  for (const guest of guests ?? []) {
-    const email = (guest?.email || '').trim();
-    if (!email || !email.includes('@') || seen.has(email.toLowerCase())) continue;
-    seen.add(email.toLowerCase());
-    result.push({ name: (guest.name || '').trim() || email, email });
-  }
-  return result;
+  return cleanMeetingGuests(guests);
 }
 
 /**
@@ -926,6 +923,13 @@ export interface CreateMeetingInput {
   joinAccess?: MeetingJoinAccess | null;
   /** People from outside the company, invited by email (see `OfficeHubMeeting.externalGuests`). */
   externalGuests?: MeetingGuest[] | null;
+  /** What the guests' email calls the meeting (see `OfficeHubMeeting.guestTitle`). */
+  guestTitle?: string | null;
+  /**
+   * Where each participant sits on a hybrid meeting, by user id (see `ParticipantJoinMode`).
+   * Participants not listed are left unsaid.
+   */
+  participantJoinModes?: Record<string, ParticipantJoinMode> | null;
   /** The HR interview this meeting is for, when HR raised it. */
   hrInterviewId?: string | null;
   hrInterviewRef?: string | null;
@@ -966,6 +970,11 @@ export async function createMeeting(
   const { participants, warnings } = expandParticipantSelection(input.selection, directory, organizer);
   const recurrence = normalizeRecurrence(input.recurrence ?? undefined, input.date);
   const isSeries = recurrence.frequency !== 'None' && input.status !== 'Draft';
+  const participantIds = participants.map((participant) => participant.userId);
+  // Where each participant sits on a hybrid meeting; unsaid (null) when the caller did not say.
+  const joinModes = sanitizeParticipantJoinModes(input.participantJoinModes, participantIds);
+  const joinModesSaid = Object.keys(joinModes).length > 0;
+  const guests = cleanGuests(input.externalGuests);
 
   const meetingRef = doc(col(OFFICE_HUB_COLLECTIONS.meetings));
   const instants = meetingInstants(input);
@@ -1017,7 +1026,9 @@ export async function createMeeting(
     tags: input.tags ?? [],
     emailInvitations: input.emailInvitations ?? null,
     joinAccess: input.joinAccess ?? null,
-    externalGuests: cleanGuests(input.externalGuests),
+    externalGuests: guests,
+    guestTitle: (input.guestTitle || '').trim() || null,
+    remoteParticipantIds: joinModesSaid ? remoteParticipantIdsOf(joinModes, participantIds) : null,
     hrInterviewId: input.hrInterviewId ?? null,
     hrInterviewRef: input.hrInterviewRef ?? null,
     isDeleted: false,
@@ -1034,7 +1045,7 @@ export async function createMeeting(
 
   const batch = writeBatch(db);
   batch.set(meetingRef, base);
-  writeParticipants(batch, meetingRef.id, isSeries ? meetingRef.id : null, participants, actor);
+  writeParticipants(batch, meetingRef.id, isSeries ? meetingRef.id : null, participants, actor, joinModes);
   writeAgenda(batch, meetingRef.id, isSeries ? meetingRef.id : null, input.agendaItems ?? [], actor);
   await batch.commit();
 
@@ -1044,6 +1055,7 @@ export async function createMeeting(
   if (isSeries) {
     seriesInstancesCreated = await materializeSeriesInstances(actor, meeting, {
       participants,
+      joinModes,
       agendaItems: input.agendaItems ?? [],
     });
   }
@@ -1068,7 +1080,9 @@ export async function createMeeting(
       sendInvitations(actor, meeting, participants, settings),
     ]);
     // After the Google sync on purpose: the server skips a meeting Google Calendar has just emailed.
-    if (input.emailInvitations) warnings.push(...(await emailInvitations(meetingRef.id)));
+    // Outside guests are asked for even with participant email off — the server emails a guest
+    // whenever Google does not (a candidate told the venue only is never on the Google event).
+    if (input.emailInvitations || guests.length) warnings.push(...(await emailInvitations(meetingRef.id)));
   }
 
   if (input.carryActionItemIds?.length) {
@@ -1108,8 +1122,10 @@ function writeParticipants(
   seriesId: string | null,
   participants: readonly ResolvedParticipant[],
   actor: OfficeHubActor,
+  joinModes?: Record<string, ParticipantJoinMode> | null,
 ): void {
   for (const participant of participants) {
+    const joinMode = joinModes?.[participant.userId];
     // Deterministic id: meeting + user. This is what makes "add participants" idempotent and makes
     // §86's "do not create duplicate participants" true by construction rather than by checking.
     const ref = docIn(OFFICE_HUB_COLLECTIONS.participants, `${meetingId}_${participant.userId}`);
@@ -1126,6 +1142,7 @@ function writeParticipants(
         departmentId: participant.departmentId ?? null,
         departmentName: participant.departmentName ?? null,
         attendanceRole: participant.attendanceRole,
+        ...(joinMode ? { joinMode } : {}),
         source: participant.source,
         sourceId: participant.sourceId ?? null,
         sourceName: participant.sourceName ?? null,
@@ -1185,6 +1202,7 @@ export async function materializeSeriesInstances(
   parent: OfficeHubMeeting,
   seed: {
     participants?: readonly ResolvedParticipant[];
+    joinModes?: Record<string, ParticipantJoinMode> | null;
     agendaItems?: readonly NonNullable<CreateMeetingInput['agendaItems']>[number][];
   } = {},
   options: { until?: IsoDate } = {},
@@ -1202,9 +1220,15 @@ export async function materializeSeriesInstances(
   });
   if (!pending.length) return 0;
 
+  const parentRows = seed.participants ? null : await listMeetingParticipants(parent.id);
+  const joinModes =
+    seed.joinModes ??
+    sanitizeParticipantJoinModes(
+      Object.fromEntries((parentRows ?? []).map((participant) => [participant.userId, participant.joinMode ?? null])),
+    );
   const participants =
     seed.participants ??
-    (await listMeetingParticipants(parent.id)).map((participant) => ({
+    (parentRows ?? []).map((participant) => ({
       userId: participant.userId,
       name: participant.name,
       email: participant.email,
@@ -1265,7 +1289,7 @@ export async function materializeSeriesInstances(
           ...withCreateAudit(auditActorOf(actor)),
         }),
       );
-      writeParticipants(batch, instanceRef.id, seriesId, participants as ResolvedParticipant[], actor);
+      writeParticipants(batch, instanceRef.id, seriesId, participants as ResolvedParticipant[], actor, joinModes);
       writeAgenda(batch, instanceRef.id, seriesId, agendaItems as never[], actor);
       created += 1;
     }
@@ -1389,6 +1413,9 @@ export async function updateMeeting(
 
   const update: Record<string, unknown> = clean({ ...patch });
   delete update.selection;
+  // Join modes live on the participant rows (and, denormalised, in `remoteParticipantIds`).
+  delete update.participantJoinModes;
+  if (patch.guestTitle !== undefined) update.guestTitle = (patch.guestTitle || '').trim() || null;
   // Guests are kept whole and clean, like at creation; a changed list re-invites through Google.
   const guestsChanged = patch.externalGuests !== undefined;
   if (guestsChanged) update.externalGuests = cleanGuests(patch.externalGuests);
@@ -1426,6 +1453,16 @@ export async function updateMeeting(
     update.departmentIds = uniqueStrings(participants.map((participant) => participant.departmentId));
     update.teamIds = uniqueStrings(patch.selection.teamIds);
     update.participantCount = participants.length;
+  }
+
+  if (patch.participantJoinModes !== undefined) {
+    // A new answer for everyone: null clears it, a map sets it (participants it omits are unsaid).
+    const modes = sanitizeParticipantJoinModes(patch.participantJoinModes, participantIds);
+    update.remoteParticipantIds = patch.participantJoinModes ? remoteParticipantIdsOf(modes, participantIds) : null;
+    await writeParticipantJoinModes(actor, meetingId, participantIds, modes);
+  } else if (patch.selection && Array.isArray(existing.remoteParticipantIds)) {
+    // People taken off the meeting leave the remote list with their participant row.
+    update.remoteParticipantIds = existing.remoteParticipantIds.filter((userId) => participantIds.includes(userId));
   }
 
   await updateDoc(docIn(OFFICE_HUB_COLLECTIONS.meetings, meetingId), {
@@ -1531,6 +1568,27 @@ async function applyToSeriesSiblings(
     }
     await batch.commit();
   }
+}
+
+/**
+ * Write each participant row's `joinMode` — the answer, or null where none was given. One write per
+ * row rather than a batch: a row that is missing (a participant list mid-change) must not stop the
+ * others, and the meeting's `remoteParticipantIds` is what the screens read first.
+ */
+async function writeParticipantJoinModes(
+  actor: OfficeHubActor,
+  meetingId: string,
+  participantIds: readonly string[],
+  modes: Record<string, ParticipantJoinMode>,
+): Promise<void> {
+  await Promise.all(
+    participantIds.map((userId) =>
+      updateDoc(docIn(OFFICE_HUB_COLLECTIONS.participants, `${meetingId}_${userId}`), {
+        joinMode: modes[userId] ?? null,
+        ...withUpdateAudit(auditActorOf(actor)),
+      }).catch((error) => console.error('[office-hub] Could not record where a participant joins from', error)),
+    ),
+  );
 }
 
 /**

@@ -194,6 +194,23 @@ export function ParticipantPanel({
     },
   ];
 
+  // A hybrid meeting whose organiser said where people sit (an interview's panel): at the venue or remote.
+  if (meeting.mode === 'Hybrid' && Array.isArray(meeting.remoteParticipantIds)) {
+    columns.splice(2, 0, {
+      header: 'Joins',
+      mobile: 'detail',
+      className: 'w-24',
+      cell: (participant) =>
+        participant.joinMode ? (
+          <span className={cn('text-xs', participant.joinMode === 'remote' ? 'text-indigo-700' : 'text-slate-700')}>
+            {participant.joinMode === 'remote' ? 'Remote' : 'At venue'}
+          </span>
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        ),
+    });
+  }
+
   if (attendanceMode) {
     columns.push({
       header: 'Attendance',

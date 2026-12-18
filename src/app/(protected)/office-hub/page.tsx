@@ -89,6 +89,7 @@ import {
   tidyPastInvitations,
   updateActionItem,
 } from '@/lib/office-hub-service';
+import { meetingPlace, viewerJoinMode } from '@/lib/office-hub-guests';
 import { useOfficeHub, useOfficeHubAction, useOfficeHubQuery } from '@/components/office-hub/hooks';
 import { OfficeHubCallout, useTickingNow } from '@/components/office-hub/ui';
 import { Avatar } from '@/components/office-hub/meeting-form-parts';
@@ -428,13 +429,21 @@ export default function OfficeHubDashboardPage() {
       {live.map((entry) => {
         const join = meetingJoinView(entry.meeting, viewer.userId, { canViewAllMeetings: capabilities.canViewAllMeetings, now });
         const state = meetingTimeState(entry.meeting, now, 60);
+        // A hybrid meeting whose organiser said where people sit: lead with mine.
+        const myJoinMode = entry.meeting.mode === 'Hybrid' ? viewerJoinMode(entry.meeting, viewer.userId) : null;
+        const myPlace =
+          myJoinMode === 'remote'
+            ? ' · You join remotely'
+            : myJoinMode === 'in-person'
+              ? ` · At the venue: ${meetingPlace(entry.meeting) || 'to be confirmed'}`
+              : '';
         return (
           <div key={entry.meeting.id} className="mt-3">
             <OfficeHubCallout
               tone={state === 'live' ? 'emerald' : 'amber'}
               icon={state === 'live' ? Radio : CalendarDays}
               title={state === 'live' ? `${entry.meeting.title} is happening now` : `${entry.meeting.title} starts soon`}
-              description={`${formatClockTime(entry.meeting.startTime)} – ${formatClockTime(entry.meeting.endTime)} · ${entry.meeting.organizerName}${
+              description={`${formatClockTime(entry.meeting.startTime)} – ${formatClockTime(entry.meeting.endTime)} · ${entry.meeting.organizerName}${myPlace}${
                 entry.meeting.responseSummary ? ` · ${describeResponses(entry.meeting.responseSummary)}` : ''
               }`}
               action={

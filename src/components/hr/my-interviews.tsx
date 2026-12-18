@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { CalendarCheck, Loader2, Lock, ShieldCheck, Star, Video } from 'lucide-react';
+import { CalendarCheck, Loader2, Lock, MapPin, Phone, ShieldCheck, Star, Video } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -14,8 +14,12 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { cn } from '@/lib/utils';
 import {
   HR_COLLECTIONS,
+  INTERVIEW_MODE_CHOICES,
   INTERVIEW_MODE_LABELS,
   INTERVIEW_RATING_CRITERIA,
+  candidateAttendanceOf,
+  interviewerAttendance,
+  interviewMeetingMode,
   INTERVIEW_RECOMMENDATIONS,
   interviewFeedbackScore,
   type Candidate,
@@ -96,6 +100,16 @@ export default function MyInterviews() {
   const renderCard = (interview: Interview) => {
     const submitted = myFeedbackByInterview.get(interview.id);
     const candidate = candidates.find(row => row.id === interview.candidateId);
+    const live = ['SCHEDULED', 'RESCHEDULED'].includes(interview.status);
+    // Where *I* sit: my own answer on a hybrid interview, else what the mode implies.
+    const remote = actor ? interviewerAttendance(interview, actor.userId) === 'remote' : false;
+    const byPhone = interview.mode === 'Telephonic';
+    const hybrid = interviewMeetingMode(interview.mode) === 'Hybrid';
+    // Joining is the thing to do for a remote interviewer; at the office it is only a fallback.
+    const joinFirst = live && remote && Boolean(interview.meetingLink);
+    const venue = (interview.location || '').trim();
+    const modeTitle =
+      INTERVIEW_MODE_CHOICES.find(choice => choice.mode === interview.mode)?.title || INTERVIEW_MODE_LABELS[interview.mode] || interview.mode;
 
     return (
       <Card key={interview.id} className="border-white/60 bg-white/80 shadow-sm backdrop-blur-sm">
@@ -117,24 +131,52 @@ export default function MyInterviews() {
                 {interview.designation || 'Role not stated'} · {interview.requirementNumber} · {interview.round}
               </p>
               <p className="mt-1 text-xs font-medium text-slate-700">{formatWhen(interview.scheduledAt)}</p>
+              <div
+                className={cn(
+                  'mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium',
+                  remote ? 'bg-indigo-50 text-indigo-800' : 'bg-emerald-50 text-emerald-800',
+                )}
+              >
+                {byPhone ? (
+                  <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : remote ? (
+                  <Video className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  {byPhone
+                    ? 'By phone'
+                    : remote
+                      ? interview.meetingLink
+                        ? 'You join remotely'
+                        : 'You join remotely — the link will follow'
+                      : `At office — ${venue || 'venue to be confirmed'}`}
+                </span>
+              </div>
             </div>
 
             <div className="flex shrink-0 flex-wrap gap-2">
-              {interview.meetingLink && ['SCHEDULED', 'RESCHEDULED'].includes(interview.status) && (
-                <Button asChild size="sm" variant="outline" className="gap-1.5">
+              {interview.meetingLink && live && (
+                <Button asChild size="sm" variant={joinFirst ? 'default' : 'outline'} className="gap-1.5">
                   <a href={interview.meetingLink} target="_blank" rel="noreferrer">
                     <Video className="h-3.5 w-3.5" /> Join
                   </a>
                 </Button>
               )}
               {interview.officeHubMeetingId && canOpenOfficeHub && (
-                <Button asChild size="sm" variant="ghost" className="gap-1.5" title="Open the Office Hub meeting">
+                <Button asChild size="sm" variant={joinFirst ? 'outline' : 'ghost'} className="gap-1.5" title="Open the Office Hub meeting">
                   <Link href={`/office-hub/meetings/${interview.officeHubMeetingId}`}>
                     <CalendarCheck className="h-3.5 w-3.5" /> Office Hub
                   </Link>
                 </Button>
               )}
-              <Button size="sm" variant={submitted ? 'outline' : 'default'} className="gap-1.5" onClick={() => setFeedbackFor(interview)}>
+              <Button
+                size="sm"
+                variant={submitted || joinFirst ? 'outline' : 'default'}
+                className="gap-1.5"
+                onClick={() => setFeedbackFor(interview)}
+              >
                 {submitted ? (
                   <>
                     <Lock className="h-3.5 w-3.5" /> View feedback
@@ -156,8 +198,8 @@ export default function MyInterviews() {
             <HrField label="Current company">{candidate?.currentCompany || '—'}</HrField>
             <HrField label="Qualification">{candidate?.qualification || '—'}</HrField>
             <HrField label="Mode">
-              {INTERVIEW_MODE_LABELS[interview.mode] || interview.mode}
-              {interview.location ? ` · ${interview.location}` : ''}
+              {modeTitle}
+              {hybrid ? ` · candidate ${candidateAttendanceOf(interview) === 'remote' ? 'remote' : 'at office'}` : ''}
             </HrField>
             {candidate?.skills?.length ? (
               <div className="col-span-2 lg:col-span-4">

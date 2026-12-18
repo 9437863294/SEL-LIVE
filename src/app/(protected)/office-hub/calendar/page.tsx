@@ -613,6 +613,7 @@ export default function CalendarPage() {
         canReply={Boolean(invited && openMeeting && openMeeting.status !== 'Cancelled' && openMeeting.status !== 'Completed')}
         canEdit={Boolean(openMeeting && canEditMeeting(openMeeting, viewer, capabilities).allowed)}
         joinUrl={join?.canJoin && join.url ? join.url : null}
+        viewerUserId={viewer.userId}
         canCompleteTask={Boolean(openItem?.kind === 'task' && canEditTask(openItem.task, viewer, capabilities).allowed)}
         busy={isBusy}
         onReply={(response) => void reply(response)}

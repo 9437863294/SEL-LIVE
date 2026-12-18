@@ -111,7 +111,20 @@ export type MeetingMode = 'Online' | 'Offline' | 'Hybrid';
 export interface MeetingGuest {
   name: string;
   email: string;
+  /**
+   * Whether the guest is sent the joining link. `false`: they are told the date, time and venue
+   * only — kept off the Google Calendar event (whose invitation would carry the Meet link) and
+   * emailed by Office Hub itself without the link: an interview candidate who comes to the office
+   * while part of the panel joins by video. Absent or `true`: invited with the link, as before.
+   */
+  withLink?: boolean | null;
 }
+
+/**
+ * Where a participant of a hybrid meeting sits: at the venue or joining remotely by the link.
+ * Absent means not said — the meeting's mode decides what they are shown.
+ */
+export type ParticipantJoinMode = 'in-person' | 'remote';
 
 /**
  * Who may join an online meeting.
@@ -404,6 +417,16 @@ export interface OfficeHubMeeting extends OfficeHubAuditFields {
   /** Guests (by email) Office Hub has already emailed, so a resend skips them. */
   guestInvitationsSentTo?: string[];
   /**
+   * The title outside guests see in their email instead of `title` — an interview's candidate reads
+   * "Interview for Site Engineer — HR Round", not the panel's "Interview: Rakesh Kumar — HR Round".
+   */
+  guestTitle?: string | null;
+  /**
+   * Participants of a hybrid meeting who join remotely, denormalised from the participant rows'
+   * `joinMode` so the calendar and register can say "you join remotely" without a second read.
+   */
+  remoteParticipantIds?: string[] | null;
+  /**
    * The HR interview this meeting was raised for (src/lib/hr-interview-meeting.ts). Those who may
    * schedule interviews may run such a meeting without an Office Hub grant (firestore.rules).
    */
@@ -467,6 +490,8 @@ export interface OfficeHubParticipant extends OfficeHubAuditFields {
   departmentId?: string | null;
   departmentName?: string | null;
   attendanceRole: ParticipantAttendanceRole;
+  /** Where they sit on a hybrid meeting (see `ParticipantJoinMode`); absent when not said. */
+  joinMode?: ParticipantJoinMode | null;
   /** How they were invited, and via which team/department — so "remove team" is reversible. */
   source: ParticipantSource;
   sourceId?: string | null;

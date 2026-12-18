@@ -25,8 +25,9 @@ const PUBLIC_ROUTES = [...AUTH_ONLY_ROUTES, '/auth/action', '/auth/agent'];
 // Whole path families open without a session, matched by prefix because the rest of the path is a
 // token. /offer/<token> is the candidate's offer page (HR emails the link): the candidate has no
 // account, and the page reads only /api/hr/offer, which answers to the token alone and returns only
-// what the letter itself says.
-const PUBLIC_PREFIXES = ['/offer/'];
+// what the letter itself says. /documents/<token> is the candidate's document upload page: the same
+// arrangement, through /api/hr/documents/portal and /api/hr/documents/upload.
+const PUBLIC_PREFIXES = ['/offer/', '/documents/'];
 
 const DRIVER_APP_DEFAULT_REDIRECT = '/driver-management';
 const WEB_DEFAULT_REDIRECT = '/';

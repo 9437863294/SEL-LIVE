@@ -8,6 +8,13 @@ import {
 } from './hr-offer-letter';
 import { DEFAULT_OFFER_EMAIL_SETTINGS, type HrOfferEmailSettings } from './hr-offer-email';
 import {
+  DEFAULT_DOCUMENT_PORTAL_SETTINGS,
+  type CandidateDocumentPortal,
+  type DocumentChecklistEntry,
+  type HrDocumentPortalSettings,
+  type PortalDocumentFields,
+} from './hr-document-portal';
+import {
   APPROVAL_ACTIONS_REQUIRING_REMARKS,
   DEFAULT_APPROVAL_ACTIONS,
   DEFAULT_ESCALATION_LADDER,
@@ -21,6 +28,9 @@ import {
   type HrApprovalRule,
   type HrApprovalStage,
   type HrApprovalStageKey,
+  type CandidateInviteChoice,
+  type CandidateLinkDefault,
+  type InterviewAttendance,
   type InterviewMode,
   type InterviewRatings,
   type InterviewRecommendation,
@@ -425,6 +435,8 @@ export interface Candidate extends HrAuditFields {
   id: string;
   organizationId: string;
   candidateNumber: string;
+  /** The candidate's document upload link (src/lib/hr-document-portal.ts); written by the server only. */
+  documentPortal?: CandidateDocumentPortal | null;
   name: string;
   mobile: string;
   alternateMobile?: string;
@@ -583,6 +595,19 @@ export interface Interview extends HrAuditFields {
   location?: string;
   /** The video link: typed, or the Google Meet link Office Hub created. */
   meetingLink?: string;
+  /**
+   * Where the candidate sits: at the office or remotely. Absent on interviews scheduled before the
+   * question existed — read it through `candidateAttendanceOf`.
+   */
+  candidateAttendance?: InterviewAttendance | null;
+  /**
+   * Where each panel member sits, by user id — meaningful on a hybrid interview, where one
+   * interviewer is at the office and another joins by video. Read it through
+   * `interviewerAttendance`, which falls back to what the mode implies.
+   */
+  panelAttendance?: Record<string, InterviewAttendance> | null;
+  /** What the scheduler chose to email the candidate (see `CandidateInviteChoice`). */
+  candidateInvite?: CandidateInviteChoice | null;
   /** The Office Hub meeting raised for this interview (src/lib/hr-interview-meeting.ts). */
   officeHubMeetingId?: string | null;
   /** Why the Office Hub meeting could not be created or updated, when it could not. */
@@ -824,7 +849,13 @@ export interface HrOffer extends HrAuditFields {
 }
 
 /** One line of the pre-joining checklist (spec sections 31, 32). */
-export interface PreJoiningDocument extends HrAuditFields {
+/**
+ * One requested document. Raised by the pre-joining checklist, by HR on the candidate's documents
+ * page, or by the candidate on their upload page — at any stage, so `offerId` and
+ * `joiningRecordId` are absent on one requested before an offer. The portal fields (level, note,
+ * file counts, files) are in `PortalDocumentFields`.
+ */
+export interface PreJoiningDocument extends HrAuditFields, PortalDocumentFields {
   id: string;
   organizationId: string;
   requirementId: string;
@@ -1065,9 +1096,26 @@ export interface HrInterviewOfficeHubSettings {
   enabled: boolean;
   /** For online and hybrid interviews with no link typed, have Office Hub create a Google Meet link. */
   createMeetLink: boolean;
-  /** Put the candidate on the meeting as a guest, by email, so they get the invitation and the link. */
+  /**
+   * Email the candidate about the interview by default. Off: the schedule form starts at "Don't
+   * email" — the scheduler can still choose to email them.
+   */
   inviteCandidate: boolean;
-  /** Email the invitation (Google Calendar's, or Office Hub's own) to the panel and the candidate. */
+  /** How the form pre-answers "send the meeting link to the candidate?" (see `CandidateLinkDefault`). */
+  candidateLinkDefault: CandidateLinkDefault;
+  /** Where the candidate sits on a new interview, before the scheduler changes it. */
+  defaultCandidateAttendance: InterviewAttendance;
+  /** Where each panel member sits on a new hybrid interview, before the scheduler changes it. */
+  defaultPanelAttendance: InterviewAttendance;
+  /**
+   * What the candidate's email calls the interview, instead of the panel's "Interview: <candidate> —
+   * <round>". Tokens: {designation} {round} {candidate} {requirement}.
+   */
+  candidateEmailTitle: string;
+  /**
+   * Email the invitation (Google Calendar's, or Office Hub's own) to the panel. The candidate's email
+   * follows the schedule form's own question, not this switch.
+   */
   emailInvitations: boolean;
   /** Who may join the video call: only those invited, or anyone with the link. */
   joinAccess: 'invited' | 'open';
@@ -1083,6 +1131,10 @@ export const DEFAULT_INTERVIEW_OFFICE_HUB_SETTINGS: HrInterviewOfficeHubSettings
   enabled: true,
   createMeetLink: true,
   inviteCandidate: true,
+  candidateLinkDefault: 'auto',
+  defaultCandidateAttendance: 'office',
+  defaultPanelAttendance: 'office',
+  candidateEmailTitle: 'Interview for {designation} — {round}',
   emailInvitations: true,
   joinAccess: 'invited',
   reminderOffsets: [1440, 60],
@@ -1169,7 +1221,10 @@ export interface HrSettings {
     email: HrOfferEmailSettings;
   };
   documents: {
-    checklist: Array<{ documentType: string; mandatory: boolean; appliesTo?: EmploymentType[] }>;
+    /** What every new joiner is asked for; level, note and file counts per document. */
+    checklist: DocumentChecklistEntry[];
+    /** The candidate upload link (HR Settings › Documents). */
+    portal: HrDocumentPortalSettings;
     reminderDays: number[];
     /** Block confirming a joining while a mandatory document is outstanding. */
     blockJoiningOnPendingDocuments: boolean;
@@ -1321,14 +1376,14 @@ export const DEFAULT_SKILLS = [
 
 /** Section 31's checklist, as shipped. Organisations edit it in settings. */
 export const DEFAULT_DOCUMENT_CHECKLIST: HrSettings['documents']['checklist'] = [
-  { documentType: 'Aadhaar', mandatory: true },
-  { documentType: 'PAN', mandatory: true },
-  { documentType: 'Photograph', mandatory: true },
-  { documentType: 'Bank Details', mandatory: true },
-  { documentType: 'Education Documents', mandatory: true },
-  { documentType: 'Experience Certificate', mandatory: true },
-  { documentType: 'Relieving Letter', mandatory: true },
-  { documentType: 'Previous Salary Slips', mandatory: true },
+  { documentType: 'Aadhaar', mandatory: true, level: 'priority', note: 'Front and back', minFiles: 1, maxFiles: 2 },
+  { documentType: 'PAN', mandatory: true, level: 'priority', minFiles: 1, maxFiles: 1 },
+  { documentType: 'Photograph', mandatory: true, level: 'priority', note: 'Passport size, plain background', minFiles: 1, maxFiles: 1 },
+  { documentType: 'Bank Details', mandatory: true, level: 'mandatory', note: 'Cancelled cheque or passbook first page', minFiles: 1, maxFiles: 2 },
+  { documentType: 'Education Documents', mandatory: true, level: 'mandatory', note: 'Mark sheets and certificates, highest qualification first', minFiles: 1, maxFiles: 10 },
+  { documentType: 'Experience Certificate', mandatory: true, level: 'mandatory', minFiles: 1, maxFiles: 6 },
+  { documentType: 'Relieving Letter', mandatory: true, level: 'mandatory', minFiles: 1, maxFiles: 3 },
+  { documentType: 'Previous Salary Slips', mandatory: true, level: 'mandatory', note: 'Last three months', minFiles: 3, maxFiles: 6 },
   { documentType: 'UAN', mandatory: false },
   { documentType: 'PF Information', mandatory: false },
   { documentType: 'ESIC Information', mandatory: false },
@@ -1500,6 +1555,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
   },
   documents: {
     checklist: DEFAULT_DOCUMENT_CHECKLIST,
+    portal: DEFAULT_DOCUMENT_PORTAL_SETTINGS,
     reminderDays: [7, 3, 1, 0],
     blockJoiningOnPendingDocuments: false,
   },

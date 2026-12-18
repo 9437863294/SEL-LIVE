@@ -13,6 +13,7 @@ import { Bell, Check, CheckSquare, Clock, FileText, MapPin, Repeat, Users, Video
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
+import { meetingPlace, viewerJoinMode } from '@/lib/office-hub-guests';
 import {
   DEFAULT_REMINDER_CHOICES,
   OFFICE_HUB_BASE_PATH,
@@ -35,6 +36,7 @@ export function CalendarDrawer({
   canReply,
   canEdit,
   joinUrl,
+  viewerUserId,
   canCompleteTask,
   busy,
   onReply,
@@ -48,6 +50,8 @@ export function CalendarDrawer({
   canReply: boolean;
   canEdit: boolean;
   joinUrl: string | null;
+  /** Who is looking, so a hybrid meeting can say "you join remotely" or "you're at the venue". */
+  viewerUserId?: string | null;
   canCompleteTask: boolean;
   busy: boolean;
   onReply: (response: 'Accepted' | 'Maybe' | 'Declined') => void;
@@ -64,6 +68,7 @@ export function CalendarDrawer({
             canReply={canReply}
             canEdit={canEdit}
             joinUrl={joinUrl}
+            viewerUserId={viewerUserId ?? null}
             busy={busy}
             onReply={onReply}
           />
@@ -110,6 +115,7 @@ function MeetingBody({
   canReply,
   canEdit,
   joinUrl,
+  viewerUserId,
   busy,
   onReply,
 }: {
@@ -119,11 +125,14 @@ function MeetingBody({
   canReply: boolean;
   canEdit: boolean;
   joinUrl: string | null;
+  viewerUserId: string | null;
   busy: boolean;
   onReply: (response: 'Accepted' | 'Maybe' | 'Declined') => void;
 }) {
   const meeting = item.meeting;
   const participantIds = meeting.participantUserIds ?? [];
+  // On a hybrid meeting whose organiser said where people sit: mine, else null (nothing assumed).
+  const myJoinMode = meeting.mode === 'Hybrid' ? viewerJoinMode(meeting, viewerUserId) : null;
   const shown = participantIds.slice(0, 10);
   const reminders = (meeting.reminderOffsets ?? [])
     .map((minutes) => DEFAULT_REMINDER_CHOICES.find((choice) => choice.minutes === minutes)?.label ?? `${minutes} minutes before`)
@@ -179,10 +188,20 @@ function MeetingBody({
           </div>
         )}
 
-        <Row icon={MapPin} title={placeOf(meeting)}>
-          {meeting.mode === 'Offline' ? 'In person' : meeting.mode === 'Hybrid' ? 'In person, with a video link' : 'Online meeting'}
-          {meeting.address ? ` · ${meeting.address}` : ''}
-        </Row>
+        {myJoinMode === 'remote' ? (
+          <Row icon={Video} title={joinUrl && item.state !== 'cancelled' ? 'Remote — Join by the video link' : 'Remote — by the video link'}>
+            The others meet at {meetingPlace(meeting) || 'the venue'}
+          </Row>
+        ) : myJoinMode === 'in-person' ? (
+          <Row icon={MapPin} title={`You're at the venue: ${meetingPlace(meeting) || 'to be confirmed'}`}>
+            Whoever joins remotely uses the video link
+          </Row>
+        ) : (
+          <Row icon={MapPin} title={placeOf(meeting)}>
+            {meeting.mode === 'Offline' ? 'In person' : meeting.mode === 'Hybrid' ? 'In person, with a video link' : 'Online meeting'}
+            {meeting.address ? ` · ${meeting.address}` : ''}
+          </Row>
+        )}
         <Row icon={Users} title={`${participantIds.length} ${participantIds.length === 1 ? 'person' : 'people'} · organised by ${meeting.organizerName}`}>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {shown.map((userId) => {
