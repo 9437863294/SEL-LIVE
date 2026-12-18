@@ -22,6 +22,12 @@ const AUTH_ONLY_ROUTES = ['/login', '/driver-login', '/print-auth'];
 // succeeds the user *is* logged in and a redirect from here would race the page's own.
 const PUBLIC_ROUTES = [...AUTH_ONLY_ROUTES, '/auth/action', '/auth/agent'];
 
+// Whole path families open without a session, matched by prefix because the rest of the path is a
+// token. /offer/<token> is the candidate's offer page (HR emails the link): the candidate has no
+// account, and the page reads only /api/hr/offer, which answers to the token alone and returns only
+// what the letter itself says.
+const PUBLIC_PREFIXES = ['/offer/'];
+
 const DRIVER_APP_DEFAULT_REDIRECT = '/driver-management';
 const WEB_DEFAULT_REDIRECT = '/';
 
@@ -68,7 +74,9 @@ export function ClientSessionHandler() {
     if (loading) return;
 
     const currentPath = normalizePath(pathname || '/');
-    const isPublicRoute = PUBLIC_ROUTES.some((route) => normalizePath(route) === currentPath);
+    const isPublicRoute =
+      PUBLIC_ROUTES.some((route) => normalizePath(route) === currentPath) ||
+      PUBLIC_PREFIXES.some((prefix) => currentPath.startsWith(prefix) && currentPath.length > prefix.length);
     const isDriverContext = isDriverAppClient(currentPath, searchParams);
     const redirectParam = searchParams?.get('redirect');
     const requestedLoginFallback =
