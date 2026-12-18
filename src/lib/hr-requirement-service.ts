@@ -112,6 +112,7 @@ import {
 } from '@/lib/hr-requirement';
 import type { CandidateInviteChoice, HrDocKind, InterviewAttendance } from '@/lib/hr-policy';
 import { checklistEntryOf, documentLevelOf, documentPortalSettingsOf, isRequiredLevel, sanitizeDocumentPortalSettings } from '@/lib/hr-document-portal';
+import { sanitizeInterviewEmailSettings } from '@/lib/hr-interview-email';
 import { resolveInterviewSeating } from '@/lib/hr-interview-meeting';
 
 /**
@@ -193,6 +194,7 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
       ...base.interviews,
       ...(saved.interviews || {}),
       officeHub: interviewOfficeHubOverDefaults(base.interviews.officeHub, saved.interviews?.officeHub),
+      email: sanitizeInterviewEmailSettings(saved.interviews?.email),
     },
     notifications: { ...base.notifications, ...(saved.notifications || {}) },
     referrals: { ...base.referrals, ...(saved.referrals || {}) },

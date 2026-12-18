@@ -24,6 +24,7 @@ import { HrFieldControlSettings } from './settings-field-control';
 import { HrOfferLetterSettings } from './settings-offer-letter';
 import { OfferEmailSettingsSection } from './settings-offer-email';
 import { HrInterviewOfficeHubSettings } from './settings-interview-office-hub';
+import { HrInterviewEmailSettings } from './settings-interview-email';
 import { HrMastersSettings } from './settings-masters';
 import { HrDeletedRecords } from './settings-deleted-records';
 import { HrDocumentSettings } from './settings-documents';
@@ -607,6 +608,12 @@ export default function HrSettingsHub() {
           <HrInterviewOfficeHubSettings
             value={draft.interviews.officeHub}
             onChange={officeHub => setDraft(prev => ({ ...prev, interviews: { ...prev.interviews, officeHub } }))}
+            canEdit={canEdit}
+            actions={<SaveButton section="interviews" label="Interview settings" />}
+          />
+          <HrInterviewEmailSettings
+            value={draft.interviews.email}
+            onChange={email => setDraft(prev => ({ ...prev, interviews: { ...prev.interviews, email } }))}
             canEdit={canEdit}
             actions={<SaveButton section="interviews" label="Interview settings" />}
           />

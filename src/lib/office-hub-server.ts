@@ -124,6 +124,8 @@ async function ensureEmailProvider(): Promise<void> {
             subject: message.subject,
             html: message.html,
             text: message.text,
+            ...(message.cc?.length ? { cc: message.cc } : {}),
+            ...(message.replyTo ? { replyTo: message.replyTo } : {}),
           });
           return { ok: true };
         } catch (error) {
@@ -269,8 +271,12 @@ export async function sendMeetingInvitationEmails(input: {
   // Participants: only when the organizer chose to email and Google has not already done it.
   const emailParticipants = meeting.emailInvitations === true && !meeting.googleEventId;
   const guestsSentTo = new Set(meeting.guestInvitationsSentTo ?? []);
+  // An HR interview's candidate gets HR's designed invitation from here even when Google also sends
+  // its calendar invite (the email asks them to accept that invite).
+  const interviewEmail = await interviewEmailRenderer(db, meeting);
   const guests = (meeting.externalGuests ?? []).filter(
-    (guest) => guest?.email && !guestsSentTo.has(guest.email.toLowerCase()) && officeHubEmailsGuest(meeting, guest),
+    (guest) =>
+      guest?.email && !guestsSentTo.has(guest.email.toLowerCase()) && (officeHubEmailsGuest(meeting, guest) || interviewEmail !== null),
   );
   if (!emailParticipants && !guests.length) return { sent: 0, notes: [] };
 
@@ -356,7 +362,7 @@ export async function sendMeetingInvitationEmails(input: {
       .catch((error) => console.error('[office-hub] Could not record who was emailed', error));
   }
 
-  const guestOutcome = await emailGuests(provider, meeting, guests, 'invitation', null);
+  const guestOutcome = await emailGuests(provider, meeting, guests, 'invitation', null, interviewEmail);
   if (guestOutcome.sentTo.length) {
     await meetingRef
       .set({ guestInvitationsSentTo: FieldValue.arrayUnion(...guestOutcome.sentTo) }, { merge: true })
@@ -373,18 +379,40 @@ export async function sendMeetingInvitationEmails(input: {
 
 /* ── Outside guests ───────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * HR's designed interview email for a meeting raised for an HR interview, or null (not an interview,
+ * HR switched it off, or it could not be read — Office Hub's plain guest email goes instead).
+ */
+async function interviewEmailRenderer(db: Firestore, meeting: OfficeHubMeeting) {
+  if (!meeting.hrInterviewId) return null;
+  try {
+    const { interviewGuestRenderer } = await import('./hr-interview-email-server');
+    return await interviewGuestRenderer(db, meeting);
+  } catch (error) {
+    console.error('[office-hub] The interview email could not be prepared; the plain one goes instead', error);
+    return null;
+  }
+}
+
 async function emailGuests(
-  provider: { send: (message: { to: string[]; subject: string; html: string; text: string }) => Promise<{ ok: boolean }> },
+  provider: {
+    send: (message: { to: string[]; subject: string; html: string; text: string; replyTo?: string | null }) => Promise<{ ok: boolean }>;
+  },
   meeting: OfficeHubMeeting,
   guests: readonly MeetingGuest[],
   kind: GuestEmailKind,
   reason: string | null,
+  interviewEmail: Awaited<ReturnType<typeof interviewEmailRenderer>> = null,
 ): Promise<{ sentTo: string[]; notes: string[] }> {
   const sentTo: string[] = [];
   const failed: string[] = [];
   for (const guest of guests) {
-    const rendered = renderGuestEmail(meeting, guest, kind, reason);
-    const outcome = await provider.send({ to: [guest.email], subject: rendered.subject, html: rendered.html, text: rendered.text }).catch(() => ({ ok: false }));
+    const rendered: { subject: string; html: string; text: string; replyTo?: string | null } = interviewEmail
+      ? interviewEmail(guest, kind, reason)
+      : renderGuestEmail(meeting, guest, kind, reason);
+    const outcome = await provider
+      .send({ to: [guest.email], subject: rendered.subject, html: rendered.html, text: rendered.text, replyTo: rendered.replyTo ?? null })
+      .catch(() => ({ ok: false }));
     if (outcome.ok) sentTo.push(guest.email.toLowerCase());
     else failed.push(guest.name || guest.email);
   }
@@ -408,8 +436,9 @@ export async function sendMeetingGuestUpdate(input: {
   const meeting = { ...(snapshot.data() as object), id: snapshot.id } as OfficeHubMeeting;
 
   const told = new Set(meeting.guestInvitationsSentTo ?? []);
+  const interviewEmail = await interviewEmailRenderer(db, meeting);
   const guests = (meeting.externalGuests ?? []).filter(
-    (guest) => guest?.email && told.has(guest.email.toLowerCase()) && officeHubEmailsGuest(meeting, guest),
+    (guest) => guest?.email && told.has(guest.email.toLowerCase()) && (officeHubEmailsGuest(meeting, guest) || interviewEmail !== null),
   );
   if (!guests.length) return { sent: 0, notes: [] };
 
@@ -420,7 +449,7 @@ export async function sendMeetingGuestUpdate(input: {
   const provider = getEmailProvider();
   if (!provider) return { sent: 0, notes: ['Email is not set up on this server, so the guests were not emailed.'] };
 
-  const outcome = await emailGuests(provider, meeting, guests, input.kind, input.reason ?? null);
+  const outcome = await emailGuests(provider, meeting, guests, input.kind, input.reason ?? null, interviewEmail);
   return { sent: outcome.sentTo.length, notes: outcome.notes };
 }
 

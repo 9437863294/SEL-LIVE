@@ -7,6 +7,7 @@ import {
   type OfferLetterTemplate,
 } from './hr-offer-letter';
 import { DEFAULT_OFFER_EMAIL_SETTINGS, type HrOfferEmailSettings } from './hr-offer-email';
+import { DEFAULT_INTERVIEW_EMAIL_SETTINGS, type HrInterviewEmailSettings } from './hr-interview-email';
 import {
   DEFAULT_DOCUMENT_PORTAL_SETTINGS,
   type CandidateDocumentPortal,
@@ -1240,6 +1241,8 @@ export interface HrSettings {
   interviews: {
     /** Office Hub meetings for interviews (HR Settings › Interviews). */
     officeHub: HrInterviewOfficeHubSettings;
+    /** The candidate's designed interview email (src/lib/hr-interview-email.ts). */
+    email: HrInterviewEmailSettings;
     rounds: InterviewRound[];
     /** Whether the author may correct their own submitted feedback (control rule 63.6). */
     allowAuthorFeedbackRevision: boolean;
@@ -1569,6 +1572,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
   },
   interviews: {
     officeHub: DEFAULT_INTERVIEW_OFFICE_HUB_SETTINGS,
+    email: DEFAULT_INTERVIEW_EMAIL_SETTINGS,
     rounds: ['HR Round', 'Technical Round', 'Project Head Round', 'Final Round'],
     allowAuthorFeedbackRevision: false,
     requireCommentsOnRejection: true,

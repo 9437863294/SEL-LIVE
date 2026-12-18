@@ -111,6 +111,8 @@ export interface MeetingProvider {
 export interface EmailMessage {
   to: string[];
   cc?: string[];
+  /** Where replies go, when not the sending mailbox (an HR interview email's HR contact). */
+  replyTo?: string | null;
   subject: string;
   html: string;
   text: string;
