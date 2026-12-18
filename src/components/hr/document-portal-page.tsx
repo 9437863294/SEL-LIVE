@@ -13,9 +13,7 @@ import {
   Loader2,
   Lock,
   Mail,
-  Pause,
   Phone,
-  Play,
   Plus,
   ShieldCheck,
   TimerOff,
@@ -1174,7 +1172,7 @@ function DateChip({ icon, children }: { icon: ReactNode; children: ReactNode }) 
 /**
  * The welcome banner's picture, animated as in the user's "Complete Skyline" design: a dawn sky over
  * a city, transmission towers on the hills, the sun shining, clouds and birds drifting, and energy
- * running along the lines. A button pauses it, and it stands still for anyone whose device asks for
+ * running along the lines. It stands still for anyone whose device asks for
  * reduced motion. Ids are prefixed per instance (`useId`), since SVG gradients and `<use>` refer to them.
  */
 const SKYLINE_CSS = `
@@ -1182,19 +1180,17 @@ const SKYLINE_CSS = `
 .sel-sky-sun{transform-origin:480px 86px;animation:sel-sky-shine 5s ease-in-out infinite alternate}
 .sel-sky-energy{animation:sel-sky-flow 4s linear infinite}
 .sel-sky-birds{animation:sel-sky-drift 12s ease-in-out infinite alternate}
-.sel-sky-paused *{animation-play-state:paused!important}
 @keyframes sel-sky-drift{to{transform:translateX(60px)}}
 @keyframes sel-sky-shine{to{opacity:.7;transform:scale(1.1)}}
 @keyframes sel-sky-flow{to{stroke-dashoffset:-330}}
-@media (prefers-reduced-motion:reduce){.sel-sky *{animation:none!important}.sel-sky-toggle{display:none!important}}
+@media (prefers-reduced-motion:reduce){.sel-sky *{animation:none!important}}
 `;
 
 function SkylineArt({ caption }: { caption: string }) {
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const [paused, setPaused] = useState(false);
   const ref = (name: string) => `${id}-${name}`;
   return (
-    <div className={cn('sel-sky absolute inset-0', paused && 'sel-sky-paused')}>
+    <div className={'sel-sky absolute inset-0'}>
       <style>{SKYLINE_CSS}</style>
       <svg viewBox="0 0 650 300" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" role="img" aria-label="Animated transmission skyline">
         <defs>
@@ -1249,16 +1245,6 @@ function SkylineArt({ caption }: { caption: string }) {
         </g>
       </svg>
       {caption && <span className="absolute bottom-[17px] left-[22px] right-16 text-[13px] font-semibold tracking-[0.3px] text-white drop-shadow-sm">{caption}</span>}
-      <button
-        type="button"
-        onClick={() => setPaused(value => !value)}
-        aria-pressed={paused}
-        aria-label={paused ? 'Play illustration animation' : 'Pause illustration animation'}
-        className="sel-sky-toggle absolute right-3.5 top-3.5 grid h-9 w-9 place-items-center rounded-full border border-white text-[#254b5f] focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-[3px] focus-visible:outline-[#479ea8]"
-        style={{ background: 'rgba(255,255,255,0.6)' }}
-      >
-        {paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-      </button>
     </div>
   );
 }

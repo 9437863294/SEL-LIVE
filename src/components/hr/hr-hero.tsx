@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, type MouseEventHandler, type ReactNode } from 'react';
+import type { MouseEventHandler, ReactNode } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Pause, Play, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -52,11 +52,10 @@ const ART_CSS = `
 .sel-hero-cloud-slow{animation:sel-hero-drift 22s ease-in-out infinite alternate-reverse}
 .sel-hero-pulse{stroke-dasharray:5 220;animation:sel-hero-flow 6s linear infinite}
 .sel-hero-sun{transform-box:fill-box;transform-origin:center;animation:sel-hero-glow 6s ease-in-out infinite alternate}
-.sel-hero-paused .sel-hero-cloud,.sel-hero-paused .sel-hero-cloud-slow,.sel-hero-paused .sel-hero-pulse,.sel-hero-paused .sel-hero-sun{animation-play-state:paused}
 @keyframes sel-hero-drift{to{transform:translateX(40px)}}
 @keyframes sel-hero-flow{to{stroke-dashoffset:-450}}
 @keyframes sel-hero-glow{to{opacity:.8;transform:scale(1.06)}}
-@media (prefers-reduced-motion:reduce){.sel-hero-cloud,.sel-hero-cloud-slow,.sel-hero-pulse,.sel-hero-sun{animation:none!important}.sel-hero-toggle{display:none!important}}
+@media (prefers-reduced-motion:reduce){.sel-hero-cloud,.sel-hero-cloud-slow,.sel-hero-pulse,.sel-hero-sun{animation:none!important}}
 `;
 
 /** The two lines, run edge to edge between the towers' cross-arms. */
@@ -74,9 +73,9 @@ const TOWER_PATH =
  * fade on the heading's side so the title stays readable — left to right from a tablet up, top to
  * bottom on a phone. Render it as the first child of a `relative isolate overflow-hidden` banner.
  */
-export function HrHeroArt({ paused = false, className }: { paused?: boolean; className?: string }) {
+export function HrHeroArt({ className }: { className?: string }) {
   return (
-    <div className={cn('pointer-events-none absolute inset-0 -z-10', paused && 'sel-hero-paused', className)} aria-hidden="true">
+    <div className={cn('pointer-events-none absolute inset-0 -z-10', className)} aria-hidden="true">
       <style>{ART_CSS}</style>
       <svg viewBox="0 0 1600 300" preserveAspectRatio="xMidYMax slice" className="h-full w-full">
         <circle className="sel-hero-sun" cx="1385" cy="122" r="70" fill="#fff3cc" opacity=".65" />
@@ -183,7 +182,6 @@ export function HrHeroBanner({
   children?: ReactNode;
   className?: string;
 }) {
-  const [paused, setPaused] = useState(false);
   const hasStats = Boolean(stats && stats.length);
   return (
     <div className={cn('keep-light mb-4', className)}>
@@ -195,7 +193,7 @@ export function HrHeroBanner({
         )}
         style={{ background: 'linear-gradient(105deg,#e9e0ff 15%,#f5e0ed 62%,#ffdfb8)' }}
       >
-        <HrHeroArt paused={paused} />
+        <HrHeroArt />
         <div className="flex items-start gap-3">
           {back && (
             <Button asChild variant="outline" size="icon" className="mt-0.5 h-9 w-9 shrink-0 rounded-xl bg-white/80">
@@ -213,17 +211,6 @@ export function HrHeroBanner({
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {actions}
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="sel-hero-toggle h-9 w-9 bg-white/90"
-            aria-pressed={paused}
-            aria-label={paused ? 'Play the animation' : 'Pause the animation'}
-            onClick={() => setPaused(value => !value)}
-          >
-            {paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-          </Button>
         </div>
       </section>
       {hasStats && (

@@ -10,8 +10,6 @@ import {
   FileText,
   Handshake,
   MessageSquareText,
-  Pause,
-  Play,
   Sparkles,
   Star,
   UserCheck,
@@ -189,7 +187,6 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
   const { rows: joinings } = useHrCollection<JoiningRecord>(HR_COLLECTIONS.joiningRecords);
 
   const [tab, setTab] = useState<ProfileTab>('overview');
-  const [paused, setPaused] = useState(false);
   const tabsId = useId();
 
   const candidate = candidates.find(row => row.id === candidateId) || null;
@@ -410,19 +407,7 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
         )}
         style={{ background: 'linear-gradient(110deg,#e9e1ff 35%,#fce1c6)' }}
       >
-        <HrHeroArt paused={paused} />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="sel-cand-toggle absolute right-3 top-3 h-8 gap-1.5 rounded-[9px] bg-white px-2 text-xs sm:px-2.5"
-          aria-pressed={paused}
-          aria-label={paused ? 'Play the animation' : 'Pause the animation'}
-          onClick={() => setPaused(value => !value)}
-        >
-          {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-          <span className="hidden sm:inline">{paused ? 'Play animation' : 'Pause animation'}</span>
-        </Button>
+        <HrHeroArt />
 
         <div className="pr-10 text-[11px] font-bold tracking-[1.5px] text-[#704bb5] sm:pr-40">PEOPLE &amp; CULTURE · CANDIDATE PROFILE</div>
         <div className="mt-3 flex min-w-0 items-center gap-3 md:gap-4">

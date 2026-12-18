@@ -12,8 +12,6 @@ import {
   Clock,
   FileSignature,
   ListChecks,
-  Pause,
-  Play,
   Plus,
   RotateCcw,
   ThumbsDown,
@@ -120,7 +118,6 @@ export default function HrDashboard() {
 
   const [departmentId, setDepartmentId] = useState('all');
   const [projectId, setProjectId] = useState('all');
-  const [paused, setPaused] = useState(false);
 
   const scopedRequirements = useMemo(
     () =>
@@ -360,7 +357,7 @@ export default function HrDashboard() {
         className={cn('relative isolate overflow-hidden rounded-[22px] px-4 pb-[100px] pt-[18px] sm:px-[30px] sm:pb-[58px] sm:pt-[26px]', )}
         style={{ background: 'linear-gradient(105deg,#e9e0ff 15%,#f5e0ed 62%,#ffdfb8)' }}
       >
-        <HrHeroArt paused={paused} />
+        <HrHeroArt />
         <div className="text-[11px] font-bold tracking-[1.7px] text-[#6945b0]">PEOPLE &amp; CULTURE · RECRUITMENT</div>
         <h1 className="my-1 text-[27px] font-bold tracking-[-1.4px] text-[#252943] sm:text-[34px]">HR Dashboard</h1>
         <p className="text-[#59536e]">Plan your workforce. Track hiring. Build stronger teams.</p>
@@ -376,17 +373,6 @@ export default function HrDashboard() {
             <Link href="/hr/tasks">
               <ListChecks className="h-4 w-4" /> My HR tasks
             </Link>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="sel-hrd-toggle bg-white"
-            aria-pressed={paused}
-            aria-label={paused ? 'Play the animation' : 'Pause the animation'}
-            onClick={() => setPaused(value => !value)}
-          >
-            {paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
           </Button>
         </div>
       </section>

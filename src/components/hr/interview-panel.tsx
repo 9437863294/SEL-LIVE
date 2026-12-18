@@ -1,15 +1,19 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ElementType } from 'react';
+import { useEffect, useMemo, useState, type ElementType, type ReactNode } from 'react';
 import Link from 'next/link';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   AlertTriangle,
+  ArrowRight,
   Building2,
   CalendarCheck,
   CalendarClock,
   CalendarPlus,
+  CheckCircle2,
+  Combine,
   Info,
+  Lightbulb,
   Loader2,
   Mail,
   MailCheck,
@@ -21,7 +25,7 @@ import {
 } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -30,9 +34,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { FormDialog } from '@/components/shared/form-dialog';
+import { InfoTip } from '@/components/shared/info-tip';
+import { useUiText } from '@/hooks/use-company-profile';
 import type { PersonLike } from '@/lib/people-directory';
-import { HrFormSection, HrPeoplePicker } from './hr-form-kit';
+import { HrPeoplePicker } from './hr-form-kit';
 import {
   CANDIDATE_INVITE_LABELS,
   HR_COLLECTIONS,
@@ -79,7 +84,7 @@ import {
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { HR_PURPLE, HrHeroBanner } from './hr-hero';
+import { HR_PURPLE, HrHeroArt, HrHeroBanner } from './hr-hero';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -479,6 +484,7 @@ export function ScheduleDialog({
   settings: HrSettings;
 }) {
   const { toast } = useToast();
+  const uiText = useUiText();
   const fields = useHrFormFields(settings, INTERVIEW_SCHEDULE_FORM);
   const officeHub = settings.interviews.officeHub;
   const defaultCandidatePlace: InterviewAttendance = officeHub.defaultCandidateAttendance === 'remote' ? 'remote' : 'office';
@@ -611,10 +617,51 @@ export function ScheduleDialog({
         : hasVenue
           ? 'gets the venue only'
           : 'gets the date and time only';
-  summary.push(`${application ? candidateName : 'Candidate'} ${candidatePlace === 'remote' ? 'joins remotely' : 'at office'} — ${candidateGets}`);
+  const candidateLine = `${application ? candidateName : 'Candidate'} ${candidatePlace === 'remote' ? 'joins remotely' : 'at office'} — ${candidateGets}`;
+  summary.push(candidateLine);
   if (isBoth && interviewerIds.length && effectiveMode !== 'Hybrid') {
     summary.push(`Everyone is ${hasVideo ? 'remote' : 'at the office'}, so it is saved as ${hasVideo ? 'Remote' : 'At office'}`);
   }
+
+  // The venue and the link are asked by where people sit, so only what is on screen is checked —
+  // and not the link when Office Hub is about to make one.
+  const gap = fields.missing({
+    round,
+    mode,
+    durationMinutes,
+    ...(hasVenue ? { location, locationMapUrl } : {}),
+    ...(hasVideo && !meetLinkMade ? { meetingLink } : {}),
+  });
+  const venueSetting = fields.field('location');
+  /** What still stands between the form and Schedule, in the order it is filled in; null when it can be saved. */
+  const blocker = !applicationId
+    ? 'Select an eligible candidate.'
+    : !scheduledAt
+      ? 'Choose the interview date and time.'
+      : interviewerIds.length === 0
+        ? 'Select at least one interviewer.'
+        : hasVenue && venueSetting.visible && venueSetting.required && !location.trim()
+          ? 'Enter the interview venue.'
+          : inviteUnanswered
+            ? `${inviteQuestion} Choose an answer.`
+            : gap
+              ? `${gap} is required.`
+              : null;
+
+  /* The side summary: the day, the start and end (with "(next day)" past midnight), and the choices. */
+  const minutes = Number(durationMinutes) || 45;
+  const parsedStart = scheduledAt ? new Date(scheduledAt) : null;
+  const start = parsedStart && !Number.isNaN(parsedStart.getTime()) ? parsedStart : null;
+  const end = start ? new Date(start.getTime() + minutes * 60000) : null;
+  const clock = (value: Date) => value.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase();
+  const whenDay = start ? start.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const whenTime =
+    start && end
+      ? `${clock(start)} – ${clock(end)} · ${minutes} min${end.toDateString() !== start.toDateString() ? ' (next day)' : ''}`
+      : '';
+  const inviteSummary = inviteUnanswered
+    ? 'Not chosen yet'
+    : inviteOptions.find(option => option.value === candidateInvite)?.title || CANDIDATE_INVITE_LABELS[candidateInvite];
 
   const reset = () => {
     setApplicationId('');
@@ -631,15 +678,6 @@ export function ScheduleDialog({
       toast({ title: 'One question left', description: `${inviteQuestion} Choose an answer.`, variant: 'destructive' });
       return;
     }
-    // The venue and the link are asked by where people sit, so only what is on screen is checked —
-    // and not the link when Office Hub is about to make one.
-    const gap = fields.missing({
-      round,
-      mode,
-      durationMinutes,
-      ...(hasVenue ? { location, locationMapUrl } : {}),
-      ...(hasVideo && !meetLinkMade ? { meetingLink } : {}),
-    });
     if (gap) {
       toast({ title: 'Fill in the form', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -705,291 +743,475 @@ export function ScheduleDialog({
     (a, b) => Number(a) - Number(b),
   );
 
+  const mapUrlBad = Boolean(locationMapUrl.trim()) && !/^https?:\/\/\S+$/i.test(locationMapUrl.trim());
+
   return (
-    <FormDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      size="lg"
-      title="Schedule interview"
-      description="Who is interviewed, when and where, who sits on the panel, and what the candidate is told."
-      onSubmit={() => submit()}
-      submitting={saving}
-      submitDisabled={!applicationId || interviewerIds.length === 0 || !scheduledAt || inviteUnanswered}
-      submitLabel="Schedule interview"
-      bodyClassName="space-y-3"
-    >
-      <HrFormSection icon={Users} title="Candidate" columns={1}>
-        {eligible.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center">
-            <p className="text-sm font-medium text-slate-700">Nobody is ready for an interview yet</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              A candidate is listed here once they are at Screening or Shortlisted, or already in interviews.
-            </p>
-            <Button asChild size="sm" variant="outline" className="mt-2">
-              <Link href="/hr/pipeline">Open the pipeline</Link>
-            </Button>
-          </div>
-        ) : (
-          <>
-            <HrControlledField setting={fields.field('applicationId')}>
-              <Select value={applicationId} onValueChange={setApplicationId}>
-                <SelectTrigger className="text-left [&>span]:truncate">
-                  <SelectValue placeholder={`Choose one of ${eligible.length} candidate${eligible.length === 1 ? '' : 's'}`} />
-                </SelectTrigger>
-                <SelectContent className="max-h-72">
-                  {eligible.map(row => {
-                    const requirement = requirements.find(entry => entry.id === row.requirementId);
-                    return (
-                      <SelectItem key={row.id} value={row.id} textValue={row.candidateName}>
-                        <span className="font-medium">{row.candidateName}</span>
-                        <span className="text-muted-foreground">
-                          {' '}· {requirement?.requirementNumber || row.requirementNumber} · {hrStatusLabel(row.stage)}
-                        </span>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectContent>
-              </Select>
-            </HrControlledField>
-            {isBoth && fields.shows('candidateAttendance') && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                <HrFieldLabel
-                  setting={fields.field('candidateAttendance')}
-                  tip="At office: the candidate comes to the venue. Remote: they join by the video link."
-                />
-                <AttendanceToggle value={candidateChoice} onChange={setCandidateChoice} label="Where the candidate joins" />
-              </div>
-            )}
-          </>
-        )}
-      </HrFormSection>
-
-      <HrFormSection icon={CalendarClock} title="When & where">
-        <HrControlledField setting={fields.field('mode')} className="sm:col-span-2">
-          <div role="radiogroup" aria-label="Where the interview is held" className="mt-1 grid grid-cols-3 gap-2">
-            {INTERVIEW_MODE_CHOICES.map(choice => {
-              const on = mode === choice.mode;
-              return (
-                <button
-                  key={choice.mode}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => setMode(choice.mode)}
-                  className={cn(
-                    'min-w-0 rounded-lg border px-2.5 py-2 text-left transition-colors',
-                    on ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 bg-white hover:border-indigo-300',
-                  )}
-                >
-                  <span className="block truncate text-sm font-semibold text-slate-800">{choice.title}</span>
-                  <span className="block truncate text-[11px] text-muted-foreground">{choice.detail}</span>
-                </button>
-              );
-            })}
-          </div>
-          {!INTERVIEW_MODE_CHOICES.some(choice => choice.mode === mode) && (
-            <p className="mt-1 text-[11px] text-muted-foreground">Now: {INTERVIEW_MODE_LABELS[mode]}</p>
-          )}
-        </HrControlledField>
-
-        <HrControlledField setting={fields.field('round')}>
-          <Select value={round} onValueChange={value => setRound(value as InterviewRound)}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {INTERVIEW_ROUNDS.map(value => (
-                <SelectItem key={value} value={value}>{value}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </HrControlledField>
-        <HrControlledField setting={fields.field('durationMinutes')}>
-          <Select value={durationMinutes} onValueChange={setDurationMinutes}>
-            <SelectTrigger><SelectValue placeholder="Duration" /></SelectTrigger>
-            <SelectContent>
-              {durationOptions.map(value => (
-                <SelectItem key={value} value={value}>
-                  {Number(value) >= 60 && Number(value) % 60 === 0
-                    ? `${Number(value) / 60} hour${Number(value) === 60 ? '' : 's'}`
-                    : `${value} minutes`}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </HrControlledField>
-        <HrControlledField setting={fields.field('scheduledAt')} className="sm:col-span-2">
-          <Input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} />
-        </HrControlledField>
-        {hasVenue && (
-          <HrControlledField setting={fields.field('location')} className="sm:col-span-2">
-            <Input value={location} onChange={event => setLocation(event.target.value)} placeholder="Office, site or room" />
-          </HrControlledField>
-        )}
-        {hasVenue && fields.shows('locationMapUrl') && (
-          <HrControlledField
-            setting={fields.field('locationMapUrl')}
-            className="sm:col-span-2"
-            tip="Sent with the address in the candidate’s and the panel’s invitations, as “Open in Google Maps”."
-          >
-            <Input
-              value={locationMapUrl}
-              onChange={event => setLocationMapUrl(event.target.value)}
-              placeholder="https://maps.app.goo.gl/…"
-              inputMode="url"
-              aria-invalid={Boolean(locationMapUrl.trim()) && !/^https?:\/\/\S+$/i.test(locationMapUrl.trim())}
-            />
-            {Boolean(locationMapUrl.trim()) && !/^https?:\/\/\S+$/i.test(locationMapUrl.trim()) && (
-              <p className="mt-1 text-[11px] text-rose-700">Paste the whole link, starting with https://</p>
-            )}
-          </HrControlledField>
-        )}
-        {hasVideo && (
-          <HrControlledField
-            setting={meetLinkMade ? { ...fields.field('meetingLink'), required: false } : fields.field('meetingLink')}
-            className="sm:col-span-2"
-            tip="Leave it blank and Office Hub creates a Google Meet link when the interview is added to Office Hub."
-          >
-            <Input
-              value={meetingLink}
-              onChange={event => setMeetingLink(event.target.value)}
-              placeholder={meetLinkMade ? 'Leave blank — a Google Meet link is created' : 'https://…'}
-            />
-          </HrControlledField>
-        )}
-        {officeHub.enabled && fields.shows('addToOfficeHub') && (
-          <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2.5 sm:col-span-2">
-            <div className="min-w-0">
-              <HrFieldLabel
-                setting={fields.field('addToOfficeHub')}
-                tip="The panel get an Office Hub invitation, reminders and a calendar entry, and see the interview in their Office Hub schedule. Remote interviewers join from there."
-              />
-              <p className="text-[11px] text-muted-foreground">
-                {addToOfficeHub
-                  ? effectiveMode === 'Hybrid'
-                    ? 'At the office, with a video link for whoever joins remotely'
-                    : hasVideo
-                      ? 'Online, with a video link'
-                      : effectiveMode === 'Telephonic'
-                        ? 'Remote, by phone'
-                        : 'In person, at the venue'
-                  : 'Not added to Office Hub — no calendar entry, and the candidate is not emailed'}
-              </p>
-            </div>
-            <Switch checked={addToOfficeHub} onCheckedChange={setAddToOfficeHub} aria-label="Add to Office Hub" />
-          </div>
-        )}
-      </HrFormSection>
-
-      <HrFormSection icon={UserCheck} title={`Panel${interviewerIds.length ? ` · ${interviewerIds.length} chosen` : ''}`} columns={1}>
-        <div className="min-w-0">
-          <HrFieldLabel setting={fields.field('interviewerIds')} className="mb-1" />
-          <HrPeoplePicker people={users} value={interviewerIds} onChange={setInterviewerIds} emptyText="Choose at least one interviewer." />
-        </div>
-        {isBoth && fields.shows('panelAttendance') && (
-          <div className="min-w-0">
-            <HrFieldLabel
-              setting={fields.field('panelAttendance')}
-              className="mb-1"
-              tip="Remote interviewers join by the video link from their Office Hub schedule; those at the office use the venue."
-            />
-            {interviewerIds.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
-                Choose the panel, then mark who joins remotely.
-              </p>
-            ) : (
-              <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {interviewerIds.map(id => {
-                  const person = users.find(row => row.id === id);
-                  const parts = person ? hrPersonParts(person) : { code: '', name: 'Former user', detail: '' };
-                  return (
-                    <li key={id} className="flex flex-col items-stretch gap-1.5 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
-                      <span className="min-w-0 truncate text-xs">
-                        {parts.code && <span className="tabular-nums text-muted-foreground">{parts.code} · </span>}
-                        <span className="font-medium text-slate-800">{parts.name}</span>
-                        {parts.detail && <span className="text-muted-foreground"> · {parts.detail}</span>}
-                      </span>
-                      <AttendanceToggle
-                        value={placeOf(id)}
-                        onChange={place => setPanelChoice(current => ({ ...current, [id]: place }))}
-                        label={`Where ${parts.name} joins`}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
-      </HrFormSection>
-
-      <HrFormSection
-        icon={Mail}
-        title="Candidate's invitation"
-        columns={1}
-        hidden={!showInvite}
-        tip="With the link, the candidate can join the video call. Without it they are told the date, time and venue — for a candidate coming to the office while part of the panel joins by video. The pre-answer comes from HR Settings › Interviews › Office Hub meetings."
+    <Dialog open={open} onOpenChange={next => (saving && !next ? undefined : onOpenChange(next))}>
+      <DialogContent
+        className="keep-light max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-[1170px] gap-0 rounded-[20px] border border-white bg-[#f7f7fb] p-0 text-[#252943] shadow-[0_20px_70px_#24203a24] sm:max-w-[1170px] sm:rounded-[24px]"
+        style={{ scrollbarGutter: 'auto' }}
       >
-        <div className="min-w-0">
-          <HrFieldLabel setting={{ ...inviteSetting, label: inviteQuestion, required: inviteDefault === null }} />
-          <div
-            role="radiogroup"
-            aria-label={inviteQuestion}
-            className={cn('mt-1 grid gap-2', hasVideo ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2')}
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={event => {
+            event.preventDefault();
+            if (saving || blocker) return;
+            void submit();
+          }}
+        >
+          <header
+            className="relative isolate shrink-0 overflow-hidden px-4 pb-4 pr-12 pt-4 sm:min-h-[132px] sm:px-[30px] sm:pb-6 sm:pr-28 sm:pt-6 lg:min-h-[150px]"
+            style={{ background: SCHEDULE_HERO_BACKGROUND }}
           >
-            {inviteOptions.map(option => {
-              const on = shownInvite === option.value;
-              const Icon = option.icon;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => setPickedInvite(option.value)}
-                  className={cn(
-                    'min-w-0 rounded-lg border px-2.5 py-2 text-left transition-colors',
-                    on ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 bg-white hover:border-indigo-300',
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-800">
-                    <Icon className={cn('h-3.5 w-3.5 shrink-0', on ? 'text-indigo-600' : 'text-slate-400')} aria-hidden="true" />
-                    <span className="truncate">{option.title}</span>
-                  </span>
-                  <span className="block truncate text-[11px] text-muted-foreground">{option.detail}</span>
-                </button>
-              );
-            })}
-          </div>
-          {inviteUnanswered && <p className="mt-1.5 text-[11px] font-medium text-amber-700">Choose one to schedule the interview.</p>}
-          {application && shownInvite && shownInvite !== 'none' && candidateEmail && (
-            <p className="mt-1.5 truncate text-[11px] text-muted-foreground">
-              To {candidateName} · {candidateEmail}
-            </p>
-          )}
-          {application && shownInvite && shownInvite !== 'none' && candidateEmail === '' && (
-            <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700">
-              <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                No email address is on file for {candidateName}, so they cannot be emailed.{' '}
-                <Link href={`/hr/candidates/${candidateId}`} className="underline">
-                  Add it
-                </Link>
-              </span>
-            </p>
-          )}
-          {hasVideo && candidatePlace === 'remote' && shownInvite && shownInvite !== 'link' && (
-            <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700">
-              <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{candidateName} joins remotely but will not be sent the link — share it with them yourself.</span>
-            </p>
-          )}
-        </div>
-      </HrFormSection>
+            <HrHeroArt />
+            <p className="text-[10px] font-bold tracking-[2px] text-[#7046b0] sm:text-[11px]">PEOPLE &amp; CULTURE · RECRUITMENT</p>
+            <DialogTitle className="mt-1 text-[22px] font-bold leading-tight tracking-[-0.5px] text-[#252943] sm:text-[30px] sm:tracking-[-1px]">
+              Schedule interview
+            </DialogTitle>
+            <DialogDescription className="mt-1 text-[13px] text-[#59536e] sm:text-[15px]">
+              Connect the right talent with the right opportunity.
+            </DialogDescription>
+          </header>
 
-      <div className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-        <p className="min-w-0">{summary.join(' · ')}</p>
-      </div>
-    </FormDialog>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="grid grid-cols-1 items-start gap-4 px-3 py-3 sm:px-6 sm:py-[18px] lg:grid-cols-[minmax(0,1fr)_300px]">
+              <div className="grid min-w-0 grid-cols-1 gap-3.5">
+                <SchedulePanel step="01" title="Candidate" icon={Users} tint="#eee7ff" ink="#6744b3">
+                  {eligible.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#dcd4ef] bg-[#f8f7fc] p-[18px] text-center">
+                      <div className="flex items-center justify-center gap-1 text-sm font-semibold text-[#3b3553]">
+                        <span>Nobody is ready for an interview yet</span>
+                        <InfoTip label="Who is listed here">
+                          A candidate is listed here once they are at Screening or Shortlisted, or already in interviews.
+                        </InfoTip>
+                      </div>
+                      <Button asChild size="sm" variant="outline" className="mt-3 rounded-[9px] bg-white">
+                        <Link href="/hr/pipeline">Open the pipeline</Link>
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <HrControlledField setting={fields.field('applicationId')}>
+                        <Select value={applicationId} onValueChange={setApplicationId}>
+                          <SelectTrigger className={cn(SCHEDULE_FIELD, 'text-left [&>span]:truncate')}>
+                            <SelectValue placeholder={`Choose one of ${eligible.length} candidate${eligible.length === 1 ? '' : 's'}`} />
+                          </SelectTrigger>
+                          <SelectContent className="max-h-72">
+                            {eligible.map(row => {
+                              const requirement = requirements.find(entry => entry.id === row.requirementId);
+                              return (
+                                <SelectItem key={row.id} value={row.id} textValue={row.candidateName}>
+                                  <span className="font-medium">{row.candidateName}</span>
+                                  <span className="text-muted-foreground">
+                                    {' '}· {requirement?.requirementNumber || row.requirementNumber} · {hrStatusLabel(row.stage)}
+                                  </span>
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectContent>
+                        </Select>
+                      </HrControlledField>
+                      {isBoth && fields.shows('candidateAttendance') && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[#f4f6fb] p-3">
+                          <HrFieldLabel
+                            setting={fields.field('candidateAttendance')}
+                            tip="At office: the candidate comes to the venue. Remote: they join by the video link."
+                          />
+                          <AttendanceToggle value={candidateChoice} onChange={setCandidateChoice} label="Where the candidate joins" />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </SchedulePanel>
+
+                <SchedulePanel step="02" title="When & where" icon={CalendarClock} tint="#e3efff" ink="#3566a5" columns={2}>
+                  <HrControlledField setting={fields.field('mode')} className="sm:col-span-2">
+                    <div role="radiogroup" aria-label="Where the interview is held" className="mt-1.5 grid grid-cols-3 gap-2">
+                      {INTERVIEW_MODE_CHOICES.map(choice => {
+                        const on = mode === choice.mode;
+                        const Icon = SCHEDULE_MODE_ICONS[choice.mode] || CalendarClock;
+                        return (
+                          <button
+                            key={choice.mode}
+                            type="button"
+                            role="radio"
+                            aria-checked={on}
+                            onClick={() => setMode(choice.mode)}
+                            className={scheduleChoiceCard(on)}
+                          >
+                            <span
+                              className={cn(
+                                'mb-1.5 grid h-7 w-7 place-items-center rounded-lg',
+                                on ? 'bg-[#8054d8] text-white' : 'bg-[#f1ebff] text-[#6744b3]',
+                              )}
+                            >
+                              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                            </span>
+                            <span className="block truncate text-sm font-semibold text-[#252943]">{choice.title}</span>
+                            <span className="block truncate text-[11px] text-[#747b90]">{choice.detail}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!INTERVIEW_MODE_CHOICES.some(choice => choice.mode === mode) && (
+                      <p className="mt-1 text-[11px] text-[#747b90]">Now: {INTERVIEW_MODE_LABELS[mode]}</p>
+                    )}
+                  </HrControlledField>
+
+                  <HrControlledField setting={fields.field('round')}>
+                    <Select value={round} onValueChange={value => setRound(value as InterviewRound)}>
+                      <SelectTrigger className={SCHEDULE_FIELD}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {INTERVIEW_ROUNDS.map(value => (
+                          <SelectItem key={value} value={value}>{value}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </HrControlledField>
+                  <HrControlledField setting={fields.field('durationMinutes')}>
+                    <Select value={durationMinutes} onValueChange={setDurationMinutes}>
+                      <SelectTrigger className={SCHEDULE_FIELD}><SelectValue placeholder="Duration" /></SelectTrigger>
+                      <SelectContent>
+                        {durationOptions.map(value => (
+                          <SelectItem key={value} value={value}>
+                            {Number(value) >= 60 && Number(value) % 60 === 0
+                              ? `${Number(value) / 60} hour${Number(value) === 60 ? '' : 's'}`
+                              : `${value} minutes`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </HrControlledField>
+                  <HrControlledField setting={fields.field('scheduledAt')} className="sm:col-span-2">
+                    <Input type="datetime-local" className={SCHEDULE_FIELD} value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} />
+                  </HrControlledField>
+                  {hasVenue && (
+                    <HrControlledField setting={venueSetting} className={fields.shows('locationMapUrl') ? undefined : 'sm:col-span-2'}>
+                      <Input className={SCHEDULE_FIELD} value={location} onChange={event => setLocation(event.target.value)} placeholder="Office, site or room" />
+                    </HrControlledField>
+                  )}
+                  {hasVenue && fields.shows('locationMapUrl') && (
+                    <HrControlledField
+                      setting={fields.field('locationMapUrl')}
+                      className={venueSetting.visible ? undefined : 'sm:col-span-2'}
+                      tip="Sent with the address in the candidate’s and the panel’s invitations, as “Open in Google Maps”."
+                    >
+                      <Input
+                        className={SCHEDULE_FIELD}
+                        value={locationMapUrl}
+                        onChange={event => setLocationMapUrl(event.target.value)}
+                        placeholder="https://maps.app.goo.gl/…"
+                        inputMode="url"
+                        aria-invalid={mapUrlBad}
+                      />
+                      {mapUrlBad && <p className="mt-1 text-[11px] text-rose-700">Paste the whole link, starting with https://</p>}
+                    </HrControlledField>
+                  )}
+                  {hasVideo && (
+                    <HrControlledField
+                      setting={meetLinkMade ? { ...fields.field('meetingLink'), required: false } : fields.field('meetingLink')}
+                      className="sm:col-span-2"
+                      tip="Leave it blank and Office Hub creates a Google Meet link when the interview is added to Office Hub."
+                    >
+                      <Input
+                        className={SCHEDULE_FIELD}
+                        value={meetingLink}
+                        onChange={event => setMeetingLink(event.target.value)}
+                        placeholder={meetLinkMade ? 'Leave blank — a Google Meet link is created' : 'https://…'}
+                      />
+                    </HrControlledField>
+                  )}
+                  {officeHub.enabled && fields.shows('addToOfficeHub') && (
+                    <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[#f4f6fb] p-3 sm:col-span-2">
+                      <div className="min-w-0">
+                        <HrFieldLabel
+                          setting={fields.field('addToOfficeHub')}
+                          tip="The panel get an Office Hub invitation, reminders and a calendar entry, and see the interview in their Office Hub schedule. Remote interviewers join from there."
+                        />
+                        <p className="text-[11px] text-[#747b90]">
+                          {addToOfficeHub
+                            ? effectiveMode === 'Hybrid'
+                              ? 'At the office, with a video link for whoever joins remotely'
+                              : hasVideo
+                                ? 'Online, with a video link'
+                                : effectiveMode === 'Telephonic'
+                                  ? 'Remote, by phone'
+                                  : 'In person, at the venue'
+                            : 'Not added to Office Hub — no calendar entry, and the candidate is not emailed'}
+                        </p>
+                      </div>
+                      <Switch checked={addToOfficeHub} onCheckedChange={setAddToOfficeHub} aria-label="Add to Office Hub" />
+                    </div>
+                  )}
+                </SchedulePanel>
+
+                <SchedulePanel step="03" title="Interview panel" icon={UserCheck} tint="#e1f5ed" ink="#18755e">
+                  <div className="min-w-0">
+                    <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                      <HrFieldLabel setting={fields.field('interviewerIds')} />
+                      <span className="rounded-[20px] bg-[#e2f5ed] px-2 py-1 text-[11px] font-semibold tabular-nums leading-none text-[#16745d]">
+                        {interviewerIds.length} selected
+                      </span>
+                    </div>
+                    <HrPeoplePicker people={users} value={interviewerIds} onChange={setInterviewerIds} emptyText="Choose at least one interviewer." />
+                  </div>
+                  {isBoth && fields.shows('panelAttendance') && (
+                    <div className="min-w-0">
+                      <HrFieldLabel
+                        setting={fields.field('panelAttendance')}
+                        className="mb-1.5"
+                        tip="Remote interviewers join by the video link from their Office Hub schedule; those at the office use the venue."
+                      />
+                      {interviewerIds.length === 0 ? (
+                        <p className="rounded-xl border border-dashed border-[#dcd4ef] bg-[#f8f7fc] px-3 py-2.5 text-xs text-[#747b90]">
+                          Choose the panel, then mark who joins remotely.
+                        </p>
+                      ) : (
+                        <ul className="overflow-hidden rounded-xl border border-[#e6e4ef]">
+                          {interviewerIds.map(id => {
+                            const person = users.find(row => row.id === id);
+                            const parts = person ? hrPersonParts(person) : { code: '', name: 'Former user', detail: '' };
+                            const subline = [parts.code, parts.detail].filter(Boolean).join(' · ');
+                            return (
+                              <li key={id} className="flex flex-wrap items-center gap-2.5 border-b border-[#edf0f5] p-[9px] last:border-b-0">
+                                <span
+                                  className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[11px] bg-[#e9e3fa] text-[11px] font-bold text-[#6744b3]"
+                                  aria-hidden="true"
+                                >
+                                  {scheduleInitials(parts.name)}
+                                </span>
+                                <span className="min-w-[7rem] flex-1">
+                                  <span className="block truncate text-sm font-semibold text-[#252943]">{parts.name}</span>
+                                  {subline && <span className="block truncate text-[11px] tabular-nums text-[#747b90]">{subline}</span>}
+                                </span>
+                                <span className="ml-auto">
+                                  <AttendanceToggle
+                                    value={placeOf(id)}
+                                    onChange={place => setPanelChoice(current => ({ ...current, [id]: place }))}
+                                    label={`Where ${parts.name} joins`}
+                                  />
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </SchedulePanel>
+
+                {showInvite && (
+                  <SchedulePanel
+                    step="04"
+                    title="Candidate invitation"
+                    icon={Mail}
+                    tint="#fff0dc"
+                    ink="#98601e"
+                    tip="With the link, the candidate can join the video call. Without it they are told the date, time and venue — for a candidate coming to the office while part of the panel joins by video. The pre-answer comes from HR Settings › Interviews › Office Hub meetings."
+                  >
+                    <div className="min-w-0">
+                      <HrFieldLabel setting={{ ...inviteSetting, label: inviteQuestion, required: inviteDefault === null }} />
+                      <div
+                        role="radiogroup"
+                        aria-label={inviteQuestion}
+                        className={cn('mt-1.5 grid gap-2', hasVideo ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2')}
+                      >
+                        {inviteOptions.map(option => {
+                          const on = shownInvite === option.value;
+                          const Icon = option.icon;
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={on}
+                              onClick={() => setPickedInvite(option.value)}
+                              className={scheduleChoiceCard(on)}
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-[#252943]">
+                                <Icon className={cn('h-3.5 w-3.5 shrink-0', on ? 'text-[#8054d8]' : 'text-[#9aa0b4]')} aria-hidden="true" />
+                                <span className="truncate">{option.title}</span>
+                              </span>
+                              <span className="block truncate text-[11px] text-[#747b90]">{option.detail}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {inviteUnanswered ? (
+                        <p className="mt-2 text-[11px] font-medium text-amber-700">Choose one to schedule the interview.</p>
+                      ) : (
+                        <p className="mt-2 flex items-start gap-1.5 text-[11px] text-[#747b90]">
+                          <Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="min-w-0">{candidateLine}</span>
+                        </p>
+                      )}
+                      {application && shownInvite && shownInvite !== 'none' && candidateEmail && (
+                        <p className="mt-1.5 truncate text-[11px] text-[#747b90]">
+                          To {candidateName} · {candidateEmail}
+                        </p>
+                      )}
+                      {application && shownInvite && shownInvite !== 'none' && candidateEmail === '' && (
+                        <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700">
+                          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            No email address is on file for {candidateName}, so they cannot be emailed.{' '}
+                            <Link href={`/hr/candidates/${candidateId}`} className="underline">
+                              Add it
+                            </Link>
+                          </span>
+                        </p>
+                      )}
+                      {hasVideo && candidatePlace === 'remote' && shownInvite && shownInvite !== 'link' && (
+                        <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700">
+                          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{candidateName} joins remotely but will not be sent the link — share it with them yourself.</span>
+                        </p>
+                      )}
+                    </div>
+                  </SchedulePanel>
+                )}
+              </div>
+
+              <aside className="grid min-w-0 grid-cols-1 items-start gap-3.5 sm:grid-cols-2 lg:sticky lg:top-3 lg:grid-cols-1 lg:self-start">
+                <section className="min-w-0 rounded-2xl border border-[#e6e4ef] bg-white p-4 sm:p-[18px]">
+                  <h3 className="text-[17px] font-bold text-[#252943]">Interview at a glance</h3>
+                  <div className="mt-3 rounded-xl p-[15px]" style={{ background: SCHEDULE_DATE_BACKGROUND }}>
+                    <small className="block text-[10px] font-bold tracking-[1.5px] text-[#6744b3]">INTERVIEW SCHEDULE · IST</small>
+                    <strong className={cn('mt-1 block text-[22px] font-bold leading-tight', start ? 'text-[#6042aa]' : 'text-[#a99bd4]')}>
+                      {start ? whenDay : 'Date not set'}
+                    </strong>
+                    <span className="mt-0.5 block text-xs font-medium tabular-nums text-[#4f5670]">
+                      {start ? whenTime : `Time not set · ${minutes} min`}
+                    </span>
+                  </div>
+                  <dl className="mt-1">
+                    <ScheduleGlanceRow label="Candidate">{application ? candidateName : 'Not selected'}</ScheduleGlanceRow>
+                    <ScheduleGlanceRow label="Round & mode">{`${round} · ${modeTitle(effectiveMode)}`}</ScheduleGlanceRow>
+                    <ScheduleGlanceRow label="Panel members">
+                      {interviewerIds.length ? joinNames(interviewerIds.map(nameOf)) : 'None selected'}
+                    </ScheduleGlanceRow>
+                    <ScheduleGlanceRow label="Office Hub">{officeHubOn ? 'Enabled' : 'Disabled'}</ScheduleGlanceRow>
+                    <ScheduleGlanceRow label="Candidate email">{inviteSummary}</ScheduleGlanceRow>
+                  </dl>
+                </section>
+                <div className="flex min-w-0 items-start gap-2.5 rounded-[14px] border border-[#f4e3c8] bg-[#fff3df] p-[15px] text-xs text-[#805b26]">
+                  <Lightbulb className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <strong className="block text-[13px] font-bold">Before scheduling</strong>
+                    <p className="mt-0.5 leading-relaxed">
+                      Choose an eligible candidate, confirm the date and time, and select at least one interviewer. Candidate-facing
+                      invitations must not expose internal Office Hub links.
+                    </p>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </div>
+
+          <footer className="flex shrink-0 flex-wrap items-center gap-2.5 border-t border-[#e6e4ef] bg-white/95 px-3 py-3 sm:flex-nowrap sm:px-6 sm:py-3.5">
+            <p
+              aria-live="polite"
+              className={cn(
+                'flex min-w-0 basis-full items-start gap-1.5 text-xs sm:flex-1 sm:basis-auto',
+                blocker ? 'text-[#805b26]' : 'text-[#16745d]',
+              )}
+            >
+              {blocker ? (
+                <Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span className="min-w-0">{blocker || summary.join(' · ')}</span>
+            </p>
+            <DialogClose asChild>
+              <Button type="button" variant="outline" disabled={saving} className="rounded-[10px]">
+                {uiText('cancel')}
+              </Button>
+            </DialogClose>
+            <Button
+              type="submit"
+              disabled={saving || Boolean(blocker)}
+              className="flex-1 gap-2 rounded-[10px] bg-[#7046ce] text-white hover:bg-[#6239c4] sm:flex-none"
+            >
+              {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              Schedule interview
+              {!saving && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+            </Button>
+          </footer>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* The schedule dialog's look (the user's "Schedule interview" design). */
+const SCHEDULE_HERO_BACKGROUND = 'linear-gradient(110deg,#e9e0ff 30%,#f5dfee 68%,#ffe5bd)';
+const SCHEDULE_DATE_BACKGROUND = 'linear-gradient(130deg,#ece5ff,#e6f5f6)';
+/** Inputs and select boxes: the design's pale fill and soft border. */
+const SCHEDULE_FIELD = 'mt-1.5 rounded-[9px] border-[#e0e1eb] bg-[#fafbfe] text-[#252943]';
+const SCHEDULE_MODE_ICONS: Partial<Record<InterviewMode, ElementType>> = { 'In Person': Building2, Video, Hybrid: Combine };
+
+/** A mode or invitation card: picked is a pale purple fill inside a 2px purple border. */
+function scheduleChoiceCard(on: boolean) {
+  return cn(
+    'min-w-0 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8054d8] focus-visible:ring-offset-1',
+    on ? 'border-2 border-[#8054d8] bg-[#f1ebff] p-[9px] sm:p-[11px]' : 'border border-[#e4e4ed] bg-white p-2.5 hover:border-[#c8b6f0] sm:p-3',
+  );
+}
+
+const scheduleInitials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(part => part[0]?.toUpperCase() || '')
+    .join('') || '?';
+
+/** One numbered part of the schedule form: a tinted heading over a white card. */
+function SchedulePanel({
+  step,
+  title,
+  icon: Icon,
+  tint,
+  ink,
+  tip,
+  columns = 1,
+  children,
+}: {
+  step: string;
+  title: string;
+  icon: ElementType;
+  tint: string;
+  ink: string;
+  tip?: ReactNode;
+  columns?: 1 | 2;
+  children: ReactNode;
+}) {
+  return (
+    <section className="min-w-0 overflow-hidden rounded-2xl border border-[#e6e4ef] bg-white">
+      <h3 className="flex items-center gap-[9px] px-4 py-3 text-sm font-bold" style={{ background: tint, color: ink }}>
+        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate">
+          <span className="tabular-nums">{step}</span> · {title}
+        </span>
+        {tip ? (
+          <InfoTip label={`About “${title}”`} className="text-current opacity-75">
+            {tip}
+          </InfoTip>
+        ) : null}
+      </h3>
+      <div className={cn('grid grid-cols-1 gap-3 p-3 sm:p-4', columns === 2 && 'sm:grid-cols-2')}>{children}</div>
+    </section>
+  );
+}
+
+/** A label and its value in the side summary. */
+function ScheduleGlanceRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0 border-b border-[#edf0f5] py-2.5 last:border-b-0">
+      <dt className="text-[11px] text-[#747b90]">{label}</dt>
+      <dd className="break-words text-sm font-semibold text-[#252943]">{children}</dd>
+    </div>
   );
 }
 
@@ -1014,7 +1236,7 @@ function AttendanceToggle({
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-lg border border-[#e0e1eb] bg-white p-0.5">
       {(['office', 'remote'] as const).map(place => {
         const on = value === place;
         const Icon = place === 'office' ? Building2 : Video;
@@ -1027,7 +1249,7 @@ function AttendanceToggle({
             onClick={() => onChange(place)}
             className={cn(
               'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
-              on ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+              on ? 'bg-[#7046ce] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
             )}
           >
             <Icon className="h-3.5 w-3.5" aria-hidden="true" />
