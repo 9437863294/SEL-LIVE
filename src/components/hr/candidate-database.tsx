@@ -64,7 +64,6 @@ import {
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
 
 /**
  * The candidate database of spec section 19 — one profile per person, never one per application.
@@ -395,8 +394,6 @@ export default function CandidateDatabase() {
 
   return (
     <div className="keep-light">
-      <PageHeader title="Candidate Database" />
-
       {/* Banner */}
       <section className="relative isolate overflow-hidden rounded-[22px] px-4 pb-16 pt-5 sm:px-[30px] sm:pb-[55px] sm:pt-[25px]" style={{ background: 'linear-gradient(110deg,#e9e1ff,#f5e7f2 60%,#ffe8c8)' }}>
         <CandidateHeroArt />

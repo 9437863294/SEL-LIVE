@@ -79,7 +79,6 @@ import { HrDataList, HrEmptyState, HrLoader, hrBadgeTone, hrDialog, type HrListC
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
 import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 
@@ -629,7 +628,6 @@ export default function PipelineBoard({
     <div className="keep-light">
       {!embedded && (
         <>
-          <PageHeader title="Recruitment Pipeline" />
 
           {/* Banner */}
           <section

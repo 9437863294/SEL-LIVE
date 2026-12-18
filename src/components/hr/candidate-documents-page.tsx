@@ -11,7 +11,6 @@ import {
   FileCheck2,
   FileText,
   Flag,
-  FolderOpen,
   Hourglass,
   Link2,
   ListChecks,
@@ -38,7 +37,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { InfoTip } from '@/components/shared/info-tip';
-import { PageHeader } from '@/components/shared/page-header';
+import { HrPageBar } from './hr-page-bar';
 import { useToast } from '@/hooks/use-toast';
 import { useBackNavigation } from '@/hooks/use-back-navigation';
 import { cn } from '@/lib/utils';
@@ -345,11 +344,10 @@ export default function CandidateDocumentsPage({ candidateId }: { candidateId: s
   if (configLoading || candidatesLoading || documentsLoading) return <HrLoader label="Loading documents…" />;
   if (!canView) return <HrAccessDenied what="candidate documents" />;
 
+  // The banner below carries the title; this row only gives the way back (title once, 12-18).
   const header = (
-    <PageHeader
-      title="Candidate documents"
-      icon={FolderOpen}
-      breadcrumbs={[{ label: 'Human Resources', href: '/hr' }, { label: 'Candidates', href: '/hr/candidates' }, { label: 'Document management' }]}
+    <HrPageBar
+      crumbs={[{ label: 'Human Resources', href: '/hr' }, { label: 'Candidates', href: '/hr/candidates' }, { label: 'Document management' }]}
       backHref={back.href}
       backLabel={back.label}
       onBackClick={back.onClick}

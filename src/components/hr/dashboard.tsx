@@ -44,7 +44,6 @@ import {
 import { cn } from '@/lib/utils';
 import { HrBarList, HrDataList, HrFunnel, HrLoader, type HrListColumn } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
-import { PageHeader } from '@/components/shared/page-header';
 
 /**
  * The HR dashboard of spec section 3, which exists to answer one question: how many people do we
@@ -404,8 +403,6 @@ export default function HrDashboard() {
 
   return (
     <div className="keep-light">
-      <PageHeader title="HR Dashboard" />
-
       {/* Banner */}
       <section
         className={cn('relative isolate overflow-hidden rounded-[22px] px-4 pb-[100px] pt-[18px] sm:px-[30px] sm:pb-[58px] sm:pt-[26px]', paused && 'sel-hrd-paused')}
