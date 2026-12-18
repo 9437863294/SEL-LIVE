@@ -27,7 +27,7 @@ const facts = (over = {}) => ({
   mapUrl: null,
   reason: null,
   company: { name: 'Siddhartha Engineering Limited', tagline: 'Electrical Engineers', address: 'Plot No. 1015, Nayapalli\nBhubaneswar - 751012, Odisha', logoUrl: 'https://seltech.store/logo.png' },
-  headerImageUrl: 'https://seltech.store/email/sel-interview-header.png',
+  headerImageUrl: null,
   ...over,
 });
 
@@ -50,7 +50,7 @@ test('a remote interview: the date block, details and the Google Meet button', (
   assert.ok(email.html.includes('Join with Google Meet'));
   assert.ok(email.html.includes('href="https://meet.google.com/vtq-opbb-kpw"'));
   assert.ok(email.html.includes('HR-INT-2026-00003') && email.html.includes('Priya Nayak'));
-  assert.ok(email.html.includes('sel-interview-header.png'));
+  assert.ok(!email.html.includes('sel-interview-header'), 'no banner picture by default');
   assert.ok(!email.html.includes('Interview venue'), 'no venue for a remote candidate');
   assert.ok(email.html.includes('Check your internet connection'), 'remote tips');
 });
@@ -92,13 +92,14 @@ test('settings are checked: bad links and addresses dropped, lists kept clean', 
   assert.equal(sanitizeInterviewEmailSettings({ replyTo: 'hr@selindia.net' }).replyTo, 'hr@selindia.net');
 });
 
-test('the email fills the reading pane and shows attached pictures', () => {
-  const { html } = renderInterviewEmail(
-    facts({ company: { ...facts().company, logoUrl: 'cid:sel-company-logo' }, headerImageUrl: 'cid:sel-interview-header' }),
-    DEFAULT_INTERVIEW_EMAIL_SETTINGS,
-  );
+test('the email fills the reading pane; the logo is attached; no banner picture unless HR sets one', () => {
+  const { html } = renderInterviewEmail(facts({ company: { ...facts().company, logoUrl: 'cid:sel-company-logo' } }), DEFAULT_INTERVIEW_EMAIL_SETTINGS);
   assert.ok(!html.includes('max-width:640px'), 'no fixed-width card');
   assert.ok(!html.includes('width="640"'), 'no fixed-width table or picture');
   assert.match(html, /<img src="cid:sel-company-logo"/);
-  assert.match(html, /<img src="cid:sel-interview-header" width="100%"/);
+  assert.equal((html.match(/<img /g) || []).length, 1, 'only the logo');
+  assert.equal(DEFAULT_INTERVIEW_EMAIL_SETTINGS.headerImageUrl, '');
+
+  const withPicture = renderInterviewEmail(facts({ headerImageUrl: 'cid:sel-interview-header' }), DEFAULT_INTERVIEW_EMAIL_SETTINGS).html;
+  assert.match(withPicture, /<img src="cid:sel-interview-header" width="100%"/);
 });

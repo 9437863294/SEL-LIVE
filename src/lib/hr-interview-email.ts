@@ -35,7 +35,7 @@ export interface HrInterviewEmailSettings {
   footerNote: string;
   /** List the panel's names in the details. */
   showPanel: boolean;
-  /** The banner picture; blank uses the one shipped with the app (/email/sel-interview-header.png). */
+  /** A picture under the headline; blank (the default) sends none — the user had the tower banner removed, 12-18. */
   headerImageUrl: string;
   /** Where the candidate's replies go; blank replies to the sending mailbox. */
   replyTo: string;
@@ -98,9 +98,6 @@ export function sanitizeInterviewEmailSettings(raw: unknown): HrInterviewEmailSe
   };
 }
 
-/** The picture shipped with the app, under /public. */
-export const INTERVIEW_EMAIL_HEADER_PATH = '/email/sel-interview-header.png';
-
 export type InterviewEmailKind = 'invitation' | 'changed' | 'cancelled';
 
 /** Everything the email says, worked out by the caller (the server, or the settings preview). */
@@ -133,8 +130,8 @@ export interface InterviewEmailFacts {
     /** Absolute URL of the logo; null shows the company's initials. */
     logoUrl: string | null;
   };
-  /** Absolute URL of the banner picture. */
-  headerImageUrl: string;
+  /** Address of the picture under the headline; null sends none. */
+  headerImageUrl: string | null;
 }
 
 /* ── formatting ───────────────────────────────────────────────────────────────────────────────── */
@@ -305,10 +302,10 @@ export function renderInterviewEmail(facts: InterviewEmailFacts, settings: HrInt
 <tr><td style="padding:23px 28px"><table role="presentation" cellspacing="0" cellpadding="0"><tr><td style="vertical-align:middle">${logo}</td><td style="padding-left:13px;vertical-align:middle"><strong style="font-size:16px">${escapeEmailHtml(facts.company.name)}</strong>${
     facts.company.tagline ? `<br><span style="font-size:11px;color:#52647a">${escapeEmailHtml(facts.company.tagline)}</span>` : ''
   }</td></tr></table></td></tr>
-<tr><td bgcolor="#153b60" style="padding:28px 28px 8px;color:#fff">${
+<tr><td bgcolor="#153b60" style="padding:28px 28px ${facts.headerImageUrl ? 8 : 28}px;color:#fff">${
     settings.eyebrow ? `<span style="font-size:11px;letter-spacing:2px;color:#9de5da;font-weight:bold">${escapeEmailHtml(settings.eyebrow)}</span>` : ''
   }<h1 style="font-size:30px;line-height:1.2;margin:10px 0;color:#fff">${rich(fill(settings.headline))}</h1><p style="margin:0;color:#d5e6f1;font-size:14px">Interview ${cancelled ? 'cancelled' : facts.kind === 'changed' ? 'rescheduled' : 'invitation'} · ${escapeEmailHtml(initials(facts.company.name))}</p></td></tr>
-<tr><td bgcolor="#153b60"><img src="${escapeEmailHtml(facts.headerImageUrl)}" width="100%" alt="Illustration of electrical transmission towers across a skyline" style="display:block;width:100%;height:auto;border:0"></td></tr>
+${facts.headerImageUrl ? `<tr><td bgcolor="#153b60"><img src="${escapeEmailHtml(facts.headerImageUrl)}" width="100%" alt="" style="display:block;width:100%;height:auto;border:0"></td></tr>` : ''}
 <tr><td style="padding:26px 28px"><span style="color:${badge.color};background:${badge.background};padding:5px 10px;border-radius:20px;font-size:11px;font-weight:bold">${badge.label}</span><h2 style="font-size:23px;margin:15px 0 8px">Dear ${escapeEmailHtml(facts.candidateName)},</h2><p style="font-size:14px;margin:0 0 22px">${rich(intro)}</p>${dateBlock}${reasonBlock}${details}${joinBlock}${venueBlock}${tipsBlock}${
     settings.closing ? `<p style="font-size:13px;border-top:1px solid #e5eaf1;padding-top:18px;margin-top:${tips.length ? 0 : 22}px">${rich(fill(settings.closing))}</p>` : ''
   }<p style="font-size:14px;margin-bottom:0">${rich(fill(settings.signature)).replace(/<br>(.*?)(<br>|$)/, '<br><strong>$1</strong>$2')}</p></td></tr>

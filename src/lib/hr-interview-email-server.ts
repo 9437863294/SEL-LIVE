@@ -5,7 +5,6 @@ import { formatCompanyAddress } from './company-profile';
 import { HR_COLLECTIONS, type Interview } from './hr-requirement';
 import { candidateAttendanceOf, interviewMeetingMode } from './hr-policy';
 import {
-  INTERVIEW_EMAIL_HEADER_PATH,
   renderInterviewEmail,
   sanitizeInterviewEmailSettings,
   type InterviewEmailKind,
@@ -27,7 +26,7 @@ export interface InterviewGuestEmail {
   html: string;
   text: string;
   replyTo: string | null;
-  /** The logo and banner, attached so they show in every mail app (see email-inline-images.ts). */
+  /** The logo (and any picture HR set under the headline), attached so they show in every mail app. */
   inlineImages: InlineEmailImage[];
 }
 
@@ -69,12 +68,13 @@ export async function interviewGuestRenderer(db: Firestore, meeting: OfficeHubMe
   const bases = [publicBase, appBaseUrl()];
   const linkOf = (source: string) => (source.startsWith('/') && !source.startsWith('//') ? `${publicBase}${source}` : source);
   const companyLogo = (company?.logoUrl || '').trim();
-  const headerSource = (settings.headerImageUrl || '').trim() || INTERVIEW_EMAIL_HEADER_PATH;
+  // No picture under the headline unless HR set one (the tower banner was removed at the user's request).
+  const headerSource = (settings.headerImageUrl || '').trim();
   const [logoImage, headerImage] = await Promise.all([
     (async () =>
       (companyLogo ? await loadInlineEmailImage(companyLogo, LOGO_CID, 'company-logo', { bases }) : null) ??
       (await loadInlineEmailImage(DEFAULT_LOGO_PATH, LOGO_CID, 'company-logo', { bases })))(),
-    loadInlineEmailImage(headerSource, HEADER_CID, 'interview-header', { bases }),
+    headerSource ? loadInlineEmailImage(headerSource, HEADER_CID, 'interview-header', { bases }) : Promise.resolve(null),
   ]);
   const inlineImages = [logoImage, headerImage].filter((image): image is InlineEmailImage => image !== null);
   const logoUrl = logoImage
@@ -82,7 +82,7 @@ export async function interviewGuestRenderer(db: Firestore, meeting: OfficeHubMe
     : companyLogo && /^https:\/\//i.test(companyLogo)
       ? companyLogo
       : linkOf(DEFAULT_LOGO_PATH);
-  const headerImageUrl = headerImage ? `cid:${HEADER_CID}` : linkOf(headerSource);
+  const headerImageUrl = headerImage ? `cid:${HEADER_CID}` : headerSource ? linkOf(headerSource) : null;
 
   const remoteCandidate = candidateAttendanceOf(interview) === 'remote';
   const place = meeting.mode === 'Online' ? '' : meetingPlace(meeting) || (interview.location || '').trim();

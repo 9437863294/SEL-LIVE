@@ -12,7 +12,6 @@ import { useCompanyProfile } from '@/hooks/use-company-profile';
 import { formatCompanyAddress } from '@/lib/company-profile';
 import {
   DEFAULT_INTERVIEW_EMAIL_SETTINGS,
-  INTERVIEW_EMAIL_HEADER_PATH,
   INTERVIEW_EMAIL_TOKENS,
   renderInterviewEmail,
   type HrInterviewEmailSettings,
@@ -143,7 +142,7 @@ export function HrInterviewEmailSettings({
         address: formatCompanyAddress(profile),
         logoUrl: profile.logoUrl || '/logo.png',
       },
-      headerImageUrl: value.headerImageUrl || INTERVIEW_EMAIL_HEADER_PATH,
+      headerImageUrl: value.headerImageUrl || null,
     };
     return renderInterviewEmail(facts, value);
   }, [sample, value, profile]);
@@ -173,7 +172,7 @@ export function HrInterviewEmailSettings({
   return (
     <HrSection
       title="Candidate's interview email"
-      tip="The invitation the candidate receives when an interview is added to Office Hub — and the reschedule and cancellation notices — in the company's design: your logo, the tower banner, the date, the interview details, then the video link or the venue with a map, and tips for the day."
+      tip="The invitation the candidate receives when an interview is added to Office Hub — and the reschedule and cancellation notices — in the company's design: your logo, the headline, the date, the interview details, then the video link or the venue with a map, and tips for the day."
       actions={actions}
     >
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -214,7 +213,7 @@ export function HrInterviewEmailSettings({
           {area('footerNote', 'Footer note', 'The small print at the very bottom.')}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {field('replyTo', 'Replies go to', 'An email address for the candidate’s replies, e.g. HR’s inbox. Blank: replies go to the sending mailbox.', 'hr@example.com')}
-            {field('headerImageUrl', 'Banner picture link', 'An https link to a picture about 1320 × 420. Blank uses the tower banner shipped with SEL Live.', 'https://…')}
+            {field('headerImageUrl', 'Picture under the headline', 'Optional: an https link to a wide picture (about 1320 × 420) shown under the headline. Blank sends no picture.', 'https://…')}
           </div>
           <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
             <div className="flex min-w-0 items-center gap-1.5">
