@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import {
   countPermissions,
+  daysUntilExpiry,
   detectPrivilegedAccess,
   detectSodConflicts,
   expiringTemporaryGrants,
@@ -627,7 +628,7 @@ const TEMPORARY_STATE_TONE: Record<string, StatusTone> = {
 };
 
 function TemporaryAccessReport({ state, meta }: { state: AccessDirectoryState; meta: ReportMeta }) {
-  const { directory } = state;
+  const { directory, loadedAt } = state;
 
   const rows = useMemo(() => {
     const out: Array<{
@@ -646,8 +647,7 @@ function TemporaryAccessReport({ state, meta }: { state: AccessDirectoryState; m
     for (const user of directory.users) {
       const grant = directory.grants[user.id];
       for (const temporary of grant?.temporaryAccess ?? []) {
-        const grantState = temporaryGrantState(temporary);
-        const expiry = Date.parse(temporary.expiresAt);
+        const grantState = temporaryGrantState(temporary, loadedAt);
         out.push({
           id: `${user.id}-${temporary.id}`,
           userName: user.name || user.email || user.id,
@@ -658,7 +658,7 @@ function TemporaryAccessReport({ state, meta }: { state: AccessDirectoryState; m
           grantState,
           reason: temporary.reason ?? '',
           approvedByName: temporary.approvedByName ?? temporary.assignedByName ?? '',
-          daysLeft: Number.isNaN(expiry) ? null : Math.ceil((expiry - Date.now()) / 86_400_000),
+          daysLeft: daysUntilExpiry(temporary, loadedAt),
         });
       }
     }
@@ -667,12 +667,12 @@ function TemporaryAccessReport({ state, meta }: { state: AccessDirectoryState; m
     return out.sort(
       (a, b) => (order[a.grantState] ?? 9) - (order[b.grantState] ?? 9) || a.expiresAt.localeCompare(b.expiresAt),
     );
-  }, [directory]);
+  }, [directory, loadedAt]);
 
   const expiringSoon = useMemo(() => {
     const grants = directory.users.flatMap((user) => directory.grants[user.id]?.temporaryAccess ?? []);
-    return expiringTemporaryGrants(grants, 7).length;
-  }, [directory]);
+    return expiringTemporaryGrants(grants, 7, loadedAt).length;
+  }, [directory, loadedAt]);
 
   const columns: Array<HrListColumn<(typeof rows)[number]>> = [
     { header: 'User', mobile: 'title', cell: (row) => row.userName },

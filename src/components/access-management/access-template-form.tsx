@@ -14,7 +14,7 @@
  */
 
 import * as React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -57,16 +57,6 @@ export function AccessTemplateForm({
   const [roleIds, setRoleIds] = useState<string[]>(editing?.roleIds ?? []);
   const [projectIds, setProjectIds] = useState<string[]>(editing?.projectIds ?? []);
   const [permissions, setPermissions] = useState<PermissionMap>((editing?.permissions ?? {}) as PermissionMap);
-
-  // Re-seed if a different template is opened without unmounting the page (the edit route reuses
-  // this component across `templateId` changes via client-side navigation).
-  useEffect(() => {
-    setName(editing?.name ?? '');
-    setDescription(editing?.description ?? '');
-    setRoleIds(editing?.roleIds ?? []);
-    setProjectIds(editing?.projectIds ?? []);
-    setPermissions((editing?.permissions ?? {}) as PermissionMap);
-  }, [editing]);
 
   const selectedRoleNames = useMemo(
     () => roleIds.map((id) => roles.find((role) => role.id === id)?.name).filter(Boolean) as string[],

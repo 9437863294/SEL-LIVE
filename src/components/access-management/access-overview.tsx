@@ -679,9 +679,13 @@ export function AccessOverview({
  * reduced opacity while it loads rather than swapped for a skeleton.
  */
 function useRecentAudit(directory: AccessDirectoryState['directory']) {
-  const [audit, setAudit] = useState<{ entries: AccessAuditEntry[]; loading: boolean; error: string | null }>({
+  const [audit, setAudit] = useState<{
+    entries: AccessAuditEntry[];
+    loadedDirectory: AccessDirectoryState['directory'] | null;
+    error: string | null;
+  }>({
     entries: [],
-    loading: true,
+    loadedDirectory: null,
     error: null,
   });
 
@@ -690,16 +694,15 @@ function useRecentAudit(directory: AccessDirectoryState['directory']) {
     const from = new Date();
     from.setDate(from.getDate() - (CHANGE_WINDOW_DAYS - 1));
     from.setHours(0, 0, 0, 0);
-    setAudit((current) => ({ ...current, loading: true }));
     listAccessAuditEntries({ from: from.toISOString(), limit: 1000 })
       .then((entries) => {
-        if (!cancelled) setAudit({ entries, loading: false, error: null });
+        if (!cancelled) setAudit({ entries, loadedDirectory: directory, error: null });
       })
       .catch((error: unknown) => {
         if (!cancelled) {
           setAudit({
             entries: [],
-            loading: false,
+            loadedDirectory: directory,
             error: error instanceof Error ? error.message : 'Could not load recent changes.',
           });
         }
@@ -709,7 +712,7 @@ function useRecentAudit(directory: AccessDirectoryState['directory']) {
     };
   }, [directory]);
 
-  return audit;
+  return { entries: audit.entries, loading: audit.loadedDirectory !== directory, error: audit.error };
 }
 
 /** Actions that take access away — the rose series, and the rose icon in the activity list. */

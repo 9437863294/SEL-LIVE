@@ -106,6 +106,7 @@ export function AccessTemplatePage({ templateId }: { templateId?: string }) {
       )}
 
       <AccessTemplateForm
+        key={editing?.id ?? 'new'}
         editing={editing}
         roles={state.directory.roles}
         projects={state.projects}

@@ -99,6 +99,13 @@ export function AddUserForm({
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const activeRoles = useMemo(
+    () => roles.filter((role) => role.status !== 'Inactive' && role.status !== 'Disabled'),
+    [roles],
+  );
+  const defaultBaseRole =
+    activeRoles.find((role) => role.name.trim().toLowerCase() === DEFAULT_BASE_ROLE.toLowerCase())?.name ?? '';
+
   const [form, setForm] = useState({
     employeeId: '',
     employeeNo: '',
@@ -106,7 +113,7 @@ export function AddUserForm({
     email: '',
     mobile: 'N/A',
     password: '',
-    baseRole: '',
+    baseRole: defaultBaseRole,
     departmentId: '',
     designation: '',
     reportingManagerId: '',
@@ -138,8 +145,13 @@ export function AddUserForm({
   // One password per visit to the page. Regenerating on every render would change it under an
   // administrator who had already copied it.
   useEffect(() => {
-    setForm((current) => ({ ...current, password: generatePassword() }));
-    setCopied(false);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setForm((current) => ({ ...current, password: generatePassword() }));
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   /**
@@ -234,22 +246,6 @@ export function AddUserForm({
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
-
-  const activeRoles = useMemo(
-    () => roles.filter((role) => role.status !== 'Inactive' && role.status !== 'Disabled'),
-    [roles],
-  );
-
-  // Preselect "Default" — the role most new logins start on, so the common case is one field fewer.
-  // Only fills an empty field: a base role the administrator has already chosen is never overwritten,
-  // and the roles list arriving later (or refreshing) cannot flip it back.
-  useEffect(() => {
-    const fallback = activeRoles.find(
-      (role) => role.name.trim().toLowerCase() === DEFAULT_BASE_ROLE.toLowerCase(),
-    );
-    if (!fallback) return;
-    setForm((current) => (current.baseRole ? current : { ...current, baseRole: fallback.name }));
-  }, [activeRoles]);
 
   /*
    * There is no `reset()` any more.
@@ -481,7 +477,7 @@ export function AddUserForm({
                 </SelectContent>
               </Select>
               <p className="text-[11px] text-muted-foreground">
-                Written to the user's own <code>role</code> field, exactly as User Management does. This
+                Written to the user’s own <code>role</code> field, exactly as User Management does. This
                 is their primary role; anything else goes on top of it.
               </p>
             </div>

@@ -35,7 +35,6 @@
  * batch — consistent with every other write in this module, which all require one.
  */
 
-import * as React from 'react';
 import { useMemo, useState } from 'react';
 import { Loader2, Lock, ShieldMinus, ShieldPlus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -84,27 +83,31 @@ const sourceSummary = (sources: PermissionSource[]): string =>
     .map((source) => (source.kind === 'Direct Permission' ? 'directly' : `via ${source.kind.toLowerCase()}: ${source.label}`))
     .join(', ');
 
+function groupRegistryNodes(registry: RegistryNode[], term: string) {
+  const nodes = searchRegistry(registry, term);
+  const byModule = new Map<string, RegistryNode[]>();
+  for (const node of nodes) {
+    const list = byModule.get(node.module) ?? [];
+    list.push(node);
+    byModule.set(node.module, list);
+  }
+  return [...byModule.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
 export function AccessChecklist({ registry, access, pending, onToggle, canGrant, canRevoke }: AccessChecklistProps) {
   const [term, setTerm] = useState('');
   const [selectedModule, setSelectedModule] = useState<string | null>(null);
 
-  const grouped = useMemo(() => {
-    const nodes = searchRegistry(registry, term);
-    const byModule = new Map<string, RegistryNode[]>();
-    for (const node of nodes) {
-      const list = byModule.get(node.module) ?? [];
-      list.push(node);
-      byModule.set(node.module, list);
-    }
-    return [...byModule.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [registry, term]);
+  const grouped = useMemo(() => groupRegistryNodes(registry, term), [registry, term]);
 
   // If a search narrows the grid to one module, open it straight away — picking the only card left
   // is busywork. Clearing the search does not auto-close it; that would fight the administrator who
   // typed a broader term on purpose while still reading that module's detail.
-  React.useEffect(() => {
-    if (grouped.length === 1) setSelectedModule(grouped[0][0]);
-  }, [grouped]);
+  const handleTermChange = (nextTerm: string) => {
+    setTerm(nextTerm);
+    const nextGrouped = groupRegistryNodes(registry, nextTerm);
+    if (nextGrouped.length === 1) setSelectedModule(nextGrouped[0][0]);
+  };
 
   // The selected module can fall out of the filtered set (search narrowed past it); the detail panel
   // below reflects that rather than silently showing a module no longer in the grid above it.
@@ -138,7 +141,7 @@ export function AccessChecklist({ registry, access, pending, onToggle, canGrant,
 
   return (
     <div className="space-y-2.5">
-      <SearchInput value={term} onChange={setTerm} placeholder="Search modules, pages or actions…" />
+      <SearchInput value={term} onChange={handleTermChange} placeholder="Search modules, pages or actions…" />
 
       {/* Every module, as a narrow single-line card, always visible — not a list where picking one
           pushes the rest down. Selecting one selects it; it does not reveal its content in place. */}

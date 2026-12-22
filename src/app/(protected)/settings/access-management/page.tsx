@@ -9,6 +9,22 @@
 
 import { AccessControlCenter } from '@/components/access-management/access-control-center';
 
-export default function AccessManagementPage() {
-  return <AccessControlCenter />;
+type AccessManagementPageProps = {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+};
+
+function firstSearchParam(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+export default async function AccessManagementPage({ searchParams }: AccessManagementPageProps) {
+  const query = await searchParams;
+
+  return (
+    <AccessControlCenter
+      initialAssignTo={firstSearchParam(query.assignTo)}
+      initialAssignRole={firstSearchParam(query.assignRole)}
+      initialTab={firstSearchParam(query.tab)}
+    />
+  );
 }

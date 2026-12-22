@@ -125,6 +125,16 @@ const TAB_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'audit', label: 'Audit History' },
 ];
 
+function isTabId(value: string | undefined): value is TabId {
+  return TAB_ITEMS.some((item) => item.id === value);
+}
+
+type AccessControlCenterProps = {
+  initialAssignTo?: string;
+  initialAssignRole?: string;
+  initialTab?: string;
+};
+
 /**
  * Writes the tab into the address (`?tab=users`), in place, so that coming back to this screen —
  * from a user's access profile, a role, a reload — reopens the tab that was open rather than
@@ -143,7 +153,7 @@ function keepTabInAddress(tab: TabId) {
   noteAddressChange();
 }
 
-export function AccessControlCenter() {
+export function AccessControlCenter({ initialAssignTo, initialAssignRole, initialTab }: AccessControlCenterProps) {
   const { user } = useAuth();
   const { can, isLoading: authLoading } = useAuthorization();
   const back = useBackNavigation('/settings');
@@ -151,7 +161,10 @@ export function AccessControlCenter() {
   const allowed = useMemo(() => canOpenAccessManagement(can), [can]);
   const state = useAccessDirectory(!authLoading && allowed);
 
-  const [tab, setTabState] = useState<TabId>('overview');
+  const hasAssignmentHandoff = Boolean(initialAssignTo || initialAssignRole);
+  const [tab, setTabState] = useState<TabId>(
+    hasAssignmentHandoff ? 'assign' : isTabId(initialTab) ? initialTab : 'overview',
+  );
   const setTab = useCallback((next: TabId) => {
     setTabState(next);
     keepTabInAddress(next);
@@ -168,7 +181,12 @@ export function AccessControlCenter() {
     userIds: string[];
     roleIds: string[];
     templateIds: string[];
-  }>({ key: 0, userIds: [], roleIds: [], templateIds: [] });
+  }>({
+    key: 0,
+    userIds: initialAssignTo ? [initialAssignTo] : [],
+    roleIds: !initialAssignTo && initialAssignRole ? [initialAssignRole] : [],
+    templateIds: [],
+  });
 
   /** Same remount idiom for the two other tabs the Overview deep-links into. */
   const [reportSeed, setReportSeed] = useState<{ key: number; report?: ReportId }>({ key: 0 });
@@ -177,9 +195,9 @@ export function AccessControlCenter() {
   const actor = useMemo(() => actorFromUser(user), [user]);
 
   /**
-   * Two deep links, read once on mount rather than kept in sync — the tabs are a working surface
-   * after that, and re-seeding either on every render would fight whatever the administrator has
-   * since selected.
+   * Two deep links are passed in by the server page and used as initial state rather than kept in
+   * sync — the tabs are a working surface after that, and re-seeding either on every render would
+   * fight whatever the administrator has since selected.
    *
    *   `?assignTo=<userId>` opens Assign Access with that user already selected — used by the user
    *   profile's "Add access" button.
@@ -196,26 +214,8 @@ export function AccessControlCenter() {
    *   (`keepTabInAddress`), so coming back to this screen reopens the tab that was open.
    */
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const search = new URLSearchParams(window.location.search);
-
-    const assignTo = search.get('assignTo');
-    if (assignTo) {
-      setAssignSeed((current) => ({ ...current, key: current.key + 1, userIds: [assignTo] }));
-      setTab('assign');
-      return;
-    }
-
-    const assignRole = search.get('assignRole');
-    if (assignRole) {
-      setAssignSeed((current) => ({ ...current, key: current.key + 1, roleIds: [assignRole] }));
-      setTab('assign');
-      return;
-    }
-
-    const requestedTab = search.get('tab') as TabId | null;
-    if (requestedTab && TAB_ITEMS.some((item) => item.id === requestedTab)) setTab(requestedTab);
-  }, [setTab]);
+    if (hasAssignmentHandoff) keepTabInAddress('assign');
+  }, [hasAssignmentHandoff]);
 
   /**
    * The browser's Back and Forward between two addresses of this screen (`?tab=users` behind

@@ -367,7 +367,7 @@ export function AssignAccess({
         </div>
         {selectedUserIds.length > 0 && hasGrantToMake && (
           <p className="mt-1.5 hidden text-[11px] text-emerald-700 lg:block">
-            Additive only — existing permissions are never removed. You'll see the full impact before
+            Additive only — existing permissions are never removed. Youll see the full impact before
             anything is saved.
           </p>
         )}
@@ -824,9 +824,9 @@ function CopyAccessDialog({
                   Also copy their base role ({source.role || 'none'}) as an additional role
                 </p>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  Their primary role is not copied by default — writing another user's primary role
+                  Their primary role is not copied by default — writing another users primary role
                   belongs in User Management. Granting it additionally has the same effect on access and
-                  leaves the target's own primary role intact.
+                  leaves the targets own primary role intact.
                 </p>
               </div>
               <Switch checked={includeBaseRole} onCheckedChange={setIncludeBaseRole} />

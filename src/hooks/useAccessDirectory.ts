@@ -60,6 +60,8 @@ export const REGISTRY_NODES: RegistryNode[] = flattenPermissionRegistry(permissi
 
 export interface AccessDirectoryState {
   directory: AccessDirectory;
+  /** Stable clock snapshot for calculations derived from the most recently loaded directory. */
+  loadedAt: number;
   /** Every HR fact keyed for the user→employee join. See `src/lib/people-directory.ts`. */
   employeeIndex: EmployeeFactsIndex<EmployeeFacts>;
   /** Effective access per user id, resolved from the directory. */
@@ -92,6 +94,7 @@ export function useAccessDirectory(enabled = true): AccessDirectoryState {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [employeeFacts, setEmployeeFacts] = useState<EmployeeFactsIndex>(EMPTY_EMPLOYEE_FACTS_INDEX);
   const [batchCount, setBatchCount] = useState(0);
+  const [loadedAt, setLoadedAt] = useState(0);
   const [inFlight, setInFlight] = useState(false);
   /**
    * Whether a first load has completed.
@@ -104,10 +107,8 @@ export function useAccessDirectory(enabled = true): AccessDirectoryState {
   const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async () => {
     if (!enabled) return;
-    setInFlight(true);
-    setError(null);
     try {
       const [nextDirectory, departmentSnap, projectSnap, employeeSnap, facts, batches] = await Promise.all([
         loadAccessDirectory(),
@@ -137,6 +138,8 @@ export function useAccessDirectory(enabled = true): AccessDirectoryState {
       );
       setEmployeeFacts(facts);
       setBatchCount(batches.length);
+      setLoadedAt(Date.now());
+      setError(null);
     } catch (err) {
       console.error('[access] Failed to load access directory', err);
       setError(err instanceof Error ? err.message : 'Failed to load access data.');
@@ -148,10 +151,23 @@ export function useAccessDirectory(enabled = true): AccessDirectoryState {
     }
   }, [enabled]);
 
+  const refresh = useCallback(async () => {
+    if (!enabled) return;
+    setInFlight(true);
+    setError(null);
+    await load();
+  }, [enabled, load]);
+
   useEffect(() => {
     if (!enabled) return;
-    void refresh();
-  }, [enabled, refresh]);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void load();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, load]);
 
 /**
    * Every HR fact these screens read about a person, from both greytHR collections.
@@ -224,6 +240,7 @@ export function useAccessDirectory(enabled = true): AccessDirectoryState {
 
   return {
     directory: directoryWithDesignations,
+    loadedAt,
     employeeIndex,
     accessByUser,
     departments,
