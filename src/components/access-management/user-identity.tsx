@@ -161,7 +161,7 @@ export function UserIdentityCard({
             )}
           </div>
           <CardDescription className="text-xs">
-            The user's own record. The base role is stored here, not granted — everything else on this
+            The users own record. The base role is stored here, not granted — everything else on this
             page adds on top of it.
           </CardDescription>
         </CardHeader>
@@ -265,9 +265,9 @@ export function UserIdentityCard({
           <AlertDialogHeader>
             <AlertDialogTitle>Change your own base role?</AlertDialogTitle>
             <AlertDialogDescription>
-              You're changing your own role to &quot;{pendingSelfRoleChange}&quot;, which does not include
+            &apos;  Youre changing your own role to &quot;{pendingSelfRoleChange}&quot;, which does not include
               Edit access to User Management. If you continue, you may not be able to manage users or roles
-              yourself afterward — you'd need another administrator to fix it. Continue?
+              yourself afterwar&apos; — you d need another administrator to fix it. Continue?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
