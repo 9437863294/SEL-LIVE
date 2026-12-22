@@ -33,6 +33,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
   const [totpSecret, setTotpSecret] = useState<TotpSecret | null>(null);
   const [otp, setOtp]             = useState('');
   const [otpError, setOtpError]   = useState('');
+  const [setupError, setSetupError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied]       = useState(false);
 
@@ -46,6 +47,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
         setTotpSecret(null);
         setOtp('');
         setOtpError('');
+        setSetupError('');
         setCopied(false);
       }, 300);
       return () => clearTimeout(t);
@@ -54,6 +56,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
 
   const startSetup = async () => {
     setIsLoading(true);
+    setSetupError('');
     try {
       const user = auth.currentUser;
       if (!user) throw new Error('Not signed in.');
@@ -66,7 +69,17 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
       setQrDataUrl(dataUrl);
       setStep('qr');
     } catch (err: any) {
-      console.error('[MFA setup]', err);
+      const errCode: string = err?.code ?? '';
+      if (errCode === 'auth/operation-not-allowed') {
+        setSetupError('Authenticator-based two-factor authentication is not enabled for this Firebase project. Contact your administrator.');
+      } else if (errCode === 'auth/requires-recent-login') {
+        setSetupError('For your security, sign out and sign in again before setting up two-factor authentication.');
+      } else if (errCode === 'auth/unverified-email') {
+        setSetupError('Verify your email address before setting up two-factor authentication.');
+      } else {
+        console.error('[MFA setup]', err);
+        setSetupError(err?.message ?? 'Two-factor setup could not be started. Please try again.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -123,7 +136,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
 
             <div className="space-y-4 py-2">
               <div className="rounded-xl border bg-muted/40 p-4 space-y-2 text-sm">
-                <p className="font-medium">You'll need an authenticator app:</p>
+                <p className="font-medium">You&apos;ll need an authenticator app:</p>
                 <ul className="space-y-1 text-muted-foreground">
                   {['Google Authenticator', 'Microsoft Authenticator', 'Authy'].map(app => (
                     <li key={app} className="flex items-center gap-2">
@@ -134,8 +147,13 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
                 </ul>
               </div>
               <p className="text-xs text-muted-foreground">
-                After setup, you'll enter a 6-digit code from the app whenever you sign in with Google.
+                After setup, you&apos;ll enter a 6-digit code from the app whenever you sign in with Google.
               </p>
+              {setupError && (
+                <p className="text-sm text-rose-500" role="alert">
+                  {setupError}
+                </p>
+              )}
             </div>
 
             <DialogFooter>
@@ -158,7 +176,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
                 Scan QR Code
               </DialogTitle>
               <DialogDescription>
-                Open your authenticator app, tap <strong>"+"</strong> or <strong>"Add account"</strong>, then scan the code below.
+                Open your authenticator app, tap <strong>&quot;+&quot;</strong> or <strong>&quot;Add account&quot;</strong>, then scan the code below.
               </DialogDescription>
             </DialogHeader>
 
@@ -175,7 +193,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
 
               {/* Manual secret key fallback */}
               <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">Can't scan? Enter this key manually:</p>
+                <p className="text-xs font-medium text-muted-foreground">Can&apos;t scan? Enter this key manually:</p>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 text-xs font-mono break-all">{secretKey}</code>
                   <Button
@@ -244,7 +262,7 @@ export function MFASetupDialog({ open, onOpenChange, onEnrolled }: Props) {
             <div className="space-y-1.5">
               <h3 className="text-lg font-semibold">2FA Enabled!</h3>
               <p className="text-sm text-muted-foreground max-w-xs mx-auto">
-                Your account is now protected. You'll need the authenticator app code each time you sign in with Google.
+                Your account is now protected. You&apos;ll need the authenticator app code each time you sign in with Google.
               </p>
             </div>
             <Button onClick={handleDone} className="w-full">Done</Button>

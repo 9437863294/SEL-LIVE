@@ -121,6 +121,7 @@ export function LoginPageContent() {
   const [mfaCode, setMfaCode] = useState("");
   const [mfaCodeError, setMfaCodeError] = useState("");
   const [isMfaLoading, setIsMfaLoading] = useState(false);
+  const [mfaShouldRemember, setMfaShouldRemember] = useState(false);
 
   // ── forgot password ──
   const [forgotEmail, setForgotEmail] = useState("");
@@ -171,6 +172,16 @@ export function LoginPageContent() {
     return isDriverContext ? "/driver-management" : "/";
   };
 
+  const startMfaChallenge = (error: any, shouldRemember: boolean) => {
+    setMfaResolver(getMultiFactorResolver(auth, error));
+    setMfaShouldRemember(shouldRemember);
+    setShouldRemember(shouldRemember);
+    setMfaCode("");
+    setMfaCodeError("");
+    setPasswordError("");
+    setView("mfa");
+  };
+
   // Handle Google redirect result (Capacitor fallback flow)
   useEffect(() => {
     getRedirectResult(auth)
@@ -181,7 +192,11 @@ export function LoginPageContent() {
           router.replace(nextPath);
         }
       })
-      .catch(() => {});
+      .catch((error: any) => {
+        if (error?.code === "auth/multi-factor-auth-required") {
+          startMfaChallenge(error, false);
+        }
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -226,11 +241,7 @@ export function LoginPageContent() {
         } catch (popupErr: any) {
           const code: string = popupErr?.code || "";
           if (code === "auth/multi-factor-auth-required") {
-            const resolver = getMultiFactorResolver(auth, popupErr);
-            setMfaResolver(resolver);
-            setMfaCode("");
-            setMfaCodeError("");
-            setView("mfa");
+            startMfaChallenge(popupErr, false);
             setIsGoogleLoading(false);
             return;
           }
@@ -256,11 +267,7 @@ export function LoginPageContent() {
       }, 350);
     } catch (err: any) {
       if (err?.code === "auth/multi-factor-auth-required") {
-        const resolver = getMultiFactorResolver(auth, err);
-        setMfaResolver(resolver);
-        setMfaCode("");
-        setMfaCodeError("");
-        setView("mfa");
+        startMfaChallenge(err, false);
         setIsGoogleLoading(false);
         return;
       }
@@ -292,9 +299,13 @@ export function LoginPageContent() {
       }
       const assertion = TotpMultiFactorGenerator.assertionForSignIn(hint.uid, code);
       await mfaResolver.resolveSignIn(assertion);
-      setShouldRemember(false);
+      setShouldRemember(mfaShouldRemember);
       const nextPath = resolvePostLoginPath();
       router.replace(nextPath);
+      window.setTimeout(() => {
+        const livePath = window.location.pathname || "";
+        if (livePath === "/login" || livePath === "/login/") window.location.replace(nextPath);
+      }, 350);
     } catch (err: any) {
       const errCode: string = err?.code ?? "";
       if (errCode === "auth/invalid-verification-code") {
@@ -360,6 +371,10 @@ export function LoginPageContent() {
         if (livePath === "/login" || livePath === "/login/") window.location.replace(nextPath);
       }, 350);
     } catch (err: any) {
+      if (err?.code === "auth/multi-factor-auth-required") {
+        startMfaChallenge(err, rememberMe);
+        return;
+      }
       setShouldRemember(false);
       const msg = mapFirebaseError(err?.code);
       setPasswordError(msg);
@@ -705,8 +720,12 @@ export function LoginPageContent() {
           onClick={() => {
             setView("password");
             setMfaResolver(null);
+            setMfaShouldRemember(false);
+            setShouldRemember(false);
             setMfaCode("");
             setMfaCodeError("");
+            recaptchaRef.current?.reset();
+            setRecaptchaToken("");
           }}
         >
           <ArrowLeft className="mr-1.5 h-3.5 w-3.5" /> Cancel
