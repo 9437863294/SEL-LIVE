@@ -9,14 +9,14 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
-import type { RoomComparisonLine } from '@/lib/hotel/domain';
+import { isWithin, type RoomComparisonLine } from '@/lib/hotel/domain';
 import type { HotelAsset, HotelRepair, RoomBlock } from '@/lib/hotel/types';
 import { cn } from '@/lib/utils';
 import { AddRoomsDialog } from './add-rooms';
 import { useHotelQuery } from './api';
-import { AssetStatusBadge, ConditionBadge, Empty, Facts, LoadError, Loading, moment, money, Panel, RecordHistoryPanel, RepairStatusBadge, StepDialog, Strip } from './kit';
+import { AssetStatusBadge, ConditionBadge, Empty, Facts, LoadError, Loading, moment, money, Panel, Picker, RecordHistoryPanel, RepairStatusBadge, StepDialog, Strip } from './kit';
 import { HOME, LinkButton, MiniTable, Page, TextLink } from './page';
-import { LocationDialog } from './properties';
+import { isBuilding, isFloor, LocationDialog, placesUnder } from './places';
 import { useHotel } from './provider';
 import { RoomAssetsDialog, type AssetDraft } from './room-assets';
 import { NewTransfer } from './transfers';
@@ -38,27 +38,35 @@ function Rooms({ first }: { first: string }) {
   const [query, setQuery] = useState('');
   const [state, setState] = useState<State | ''>(first in STATES ? (first as State) : '');
   const [type, setType] = useState('');
-  const [floor, setFloor] = useState('');
+  const [building, setBuilding] = useState<string | null>(null);
+  const [floor, setFloor] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const rows = data?.rows ?? [];
-  const shown = rows.filter((room) => (!state || STATES[state][1](room)) && (!type || room.roomTypeId === type) && (!floor || room.floorId === floor) && `${room.name} ${room.floor ?? ''} ${room.building ?? ''} ${room.roomType ?? ''}`.toLowerCase().includes(query.toLowerCase().trim()));
-  const heading = (room: RoomRow) => [hotel.hotelId ? null : room.hotelName, room.building, room.floor].filter(Boolean).join(' › ') || 'Not on a floor';
-  const groups = new Map<string, RoomRow[]>();
-  for (const room of shown) groups.set(heading(room), [...(groups.get(heading(room)) ?? []), room]);
-  const floors = [...new Map(rows.filter((room) => room.floorId).map((room) => [room.floorId as string, heading(room)]))].sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+  const shown = rows.filter((room) => (!state || STATES[state][1](room)) && (!type || room.roomTypeId === type) && (!building || isWithin(room.id, building, hotel.index)) && (!floor || room.floorId === floor) && `${room.name} ${room.floor ?? ''} ${room.building ?? ''} ${room.roomType ?? ''}`.toLowerCase().includes(query.toLowerCase().trim()));
+  // Building by building, and inside each floor by floor.
+  const groups = new Map<string, Map<string, RoomRow[]>>();
+  const order = (a: string | null, b: string | null) => (a ?? '\uffff').localeCompare(b ?? '\uffff', undefined, { numeric: true });
+  for (const room of [...shown].sort((a, b) => a.hotelName.localeCompare(b.hotelName) || order(a.building, b.building) || order(a.floor, b.floor))) {
+    const outer = [hotel.hotelId ? null : room.hotelName, room.building ?? 'Not in a building'].filter(Boolean).join(' › ');
+    const inner = room.floor ?? 'Not on a floor';
+    const floors = groups.get(outer) ?? new Map<string, RoomRow[]>();
+    groups.set(outer, floors.set(inner, [...(floors.get(inner) ?? []), room]));
+  }
   const choose = (value: string, set: (value: string) => void, label: string, options: [string, string][]) => <Select value={value || '__all'} onValueChange={(next) => set(next === '__all' ? '' : next)}><SelectTrigger aria-label={label} className="text-left"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__all">{label}: all</SelectItem>{options.map(([key, text]) => <SelectItem key={key} value={key}>{text}</SelectItem>)}</SelectContent></Select>;
   return (
     <Page title="Rooms" icon={BedDouble} actions={hotel.can('properties.edit') && <Button onClick={() => setAdding(true)}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add rooms</Button>}>
       {loading ? <Loading /> : error ? <LoadError message={error} retry={reload} /> : (
         <>
           <Strip items={[{ label: 'Rooms', value: rows.length, active: !state, onClick: () => setState('') }, ...(Object.keys(STATES) as State[]).map((key) => ({ label: STATES[key][0], value: rows.filter(STATES[key][1]).length, active: state === key, onClick: () => setState(state === key ? '' : key) }))]} />
-          <FilterBar search={{ value: query, onChange: setQuery, placeholder: 'Room number…' }} activeCount={Number(Boolean(type)) + Number(Boolean(floor)) + Number(Boolean(state))} onClear={() => { setQuery(''); setType(''); setFloor(''); setState(''); }} summary={`${shown.length} of ${rows.length}`}>
-            {choose(floor, setFloor, 'Floor', floors)}{choose(type, setType, 'Room type', hotel.roomTypes.map((entry) => [entry.id, entry.name]))}
+          <FilterBar search={{ value: query, onChange: setQuery, placeholder: 'Room number…' }} activeCount={Number(Boolean(type)) + Number(Boolean(building)) + Number(Boolean(floor)) + Number(Boolean(state))} onClear={() => { setQuery(''); setType(''); setBuilding(null); setFloor(null); setState(''); }} summary={`${shown.length} of ${rows.length}`}>
+            <div className="min-w-0 sm:w-44"><Picker value={building} placeholder="Building: all" options={placesUnder(hotel, hotel.hotelId, isBuilding, null)} onChange={(id) => { setBuilding(id); setFloor(null); }} /></div><div className="min-w-0 sm:w-44"><Picker value={floor} placeholder="Floor: all" options={placesUnder(hotel, hotel.hotelId, isFloor, building)} onChange={setFloor} /></div>{choose(type, setType, 'Room type', hotel.roomTypes.map((entry) => [entry.id, entry.name]))}
           </FilterBar>
           {!shown.length && <Empty>{rows.length ? 'No room matches these filters.' : hotel.hotelId ? 'No rooms yet.' : 'No rooms yet.'}</Empty>}
-          {[...groups].map(([title, rooms]) => (
-            <section key={title} className="mt-4">
-              <h2 className="mb-2 text-sm font-semibold">{title} <span className="font-normal text-muted-foreground">({rooms.length})</span></h2>
+          {[...groups].map(([title, floors]) => (
+            <section key={title} className="mt-5">
+              <h2 className="mb-2 border-b pb-1.5 text-base font-semibold">{title} <span className="text-sm font-normal text-muted-foreground">({[...floors.values()].reduce((all, rooms) => all + rooms.length, 0)})</span></h2>
+              {[...floors].map(([name, rooms]) => <section key={name} className="mb-4">
+              <h3 className="mb-2 text-sm font-medium">{name} <span className="font-normal text-muted-foreground">({rooms.length})</span></h3>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
                 {rooms.map((room) => {
                   const [label, tone, edge] = look(room);
@@ -71,6 +79,7 @@ function Rooms({ first }: { first: string }) {
                   );
                 })}
               </div>
+              </section>)}
             </section>
           ))}
         </>
@@ -106,7 +115,7 @@ export function RoomScreen({ roomId }: { roomId: string }) {
     </>}>
       <div className="space-y-4">
         {room.blocked && <div role="status" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">Blocked since {moment(room.blocked.since)} by {room.blocked.byName}: {room.blocked.reason}{room.blocked.repairId && <> <Link className="font-medium underline" href={`${HOME}/repairs/${room.blocked.repairId}`}>See the repair</Link></>}</div>}
-        <Panel><Facts items={[['Hotel', room.hotelName], ['Place', data.path], ['Room type', room.roomType], ['Assets', room.total], ['Working', room.working], ['Faulty', room.faulty], ['Under repair', room.underRepair], ['Missing', room.missing]]} /></Panel>
+        <Panel><Facts items={[['Hotel', room.hotelName], ['Building', room.building], ['Floor', room.floor], ['Room type', room.roomType], ['Assets', room.total], ['Working', room.working], ['Faulty', room.faulty], ['Under repair', room.underRepair], ['Missing', room.missing]]} /></Panel>
         <Panel title="Assets in this room" action={(create || move) && <div className="flex flex-wrap gap-2">{move && <Button size="sm" variant="outline" onClick={() => setDialog('move')}><ArrowLeftRight className="mr-2 h-4 w-4" aria-hidden="true" />Move here</Button>}{create && <Button size="sm" onClick={() => setDialog([])}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add assets</Button>}</div>}><MiniTable rows={data.assets} empty="No assets are registered here." keyOf={(asset) => asset.id} columns={[{ header: 'Code', cell: (asset) => <TextLink href={`${HOME}/assets/${asset.id}`}>{asset.code}</TextLink> }, { header: 'Asset', cell: (asset) => asset.name }, { header: 'Category', cell: (asset) => hotel.categoryName(asset.categoryId) }, { header: 'Quantity', right: true, cell: (asset) => asset.quantity }, { header: 'Condition', cell: (asset) => <ConditionBadge condition={asset.condition} /> }, { header: 'Status', cell: (asset) => <AssetStatusBadge status={asset.status} /> }]} /></Panel>
         <Panel title="Against the standard room" action={create && short.length > 0 && <Button size="sm" variant="outline" onClick={() => setDialog(short)}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add what is missing</Button>}>{data.hasTemplate ? <MiniTable rows={data.comparison} keyOf={(_, index) => String(index)} columns={[{ header: 'Item', cell: (line) => line.label }, { header: 'Category', cell: (line) => hotel.categoryName(line.categoryId) }, { header: 'Standard', right: true, cell: (line) => line.expected }, { header: 'Present', right: true, cell: (line) => line.present }, { header: 'Working', right: true, cell: (line) => line.working }, { header: 'Result', cell: (line) => <StatusBadge tone={COMPARE[line.state][1]}>{COMPARE[line.state][0]}</StatusBadge> }]} /> : <p className="text-sm text-muted-foreground">{room.roomTypeId ? 'This room type has no standard list yet.' : 'Give the room a type to compare it with its standard list.'}{hotel.can('settings.edit', null) && <> <TextLink href={`${HOME}/settings?area=room-types`}>Set up room types</TextLink></>}</p>}</Panel>
         <Panel title="Complaints and repairs"><MiniTable rows={data.repairs} empty="None." keyOf={(repair) => repair.id} columns={[{ header: 'Number', cell: (repair) => <TextLink href={`${HOME}/repairs/${repair.id}`}>{repair.number}</TextLink> }, { header: 'Reported', cell: (repair) => moment(repair.reportedAt) }, { header: 'Equipment', cell: (repair) => repair.equipmentName }, { header: 'Problem', cell: (repair) => repair.problem }, { header: 'Cost', right: true, cell: (repair) => money(repair.totalCost) }, { header: 'Status', cell: (repair) => <RepairStatusBadge status={repair.status} /> }]} /></Panel>

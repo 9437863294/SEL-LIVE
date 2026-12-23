@@ -96,7 +96,11 @@ test('hotels, teams and places', async () => {
   assert.deepEqual(await addRooms(await as('admin'), { hotelId: ids.h1, parentId: ids.f1, rooms: '101-105, 105, 110', clientRequestId: rid() }), { added: 6, skipped: 1 });
   ids.r101 = (await store.locations('org')).find((row) => row.name === '101').id;
   ids.r102 = (await store.locations('org')).find((row) => row.name === '102').id;
-  ids.h2room = await place({ hotelId: ids.h2, type: 'room', name: '201' });
+  ids.b2 = await place({ hotelId: ids.h2, type: 'building', name: 'Tower' });
+  ids.f2 = await place({ hotelId: ids.h2, type: 'floor', name: 'Second', parentId: ids.b2 });
+  ids.h2room = await place({ hotelId: ids.h2, type: 'room', name: '201', parentId: ids.f2 });
+  await rejects(saveLocation(await as('admin'), { hotelId: ids.h2, type: 'floor', name: 'Loose', clientRequestId: rid() }), 400, /Choose the building/);
+  for (const parentId of [null, ids.b2]) await rejects(saveLocation(await as('admin'), { hotelId: ids.h2, type: 'room', name: '999', parentId, clientRequestId: rid() }), 400, /Choose the floor/);
   assert.equal((await bootstrap(await as('gm2'))).hotels.length, 1);
   await notices();
 });
@@ -161,12 +165,14 @@ test('rooms against their standard', async () => {
 
 test('many rooms at once, each on its own floor and of its own type', async () => {
   const hotel = { hotelId: ids.h2 };
-  const floor = (await saveLocation(await as('admin'), { ...hotel, type: 'building', name: 'Annexe', clientRequestId: rid() })).location.id;
+  const place = async (body) => (await saveLocation(await as('admin'), { ...hotel, clientRequestId: rid(), ...body })).location.id;
+  const annexe = await place({ type: 'building', name: 'Annexe' });
+  const floor = await place({ type: 'floor', name: 'Third', parentId: annexe });
   const type = (await store.roomTypes('org'))[0].id;
-  const lines = [{ rooms: '301', parentId: floor, roomTypeId: type }, { rooms: 'A1-A3' }, { rooms: '301' }, { rooms: '201' }];
+  const lines = [{ rooms: '301', parentId: floor, roomTypeId: type }, { rooms: 'A1-A3', parentId: floor }, { rooms: '301', parentId: floor }, { rooms: '201', parentId: ids.f2 }];
   await rejects(addRooms(await as('store2'), { ...hotel, lines, clientRequestId: rid() }), 403);
   const before = (await store.locations('org')).length;
-  await assert.rejects(addRooms(await as('admin'), { ...hotel, lines: [...lines, { rooms: '' }, { rooms: '9-3' }, { rooms: '401', parentId: ids.f1 }], clientRequestId: rid() }), (error) => { assert.deepEqual(Object.keys(error.details.fields).sort(), ['lines.4.rooms', 'lines.5.rooms', 'lines.6.parentId']); return true; });
+  await assert.rejects(addRooms(await as('admin'), { ...hotel, lines: [...lines, { rooms: '', parentId: floor }, { rooms: '9-3', parentId: floor }, { rooms: '401', parentId: ids.f1 }, { rooms: '402' }, { rooms: '403', parentId: annexe }], clientRequestId: rid() }), (error) => { assert.deepEqual(Object.keys(error.details.fields).sort(), ['lines.4.rooms', 'lines.5.rooms', 'lines.6.parentId', 'lines.7.parentId', 'lines.8.parentId']); return true; });
   store.forgetEverything();
   assert.equal((await store.locations('org')).length, before, 'a bad row saves nothing');
   assert.deepEqual(await addRooms(await as('admin'), { ...hotel, lines, clientRequestId: rid() }), { added: 4, skipped: 2 });
@@ -174,6 +180,17 @@ test('many rooms at once, each on its own floor and of its own type', async () =
   const room = (await store.locations('org')).find((row) => row.hotelId === ids.h2 && row.name === '301');
   assert.deepEqual([room.parentId, room.roomTypeId], [floor, type]);
   ids.r301 = room.id;
+  // The same number in another building is another room; twice in one building is not allowed.
+  assert.deepEqual(await addRooms(await as('admin'), { ...hotel, lines: [{ rooms: '301', parentId: ids.f2 }], clientRequestId: rid() }), { added: 1, skipped: 0 });
+  await rejects(saveLocation(await as('admin'), { ...hotel, type: 'room', name: '301', parentId: floor, clientRequestId: rid() }), 409, /in this building/);
+  await rejects(saveLocation(await as('admin'), { name: 'Third', parentId: ids.b2, active: true }, floor), 409, /already has room 301/);
+  // A room from before the rule keeps its place until it is moved.
+  db.seed('hotelLocations', 'old-room', { ...room, id: 'old-room', name: 'Old', parentId: null });
+  store.forgetEverything();
+  await saveLocation(await as('admin'), { name: 'Old suite', parentId: null, active: true }, 'old-room');
+  await rejects(saveLocation(await as('admin'), { name: 'Old suite', parentId: annexe, active: true }, 'old-room'), 400, /Choose the floor/);
+  db._store.delete('hotelLocations/old-room');
+  store.forgetEverything();
 });
 
 test('several assets put in a room at once: all or none, each with its code', async () => {

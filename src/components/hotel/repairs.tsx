@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils';
 import { HotelApiError, hotelSend, useHotelQuery } from './api';
 import { AssetStatusBadge, Empty, Facts, Files, FormFields, History, HotelField, LoadError, Loading, moment, money, noteField, number, Panel, Picker, PriorityBadge, RepairStatusBadge, StepDialog, Strip, Tick, useForm, useOptions, type AssetRow } from './kit';
 import { HOME, LinkButton, MiniTable, Page, TextLink } from './page';
+import { placeColumns, placeFilters } from './places';
 import { useHotel } from './provider';
 import { ScanButton } from './qr';
 import { Register, type Column } from './register';
@@ -33,7 +34,7 @@ export function RepairsScreen() {
   const columns: Column<Row>[] = [
     { key: 'number', header: 'Number', value: (row) => row.number }, { key: 'equipment', header: 'Equipment', value: (row) => row.equipmentName }, { key: 'asset', header: 'Asset code', value: (row) => row.assetCode },
     { key: 'status', header: 'Status', mobile: 'aside', value: (row) => REPAIR_STATUS_LABEL[row.status], cell: (row) => <RepairStatusBadge status={row.status} /> },
-    ...(hotel.hotelId ? [] : [{ key: 'hotel', header: 'Hotel', value: (row) => row.hotel } satisfies Column<Row>]), { key: 'location', header: 'Location', value: (row) => row.location }, { key: 'problem', header: 'Problem', value: (row) => row.problem, cell: (row) => <span className="block max-w-xs truncate">{row.problem}</span> },
+    ...(hotel.hotelId ? [] : [{ key: 'hotel', header: 'Hotel', value: (row) => row.hotel } satisfies Column<Row>]), ...placeColumns<Row>(hotel, (row) => row.locationId), { key: 'problem', header: 'Problem', value: (row) => row.problem, cell: (row) => <span className="block max-w-xs truncate">{row.problem}</span> },
     { key: 'priority', header: 'Priority', value: (row) => row.priority, cell: (row) => <PriorityBadge priority={row.priority} /> }, { key: 'technician', header: 'Technician', value: (row) => row.assignedToName }, { key: 'reported', header: 'Reported', type: 'date', value: (row) => row.reportedAt },
     { key: 'target', header: 'Due', value: (row) => row.targetAt, cell: (row) => <span className={cn(isOverdueRepair(row, now()) && 'font-medium text-rose-600')}>{moment(row.targetAt)}</span> }, { key: 'cost', header: 'Cost', type: 'money', value: (row) => row.totalCost }, { key: 'category', header: 'Category', value: (row) => hotel.categoryName(row.categoryId), extra: true }, { key: 'vendor', header: 'Vendor', value: (row) => hotel.vendorName(row.vendorId), extra: true }, { key: 'closed', header: 'Closed', type: 'date', value: (row) => row.closedAt, extra: true },
   ];
@@ -69,6 +70,7 @@ export function RepairsScreen() {
             { key: 'status', label: 'Status', options: REPAIR_STATUSES.map((status) => ({ value: status, label: REPAIR_STATUS_LABEL[status] })), test: (row, value) => row.status === value },
             { key: 'open', label: 'Stage', options: [{ value: '1', label: 'Open' }, { value: '0', label: 'Finished' }], test: (row, value) => isOpenRepair(row) === (value === '1') },
             { key: 'overdue', label: 'Target', options: [{ value: '1', label: 'Overdue' }], test: (row) => isOverdueRepair(row, now()) },
+            ...placeFilters<Row>(hotel, (row) => row.locationId),
             { key: 'priority', label: 'Priority', options: PRIORITIES.map((priority) => ({ value: priority, label: priority })), test: (row, value) => row.priority === value },
             { key: 'technician', label: 'Technician', options: technicians, test: (row, value) => row.assignedToId === value },
             { key: 'category', label: 'Category', options: hotel.categories.map((category) => ({ value: category.id, label: category.name })), test: (row, value) => row.categoryId === value },

@@ -22,10 +22,10 @@ import { Pager } from '@/components/shared/pager';
 import { useToast } from '@/hooks/use-toast';
 import { exportWorkbook } from '@/lib/report-excel';
 import { errorText, hotelSend, useHotelQuery } from './api';
-import { day, Empty, LoadError, Loading, money, number, type Option } from './kit';
+import { day, Empty, LoadError, Loading, money, number, Picker, type Option } from './kit';
 
 export interface Column<T> { key: string; header: string; value: (row: T) => string | number | null | undefined; cell?: (row: T) => ReactNode; type?: 'text' | 'number' | 'money' | 'date'; mobile?: ListColumn<T>['mobile']; /** Offered in the column list but not shown at first. */ extra?: boolean }
-export interface Filter<T> { key: string; label: string; options: readonly Option[]; test: (row: T, value: string) => boolean }
+export interface Filter<T> { key: string; label: string; /** Fixed, or worked out from the other filters. */ options: readonly Option[] | ((active: Record<string, string>) => readonly Option[]); test: (row: T, value: string) => boolean; /** Long lists: a box to search in. */ find?: boolean; /** Filters below this one, cleared when it changes. */ resets?: readonly string[] }
 
 export const remember = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private window */ } };
 export const recall = <V,>(key: string, fallback: V): V => { try { const raw = localStorage.getItem(key); return raw ? (JSON.parse(raw) as V) : fallback; } catch { return fallback; } };
@@ -159,12 +159,16 @@ function Body<T extends { id: string }>({ page, rows, loading, error, retry, col
           </>
         }
       >
-        {filters.map((filter) => (
-          <Select key={filter.key} value={active[filter.key] || '__all'} onValueChange={(value) => { setActive((old) => ({ ...old, [filter.key]: value === '__all' ? '' : value })); setAt(1); }}>
+        {filters.map((filter) => {
+          const options = typeof filter.options === 'function' ? filter.options(active) : filter.options;
+          const choose = (value: string | null) => { setActive((old) => ({ ...old, ...Object.fromEntries((filter.resets ?? []).map((key) => [key, ''])), [filter.key]: value ?? '' })); setAt(1); };
+          return filter.find ? <div key={filter.key} className="min-w-0 sm:w-44"><Picker value={active[filter.key] || null} placeholder={`${filter.label}: all`} options={options} onChange={choose} /></div> : (
+          <Select key={filter.key} value={active[filter.key] || '__all'} onValueChange={(value) => choose(value === '__all' ? null : value)}>
             <SelectTrigger aria-label={filter.label} className="text-left"><SelectValue /></SelectTrigger>
-            <SelectContent><SelectItem value="__all">{filter.label}: all</SelectItem>{filter.options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+            <SelectContent><SelectItem value="__all">{filter.label}: all</SelectItem>{options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
           </Select>
-        ))}
+          );
+        })}
         <Select value={sort || '__none'} onValueChange={(value) => setSort(value === '__none' ? '' : value)}>
           <SelectTrigger aria-label="Sort" className="text-left"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="__none">Sort: usual order</SelectItem>{visible.flatMap((column) => [<SelectItem key={`${column.key}:asc`} value={`${column.key}:asc`}>{column.header} ↑</SelectItem>, <SelectItem key={`${column.key}:desc`} value={`${column.key}:desc`}>{column.header} ↓</SelectItem>])}</SelectContent>

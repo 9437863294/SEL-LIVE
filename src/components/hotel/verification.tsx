@@ -12,7 +12,7 @@ import { Pager } from '@/components/shared/pager';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { VERIFY_LABEL, VERIFY_RESULTS, type VerificationSession, type VerifyLine, type VerifyResult } from '@/lib/hotel/types';
 import { hotelSend, useHotelQuery } from './api';
-import { day, Empty, Facts, Files, FormFields, HotelField, LoadError, Loading, moment, noteField, number, Panel, Picker, RecordHistoryPanel, StateBadge, StepDialog, Strip, useForm, useOptions, words } from './kit';
+import { day, Empty, Facts, Files, FormFields, HotelField, LoadError, Loading, moment, noteField, number, Panel, Picker, PlacePicker, RecordHistoryPanel, StateBadge, StepDialog, Strip, useForm, useOptions, words } from './kit';
 import { HOME, MiniTable, Page, TextLink } from './page';
 import { useHotel } from './provider';
 import { ScanButton } from './qr';
@@ -68,7 +68,7 @@ function StartDialog({ onClose, onStarted }: { onClose: () => void; onStarted: (
     <FormDialog open onOpenChange={(open) => !open && onClose()} title="Start verification" sheet submitting={busy} submitDisabled={!at || (kind === 'stock' && !values.locationId)} submitLabel="Start" onSubmit={save}>
       {!hotel.hotelId && <HotelField value={at} onChange={(id) => { setAt(id); set('locationId', null); }} />}
       <fieldset><legend className="mb-1.5 text-sm font-medium">What is checked</legend><div className="flex gap-2">{([['asset', 'Assets'], ['stock', 'Stock in a store']] as const).map(([key, label]) => <Button key={key} type="button" size="sm" variant={kind === key ? 'default' : 'outline'} aria-pressed={kind === key} onClick={() => { setKind(key); set('locationId', null); }}>{label}</Button>)}</div></fieldset>
-      <div className="space-y-1.5"><Label htmlFor="verify-place">{kind === 'stock' ? 'Store' : 'Room, floor, department or building'}</Label><Picker id="verify-place" disabled={!at} value={(values.locationId as string) ?? null} placeholder={kind === 'stock' ? 'Choose the store' : 'The whole hotel'} options={kind === 'stock' ? options.stores : options.locations} onChange={(id) => set('locationId', id)} invalid={Boolean(errors.locationId)} />{errors.locationId && <p role="alert" className="text-xs text-rose-600">{errors.locationId}</p>}</div>
+      <div className="space-y-1.5">{kind === 'stock' ? <><Label htmlFor="verify-place">Store</Label><Picker id="verify-place" disabled={!at} value={(values.locationId as string) ?? null} placeholder="Choose the store" options={options.stores} onChange={(id) => set('locationId', id)} invalid={Boolean(errors.locationId)} /></> : <><p className="text-sm font-medium">Where{!values.locationId && <span className="font-normal text-muted-foreground">: the whole hotel</span>}</p><PlacePicker id="verify-place" disabled={!at} hotelId={at} value={(values.locationId as string) ?? null} onChange={(id) => set('locationId', id)} invalid={Boolean(errors.locationId)} /></>}{errors.locationId && <p role="alert" className="text-xs text-rose-600">{errors.locationId}</p>}</div>
       <FormFields fields={[{ key: 'assignedToId', label: 'Carried out by', type: 'user' }, { key: 'dueDate', label: 'To be done by', type: 'date' }]} values={values} errors={errors} onChange={set} hotelId={at} />
     </FormDialog>
   );
@@ -163,14 +163,13 @@ function MarkDialog({ line, stock, hotelId, busy, onClose, onSave }: { line: Ver
   const [found, setFound] = useState(String(line.found ?? line.expected));
   const [foundLocationId, setFoundLocationId] = useState(line.foundLocationId);
   const [note, setNote] = useState(line.note ?? '');
-  const { locations } = useOptions(hotelId);
   // Something tracked one by one has no quantity to differ.
   const results = VERIFY_RESULTS.filter((entry) => entry !== 'quantity_mismatch' || line.expected !== 1 || line.result === entry);
   return (
     <FormDialog open onOpenChange={(open) => !open && onClose()} title={`${line.code} ${line.name}`} sheet submitting={busy} submitDisabled={(result === 'wrong_location' && !stock && !foundLocationId) || ((stock || result === 'quantity_mismatch') && found === '')} onSubmit={() => onSave(stock ? { found, note } : { result, found, foundLocationId, note })}>
       {!stock && <fieldset><legend className="mb-1.5 text-sm font-medium">What was found</legend><div className="grid grid-cols-1 gap-2 sm:grid-cols-2">{results.map((entry) => <Button key={entry} type="button" variant={result === entry ? 'default' : 'outline'} aria-pressed={result === entry} className="justify-start" onClick={() => setResult(entry)}>{VERIFY_LABEL[entry]}</Button>)}</div></fieldset>}
       {(stock || result === 'quantity_mismatch') && <div className="space-y-1.5"><Label htmlFor="mark-found">Quantity found ({number(line.expected)} expected)</Label><Input id="mark-found" type="number" inputMode="decimal" min={0} step={stock ? 'any' : 1} value={found} onChange={(event) => setFound(event.target.value)} /></div>}
-      {!stock && result === 'wrong_location' && <div className="space-y-1.5"><Label htmlFor="mark-place">Where it was</Label><Picker id="mark-place" value={foundLocationId} options={locations} onChange={setFoundLocationId} /></div>}
+      {!stock && result === 'wrong_location' && <div className="space-y-1.5"><p className="text-sm font-medium">Where it was</p><PlacePicker id="mark-place" hotelId={hotelId} value={foundLocationId} onChange={setFoundLocationId} /></div>}
       <div className="space-y-1.5"><Label htmlFor="mark-note">Note</Label><Input id="mark-note" value={note} maxLength={300} onChange={(event) => setNote(event.target.value)} /></div>
     </FormDialog>
   );

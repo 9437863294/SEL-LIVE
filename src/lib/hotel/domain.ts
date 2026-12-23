@@ -242,6 +242,9 @@ export const isWithin = (id: string | null | undefined, ancestorId: string, inde
 
 /* ── room numbers ── */
 
+/** Two buildings of a hotel may both have a room 101; one building may not. */
+export const roomKey = (name: string, parentId: string | null | undefined, index: LocationIndex) => `${partOf(parentId, 'building', index)?.id ?? ''}|${name.toLowerCase()}`;
+
 /** `201-220`, `A101-A120`, or names separated by commas or lines, as single room names. */
 export function expandRooms(text: string): string[] {
   return text.split(/[,\n]/).flatMap((part) => {

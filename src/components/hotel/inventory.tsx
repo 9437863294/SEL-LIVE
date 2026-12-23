@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { HotelApiError, hotelSend, useHotelQuery } from './api';
 import { blankLine, day, Empty, Facts, Files, FormFields, HotelField, LinesEditor, moment, money, number, noteField, Picker, RecordDialog, RecordHistoryPanel, sendLines, StateBadge, StepDialog, Strip, Tick, useForm, type LineDraft } from './kit';
 import { HOME, MiniTable, Page, TextLink, useOpenId } from './page';
+import { placeColumns, placeFilters } from './places';
 import { useHotel } from './provider';
 import { Register, type Column } from './register';
 
@@ -61,7 +62,7 @@ function StockScreen() {
         search={(row) => `${item(row)?.name ?? ''} ${item(row)?.code ?? ''} ${row.store} ${row.hotel}`} searchPlaceholder="Item, code, store…"
         href={(row) => `${BASE}/ledger?itemId=${row.itemId}&hotel=${row.hotelId}`}
         filters={[
-          { key: 'store', label: 'Store', options: hotel.locations.filter((place) => place.type === 'store' && (!hotel.hotelId || place.hotelId === hotel.hotelId)).map((place) => ({ value: place.id, label: `${hotel.hotelId ? '' : `${hotel.hotelName(place.hotelId)} › `}${place.name}` })), test: (row, value) => row.storeId === value },
+          { key: 'store', label: 'Store', options: hotel.locations.filter((place) => place.type === 'store' && (!hotel.hotelId || place.hotelId === hotel.hotelId)).map((place) => ({ value: place.id, label: `${hotel.hotelId ? '' : `${hotel.hotelName(place.hotelId)} › `}${hotel.place(place.id)}` })), test: (row, value) => row.storeId === value },
           { key: 'group', label: 'Group', options: [...new Set(hotel.items.map((entry) => entry.group))].sort().map((group) => ({ value: group, label: group })), test: (row, value) => item(row)?.group === value },
           { key: 'low', label: 'Level', options: [{ value: '1', label: 'Low stock' }], test: (row) => Boolean(row.level) },
         ]}
@@ -137,7 +138,7 @@ export function EntryDialog({ type, source, onClose, onDone }: { type: StockDocT
   const request = REQUESTS.includes(type);
   // Somebody storing at one hotel may ask any other hotel's store for stock.
   const targets = hotel.locations.filter((place) => place.type === 'store' && place.active && place.id !== values.storeId);
-  const choices = stores.map((store) => ({ value: store.id, label: store.name }));
+  const choices = stores.map((store) => ({ value: store.id, label: hotel.place(store.id) }));
   const save = async (draft = false) => {
     const result = await submit(async (clientRequestId) => {
       try {
@@ -156,7 +157,7 @@ export function EntryDialog({ type, source, onClose, onDone }: { type: StockDocT
       {at && !stores.length && !(request && type !== 'stock_transfer') && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">This hotel has no store yet. <TextLink href={`${HOME}/properties/${at}`}>Add one under its places</TextLink>.</div>}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <StoreField label={type === 'stock_transfer' ? 'From store' : 'Store'} optional={request && type !== 'stock_transfer'} value={values.storeId as string | null} onChange={(id) => set('storeId', id)} options={choices} error={errors.storeId} />
-        {type === 'stock_transfer' && <StoreField label="To store" value={(values.toStoreId as string) ?? null} onChange={(id) => set('toStoreId', id)} error={errors.toStoreId} options={targets.map((store) => ({ value: store.id, label: `${hotel.hotelName(store.hotelId)} › ${store.name}` }))} />}
+        {type === 'stock_transfer' && <StoreField label="To store" value={(values.toStoreId as string) ?? null} onChange={(id) => set('toStoreId', id)} error={errors.toStoreId} options={targets.map((store) => ({ value: store.id, label: `${hotel.hotelName(store.hotelId)} › ${hotel.place(store.id)}` }))} />}
       </div>
       <LinesEditor lines={lines} onChange={setLines} withRate={['receipt', 'opening', 'purchase_requisition', 'adjustment'].includes(type)} signed={type === 'adjustment'} fixed={Boolean(source)} available={OUTWARD.includes(type) || type === 'adjustment' ? held : undefined} />
       <FormFields fields={ENTRY_FIELDS[type].filter((field) => field !== STORE)} values={values} errors={errors} onChange={set} hotelId={at} />
@@ -200,6 +201,7 @@ export function DocumentsScreen({ kind }: { kind: keyof typeof KINDS }) {
         filters={[
           ...(types.length > 1 ? [{ key: 'type', label: 'Kind', options: types.map((type) => ({ value: type, label: STOCK_DOC_LABEL[type] })), test: (document: StockDocument, value: string) => document.type === value }] : []),
           { key: 'status', label: 'Status', options: [...new Set((data?.rows ?? []).map((document) => document.status))].map((status) => ({ value: status, label: status.replaceAll('_', ' ') })), test: (document, value) => document.status === value },
+          ...(kind === 'issues' || kind === 'returns' ? placeFilters<StockDocument>(hotel, (document) => document.locationId) : []),
         ]}
         columns={[
           { key: 'number', header: 'Number', value: (document) => document.number, cell: (document) => <button type="button" className="font-medium text-primary hover:underline" onClick={() => setOpen(document.id)}>{document.number}</button> },
@@ -207,7 +209,7 @@ export function DocumentsScreen({ kind }: { kind: keyof typeof KINDS }) {
           ...(hotel.hotelId ? [] : [{ key: 'hotel', header: 'Hotel', value: (document: StockDocument) => hotel.hotelName(document.hotelId) }]), { key: 'store', header: 'Store', value: (document) => store(document.storeId) },
           { key: 'items', header: 'Items', value: names, cell: (document) => <span className="block max-w-xs truncate">{names(document)}</span> },
           ...(kind === 'receipts' ? [{ key: 'vendor', header: 'Supplier', value: (document: StockDocument) => hotel.vendorName(document.vendorId) }, { key: 'invoice', header: 'Invoice', value: (document: StockDocument) => document.invoiceNumber }] : []),
-          ...(kind === 'issues' || kind === 'returns' ? [{ key: 'place', header: 'Room or place', value: (document: StockDocument) => hotel.place(document.locationId) }, { key: 'person', header: 'Person', value: (document: StockDocument) => hotel.userName(document.issuedToUserId) }] : []),
+          ...(kind === 'issues' || kind === 'returns' ? [...placeColumns<StockDocument>(hotel, (document) => document.locationId), { key: 'person', header: 'Person', value: (document: StockDocument) => hotel.userName(document.issuedToUserId) }] : []),
           { key: 'value', header: 'Value', type: 'money', value: (document) => document.value }, { key: 'reason', header: 'Reason', value: (document) => document.reason, extra: true }, { key: 'by', header: 'Entered by', value: (document) => document.createdByName, extra: true },
           { key: 'status', header: 'Status', mobile: 'aside', value: (document) => document.status.replaceAll('_', ' '), cell: (document) => <StateBadge state={document.status} /> },
         ]}

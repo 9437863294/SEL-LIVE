@@ -21,6 +21,7 @@ import { exportWorkbook } from '@/lib/report-excel';
 import { errorText, hotelSend, useHotelQuery } from './api';
 import { AssetStatusBadge, ConditionBadge, day, DaysLeft, Empty, Facts, Files, FormFields, History, HotelField, LoadError, Loading, moment, money, number, Panel, Picker, RepairStatusBadge, StateBadge, StepDialog, Strip, useForm, type AssetRow } from './kit';
 import { HOME, LinkButton, MiniTable, Page, TextLink } from './page';
+import { placeColumns, placeFilters } from './places';
 import { useHotel } from './provider';
 import { LabelsDialog } from './qr';
 import { Register, type Column } from './register';
@@ -39,7 +40,7 @@ export function AssetsScreen() {
     { key: 'category', header: 'Category', value: (row) => row.category },
     { key: 'subcategory', header: 'Subcategory', value: (row) => row.subcategory, extra: true },
     ...(hotel.hotelId ? [] : [{ key: 'hotel', header: 'Hotel', value: (row: AssetRow) => row.hotel }]),
-    { key: 'location', header: 'Location', value: (row) => row.location },
+    ...placeColumns<AssetRow>(hotel, (row) => row.locationId),
     { key: 'condition', header: 'Condition', value: (row) => row.condition, cell: (row) => <ConditionBadge condition={row.condition} /> },
     { key: 'brand', header: 'Brand', value: (row) => row.brand },
     { key: 'model', header: 'Model', value: (row) => row.model, extra: true },
@@ -65,7 +66,7 @@ export function AssetsScreen() {
           { key: 'status', label: 'Status', options: [{ value: 'held', label: 'All in use' }, ...ASSET_STATUSES.map((status) => ({ value: status, label: ASSET_STATUS_LABEL[status] }))], test: (row, value) => (value === 'held' ? !GONE_STATUSES.includes(row.status) : row.status === value) },
           { key: 'category', label: 'Category', options: hotel.categories.map((category) => ({ value: category.id, label: category.name })), test: (row, value) => row.categoryId === value },
           { key: 'condition', label: 'Condition', options: CONDITIONS.map((condition) => ({ value: condition, label: condition })), test: (row, value) => row.condition === value },
-          { key: 'location', label: 'Place', options: hotel.locations.filter((place) => ['building', 'floor', 'department', 'store'].includes(place.type) && (hotel.hotelId ? place.hotelId === hotel.hotelId : true) && hotel.hotels.some((entry) => entry.id === place.hotelId)).map((place) => ({ value: place.id, label: `${hotel.hotelId ? '' : `${hotel.hotelName(place.hotelId)} › `}${hotel.place(place.id)}` })), test: (row, value) => { for (let at = row.locationId ? hotel.index.get(row.locationId) : undefined, guard = 0; at && guard < 10; at = at.parentId ? hotel.index.get(at.parentId) : undefined, guard += 1) if (at.id === value) return true; return false; } },
+          ...placeFilters<AssetRow>(hotel, (row) => row.locationId),
           { key: 'attention', label: 'Attention', options: [{ value: 'serial', label: 'Duplicate serial number' }, { value: 'replace', label: 'Assess for replacement' }], test: (row, value) => row.attention.some((entry) => entry.startsWith(value === 'serial' ? 'Duplicate' : 'Assess')) },
         ]}
         above={(shown) => <Strip items={[{ label: 'Assets', value: number(shown.reduce((all, row) => all + row.quantity, 0)) }, { label: 'Purchase value', value: money(shown.reduce((all, row) => all + (row.purchasePrice ?? 0), 0)) }, { label: 'Not working', value: number(shown.filter((row) => ['faulty', 'under_repair'].includes(row.status)).length) }, { label: 'Repair cost so far', value: money(shown.reduce((all, row) => all + row.repairCost, 0)) }]} />}

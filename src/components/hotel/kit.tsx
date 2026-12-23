@@ -20,7 +20,8 @@ import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { useToast } from '@/hooks/use-toast';
 import { formFields, type FieldDef, type FormKey, type FormValues } from '@/lib/hotel/forms';
-import { ASSET_STATUS_LABEL, GONE_STATUSES, REPAIR_STATUS_LABEL, type AssetStatus, type FileRef, type HistoryEntry, type RepairStatus } from '@/lib/hotel/types';
+import { isWithin, locationChain } from '@/lib/hotel/domain';
+import { ASSET_STATUS_LABEL, GONE_STATUSES, LOCATION_PARENTS, REPAIR_STATUS_LABEL, type AssetStatus, type FileRef, type HistoryEntry, type LocationType, type RepairStatus } from '@/lib/hotel/types';
 import { cn } from '@/lib/utils';
 import { errorText, fileBlob, HotelApiError, hotelSend, newId, openFile, uploadFile, useHotelQuery } from './api';
 import { useHotel } from './provider';
@@ -81,7 +82,7 @@ export function Strip({ items }: { items: { label: string; value: ReactNode; onC
     <div className="mb-4 flex overflow-x-auto rounded-lg border bg-card">
       {items.map((item) => {
         const body = (<><span className={cn('block text-base font-semibold tabular-nums', item.value !== 0 && item.tone === 'danger' && 'text-rose-600', item.value !== 0 && item.tone === 'warning' && 'text-amber-600')}>{item.value}</span><span className="block whitespace-nowrap text-xs text-muted-foreground">{item.label}</span></>);
-        const style = cn('min-w-[6.5rem] flex-1 border-r px-3 py-2 text-left last:border-r-0', item.active && 'bg-muted');
+        const style = cn('min-w-[6.5rem] flex-[1_0_auto] border-r px-3 py-2 text-left last:border-r-0', item.active && 'bg-muted');
         return item.onClick ? <button key={item.label} type="button" aria-pressed={Boolean(item.active)} onClick={item.onClick} className={cn(style, 'hover:bg-muted')}>{body}</button> : <div key={item.label} className={style}>{body}</div>;
       })}
     </div>
@@ -146,6 +147,41 @@ export function MultiPicker({ value, onChange, options, id, placeholder = 'Add�
   );
 }
 
+/**
+ * Where something is: building, then floor, then the room or other place. Each list holds only what is
+ * inside the choice above it; the value is the deepest place chosen. Picking a room straight away fills
+ * in its floor and building. `types` limits what may be the answer.
+ */
+export function PlacePicker({ id, value, onChange, hotelId, types, invalid, disabled }: { id?: string; value: string | null; onChange: (value: string | null) => void; hotelId: string | null; types?: readonly (LocationType | null)[]; invalid?: boolean; disabled?: boolean }) {
+  const hotel = useHotel();
+  const own = useId();
+  const base = id ?? own;
+  const chain = locationChain(value, hotel.index);
+  const building = chain.find((place) => place.type === 'building')?.id ?? null;
+  const floor = chain.find((place) => place.type === 'floor')?.id ?? null;
+  const rest = value && value !== building && value !== floor ? value : null;
+  const deep = (type: LocationType) => type !== 'building' && type !== 'floor';
+  const list = (wanted: (type: LocationType) => boolean, inside: string | null): Option[] => hotel.locations
+    .filter((place) => (place.active || place.id === value) && wanted(place.type) && (!hotelId || place.hotelId === hotelId) && (!inside || isWithin(place.id, inside, hotel.index)))
+    .map((place) => { const names = locationChain(place.id, hotel.index); return { value: place.id, label: [...(hotelId || inside ? [] : [hotel.hotelName(place.hotelId)]), ...names.slice(inside ? names.findIndex((entry) => entry.id === inside) + 1 : 0).map((entry) => entry.name)].join(' › ') }; })
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  const levels = [
+    { key: 'building', label: 'Building', value: building, up: null, options: list((type) => type === 'building', null) },
+    ...(!types || types.some((type) => type && type !== 'building') ? [{ key: 'floor', label: 'Floor', value: floor, up: building, options: list((type) => type === 'floor', building) }] : []),
+    ...(!types || types.some((type) => type && deep(type)) ? [{ key: 'place', label: 'Room or place', value: rest, up: floor ?? building, options: list((type) => deep(type) && (!types || types.includes(type)), floor ?? building) }] : []),
+  ];
+  return (
+    <div role="group" className={cn('grid grid-cols-1 gap-2', levels.length === 2 && 'sm:grid-cols-2', levels.length === 3 && 'sm:grid-cols-3')}>
+      {levels.map((level, index) => (
+        <div key={level.key} className="min-w-0 space-y-1">
+          <Label htmlFor={index ? `${base}-${level.key}` : base} className="text-xs font-normal text-muted-foreground">{level.label}</Label>
+          <Picker id={index ? `${base}-${level.key}` : base} value={level.value} options={level.options} disabled={disabled} invalid={invalid && index === levels.length - 1} placeholder={level.options.length ? 'Choose…' : 'None yet'} onChange={(next) => onChange(next ?? level.up)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The choices of each kind of field, for one hotel. */
 export function useOptions(hotelId: string | null) {
   const hotel = useHotel();
@@ -157,7 +193,7 @@ export function useOptions(hotelId: string | null) {
     hotels: hotel.hotels.filter((entry) => entry.active).map((entry): Option => ({ value: entry.id, label: entry.name, hint: entry.code })),
     items: hotel.items.filter((item) => item.active).map((item): Option => ({ value: item.id, label: item.name, hint: `${item.code} · ${item.unit}` })),
     locations: hotel.locations.filter((place) => place.active && (!hotelId || place.hotelId === hotelId)).map((place): Option => ({ value: place.id, label: `${hotelId ? '' : `${hotel.hotelName(place.hotelId)} › `}${hotel.place(place.id)}` })).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
-    stores: hotel.locations.filter((place) => place.active && place.type === 'store' && (!hotelId || place.hotelId === hotelId)).map((place): Option => ({ value: place.id, label: hotelId ? place.name : `${hotel.hotelName(place.hotelId)} › ${place.name}` })),
+    stores: hotel.locations.filter((place) => place.active && place.type === 'store' && (!hotelId || place.hotelId === hotelId)).map((place): Option => ({ value: place.id, label: `${hotelId ? '' : `${hotel.hotelName(place.hotelId)} › `}${hotel.place(place.id)}` })),
   };
 }
 
@@ -241,7 +277,7 @@ function Control({ field, value, onChange, hotelId, values, id, invalid }: { fie
     case 'vendor': return one(options.vendors);
     case 'category': return one(options.categories);
     case 'roomType': return one(options.roomTypes);
-    case 'location': return one(options.locations);
+    case 'location': return <PlacePicker id={id} value={text || null} onChange={onChange} hotelId={hotelId} invalid={invalid} types={field.key === 'parentId' && values.type ? LOCATION_PARENTS[values.type as LocationType] : undefined} />;
     case 'asset': return one(assets);
     case 'assets': return <MultiPicker id={id} value={list} onChange={onChange} options={assets} />;
     case 'categories': return <MultiPicker id={id} value={list} onChange={onChange} options={options.categories} />;
@@ -274,8 +310,8 @@ export function FormFields({ fields, values, errors, onChange, hotelId }: { fiel
               const id = `${base}-${field.key}`;
               const error = errors[field.key];
               return (
-                <div key={field.key} className={cn('min-w-0 space-y-1.5', field.wide && 'sm:col-span-2', field.type === 'bool' && 'flex items-center justify-between gap-3 space-y-0 rounded-md border px-3 py-2')}>
-                  <div className="flex items-center gap-1.5"><Label htmlFor={id}>{field.label}{field.required && field.type !== 'bool' && <span className="text-rose-600" aria-hidden="true"> *</span>}</Label>{field.help && <InfoTip>{field.help}</InfoTip>}</div>
+                <div key={field.key} className={cn('min-w-0 space-y-1.5', (field.wide || field.type === 'location') && 'sm:col-span-2', field.type === 'bool' && 'flex items-center justify-between gap-3 space-y-0 rounded-md border px-3 py-2')}>
+                  <div className="flex items-center gap-1.5"><Label htmlFor={id}>{field.label}{(field.required || (field.key === 'parentId' && (values.type === 'floor' || values.type === 'room'))) && field.type !== 'bool' && <span className="text-rose-600" aria-hidden="true"> *</span>}</Label>{field.help && <InfoTip>{field.help}</InfoTip>}</div>
                   <Control field={field} id={id} value={values[field.key]} values={values} onChange={(value) => onChange(field.key, value)} hotelId={hotelId} invalid={Boolean(error)} />
                   {error && <p role="alert" className="text-xs text-rose-600">{error}</p>}
                 </div>

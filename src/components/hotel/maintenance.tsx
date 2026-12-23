@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { useHotelQuery } from './api';
 import { day, Empty, Facts, Files, LoadError, Loading, moment, money, noteField, RecordDialog, RecordHistoryPanel, StateBadge, StepDialog, Strip, Tick, words } from './kit';
 import { HOME, LinkButton, Page, TextLink, useOpenId } from './page';
+import { placeColumns, placeFilters } from './places';
 import { useHotel } from './provider';
 import { Register } from './register';
 
@@ -46,10 +47,11 @@ export function MaintenanceScreen() {
             filters={[
               { key: 'due', label: 'Due', options: [{ value: 'overdue', label: 'Overdue' }, { value: 'today', label: 'Today' }, { value: 'upcoming', label: 'In 7 days' }], test: (entry, value) => PENDING.includes(entry.status) && (value === 'overdue' ? entry.dueDate < today : value === 'today' ? entry.dueDate === today : entry.dueDate >= today && entry.dueDate <= soon) },
               { key: 'status', label: 'Status', options: ['scheduled', 'in_progress', 'completed', 'verified', 'skipped'].map((status) => ({ value: status, label: words(status) })), test: (entry, value) => entry.status === value },
+              ...placeFilters<WorkOrder>(hotel, (entry) => entry.locationId),
               { key: 'mine', label: 'Work', options: [{ value: '1', label: 'Assigned to me' }], test: (entry) => entry.technicianId === me.id },
             ]}
             columns={[
-              { key: 'number', header: 'Task', value: (entry) => entry.number, cell: (entry) => <button type="button" className="font-medium text-primary hover:underline" onClick={() => setOpen(entry.id)}>{entry.number}</button> }, { key: 'name', header: 'Schedule', value: (entry) => entry.scheduleName }, { key: 'code', header: 'Asset code', value: (entry) => entry.assetCode }, { key: 'asset', header: 'Asset', value: (entry) => entry.assetName }, ...(hotel.hotelId ? [] : [{ key: 'hotel', header: 'Hotel', value: (entry: WorkOrder) => hotel.hotelName(entry.hotelId) }]), { key: 'place', header: 'Location', value: (entry) => hotel.place(entry.locationId) },
+              { key: 'number', header: 'Task', value: (entry) => entry.number, cell: (entry) => <button type="button" className="font-medium text-primary hover:underline" onClick={() => setOpen(entry.id)}>{entry.number}</button> }, { key: 'name', header: 'Schedule', value: (entry) => entry.scheduleName }, { key: 'code', header: 'Asset code', value: (entry) => entry.assetCode }, { key: 'asset', header: 'Asset', value: (entry) => entry.assetName }, ...(hotel.hotelId ? [] : [{ key: 'hotel', header: 'Hotel', value: (entry: WorkOrder) => hotel.hotelName(entry.hotelId) }]), ...placeColumns<WorkOrder>(hotel, (entry) => entry.locationId),
               { key: 'due', header: 'Due', value: (entry) => entry.dueDate, cell: (entry) => <span className={cn(overdue(entry) && 'font-medium text-rose-600')}>{day(entry.dueDate)}</span> }, { key: 'technician', header: 'Technician', value: (entry) => entry.technicianName }, { key: 'cost', header: 'Cost', type: 'money', value: (entry) => entry.cost, extra: true }, { key: 'status', header: 'Status', mobile: 'aside', value: (entry) => words(entry.status), cell: (entry) => <StateBadge state={entry.status} /> },
             ]}
           />

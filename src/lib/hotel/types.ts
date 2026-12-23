@@ -84,11 +84,11 @@ export const LOCATION_TYPES = ['building', 'floor', 'room', 'department', 'area'
 export type LocationType = (typeof LOCATION_TYPES)[number];
 export const LOCATION_LABEL: Record<LocationType, string> = { building: 'Building / Block', floor: 'Floor', room: 'Room', department: 'Department', area: 'Asset location', store: 'Store' };
 
-/** What may sit under what (null = directly under the hotel). */
+/** What may sit under what (null = directly under the hotel): a floor is always in a building, a room on a floor. */
 export const LOCATION_PARENTS: Record<LocationType, readonly (LocationType | null)[]> = {
   building: [null],
-  floor: ['building', null],
-  room: ['floor', 'building', null],
+  floor: ['building'],
+  room: ['floor'],
   department: ['floor', 'building', null],
   area: ['room', 'department', 'floor', 'building', null],
   store: ['floor', 'building', 'department', null],

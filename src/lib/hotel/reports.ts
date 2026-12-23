@@ -10,12 +10,12 @@ import {
   type AmcContract, type AssetCategory, type AssetTransfer, type DisposalRequest, type HotelAsset, type HotelLocation, type HotelProperty, type HotelRepair, type HotelVendor, type LedgerEntry, type MaintenanceSchedule, type RoomBlock, type StockBalance, type StockDocument, type StockItem, type VerificationSession, type WarrantyClaim, type WorkOrder,
 } from './types';
 
-export type ReportFilter = 'dates' | 'floor' | 'room' | 'category' | 'asset' | 'vendor' | 'technician' | 'condition' | 'status';
+export type ReportFilter = 'dates' | 'building' | 'floor' | 'room' | 'category' | 'asset' | 'vendor' | 'technician' | 'condition' | 'status';
 export type ColumnType = 'text' | 'number' | 'money' | 'date' | 'percent';
 export interface ReportColumn { key: string; label: string; type: ColumnType; total?: boolean }
 export type ReportRow = Record<string, string | number | null> & { _href?: string };
 export interface ReportResult { columns: ReportColumn[]; rows: ReportRow[] }
-export interface ReportFilters { from: string; to: string; floorId?: string | null; roomId?: string | null; categoryId?: string | null; assetId?: string | null; vendorId?: string | null; technicianId?: string | null; condition?: string | null; status?: string | null }
+export interface ReportFilters { from: string; to: string; buildingId?: string | null; floorId?: string | null; roomId?: string | null; categoryId?: string | null; assetId?: string | null; vendorId?: string | null; technicianId?: string | null; condition?: string | null; status?: string | null }
 
 export interface ReportData {
   hotels: HotelProperty[]; places: HotelLocation[]; categories: AssetCategory[]; assets: HotelAsset[]; items: StockItem[]; balances: StockBalance[]; documents: StockDocument[];
@@ -118,7 +118,7 @@ class Lookup {
   place(id: string | null | undefined) { return locationPath(id, this.index); }
   part(id: string | null | undefined, type: HotelLocation['type']) { return partOf(id, type, this.index)?.name ?? ''; }
   at(locationId: string | null | undefined) {
-    const wanted = this.filters.roomId || this.filters.floorId;
+    const wanted = this.filters.roomId || this.filters.floorId || this.filters.buildingId;
     return !wanted || isWithin(locationId, wanted, this.index);
   }
   assetMatches(asset: HotelAsset) {
@@ -160,9 +160,9 @@ const hotelWise: Build = (look) => ({
 });
 
 const roomWise: Build = (look) => ({
-  columns: [text('hotel', 'Hotel'), text('floor', 'Floor'), text('room', 'Room'), text('code', 'Asset code'), text('name', 'Asset'), text('category', 'Category'), num('quantity', 'Quantity', true), text('serial', 'Serial number'), text('condition', 'Condition'), text('status', 'Status'), money('price', 'Purchase price')],
-  rows: look.data.assets.filter((asset) => held(asset) && partOf(asset.locationId, 'room', look.index) && look.assetMatches(asset)).map((asset) => row({ hotel: look.hotel(asset.hotelId), floor: look.part(asset.locationId, 'floor'), room: look.part(asset.locationId, 'room'), code: asset.code, name: asset.name, category: look.category(asset.categoryId), quantity: asset.quantity, serial: asset.serialNumber, condition: asset.condition, status: ASSET_STATUS_LABEL[asset.status], price: asset.purchasePrice }, assetHref(asset.id)))
-    .sort((a, b) => String(a.hotel).localeCompare(String(b.hotel)) || String(a.room).localeCompare(String(b.room), undefined, { numeric: true }) || String(a.name).localeCompare(String(b.name))),
+  columns: [text('hotel', 'Hotel'), text('building', 'Building'), text('floor', 'Floor'), text('room', 'Room'), text('code', 'Asset code'), text('name', 'Asset'), text('category', 'Category'), num('quantity', 'Quantity', true), text('serial', 'Serial number'), text('condition', 'Condition'), text('status', 'Status'), money('price', 'Purchase price')],
+  rows: look.data.assets.filter((asset) => held(asset) && partOf(asset.locationId, 'room', look.index) && look.assetMatches(asset)).map((asset) => row({ hotel: look.hotel(asset.hotelId), building: look.part(asset.locationId, 'building'), floor: look.part(asset.locationId, 'floor'), room: look.part(asset.locationId, 'room'), code: asset.code, name: asset.name, category: look.category(asset.categoryId), quantity: asset.quantity, serial: asset.serialNumber, condition: asset.condition, status: ASSET_STATUS_LABEL[asset.status], price: asset.purchasePrice }, assetHref(asset.id)))
+    .sort((a, b) => String(a.hotel).localeCompare(String(b.hotel)) || String(a.building).localeCompare(String(b.building), undefined, { numeric: true }) || String(a.floor).localeCompare(String(b.floor), undefined, { numeric: true }) || String(a.room).localeCompare(String(b.room), undefined, { numeric: true }) || String(a.name).localeCompare(String(b.name))),
 });
 
 /** AC and furniture: the register with the category's own fields as columns. */
@@ -339,13 +339,13 @@ const replacement: Build = (look) => ({
 });
 
 const roomDowntime: Build = (look) => ({
-  columns: [text('hotel', 'Hotel'), text('floor', 'Floor'), text('room', 'Room'), num('complaints', 'Complaints', true), num('closed', 'Repairs closed', true), money('cost', 'Repair cost'), num('downtime', 'Equipment downtime (hours)', true), num('blocks', 'Times blocked', true), num('blocked', 'Blocked (hours)', true), text('now', 'Blocked now')],
+  columns: [text('hotel', 'Hotel'), text('building', 'Building'), text('floor', 'Floor'), text('room', 'Room'), num('complaints', 'Complaints', true), num('closed', 'Repairs closed', true), money('cost', 'Repair cost'), num('downtime', 'Equipment downtime (hours)', true), num('blocks', 'Times blocked', true), num('blocked', 'Blocked (hours)', true), text('now', 'Blocked now')],
   rows: look.data.places.filter((place) => place.type === 'room' && look.at(place.id)).map((room) => {
     const repairs = look.data.repairs.filter((repair) => within(repair.reportedAt, look.filters) && isWithin(repair.locationId, room.id, look.index));
     const start = `${look.filters.from}T00:00:00+05:30`;
     const end = new Date(Math.min(Date.parse(`${addDays(look.filters.to, 1)}T00:00:00+05:30`), Date.parse(look.data.now))).toISOString();
     const blocks = look.data.roomBlocks.filter((block) => block.roomId === room.id).map((block) => Math.max(0, Date.parse(block.to && block.to < end ? block.to : end) - Math.max(Date.parse(block.from), Date.parse(start)))).filter((length) => length > 0);
-    return row({ hotel: look.hotel(room.hotelId), floor: look.part(room.id, 'floor'), room: room.name, complaints: repairs.length, closed: repairs.filter((repair) => repair.status === 'closed').length, cost: round2(sum(repairs, (repair) => repair.totalCost)), downtime: Math.round(sum(repairs, (repair) => repair.downtimeMinutes) / 6) / 10, blocks: blocks.length, blocked: Math.round((sum(blocks, (length) => length) / 3_600_000) * 10) / 10, now: room.blocked ? 'Yes' : 'No' }, `/hotel-management/rooms/${room.id}`);
+    return row({ hotel: look.hotel(room.hotelId), building: look.part(room.id, 'building'), floor: look.part(room.id, 'floor'), room: room.name, complaints: repairs.length, closed: repairs.filter((repair) => repair.status === 'closed').length, cost: round2(sum(repairs, (repair) => repair.totalCost)), downtime: Math.round(sum(repairs, (repair) => repair.downtimeMinutes) / 6) / 10, blocks: blocks.length, blocked: Math.round((sum(blocks, (length) => length) / 3_600_000) * 10) / 10, now: room.blocked ? 'Yes' : 'No' }, `/hotel-management/rooms/${room.id}`);
   }).filter((entry) => Number(entry.complaints) > 0 || Number(entry.blocks) > 0 || entry.now === 'Yes').sort((a, b) => Number(b.blocked) - Number(a.blocked) || Number(b.complaints) - Number(a.complaints)),
 });
 
@@ -369,15 +369,15 @@ const budget: Build = (look) => {
 /* ── the list ── */
 
 export interface ReportDef { id: string; title: string; group: 'Assets' | 'Stock' | 'Repairs' | 'Maintenance' | 'Control'; filters: readonly ReportFilter[]; build: Build; /** The usual period: the last 12 months, this month, or a year ahead for expiries. */ period?: 'year' | 'month' | 'ahead' }
-const ASSET_FILTERS = ['floor', 'room', 'category', 'asset', 'vendor', 'condition', 'status'] as const;
-const REPAIR_FILTERS = ['dates', 'floor', 'room', 'category', 'asset', 'vendor', 'technician', 'status'] as const;
+const ASSET_FILTERS = ['building', 'floor', 'room', 'category', 'asset', 'vendor', 'condition', 'status'] as const;
+const REPAIR_FILTERS = ['dates', 'building', 'floor', 'room', 'category', 'asset', 'vendor', 'technician', 'status'] as const;
 
 export const REPORTS: readonly ReportDef[] = [
   { id: 'asset-register', title: 'Consolidated asset register', group: 'Assets', filters: ASSET_FILTERS, build: consolidated },
   { id: 'hotel-assets', title: 'Hotel-wise assets', group: 'Assets', filters: ['category', 'vendor', 'condition'], build: hotelWise },
-  { id: 'room-assets', title: 'Room-wise assets', group: 'Assets', filters: ['floor', 'room', 'category', 'condition', 'status'], build: roomWise },
-  { id: 'ac-equipment', title: 'AC equipment', group: 'Assets', filters: ['floor', 'room', 'vendor', 'condition', 'status'], build: categoryRegister(['AC']) },
-  { id: 'furniture', title: 'Furniture', group: 'Assets', filters: ['floor', 'room', 'vendor', 'condition', 'status'], build: categoryRegister(['FUR']) },
+  { id: 'room-assets', title: 'Room-wise assets', group: 'Assets', filters: ['building', 'floor', 'room', 'category', 'condition', 'status'], build: roomWise },
+  { id: 'ac-equipment', title: 'AC equipment', group: 'Assets', filters: ['building', 'floor', 'room', 'vendor', 'condition', 'status'], build: categoryRegister(['AC']) },
+  { id: 'furniture', title: 'Furniture', group: 'Assets', filters: ['building', 'floor', 'room', 'vendor', 'condition', 'status'], build: categoryRegister(['FUR']) },
   { id: 'condition', title: 'Equipment condition', group: 'Assets', filters: ASSET_FILTERS, build: condition },
   { id: 'stock-summary', title: 'Stock summary', group: 'Stock', filters: ['dates'], period: 'month', build: stockSummary },
   { id: 'stock-ledger', title: 'Stock movement ledger', group: 'Stock', filters: ['dates'], period: 'month', build: stockLedger },
@@ -390,13 +390,13 @@ export const REPORTS: readonly ReportDef[] = [
   { id: 'monthly-expenditure', title: 'Monthly maintenance expenditure', group: 'Repairs', filters: ['dates'], period: 'year', build: monthlySpend },
   { id: 'technicians', title: 'Technician performance', group: 'Repairs', filters: ['dates', 'category', 'technician'], period: 'year', build: technicians },
   { id: 'vendors', title: 'Vendor performance', group: 'Repairs', filters: ['dates', 'category', 'vendor'], period: 'year', build: vendorReport },
-  { id: 'pm-compliance', title: 'Preventive maintenance compliance', group: 'Maintenance', filters: ['dates', 'floor', 'room', 'category', 'asset', 'technician'], period: 'year', build: pmCompliance },
+  { id: 'pm-compliance', title: 'Preventive maintenance compliance', group: 'Maintenance', filters: ['dates', 'building', 'floor', 'room', 'category', 'asset', 'technician'], period: 'year', build: pmCompliance },
   { id: 'warranty-expiry', title: 'Warranty expiry', group: 'Maintenance', filters: ['dates', 'category', 'vendor'], period: 'ahead', build: warranty },
   { id: 'amc-renewal', title: 'AMC renewal', group: 'Maintenance', filters: ['dates', 'vendor'], period: 'ahead', build: amc },
-  { id: 'missing-damaged', title: 'Missing and damaged assets', group: 'Control', filters: ['floor', 'room', 'category', 'condition'], build: missing },
-  { id: 'verification', title: 'Physical verification', group: 'Control', filters: ['dates', 'floor', 'room', 'status'], period: 'year', build: verification },
+  { id: 'missing-damaged', title: 'Missing and damaged assets', group: 'Control', filters: ['building', 'floor', 'room', 'category', 'condition'], build: missing },
+  { id: 'verification', title: 'Physical verification', group: 'Control', filters: ['dates', 'building', 'floor', 'room', 'status'], period: 'year', build: verification },
   { id: 'replacement', title: 'Equipment replacement analysis', group: 'Control', filters: ['category', 'condition'], build: replacement },
-  { id: 'room-downtime', title: 'Room maintenance and downtime', group: 'Maintenance', filters: ['dates', 'floor', 'room'], period: 'year', build: roomDowntime },
+  { id: 'room-downtime', title: 'Room maintenance and downtime', group: 'Maintenance', filters: ['dates', 'building', 'floor', 'room'], period: 'year', build: roomDowntime },
   { id: 'disposal', title: 'Disposal register', group: 'Control', filters: ['dates', 'category', 'asset', 'status'], period: 'year', build: disposal },
   { id: 'budget', title: 'Budget vs actual maintenance cost', group: 'Repairs', filters: ['dates'], period: 'year', build: budget },
 ];

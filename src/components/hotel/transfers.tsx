@@ -11,7 +11,7 @@ import { FormDialog } from '@/components/shared/form-dialog';
 import { TRANSFER_FLOW, type TransferAction } from '@/lib/hotel/domain';
 import { CONDITIONS, type AssetTransfer, type Condition } from '@/lib/hotel/types';
 import { hotelSend, useHotelQuery } from './api';
-import { day, Empty, Facts, Files, FormFields, HotelField, LoadError, Loading, moment, noteField, Picker, RecordHistoryPanel, StateBadge, StepDialog, Strip, Tick, useForm, useOptions, words } from './kit';
+import { day, Empty, Facts, Files, FormFields, HotelField, LoadError, Loading, moment, noteField, Picker, PlacePicker, RecordHistoryPanel, StateBadge, StepDialog, Strip, Tick, useForm, useOptions, words } from './kit';
 import { HOME, MiniTable, Page, TextLink, useOpenId } from './page';
 import { useHotel } from './provider';
 import { ScanButton } from './qr';
@@ -97,7 +97,7 @@ export function NewTransfer({ first = [], to, onClose, onDone }: { first?: strin
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {kind === 'location' ? <>
             <div className="space-y-1.5"><Label htmlFor="to-hotel">Hotel</Label><Picker id="to-hotel" clearable={false} value={target} options={hotels} onChange={(id) => { setTarget(id); set('locationId', null); }} /></div>
-            <div className="space-y-1.5"><Label htmlFor="to-place">Room, area or store</Label><Picker id="to-place" clearable={false} disabled={!target} value={(values.locationId as string) ?? null} options={options.locations} onChange={(id) => set('locationId', id)} invalid={Boolean(errors.to)} />{target && !options.locations.length && <p className="text-xs text-muted-foreground">This hotel has no places yet.</p>}</div>
+            <div className="sm:col-span-2"><PlacePicker id="to-place" hotelId={target} disabled={!target} value={(values.locationId as string) ?? null} onChange={(id) => set('locationId', id)} invalid={Boolean(errors.to)} />{target && !options.locations.length && <p className="text-xs text-muted-foreground">This hotel has no places yet.</p>}</div>
           </> : <div className="space-y-1.5"><Label htmlFor="to-vendor">Vendor</Label><Picker id="to-vendor" clearable={false} value={(values.vendorId as string) ?? null} options={options.vendors} onChange={(id) => set('vendorId', id)} invalid={Boolean(errors.to)} /></div>}
         </div>
         {errors.to && <p role="alert" className="text-xs text-rose-600">{errors.to}</p>}

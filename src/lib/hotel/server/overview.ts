@@ -35,7 +35,7 @@ export async function runReport(context: HotelContext, id: string, query: URLSea
   if (from > to) throw new HotelRuleError('The first date is after the last.');
   if (daysBetween(from, to) > 3700) throw new HotelRuleError('Choose at most ten years.');
   const pick = (key: string) => query.get(key) || null;
-  const filters = { from, to, floorId: pick('floorId'), roomId: pick('roomId'), categoryId: pick('categoryId'), assetId: pick('assetId'), vendorId: pick('vendorId'), technicianId: pick('technicianId'), condition: pick('condition'), status: pick('status') };
+  const filters = { from, to, buildingId: pick('buildingId'), floorId: pick('floorId'), roomId: pick('roomId'), categoryId: pick('categoryId'), assetId: pick('assetId'), vendorId: pick('vendorId'), technicianId: pick('technicianId'), condition: pick('condition'), status: pick('status') };
   const data = await reportData(context, reach, ['stock-summary', 'stock-ledger'].includes(id) ? from : null);
   return { id, ...buildReport(id, data, filters), from, to, canExport: [...reach].some((hotelId) => may(context, 'reports.export', hotelId)) };
 }

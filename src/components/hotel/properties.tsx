@@ -11,12 +11,14 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DEFAULT_ROLE_ACTIONS } from '@/lib/hotel/access';
+import { isWithin } from '@/lib/hotel/domain';
 import type { FormValues } from '@/lib/hotel/forms';
 import { HOTEL_ROLES, LOCATION_LABEL, LOCATION_PARENTS, LOCATION_TYPES, type HotelLocation, type HotelProperty, type HotelRole, type LocationType } from '@/lib/hotel/types';
 import { AddRoomsDialog } from './add-rooms';
 import { hotelSend } from './api';
 import { day, Empty, Facts, money, Panel, Picker, RecordDialog, RecordHistoryPanel, useForm, useOptions } from './kit';
 import { HOME, MiniTable, Page, TextLink } from './page';
+import { LocationDialog } from './places';
 import { useHotel } from './provider';
 import { Register } from './register';
 
@@ -34,7 +36,7 @@ export function PropertiesScreen() {
         search={(row) => `${row.name} ${row.code} ${row.city ?? ''} ${row.state ?? ''}`}
         columns={[
           { key: 'name', header: 'Hotel', value: (row) => row.name }, { key: 'code', header: 'Code', value: (row) => row.code }, { key: 'city', header: 'City', value: (row) => row.city }, { key: 'state', header: 'State', value: (row) => row.state },
-          { key: 'manager', header: 'General manager', value: (row) => hotel.userName(row.generalManagerId) }, { key: 'rooms', header: 'Rooms', type: 'number', value: (row) => hotel.locations.filter((place) => place.hotelId === row.id && place.type === 'room' && place.active).length },
+          { key: 'manager', header: 'General manager', value: (row) => hotel.userName(row.generalManagerId) }, ...([['building', 'Buildings'], ['floor', 'Floors'], ['room', 'Rooms']] as const).map(([type, header]) => ({ key: `${type}s`, header, type: 'number' as const, value: (row: HotelProperty) => hotel.locations.filter((place) => place.hotelId === row.id && place.type === type && place.active).length })),
           { key: 'team', header: 'Team', type: 'number', value: (row) => new Set(row.members.map((member) => member.userId)).size }, { key: 'active', header: 'Status', value: (row) => (row.active ? 'Active' : 'Inactive'), cell: (row) => <StatusBadge tone={row.active ? 'success' : 'neutral'}>{row.active ? 'Active' : 'Inactive'}</StatusBadge> },
         ]}
       />
@@ -68,25 +70,22 @@ export function PropertyScreen({ hotelId }: { hotelId: string }) {
 
 /* ── places ── */
 
-export function LocationDialog({ hotelId, type, record, parentId, onClose, onSaved }: { hotelId: string; type: LocationType; record?: HotelLocation; parentId?: string | null; onClose: () => void; onSaved?: () => void | Promise<void> }) {
-  const { reload } = useHotel();
-  return <RecordDialog form="location" size="md" title={`${record ? 'Edit' : 'Add'} ${LOCATION_LABEL[type].toLowerCase()}`} path="locations" record={record as unknown as FormValues} defaults={{ parentId, use: type === 'room' ? 'Guest room' : null }} extra={record ? {} : { type }} omit={type === 'room' ? [] : ['roomTypeId']} hotelId={hotelId} onClose={onClose} onSaved={async () => { await reload(); await onSaved?.(); }} />;
-}
 function Places({ hotelId }: { hotelId: string }) {
   const hotel = useHotel();
   const edit = hotel.can('properties.edit', hotelId);
-  const [dialog, setDialog] = useState<{ type: LocationType; record?: HotelLocation; parentId?: string | null } | 'rooms' | null>(null);
+  const [dialog, setDialog] = useState<{ type: LocationType; record?: HotelLocation; parentId?: string | null } | { rooms: true; parentId: string | null } | null>(null);
   const [inactive, setInactive] = useState(false);
   const places = hotel.locations.filter((place) => place.hotelId === hotelId && (inactive || place.active));
   const shown = new Set(places.map((place) => place.id));
   const under = (parent: string | null) => places.filter((place) => (place.parentId && shown.has(place.parentId) ? place.parentId : null) === parent).sort((a, b) => LOCATION_TYPES.indexOf(a.type) - LOCATION_TYPES.indexOf(b.type) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const counts = (at: HotelLocation) => (['floor', 'room'] as const).flatMap((type) => { const count = type === at.type ? 0 : places.filter((place) => place.type === type && isWithin(place.id, at.id, hotel.index)).length; return count ? [`${count} ${type}${count === 1 ? '' : 's'}`] : []; });
   const branch = (place: HotelLocation) => {
     const inside = under(place.id);
     const line = (
       <div className="flex min-w-0 items-center gap-2 py-1.5">
         {inside.length > 0 && <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />}
         <span className="min-w-0 truncate text-sm font-medium">{place.type === 'room' ? <TextLink href={`${HOME}/rooms/${place.id}`}>{place.name}</TextLink> : place.name}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{LOCATION_LABEL[place.type]}{inside.length ? `, ${inside.length} inside` : ''}{place.active ? '' : ', inactive'}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{[LOCATION_LABEL[place.type], ...counts(place)].join(', ')}{LOCATION_PARENTS[place.type].includes(hotel.index.get(place.parentId ?? '')?.type ?? null) ? '' : `, ${place.type === 'room' ? 'not on a floor' : 'not in a building'}`}{place.active ? '' : ', inactive'}</span>
         {edit && (
           <span className="ml-auto flex shrink-0">
             <Button type="button" size="icon" variant="ghost" className="h-8 w-8" aria-label={`Edit ${place.name}`} onClick={(event) => { event.preventDefault(); setDialog({ type: place.type, record: place }); }}><Pencil className="h-3.5 w-3.5" aria-hidden="true" /></Button>
@@ -103,14 +102,14 @@ function Places({ hotelId }: { hotelId: string }) {
     return (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>{parent ? <Button type="button" size="icon" variant="ghost" className="h-8 w-8" aria-label={`Add inside ${parent.name}`} onClick={(event) => event.preventDefault()}><Plus className="h-4 w-4" aria-hidden="true" /></Button> : <Button size="sm"><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add place</Button>}</DropdownMenuTrigger>
-        <DropdownMenuContent align="end">{types.map((type) => <DropdownMenuItem key={type} onSelect={() => setDialog({ type, parentId: parent?.id ?? null })}>{LOCATION_LABEL[type]}</DropdownMenuItem>)}</DropdownMenuContent>
+        <DropdownMenuContent align="end">{types.map((type) => <DropdownMenuItem key={type} onSelect={() => setDialog(type === 'room' ? { rooms: true, parentId: parent?.id ?? null } : { type, parentId: parent?.id ?? null })}>{type === 'room' ? 'Rooms' : LOCATION_LABEL[type]}</DropdownMenuItem>)}</DropdownMenuContent>
       </DropdownMenu>
     );
   };
   return (
-    <Panel title="Buildings, floors, rooms and stores" action={<div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => setInactive(!inactive)}>{inactive ? 'Hide inactive' : 'Show inactive'}</Button>{edit && <Button size="sm" variant="outline" onClick={() => setDialog('rooms')}>Add rooms</Button>}{edit && adder(null)}</div>}>
-      {places.length ? <ul>{under(null).map(branch)}</ul> : <Empty>No places yet. Start with a building or a floor, then add rooms and a store.</Empty>}
-      {dialog === 'rooms' ? <AddRoomsDialog hotelId={hotelId} onClose={() => setDialog(null)} /> : dialog && <LocationDialog hotelId={hotelId} {...dialog} onClose={() => setDialog(null)} />}
+    <Panel title="Buildings, floors, rooms and stores" action={<div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => setInactive(!inactive)}>{inactive ? 'Hide inactive' : 'Show inactive'}</Button>{edit && <Button size="sm" variant="outline" onClick={() => setDialog({ rooms: true, parentId: null })}>Add rooms</Button>}{edit && adder(null)}</div>}>
+      {places.length ? <ul>{under(null).map(branch)}</ul> : <Empty>No places yet. Start with a building, add its floors, then the rooms on each floor.</Empty>}
+      {dialog && 'rooms' in dialog ? <AddRoomsDialog hotelId={hotelId} parentId={dialog.parentId} onClose={() => setDialog(null)} /> : dialog && <LocationDialog hotelId={hotelId} {...dialog} onClose={() => setDialog(null)} />}
     </Panel>
   );
 }

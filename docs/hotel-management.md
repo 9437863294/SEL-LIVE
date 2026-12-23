@@ -34,6 +34,9 @@ too; without it they can still open the module by its address or from a notifica
 
 ## Rules that do not bend
 
+- A hotel has buildings, a building has floors, a floor has rooms. A floor cannot be saved without its
+  building, nor a room without its floor. Room numbers are unique within a building, so two buildings may
+  both have a 101. Departments, areas and stores may sit on a floor, in a building or directly in the hotel.
 - Nothing with a history is deleted: masters are switched off, assets retired or disposed, stock
   movements reversed by a second movement.
 - The stock ledger is only ever added to. A balance and its ledger line are written together, and

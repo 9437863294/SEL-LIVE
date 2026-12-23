@@ -20,13 +20,14 @@ import { exportWorkbook } from '@/lib/report-excel';
 import { errorText, useHotelQuery } from './api';
 import { day, Empty, LoadError, Loading, money, number, Panel, Picker, Strip, useAssetOptions, useOptions, words, type Option } from './kit';
 import { HOME, Page } from './page';
+import { isBuilding, isFloor, placesUnder } from './places';
 import { useHotel } from './provider';
 import { recall, remember, SavedViews } from './register';
 
 const GROUPS = ['Assets', 'Repairs', 'Maintenance', 'Stock', 'Control'] as const;
 const PAGE = `${HOME}/reports`;
 /** The address carries the whole report — which one, its filters, its hotel — so it can be sent to someone. */
-const KEYS: Record<Exclude<ReportFilter, 'dates'>, { key: string; label: string }> = { floor: { key: 'floorId', label: 'Floor' }, room: { key: 'roomId', label: 'Room' }, category: { key: 'categoryId', label: 'Category' }, asset: { key: 'assetId', label: 'Asset' }, vendor: { key: 'vendorId', label: 'Vendor' }, technician: { key: 'technicianId', label: 'Technician' }, condition: { key: 'condition', label: 'Condition' }, status: { key: 'status', label: 'Status' } };
+const KEYS: Record<Exclude<ReportFilter, 'dates'>, { key: string; label: string }> = { building: { key: 'buildingId', label: 'Building' }, floor: { key: 'floorId', label: 'Floor' }, room: { key: 'roomId', label: 'Room' }, category: { key: 'categoryId', label: 'Category' }, asset: { key: 'assetId', label: 'Asset' }, vendor: { key: 'vendorId', label: 'Vendor' }, technician: { key: 'technicianId', label: 'Technician' }, condition: { key: 'condition', label: 'Condition' }, status: { key: 'status', label: 'Status' } };
 
 const statuses = (report: ReportDef): Option[] => {
   if (report.id === 'transfers') return [...new Set(['draft', 'requested', ...Object.values(TRANSFER_FLOW).flatMap((step) => step.from as readonly string[]), 'completed', 'rejected', 'cancelled'])].map((status) => ({ value: status, label: words(status) }));
@@ -83,8 +84,8 @@ function ReportView({ report }: { report: ReportDef }) {
     setAt(1);
     router.replace(`${PAGE}?${next}`, { scroll: false });
   };
-  const placesOf = (type: string): Option[] => options.locations.filter((place) => hotel.index.get(place.value)?.type === type);
-  const choices: Record<Exclude<ReportFilter, 'dates'>, readonly Option[]> = { floor: placesOf('floor'), room: placesOf('room'), category: options.categories, asset: assets, vendor: options.vendors, technician: options.users, condition: CONDITIONS.map((condition) => ({ value: condition, label: condition })), status: statuses(report) };
+  const [building, floor] = [params?.get('buildingId'), params?.get('floorId')];
+  const choices: Record<Exclude<ReportFilter, 'dates'>, readonly Option[]> = { building: placesUnder(hotel, hotel.hotelId, isBuilding, null), floor: placesUnder(hotel, hotel.hotelId, isFloor, building), room: placesUnder(hotel, hotel.hotelId, (place) => place.type === 'room', floor || building), category: options.categories, asset: assets, vendor: options.vendors, technician: options.users, condition: CONDITIONS.map((condition) => ({ value: condition, label: condition })), status: statuses(report) };
 
   const columns = data?.columns ?? [];
   const visible = columns.filter((column) => !hidden.includes(column.key));
@@ -136,7 +137,7 @@ function ReportView({ report }: { report: ReportDef }) {
         >
           {dated && <Input type="date" aria-label="From" title="From" value={from} max={to} onChange={(event) => event.target.value && change({ from: event.target.value })} />}
           {dated && <Input type="date" aria-label="To" title="To" value={to} min={from} onChange={(event) => event.target.value && change({ to: event.target.value })} />}
-          {own.map((filter) => <div key={filter} className="min-w-0 sm:w-44"><Picker value={params?.get(KEYS[filter].key) || null} placeholder={`${KEYS[filter].label}: all`} options={choices[filter]} onChange={(value) => change({ [KEYS[filter].key]: value })} /></div>)}
+          {own.map((filter) => <div key={filter} className="min-w-0 sm:w-44"><Picker value={params?.get(KEYS[filter].key) || null} placeholder={`${KEYS[filter].label}: all`} options={choices[filter]} onChange={(value) => change({ ...(filter === 'building' ? { floorId: null, roomId: null } : filter === 'floor' ? { roomId: null } : {}), [KEYS[filter].key]: value })} /></div>)}
         </FilterBar>
         {loading ? <Loading /> : error ? <LoadError message={error} retry={reload} /> : data && (
           <>

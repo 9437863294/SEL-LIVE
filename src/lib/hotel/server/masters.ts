@@ -5,7 +5,7 @@ import 'server-only';
 import { FieldValue } from 'firebase-admin/firestore';
 
 import { userDirectory } from '@/lib/employee-trips/server/lookups';
-import { compareRoom, expandRooms, HotelRuleError, indexLocations, isOpenRepair, locationPath, partOf } from '../domain';
+import { compareRoom, expandRooms, HotelRuleError, indexLocations, isOpenRepair, isWithin, locationPath, partOf, roomKey } from '../domain';
 import { codeFormatError, normaliseSettings } from '../settings';
 import { GONE_STATUSES, HOTEL_ROLES, LOCATION_LABEL, LOCATION_PARENTS, LOCATION_TYPES, TRACKING_MODES, VENDORS_COLLECTION, stripUndefined, sum, type AssetCategory, type CustomField, type HotelLocation, type HotelMember, type HotelProperty, type LocationType, type RoomBlock, type RoomType, type TemplateLine, type VendorProfile } from '../types';
 import { amount, checkedFiles, history, hotelById, hotelsFor, may, need, needText, readForm, readRecord, requestId, stampEdit, stampNew, str, type Body, type HotelContext } from './context';
@@ -142,10 +142,18 @@ export async function saveLocation(context: HotelContext, body: Body, locationId
   const index = indexLocations(places);
   const parent = parentId ? index.get(parentId) : null;
   if (parentId && (!parent || parent.hotelId !== hotelId)) throw fail('parentId', 'Choose a place in the same hotel.');
-  if (!LOCATION_PARENTS[type].includes(parent?.type ?? null)) throw fail('parentId', `${LOCATION_LABEL[type]} cannot be inside ${parent ? `a ${LOCATION_LABEL[parent.type].toLowerCase()}` : 'the hotel directly'}.`);
+  // A place from before this rule keeps its parent until somebody moves it.
+  const moved = !existing || (existing.parentId ?? null) !== parentId;
+  if (moved && !LOCATION_PARENTS[type].includes(parent?.type ?? null)) throw fail('parentId', type === 'floor' ? 'Choose the building this floor is in.' : type === 'room' ? 'Choose the floor this room is on.' : `${LOCATION_LABEL[type]} cannot be inside ${parent ? `a ${LOCATION_LABEL[parent.type].toLowerCase()}` : 'the hotel directly'}.`);
   if (parentId && locationId && (parentId === locationId || locationPathHas(parentId, locationId, index))) throw fail('parentId', 'A place cannot be inside itself.');
   const name = String(values.name);
-  if (places.some((place) => place.id !== locationId && place.hotelId === hotelId && place.active && place.type === type && (type === 'room' || (place.parentId ?? null) === parentId) && place.name.toLowerCase() === name.toLowerCase())) throw fail('name', `${LOCATION_LABEL[type]} “${name}” already exists.`, 409);
+  if (places.some((place) => place.id !== locationId && place.hotelId === hotelId && place.active && place.type === type && (type === 'room' ? roomKey(place.name, place.parentId, index) === roomKey(name, parentId, index) : (place.parentId ?? null) === parentId && place.name.toLowerCase() === name.toLowerCase()))) throw fail('name', `${LOCATION_LABEL[type]} “${name}” already exists${type === 'room' ? ' in this building' : ''}.`, 409);
+  if (existing && moved && type === 'floor') {
+    const rooms = places.filter((place) => place.type === 'room' && place.active && isWithin(place.id, existing.id, index));
+    const held = new Set(places.filter((place) => place.type === 'room' && place.active && place.hotelId === hotelId && !isWithin(place.id, existing.id, index)).map((place) => roomKey(place.name, place.parentId, index)));
+    const twice = rooms.filter((room) => held.has(roomKey(room.name, parentId, index)));
+    if (twice.length) throw fail('parentId', `That building already has room ${twice.slice(0, 5).map((room) => room.name).join(', ')}.`, 409);
+  }
   if (values.roomTypeId && !(await roomTypes(org)).some((entry) => entry.id === values.roomTypeId)) throw fail('roomTypeId', 'Choose a room type from the list.');
   if (existing && values.active === false) {
     const held = (await assets(org)).filter((asset) => asset.locationId === locationId && !GONE_STATUSES.includes(asset.status));
@@ -178,7 +186,7 @@ const locationPathHas = (from: string, target: string, index: Map<string, HotelL
 
 /**
  * Many rooms at once: `lines`, each with its own floor and type, or one `rooms` text such as
- * `201-220` for a single floor and type. Rooms the hotel has already are skipped.
+ * `201-220` for a single floor and type. Rooms the building has already are skipped.
  */
 export async function addRooms(context: HotelContext, body: Body) {
   const org = context.organizationId;
@@ -193,7 +201,7 @@ export async function addRooms(context: HotelContext, body: Body) {
   const wanted = lines.flatMap((line, position) => {
     const at = (key: string) => (many ? `lines.${position}.${key}` : key);
     const parent = line.parentId ? places.find((place) => place.id === line.parentId && place.hotelId === hotelId && place.active) : null;
-    if (line.parentId && (!parent || !LOCATION_PARENTS.room.includes(parent.type))) errors[at('parentId')] = 'Choose a floor or building of this hotel.';
+    if (!parent || !LOCATION_PARENTS.room.includes(parent.type)) errors[at('parentId')] = 'Choose the floor.';
     const roomTypeId = str(line, 'roomTypeId');
     if (roomTypeId && !types.some((entry) => entry.id === roomTypeId)) errors[at('roomTypeId')] = 'Choose a room type from the list.';
     let names: string[] = [];
@@ -203,11 +211,12 @@ export async function addRooms(context: HotelContext, body: Body) {
   });
   if (Object.keys(errors).length) throw new HotelRuleError([...new Set(Object.values(errors))].join(' '), 400, { fields: errors });
   if (wanted.length > 300) throw fail('rooms', 'Add at most 300 rooms at a time.');
-  const taken = new Set(places.filter((place) => place.hotelId === hotelId && place.type === 'room').map((place) => place.name.toLowerCase()));
-  const fresh = wanted.filter(({ name }) => { const key = name.toLowerCase(); if (taken.has(key)) return false; taken.add(key); return true; });
+  const index = indexLocations(places);
+  const taken = new Set(places.filter((place) => place.hotelId === hotelId && place.type === 'room').map((place) => roomKey(place.name, place.parentId, index)));
+  const fresh = wanted.filter(({ name, parentId }) => { const key = roomKey(name, parentId, index); if (taken.has(key)) return false; taken.add(key); return true; });
   const request = requestId(body);
   const batch = db().batch();
-  fresh.forEach((room, index) => batch.set(col('locations').doc(`${request}_${index}`), { ...stampNew(context), hotelId, type: 'room', parentId: room.parentId, name: room.name, code: null, use: 'Guest room', roomTypeId: room.roomTypeId, active: true, blocked: null, remarks: null }));
+  fresh.forEach((room, position) => batch.set(col('locations').doc(`${request}_${position}`), { ...stampNew(context), hotelId, type: 'room', parentId: room.parentId, name: room.name, code: null, use: 'Guest room', roomTypeId: room.roomTypeId, active: true, blocked: null, remarks: null }));
   if (fresh.length) await batch.commit();
   touched('locations');
   afterLog(context, 'Add Hotel Rooms', hotelId, fresh.map((room) => room.name).join(', ').slice(0, 200), { count: fresh.length });
