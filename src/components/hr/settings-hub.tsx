@@ -169,6 +169,11 @@ export default function HrSettingsHub() {
                   ['blockAboveSanctionedStrength', 'Block requirements above sanctioned strength', 'Off by default — they route to Finance and management instead of being refused.'],
                   ['warnOnDuplicateRequirement', 'Warn about duplicate requirements', 'Advisory only; the requester can still proceed (spec section 11).'],
                   ['allowEmergencyRequirements', 'Allow emergency requirements', ''],
+                  [
+                    'resumeScanning',
+                    'Scan resumes to fill the Add candidate form',
+                    'Claude reads an uploaded resume and fills the form; HR checks it before adding. Nothing is saved by the scan.',
+                  ],
                 ] as const
               ).map(([key, label, hint]) => (
                 <label key={key} className="flex items-start justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">

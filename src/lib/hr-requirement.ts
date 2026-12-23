@@ -1169,6 +1169,11 @@ export interface HrSettings {
     blockAboveSanctionedStrength: boolean;
     warnOnDuplicateRequirement: boolean;
     allowEmergencyRequirements: boolean;
+    /**
+     * Add candidate › Scan resume: Claude reads an uploaded resume and fills the form for HR to check
+     * (src/lib/hr-resume-scan.ts). Also needs the server's Claude API key.
+     */
+    resumeScanning: boolean;
     /** Requirement auto-expires this many days past its target closure date; 0 disables it. */
     autoExpireAfterDays: number;
     defaultTargetClosureDays: number;
@@ -1537,6 +1542,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     blockAboveSanctionedStrength: false,
     warnOnDuplicateRequirement: true,
     allowEmergencyRequirements: true,
+    resumeScanning: true,
     autoExpireAfterDays: 0,
     defaultTargetClosureDays: 30,
     employeeCodePrefix: 'E',

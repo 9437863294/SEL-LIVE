@@ -13,6 +13,7 @@ import {
   resumeFileProblem,
   type UploadedResume,
 } from '@/lib/hr-resume';
+import type { ResumeScanResult } from '@/lib/hr-resume-scan';
 import { cn } from '@/lib/utils';
 
 /**
@@ -39,6 +40,27 @@ export async function uploadResume(file: File): Promise<UploadedResume> {
   const response = await fetch('/api/hr/resumes', { method: 'POST', headers: await authHeader(), body: form });
   if (!response.ok) throw new Error(await errorMessage(response, 'The resume could not be uploaded.'));
   return ((await response.json()) as { resume: UploadedResume }).resume;
+}
+
+/** Whether the Add candidate form offers Scan resume: on in HR Settings and set up on the server. Never throws. */
+export async function resumeScanAvailable(): Promise<boolean> {
+  try {
+    const response = await fetch('/api/hr/resumes/scan', { headers: await authHeader() });
+    return response.ok && Boolean(((await response.json()) as { available?: boolean }).available);
+  } catch {
+    return false;
+  }
+}
+
+/** Reads an uploaded resume with Claude: the form fields it states, already checked. Saves nothing. */
+export async function scanUploadedResume(resumeFileId: string): Promise<ResumeScanResult> {
+  const response = await fetch('/api/hr/resumes/scan', {
+    method: 'POST',
+    headers: { ...(await authHeader()), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resumeFileId }),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, 'The resume could not be scanned.'));
+  return ((await response.json()) as { fields: ResumeScanResult }).fields;
 }
 
 /**

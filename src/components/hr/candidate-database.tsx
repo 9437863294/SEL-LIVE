@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, type ComponentProps } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import Link from 'next/link';
 import {
   ArrowUpRight,
@@ -20,10 +20,12 @@ import {
   Plus,
   RotateCcw,
   Save,
+  ScanText,
   Search,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Star,
   User,
   Users,
@@ -53,8 +55,9 @@ import { SendDocumentLinkDialog, documentLinkButtonLabel } from './send-document
 import { AddToPoolDialog } from './talent-pool';
 import { HrHeroArt } from './hr-hero';
 import { cn } from '@/lib/utils';
-import type { UploadedResume } from '@/lib/hr-resume';
-import { ResumeUploadField } from './resume-file';
+import { HR_RESUME_ACCEPT, resumeFileProblem, type UploadedResume } from '@/lib/hr-resume';
+import { RESUME_SCAN_LABELS, fillFormFromScan, type ResumeScanField } from '@/lib/hr-resume-scan';
+import { ResumeUploadField, resumeScanAvailable, scanUploadedResume, uploadResume } from './resume-file';
 import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
 import { HrAdornedInput } from './hr-form-kit';
 import {
@@ -715,6 +718,99 @@ export function CandidateFormDialog({
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm(prev => ({ ...prev, [key]: value }));
 
+  // Scan resume (adding only): Claude reads the uploaded resume and fills the form; HR checks it and
+  // presses Add as usual. Offered when HR Settings has it on, the server has a key, and the person may
+  // both add candidates and upload resumes.
+  const mayScan = !editing && permissions.can('Add', 'Candidates') && permissions.can('Upload Resume', 'Candidates');
+  const [scanAvailable, setScanAvailable] = useState(false);
+  useEffect(() => {
+    if (!open || !mayScan) return;
+    let live = true;
+    void resumeScanAvailable().then(available => {
+      if (live) setScanAvailable(available);
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, mayScan]);
+  const canScan = mayScan && scanAvailable && fields.shows('resume');
+  const [scanStep, setScanStep] = useState<'idle' | 'uploading' | 'reading'>('idle');
+  const scanning = scanStep !== 'idle';
+  const scanInput = useRef<HTMLInputElement>(null);
+  const [scanNotice, setScanNotice] = useState<{
+    fileName: string;
+    filled: ResumeScanField[];
+    kept: ResumeScanField[];
+    /** What the scan put in each field it filled. */
+    values: Partial<Record<ResumeScanField, string>>;
+  } | null>(null);
+  /** The resume last filled from, so the same file is not offered again. */
+  const [scannedFileId, setScannedFileId] = useState('');
+  // The form as last rendered, for filling after the scan's wait (typing during it is kept).
+  const latestForm = useRef(form);
+  useEffect(() => {
+    latestForm.current = form;
+  }, [form]);
+
+  const fillFromResume = async (uploaded: UploadedResume) => {
+    setScanStep('reading');
+    try {
+      const scan = await scanUploadedResume(uploaded.resumeFileId);
+      // Only empty fields, and only those on the form; what was typed while it read stays.
+      // Specialization has no box on the form, so it could not be checked: it is left alone.
+      const canFill = (key: ResumeScanField) =>
+        key === 'name' ? true : key === 'mobile' ? showMobile : key === 'specialization' ? false : fields.shows(key);
+      // Another resume after a first scan: what the first one filled, and nobody has changed since,
+      // is cleared first, so one person's details never mix into another's.
+      const base = { ...latestForm.current };
+      for (const key of scanNotice?.filled ?? []) {
+        if (base[key] === scanNotice?.values[key]) base[key] = '';
+      }
+      const result = fillFormFromScan(base, scan, canFill);
+      setForm(result.form);
+      setScannedFileId(uploaded.resumeFileId);
+      setScanNotice({
+        fileName: uploaded.resumeFileName,
+        filled: result.filled,
+        kept: result.kept,
+        values: Object.fromEntries(result.filled.map(key => [key, result.form[key]])),
+      });
+      if (!result.filled.length) {
+        toast({ title: 'Nothing to fill', description: 'The resume did not state anything the empty fields need.' });
+      }
+    } catch (error) {
+      toast({
+        title: 'Could not scan the resume',
+        description: error instanceof Error ? error.message : 'Something went wrong.',
+        variant: 'destructive',
+      });
+    } finally {
+      setScanStep('idle');
+    }
+  };
+
+  /** Scan a new file: it is uploaded first, so it also becomes the candidate's resume. */
+  const scanFile = async (file: File) => {
+    const problem = resumeFileProblem({ name: file.name, type: file.type, size: file.size });
+    if (problem) {
+      toast({ title: 'Could not scan the resume', description: problem, variant: 'destructive' });
+      return;
+    }
+    setScanStep('uploading');
+    try {
+      const uploaded = await uploadResume(file);
+      setResume(uploaded);
+      await fillFromResume(uploaded);
+    } catch (error) {
+      setScanStep('idle');
+      toast({
+        title: 'Could not upload the resume',
+        description: error instanceof Error ? error.message : 'Something went wrong.',
+        variant: 'destructive',
+      });
+    }
+  };
+
   /** Runs as the recruiter types, so the warning arrives before the profile is saved. */
   const duplicates = useMemo(
     () =>
@@ -825,8 +921,11 @@ export function CandidateFormDialog({
         actor,
       );
       toast({ title: 'Candidate added', description: result.candidateNumber });
-      setForm(prev => ({ ...prev, name: '', mobile: '', email: '', dateOfBirth: '', skills: '', resumeUrl: '' }));
+      // A scanned resume filled most of the form: start the next one from blank, not from this person.
+      setForm(scanNotice ? candidateFormValues(null) : prev => ({ ...prev, name: '', mobile: '', email: '', dateOfBirth: '', skills: '', resumeUrl: '' }));
       setResume(null);
+      setScanNotice(null);
+      setScannedFileId('');
       onOpenChange(false);
     } catch (error) {
       toast({
@@ -842,7 +941,7 @@ export function CandidateFormDialog({
   // Sections whose every field is switched off in Settings › Form fields are left out whole.
   const anyShown = (...keys: Parameters<typeof fields.shows>[0][]) => keys.some(key => fields.shows(key));
 
-  const submitDisabled = resumeUploading || unchanged || !form.name.trim() || (!form.mobile.trim() && !form.email.trim());
+  const submitDisabled = resumeUploading || scanning || unchanged || !form.name.trim() || (!form.mobile.trim() && !form.email.trim());
 
   // "At a glance": the sections on the form, and which of them have anything typed in.
   const sections = [
@@ -866,9 +965,11 @@ export function CandidateFormDialog({
   const noticeDays = Number(form.noticePeriodDays) || 0;
   const expectedCtc = Number(form.expectedCtc) || 0;
 
-  const message = resumeUploading
+  const message = scanStep === 'uploading' || resumeUploading
     ? 'Uploading the resume…'
-    : !form.name.trim()
+    : scanStep === 'reading'
+      ? 'Claude is reading the resume — this takes up to a minute…'
+      : !form.name.trim()
       ? 'Enter the candidate name to continue.'
       : !form.mobile.trim() && !form.email.trim()
         ? 'Add a mobile number or an email address to continue.'
@@ -880,8 +981,10 @@ export function CandidateFormDialog({
               ? `${exactDuplicate.candidate.name} already has a profile — check the match above before ${editing ? 'saving' : 'adding'}.`
               : editing
                 ? `Ready to save ${plural(changedFields.length, 'change', 'changes')} to ${form.name.trim()}.`
-                : `Ready to add ${form.name.trim()}.`;
-  const messageTone = resumeUploading || unchanged ? 'muted' : submitDisabled || gap || exactDuplicate ? 'warn' : 'ok';
+                : scanNotice?.filled.length
+                  ? `Filled from the resume — check each field, then add ${form.name.trim()}.`
+                  : `Ready to add ${form.name.trim()}.`;
+  const messageTone = resumeUploading || scanning || unchanged ? 'muted' : submitDisabled || gap || exactDuplicate ? 'warn' : 'ok';
 
   const aside = (
     <>
@@ -944,6 +1047,66 @@ export function CandidateFormDialog({
         </>
       }
     >
+      {canScan && (
+        <div className="mb-4 flex flex-col gap-3 rounded-[14px] border border-[#e3dcfb] bg-gradient-to-r from-[#f4f0ff] to-[#fdf3ea] p-3.5 sm:flex-row sm:items-center">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-white text-[#6944bd]" aria-hidden="true">
+            {scanning ? <Loader2 className="h-5 w-5 animate-spin" /> : <ScanText className="h-5 w-5" />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-[#25263e]">Scan a resume</p>
+            <p className="text-xs text-[#6b6d85]">
+              {scanStep === 'uploading'
+                ? 'Uploading the resume…'
+                : scanStep === 'reading'
+                  ? 'Claude is reading the resume and filling the form…'
+                  : 'Upload a PDF or Word resume. Claude fills the empty fields; you check them, then add the candidate.'}
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {resume && resume.resumeFileId !== scannedFileId && !scanning && (
+              <Button type="button" size="sm" variant="outline" disabled={saving} className="gap-1.5" onClick={() => void fillFromResume(resume)}>
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Fill from the attached resume
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              disabled={scanning || saving || resumeUploading}
+              className={cn('gap-1.5', HR_DIALOG_PRIMARY)}
+              onClick={() => scanInput.current?.click()}
+            >
+              <ScanText className="h-3.5 w-3.5" aria-hidden="true" /> {scannedFileId ? 'Scan another resume' : 'Choose resume'}
+            </Button>
+            <input
+              ref={scanInput}
+              type="file"
+              accept={HR_RESUME_ACCEPT}
+              className="hidden"
+              aria-label="Resume to scan"
+              onChange={event => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void scanFile(file);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {scanNotice && scanNotice.filled.length > 0 && (
+        <HrAlertNotice tone="emerald" title={`Filled ${plural(scanNotice.filled.length, 'field', 'fields')} from ${scanNotice.fileName}`}>
+          <div className="space-y-1">
+            <p>
+              {scanNotice.filled.map(key => RESUME_SCAN_LABELS[key]).join(', ')}. Check each one against the resume before adding —
+              a scan can misread.
+            </p>
+            {scanNotice.kept.length > 0 && (
+              <p className="text-[11px]">Kept what you had typed for {scanNotice.kept.map(key => RESUME_SCAN_LABELS[key].toLowerCase()).join(', ')}.</p>
+            )}
+          </div>
+        </HrAlertNotice>
+      )}
+
       {duplicates.length > 0 && (
         <HrAlertNotice
           tone={exactDuplicate ? 'rose' : 'amber'}
