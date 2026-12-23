@@ -701,6 +701,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   /* ---------- additive access layer ---------- */
 
+  // The fields access is resolved from, so nothing below depends on the whole user object.
+  const userId = user?.id;
+  const userName = user?.name;
+  const userEmail = user?.email;
+  const userRole = user?.role;
+  const userStatus = user?.status;
+
+  // Signed out or switched user: drop the previous person's additional access during this render, so
+  // it is never merged into the next person's permissions. Keyed on the id alone — a change of name
+  // or role keeps what the user has until the effect below has resolved it again.
+  const [additiveAccessOwner, setAdditiveAccessOwner] = useState(userId);
+  if (additiveAccessOwner !== userId) {
+    setAdditiveAccessOwner(userId);
+    setAdditiveAccess(null);
+  }
+
   /**
    * Subscribe to this user's `accessGrants` document and resolve everything it adds.
    *
@@ -720,11 +736,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    *      reasoning that made the role listener a snapshot rather than a read applies here.
    */
   useEffect(() => {
-    const userId = user?.id;
-    if (!userId) {
-      setAdditiveAccess(null);
-      return;
-    }
+    if (!userId) return;
 
     let cancelled = false;
     let resolveToken = 0;
@@ -759,7 +771,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         setAdditiveAccess(
           resolveEffectiveAccess({
-            user: { id: userId, name: user?.name, email: user?.email, role: user?.role, status: user?.status },
+            user: { id: userId, name: userName, email: userEmail, role: userRole, status: userStatus },
             roles,
             grant,
             scopeGrants,
@@ -786,7 +798,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       unsubscribe();
     };
-  }, [user?.id, user?.name, user?.email, user?.role, user?.status]);
+  }, [userId, userName, userEmail, userRole, userStatus]);
 
   /**
    * Base role ∪ everything the additive layer adds.
@@ -809,13 +821,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const effectiveAccess = useMemo<EffectiveAccess | null>(() => {
     if (additiveAccess) return additiveAccess;
-    if (!user?.id) return null;
+    if (!userId) return null;
     return resolveEffectiveAccess({
-      user: { id: user.id, name: user.name, email: user.email, role: user.role, status: user.status },
-      roles: [{ id: 'base-role', name: user.role || '', permissions: basePermissions }],
+      user: { id: userId, name: userName, email: userEmail, role: userRole, status: userStatus },
+      roles: [{ id: 'base-role', name: userRole || '', permissions: basePermissions }],
       grant: null,
     });
-  }, [additiveAccess, basePermissions, user?.id, user?.name, user?.email, user?.role, user?.status]);
+  }, [additiveAccess, basePermissions, userId, userName, userEmail, userRole, userStatus]);
 
   /* ---------- context value ---------- */
 

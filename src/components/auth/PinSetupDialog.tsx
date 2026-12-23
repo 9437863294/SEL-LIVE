@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -43,9 +43,14 @@ export function PinSetupDialog({ user, isOpen, onOpenChange, onPinSet }: PinSetu
 
   const savedUser = savedUsers.find(su => su.id === user.id);
 
-  useEffect(() => {
+  // Start afresh whenever the dialog opens, or the saved profile it is about changes while it is
+  // open. Done during render, so the previous attempt is never shown first.
+  const [wasOpen, setWasOpen] = useState(false);
+  const [lastSavedUser, setLastSavedUser] = useState(savedUser);
+  if (isOpen !== wasOpen || savedUser !== lastSavedUser) {
+    setWasOpen(isOpen);
+    setLastSavedUser(savedUser);
     if (isOpen) {
-      // Reset state when dialog opens
       setOldPin('');
       setPassword('');
       setNewPin('');
@@ -54,7 +59,7 @@ export function PinSetupDialog({ user, isOpen, onOpenChange, onPinSet }: PinSetu
       setIsSaving(false);
       setStage(savedUser ? 'verify' : 'set'); // Determine initial stage
     }
-  }, [isOpen, savedUser]);
+  }
 
   const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>, setter: React.Dispatch<React.SetStateAction<string>>) => {
     const value = e.target.value.replace(/[^0-9]/g, '');

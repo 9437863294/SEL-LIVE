@@ -55,6 +55,25 @@ export function SessionExpiryDialog({
     return savedUsers.find(su => su.id === user.id);
   }, [user, savedUsers]);
 
+  // Start afresh whenever the dialog opens or closes, or the saved profile behind the PIN changes
+  // while it is open. Done during render, so an old countdown or entry is never shown first.
+  const [wasOpen, setWasOpen] = useState(false);
+  const [lastSavedUser, setLastSavedUser] = useState(savedUser);
+  if (isOpen !== wasOpen || savedUser !== lastSavedUser) {
+    setWasOpen(isOpen);
+    setLastSavedUser(savedUser);
+    setPassword('');
+    setPin('');
+    setFailedAttempts(0);
+    setIsLocked(false);
+    if (isOpen) {
+      setCountdown(COUNTDOWN_DURATION);
+      setAuthMethod(savedUser ? 'pin' : 'password');
+    } else {
+      setIsLoading(false);
+    }
+  }
+
   // Clear countdown timer
   const clearCountdownTimer = useCallback(() => {
     if (countdownTimerRef.current) {
@@ -80,28 +99,11 @@ export function SessionExpiryDialog({
     handleDialogCloseRef.current = handleDialogClose;
   }, [handleDialogClose]);
 
-  // Initialize dialog state when opened
+  // Run the countdown while the dialog is open, restarting it with the reset above.
   useEffect(() => {
-    if (!isOpen) {
-      // Reset state when dialog closes
-      setPassword('');
-      setPin('');
-      setFailedAttempts(0);
-      setIsLocked(false);
-      setIsLoading(false);
-      clearCountdownTimer();
-      return;
-    }
+    if (!isOpen) return;
 
-    // Dialog is opening - initialize state
-    setCountdown(COUNTDOWN_DURATION);
-    setAuthMethod(savedUser ? 'pin' : 'password');
-    setPassword('');
-    setPin('');
-    setFailedAttempts(0);
-    setIsLocked(false);
-
-    // Start countdown timer. The count lives in this closure, not a setState updater: updaters
+    // The count lives in this closure, not a setState updater: updaters
     // run during render, and logging out from one updates AuthProvider mid-render.
     let remaining = COUNTDOWN_DURATION;
     countdownTimerRef.current = setInterval(() => {

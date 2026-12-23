@@ -16,7 +16,7 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -123,25 +123,33 @@ export function GreytHRLinkingWorkspace() {
   const [unlinkReason, setUnlinkReason] = useState('');
   const [confirmBulk, setConfirmBulk] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setReport(await fetchLinkReport());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the linking report.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  /** Bumped by `reload`. The first load needs no bump: the initial state is already "loading". */
+  const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
-    if (authLoading || !canView) {
-      if (!authLoading) setLoading(false);
-      return;
-    }
+    if (authLoading || !canView) return;
+    let stale = false;
+    const load = async () => {
+      try {
+        const next = await fetchLinkReport();
+        if (!stale) setReport(next);
+      } catch (err) {
+        if (!stale) setError(err instanceof Error ? err.message : 'Could not load the linking report.');
+      } finally {
+        if (!stale) setLoading(false);
+      }
+    };
     void load();
-  }, [authLoading, canView, load]);
+    return () => {
+      stale = true;
+    };
+  }, [authLoading, canView, reloadCount]);
+
+  const reload = () => {
+    setLoading(true);
+    setError(null);
+    setReloadCount((count) => count + 1);
+  };
 
   const rows = useMemo(() => {
     if (!report) return [];
@@ -184,7 +192,7 @@ export function GreytHRLinkingWorkspace() {
       toast({ title: 'Linked', description: 'HR data will follow this employee record from now on.' });
       setChoosing(null);
       setChosenEmployee('');
-      await load();
+      reload();
     } catch (err) {
       // Kept open with the reason on screen. The most common failure — somebody else already claims
       // this employee — is one the administrator can act on immediately, and closing the dialog
@@ -210,7 +218,7 @@ export function GreytHRLinkingWorkspace() {
       });
       setUnlinking(null);
       setUnlinkReason('');
-      await load();
+      reload();
     } catch (err) {
       toast({
         title: 'Not unlinked',
@@ -237,7 +245,7 @@ export function GreytHRLinkingWorkspace() {
         variant: result.failed.length ? 'destructive' : undefined,
       });
       setConfirmBulk(false);
-      await load();
+      reload();
     } catch (err) {
       toast({
         title: 'Bulk linking failed',
@@ -251,7 +259,8 @@ export function GreytHRLinkingWorkspace() {
 
   /* ── Render ── */
 
-  if (authLoading || loading) return <HrLoader label="Reconciling users against greytHR…" />;
+  // Without View nothing is ever fetched, so `loading` only counts for someone who can see the report.
+  if (authLoading || (canView && loading)) return <HrLoader label="Reconciling users against greytHR…" />;
   if (!canView) return <HrAccessDenied what="greytHR linking" />;
 
   const counts = report?.counts;
@@ -385,7 +394,7 @@ export function GreytHRLinkingWorkspace() {
         description="Match every platform login to its greytHR employee record. HR data flows in; roles and permissions stay here."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => void load()} disabled={!!busy}>
+            <Button variant="outline" size="sm" onClick={reload} disabled={!!busy}>
               <RefreshCw className={cn('mr-1.5 h-4 w-4', busy === 'bulk' && 'animate-spin')} />
               Refresh
             </Button>

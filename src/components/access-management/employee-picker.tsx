@@ -20,7 +20,7 @@
  *      presented that as fact would send administrators looking for people who are not in the list.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -80,22 +80,32 @@ export function EmployeePicker({ value, onSelect, disabled }: EmployeePickerProp
   const [term, setTerm] = useState('');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await fetchLinkableEmployees();
-      setList(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the employee list.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  /** Bumped by `reload`. The first load needs no bump: the initial state is already "loading". */
+  const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
+    let stale = false;
+    const load = async () => {
+      try {
+        const next = await fetchLinkableEmployees();
+        if (!stale) setList(next);
+      } catch (err) {
+        if (!stale) setError(err instanceof Error ? err.message : 'Could not load the employee list.');
+      } finally {
+        if (!stale) setLoading(false);
+      }
+    };
     void load();
-  }, [load]);
+    return () => {
+      stale = true;
+    };
+  }, [reloadCount]);
+
+  const reload = () => {
+    setLoading(true);
+    setError(null);
+    setReloadCount((count) => count + 1);
+  };
 
   const filtered = useMemo(() => {
     const rows = list?.employees ?? [];
@@ -117,7 +127,7 @@ export function EmployeePicker({ value, onSelect, disabled }: EmployeePickerProp
           description: `${detail.employee.name} is already linked to ${detail.linkedUserName ?? 'an existing user'}.`,
           variant: 'destructive',
         });
-        await load();
+        reload();
         return;
       }
       onSelect(detail.employee, detail.allCategories, detail.reportingManager);
@@ -205,7 +215,7 @@ export function EmployeePicker({ value, onSelect, disabled }: EmployeePickerProp
         <fieldset disabled={disabled} className="min-w-0 flex-1">
           <SearchInput value={term} onChange={setTerm} placeholder="Search by name, employee no. or email…" />
         </fieldset>
-        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading || disabled}>
+        <Button variant="outline" size="sm" onClick={reload} disabled={loading || disabled}>
           {loading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1.5 h-4 w-4" />}
           Reload
         </Button>

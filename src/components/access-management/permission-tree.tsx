@@ -33,7 +33,7 @@
  */
 
 import * as React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Lock, SquareCheck, SquareMinus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -113,9 +113,13 @@ export function PermissionTree({
   // A search (or "Selected only") that narrows the grid to exactly one module opens it straight
   // away — picking the only card left would be busywork. It does not auto-select on a broader match,
   // so a query that matches several modules leaves the choice to the administrator.
-  useEffect(() => {
-    if (grouped.length === 1) setSelectedModule(grouped[0][0]);
-  }, [grouped]);
+  // Adjusted during render, and only when that module changes, so it can still be closed by hand.
+  const onlyModule = grouped.length === 1 ? grouped[0][0] : null;
+  const [lastOnlyModule, setLastOnlyModule] = useState<string | null>(null);
+  if (onlyModule !== lastOnlyModule) {
+    setLastOnlyModule(onlyModule);
+    if (onlyModule) setSelectedModule(onlyModule);
+  }
 
   const activeModule = grouped.find(([moduleName]) => moduleName === selectedModule);
 

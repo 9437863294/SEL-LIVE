@@ -24,6 +24,9 @@ export type UseCurrentLocationResult = {
   refresh: () => Promise<void>;
 };
 
+const startErrorMessage = (e: unknown) =>
+  e instanceof Error ? e.message : 'Failed to start location tracking';
+
 export function useCurrentLocation(autoStart = false): UseCurrentLocationResult {
   const [location, setLocation] = useState<LocationSnapshot | null>(null);
   const [isTracking, setIsTracking] = useState(LocationManager.isRunning());
@@ -44,7 +47,15 @@ export function useCurrentLocation(autoStart = false): UseCurrentLocationResult 
     });
 
     if (autoStart && !LocationManager.isRunning()) {
-      start();
+      // Not `start` below: that also clears the last error, and on mount there is none to clear.
+      LocationManager.start().then(
+        () => {
+          if (mountedRef.current) setIsTracking(true);
+        },
+        (e: unknown) => {
+          if (mountedRef.current) setError(startErrorMessage(e));
+        },
+      );
     }
 
     return () => {
@@ -60,8 +71,7 @@ export function useCurrentLocation(autoStart = false): UseCurrentLocationResult 
       await LocationManager.start();
       if (mountedRef.current) setIsTracking(true);
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Failed to start location tracking';
-      if (mountedRef.current) setError(msg);
+      if (mountedRef.current) setError(startErrorMessage(e));
     }
   }, []);
 

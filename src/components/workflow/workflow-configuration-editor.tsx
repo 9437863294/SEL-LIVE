@@ -14,7 +14,7 @@
  * host screen only has to render a header and drop this underneath.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -126,47 +126,57 @@ export function WorkflowConfigurationEditor({
   const [users, setUsers] = useState<User[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  /** The workflow the state above was last loaded for, whether or not that worked. */
+  const [loadedDocId, setLoadedDocId] = useState<string | null>(null);
+  const isLoading = loadedDocId !== workflowDocId;
   const [isSaving, setIsSaving] = useState(false);
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const [workflowSnapshot, userSnapshot, projectSnapshot, departmentSnapshot] = await Promise.all([
-        getDoc(doc(db, "workflows", workflowDocId)),
-        getDocs(collection(db, "users")),
-        getDocs(collection(db, "projects")),
-        getDocs(collection(db, "departments")),
-      ]);
+  useEffect(() => {
+    // An answer for a workflow that is no longer the one on screen must not fill the editor.
+    let stale = false;
+    const fetchData = async () => {
+      try {
+        const [workflowSnapshot, userSnapshot, projectSnapshot, departmentSnapshot] = await Promise.all([
+          getDoc(doc(db, "workflows", workflowDocId)),
+          getDocs(collection(db, "users")),
+          getDocs(collection(db, "projects")),
+          getDocs(collection(db, "departments")),
+        ]);
 
-      const rawSteps = workflowSnapshot.exists()
-        ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-        : defaultSteps;
-      setSteps(
-        (Array.isArray(rawSteps) ? rawSteps : [])
-          .filter((step) => step && step.name !== undefined)
-          .map((step, index) => ({ ...step, id: String(step.id || index + 1) })),
-      );
+        const people = await withDesignations(
+          userSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as User)),
+        );
+        if (stale) return;
 
-      setUsers(await withDesignations(userSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as User))));
-      setProjects(projectSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Project)));
-      setDepartments(
-        departmentSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Department)),
-      );
-    } catch (error) {
-      console.error(`Failed to load the ${workflowDocId} workflow:`, error);
-      toast({ title: "Unable to load the workflow", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
+        const rawSteps = workflowSnapshot.exists()
+          ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
+          : defaultSteps;
+        setSteps(
+          (Array.isArray(rawSteps) ? rawSteps : [])
+            .filter((step) => step && step.name !== undefined)
+            .map((step, index) => ({ ...step, id: String(step.id || index + 1) })),
+        );
+
+        setUsers(people);
+        setProjects(projectSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Project)));
+        setDepartments(
+          departmentSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Department)),
+        );
+      } catch (error) {
+        if (stale) return;
+        console.error(`Failed to load the ${workflowDocId} workflow:`, error);
+        toast({ title: "Unable to load the workflow", variant: "destructive" });
+      }
+      setLoadedDocId(workflowDocId);
+    };
+    void fetchData();
+    return () => {
+      stale = true;
+    };
     // defaultSteps is a module-level constant at every call site; excluded so a new array
     // identity can't retrigger the fetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowDocId, toast]);
-
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
 
   const updateStep = (index: number, patch: Partial<WorkflowStep>) => {
     setSteps((previous) =>

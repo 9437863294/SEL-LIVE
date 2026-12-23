@@ -14,7 +14,7 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   Download,
@@ -55,7 +55,6 @@ export function AuditHistory({
 
   const [entries, setEntries] = useState<AccessAuditEntry[]>([]);
   const [batches, setBatches] = useState<AccessBatchRecord[]>([]);
-  const [loading, setLoading] = useState(true);
   const [term, setTerm] = useState('');
   const [targetUserId, setTargetUserId] = useState(initialUserId ?? 'all');
   const [changedBy, setChangedBy] = useState('all');
@@ -71,36 +70,50 @@ export function AuditHistory({
   const [view, setView] = useState<'timeline' | 'batches'>('timeline');
   const activeFilterCount = [targetUserId !== 'all', changedBy !== 'all', !!from, !!to].filter(Boolean).length;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [auditRows, batchRows] = await Promise.all([
-        listAccessAuditEntries({
-          targetUserId: targetUserId === 'all' ? undefined : targetUserId,
-          batchId: batchFilter ?? undefined,
-          changedBy: changedBy === 'all' ? undefined : changedBy,
-          from: from ? new Date(`${from}T00:00:00`).toISOString() : undefined,
-          to: to ? new Date(`${to}T23:59:59`).toISOString() : undefined,
-          limit: 400,
-        }),
-        listAccessBatches(100),
-      ]);
-      setEntries(auditRows);
-      setBatches(batchRows);
-    } catch (error) {
-      toast({
-        title: 'Could not load the audit trail',
-        description: error instanceof Error ? error.message : 'Unexpected error.',
-        variant: 'destructive',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [targetUserId, changedBy, from, to, batchFilter, toast]);
+  /** Bumped by Refresh, to ask for the same filters again. */
+  const [refreshCount, setRefreshCount] = useState(0);
+  const request = useMemo(
+    () => ({ targetUserId, changedBy, from, to, batchFilter, refreshCount }),
+    [targetUserId, changedBy, from, to, batchFilter, refreshCount],
+  );
+  /** The last request to finish, well or badly. Loading is simply "not the current one yet". */
+  const [settledRequest, setSettledRequest] = useState<typeof request | null>(null);
+  const loading = settledRequest !== request;
 
   useEffect(() => {
+    // A slower answer to filters that have since changed must not replace the newer one.
+    let stale = false;
+    const load = async () => {
+      try {
+        const [auditRows, batchRows] = await Promise.all([
+          listAccessAuditEntries({
+            targetUserId: request.targetUserId === 'all' ? undefined : request.targetUserId,
+            batchId: request.batchFilter ?? undefined,
+            changedBy: request.changedBy === 'all' ? undefined : request.changedBy,
+            from: request.from ? new Date(`${request.from}T00:00:00`).toISOString() : undefined,
+            to: request.to ? new Date(`${request.to}T23:59:59`).toISOString() : undefined,
+            limit: 400,
+          }),
+          listAccessBatches(100),
+        ]);
+        if (stale) return;
+        setEntries(auditRows);
+        setBatches(batchRows);
+      } catch (error) {
+        if (stale) return;
+        toast({
+          title: 'Could not load the audit trail',
+          description: error instanceof Error ? error.message : 'Unexpected error.',
+          variant: 'destructive',
+        });
+      }
+      setSettledRequest(request);
+    };
     void load();
-  }, [load]);
+    return () => {
+      stale = true;
+    };
+  }, [request, toast]);
 
   const visible = useMemo(() => {
     const query = term.trim().toLowerCase();
@@ -393,7 +406,7 @@ export function AuditHistory({
           }
           actions={
             <>
-              <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+              <Button variant="outline" size="sm" onClick={() => setRefreshCount((count) => count + 1)} disabled={loading}>
                 {loading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1.5 h-4 w-4" />}
                 Refresh
               </Button>

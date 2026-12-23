@@ -27,21 +27,19 @@ export function useSFRProjectAccess(): SFRProjectAccess {
 
   const canViewAll = can('View All', 'Site Fund Request.Requests');
   const [projects, setProjects] = useState<SFRProject[]>([]);
-  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  /** The user the project list was last fetched for, whether or not that worked. */
+  const [loadedForUserId, setLoadedForUserId] = useState<string | null>(null);
+
+  const userId = user?.id;
+  // Someone who sees everything, or nobody signed in, has no project list to wait for.
+  const projectsLoaded = canViewAll || !userId || loadedForUserId === userId;
 
   useEffect(() => {
-    if (authLoading || canViewAll) {
-      setProjectsLoaded(true);
-      return;
-    }
-    if (!user?.id) {
-      setProjectsLoaded(true);
-      return;
-    }
+    if (authLoading || canViewAll || !userId) return;
     getDocs(collection(db, SFR_COLLECTIONS.projects))
       .then(snap => setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() } as SFRProject))))
-      .finally(() => setProjectsLoaded(true));
-  }, [authLoading, canViewAll, user?.id]);
+      .finally(() => setLoadedForUserId(userId));
+  }, [authLoading, canViewAll, userId]);
 
   return useMemo((): SFRProjectAccess => {
     const isLoading = authLoading || !projectsLoaded;
@@ -67,7 +65,7 @@ export function useSFRProjectAccess(): SFRProjectAccess {
       };
     }
 
-    const uid = user?.id ?? '';
+    const uid = userId ?? '';
     const writable = new Set<string>();
     const readable = new Set<string>();
 
@@ -92,5 +90,5 @@ export function useSFRProjectAccess(): SFRProjectAccess {
       writableProjectIds: writable,
       isLoading: false,
     };
-  }, [authLoading, projectsLoaded, canViewAll, user?.id, projects]);
+  }, [authLoading, projectsLoaded, canViewAll, userId, projects]);
 }

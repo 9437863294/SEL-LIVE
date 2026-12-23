@@ -207,9 +207,14 @@ export function UserEffectiveAccessPanel({
    */
   const [selectedModule, setSelectedModule] = useState<string | null>(null);
 
-  React.useEffect(() => {
-    if (heldByModule.length === 1) setSelectedModule(heldByModule[0][0]);
-  }, [heldByModule]);
+  // A search (or a user) that leaves one module opens it. Adjusted during render, and only when that
+  // module changes, so it stays open once the search is cleared and can still be closed by hand.
+  const onlyModule = heldByModule.length === 1 ? heldByModule[0][0] : null;
+  const [lastOnlyModule, setLastOnlyModule] = useState<string | null>(null);
+  if (onlyModule !== lastOnlyModule) {
+    setLastOnlyModule(onlyModule);
+    if (onlyModule) setSelectedModule(onlyModule);
+  }
 
   const activeModule = heldByModule.find(([moduleName]) => moduleName === selectedModule);
 

@@ -70,6 +70,13 @@ type ReauthMethod = 'password' | 'google';
 const PROVIDER_PASSWORD = 'password';
 const PROVIDER_GOOGLE = 'google.com';
 
+/** How this administrator can confirm, from the providers actually on their auth account. */
+function currentReauthMethod(): ReauthMethod {
+  const providers = auth.currentUser?.providerData.map((entry) => entry.providerId) ?? [];
+  // Unknown or no provider keeps the password prompt; the error handling in the dialog explains it.
+  return !providers.includes(PROVIDER_PASSWORD) && providers.includes(PROVIDER_GOOGLE) ? 'google' : 'password';
+}
+
 interface SwitchUserDialogProps {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
@@ -89,7 +96,7 @@ export function SwitchUserDialog({ isOpen, onOpenChange }: SwitchUserDialogProps
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [isLocked, setIsLocked] = useState(false);
   const [lockoutEndTime, setLockoutEndTime] = useState<number | null>(null);
-  const [reauthMethod, setReauthMethod] = useState<ReauthMethod>('password');
+  const reauthMethod = currentReauthMethod();
   // Drives the lockout countdown. Without it the remaining time was computed once at render and
   // then sat frozen until something else happened to re-render the dialog.
   const [tick, setTick] = useState(() => Date.now());
@@ -140,21 +147,6 @@ export function SwitchUserDialog({ isOpen, onOpenChange }: SwitchUserDialogProps
     const interval = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(interval);
   }, [isOpen, isLocked, lockoutEndTime]);
-
-  // Decide how this administrator can confirm, from the providers actually on their auth account.
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const providers = auth.currentUser?.providerData.map((entry) => entry.providerId) ?? [];
-    if (providers.includes(PROVIDER_PASSWORD)) {
-      setReauthMethod('password');
-    } else if (providers.includes(PROVIDER_GOOGLE)) {
-      setReauthMethod('google');
-    } else {
-      // Unknown or no provider — keep the password prompt; the error handling below explains it.
-      setReauthMethod('password');
-    }
-  }, [isOpen]);
 
   // Fetch users when dialog opens
   useEffect(() => {

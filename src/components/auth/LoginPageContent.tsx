@@ -134,9 +134,9 @@ export function LoginPageContent() {
 
   // ── init ──
   useEffect(() => { loadSavedUsers(); }, [loadSavedUsers]);
-  useEffect(() => {
-    if (!authLoading && savedUsers.length === 0) setView("password");
-  }, [savedUsers, authLoading]);
+  // No saved profiles to choose from: go straight to the form. Set, not worked out from the list each
+  // time, so the form stays put if signing in saves a profile while it is open.
+  if (!authLoading && savedUsers.length === 0 && view === "profiles") setView("password");
 
   // Auto-focus email on password view
   useEffect(() => {

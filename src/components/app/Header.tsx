@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from 'react';
 import Link from 'next/link';
 import { Bell, Settings, LogOut, User as UserIcon, Lock, Home, FileText, Inbox, Loader2, Users, LogIn, History as HistoryIcon, AlertTriangle, MessageCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -60,13 +60,13 @@ const ViewRequisitionDialog = dynamic(
 );
 
 
+/** Being in the browser never changes once it is true, so there is nothing to listen to. */
+const subscribeToNothing = () => () => {};
+
 function ImpersonationBanner() {
     const { user, originalUser } = useAuth();
-    const [isClient, setIsClient] = useState(false);
-
-    useEffect(() => {
-        setIsClient(true);
-    }, []);
+    // False on the server and while hydrating, true from then on.
+    const isClient = useSyncExternalStore(subscribeToNothing, () => true, () => false);
 
     const handleSwitchBack = () => {
         localStorage.removeItem('impersonationUserId');
@@ -229,15 +229,10 @@ export default function Header() {
     can('View', 'Chat System.Conversations');
 
   useEffect(() => {
-    if (!user || isImpersonating) {
-        setPendingTasks([]);
-        setAlerts([]);
-        setRoleAlerts([]);
-        setDismissedAlertIds(new Set());
-        setUnreadTotal(null);
-        return;
-    }
+    // Nothing to clear here: the state starts empty, and the cleanup below empties it again.
+    if (!user || isImpersonating) return;
 
+    let cancelled = false;
     const unsubscribes: (() => void)[] = [];
 
     const fetchSupportingDataAndTasks = async () => {
@@ -353,7 +348,9 @@ export default function Header() {
       if (snap.size < BELL_ALERT_LIMIT) {
         setUnreadTotal(snap.size);
       } else {
-        void countUnreadNotifications(userId).then(setUnreadTotal);
+        void countUnreadNotifications(userId).then(total => {
+          if (!cancelled) setUnreadTotal(total);
+        });
       }
     }, (error) => {
       // This listener previously swallowed every error with an empty callback, so a
@@ -382,23 +379,29 @@ export default function Header() {
     //
     // Held in its own state rather than merged into `alerts`, because the listener
     // above replaces that array wholesale on every snapshot and would drop them.
-    let cancelled = false;
     void fetchRoleTargetedNotifications(user.role).then(roleTargeted => {
       if (!cancelled) setRoleAlerts(roleTargeted);
     });
-    unsubscribes.push(() => { cancelled = true; });
 
-    return () => unsubscribes.forEach(unsub => unsub());
+    return () => {
+      cancelled = true;
+      unsubscribes.forEach(unsub => unsub());
+      // Signed out, switched user or changed role: one person's tasks and alerts must not be left
+      // showing for the next.
+      setPendingTasks([]);
+      setAlerts([]);
+      setRoleAlerts([]);
+      setDismissedAlertIds(new Set());
+      setUnreadTotal(null);
+    };
     // Keyed on the id and role, not the whole object: unrelated profile edits
     // (theme, etc.) shouldn't tear down and rebuild every listener, but the legacy
     // role-notification read above is scoped by role, so a role change has to re-run it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [user?.id, user?.role, isImpersonating]);
 
   useEffect(() => {
-    if (!user?.id || !canViewChat) {
-      setChatUnreadCount(0);
-      return;
-    }
+    if (!user?.id || !canViewChat) return;
 
     const userId = user.id;
     let cancelled = false;
@@ -426,6 +429,7 @@ export default function Header() {
     return () => {
       cancelled = true;
       unsubscribe?.();
+      setChatUnreadCount(0);
     };
   }, [canViewChat, user?.id]);
   

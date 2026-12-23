@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import Header from '@/components/app/Header';
 import Breadcrumbs from '@/components/app/Breadcrumbs';
@@ -18,6 +18,9 @@ const SessionExpiryDialog = dynamic(
   { ssr: false }
 );
 
+/** Browser storage does not announce changes made in its own tab, so there is nothing to listen to. */
+const subscribeToNothing = () => () => {};
+
 export default function AppShell({
     children,
 }: {
@@ -27,17 +30,14 @@ export default function AppShell({
     const pathname = usePathname();
     const safePathname = pathname || '';
     const isPrintPage = safePathname.includes('/print');
-    const [hasDriverAppFlag, setHasDriverAppFlag] = useState(false);
+    // Only on a phone: a desktop that once opened the driver sign-in keeps the global header.
+    // Read again on every render, so each navigation picks up a change; false on the server and
+    // while hydrating, where the browser's storage cannot be known.
+    const hasDriverAppFlag = useSyncExternalStore(subscribeToNothing, driverAppModeActive, () => false);
 
     // Lets a page's back arrow return to the page it was opened from (see navigation-history.ts).
     useEffect(() => {
         if (safePathname) noteNavigation(safePathname);
-    }, [safePathname]);
-
-    useEffect(() => {
-        if (typeof window === 'undefined') return;
-        // Only on a phone: a desktop that once opened the driver sign-in keeps the global header.
-        setHasDriverAppFlag(driverAppModeActive());
     }, [safePathname]);
 
     // Listen for this user's administrator-managed location capture setting.
