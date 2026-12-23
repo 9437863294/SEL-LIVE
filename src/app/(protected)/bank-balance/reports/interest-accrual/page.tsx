@@ -90,13 +90,14 @@ export default function InterestReportPage() {
   const canView = can('View', 'Bank Balance.Reports');
   const canEnterActual = can('View', 'Bank Balance.Monthly Interest');
 
-  const { accounts, transactions, isLoading, loadedAt, refresh } = useBankData({
+  const { accounts, transactions, isLoading, isRefreshing: isRefreshingBank, loadedAt, refresh } = useBankData({
     enabled: !authLoading && canView,
     transactions: true,
   });
 
   const [interestDocs, setInterestDocs] = useState<Record<string, MonthlyInterestData>>({});
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isRefreshingInterest, setIsRefreshingInterest] = useState(false);
+  const isRefreshing = isRefreshingBank || isRefreshingInterest;
   const [tab, setTab] = useState<'monthly' | 'daily'>('monthly');
   const [includeInactive, setIncludeInactive] = useState(false);
   const [monthRange, setMonthRange] = useState<MonthRange>('6');
@@ -123,11 +124,12 @@ export default function InterestReportPage() {
   }, [authLoading, canView, loadInterestDocs]);
 
   const handleRefresh = async () => {
-    setIsRefreshing(true);
+    refresh();
+    setIsRefreshingInterest(true);
     try {
-      await Promise.all([refresh(), loadInterestDocs()]);
+      await loadInterestDocs();
     } finally {
-      setIsRefreshing(false);
+      setIsRefreshingInterest(false);
     }
   };
 

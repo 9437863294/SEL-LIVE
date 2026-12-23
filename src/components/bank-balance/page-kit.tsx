@@ -15,7 +15,7 @@
  * classes, and confirmations in an AlertDialog.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DateRange } from 'react-day-picker';
 import { format } from 'date-fns';
 import { CalendarIcon, ShieldAlert } from 'lucide-react';
@@ -125,19 +125,30 @@ export function useBankData({ enabled, transactions = false }: { enabled: boolea
   const { toast } = useToast();
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [txns, setTxns] = useState<BankExpense[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [refreshCount, setRefreshCount] = useState(0);
 
-  const load = useCallback(
-    async (silent = false) => {
-      if (silent) setIsRefreshing(true);
-      else setIsLoading(true);
+  // One object per load. The first is "loading"; a later one is "refreshing", over the data it replaces.
+  const request = useMemo(
+    () => (enabled ? { transactions, refreshCount } : null),
+    [enabled, transactions, refreshCount],
+  );
+  /** The last request to finish, well or badly. */
+  const [settledRequest, setSettledRequest] = useState<object | null>(null);
+  const isLoading = request !== null && settledRequest === null;
+  const isRefreshing = request !== null && settledRequest !== null && settledRequest !== request;
+
+  useEffect(() => {
+    if (!request) return;
+    // An older answer must not replace a newer one.
+    let stale = false;
+    const load = async () => {
       try {
         const [accountSnap, txnSnap] = await Promise.all([
           getDocs(collection(db, 'bankAccounts')),
-          transactions ? getDocs(collection(db, 'bankExpenses')) : Promise.resolve(null),
+          request.transactions ? getDocs(collection(db, 'bankExpenses')) : Promise.resolve(null),
         ]);
+        if (stale) return;
         setAccounts(
           accountSnap.docs
             .map((d) => ({ id: d.id, ...d.data() } as BankAccount))
@@ -146,22 +157,21 @@ export function useBankData({ enabled, transactions = false }: { enabled: boolea
         if (txnSnap) setTxns(txnSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
         setLoadedAt(new Date());
       } catch (error) {
+        if (stale) return;
         console.error('Error loading bank data:', error);
         toast({ title: 'Error', description: 'Failed to load bank data.', variant: 'destructive' });
-      } finally {
-        setIsLoading(false);
-        setIsRefreshing(false);
       }
-    },
-    [transactions, toast],
-  );
+      setSettledRequest(request);
+    };
+    void load();
+    return () => {
+      stale = true;
+    };
+  }, [request, toast]);
 
-  useEffect(() => {
-    if (enabled) void load();
-    else setIsLoading(false);
-  }, [enabled, load]);
+  const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
 
-  return { accounts, setAccounts, transactions: txns, isLoading, isRefreshing, loadedAt, refresh: () => load(true) };
+  return { accounts, setAccounts, transactions: txns, isLoading, isRefreshing, loadedAt, refresh };
 }
 
 /** The account's display name everywhere: short name, falling back to the bank name. */

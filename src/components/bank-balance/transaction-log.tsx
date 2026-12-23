@@ -19,7 +19,7 @@
  * can be changed or reversed) and to the requisition it settles, and shows the day it cleared.
  */
 
-import { Fragment, useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import type { DateRange } from 'react-day-picker';
 import { compareDesc, endOfDay, format, startOfDay } from 'date-fns';
@@ -260,7 +260,9 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
 
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [entries, setEntries] = useState<BankExpense[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  /** Which log the entries above were last loaded for, whether or not that worked. */
+  const [loadedKind, setLoadedKind] = useState<TransactionLogKind | null>(null);
+  const isLoading = loadedKind !== kind;
 
   const [dateRange, setDateRange] = useState<DateRange | undefined>();
   const [datePreset, setDatePreset] = useState<DateRangePreset>('custom');
@@ -291,39 +293,39 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
   const todayKey = dayKey(new Date());
   const todayEnd = useMemo(() => endOfDay(parseDay(todayKey) ?? new Date()), [todayKey]);
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const [accountsSnap, entriesSnap] = await Promise.all([
-        getDocs(collection(db, 'bankAccounts')),
-        getDocs(query(collection(db, 'bankExpenses'), where('type', '==', config.type), where('isContra', '==', false))),
-      ]);
-      setBankAccounts(
-        accountsSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() } as BankAccount))
-          .sort((a, b) => accountLabel(a).localeCompare(accountLabel(b))),
-      );
-      setEntries(
-        entriesSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() } as BankExpense))
-          .sort((a, b) => compareDesc(txnDate(a), txnDate(b))),
-      );
-    } catch (error) {
-      console.error(`Error loading ${config.noun}s:`, error);
-      toast({ title: 'Error', description: `Failed to load ${config.noun} data.`, variant: 'destructive' });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [config.noun, config.type, toast]);
-
   useEffect(() => {
-    if (authLoading) return;
-    if (!canView) {
-      setIsLoading(false);
-      return;
-    }
+    if (!canView) return;
+    // An answer for the other log must not fill this one.
+    let stale = false;
+    const load = async () => {
+      try {
+        const [accountsSnap, entriesSnap] = await Promise.all([
+          getDocs(collection(db, 'bankAccounts')),
+          getDocs(query(collection(db, 'bankExpenses'), where('type', '==', config.type), where('isContra', '==', false))),
+        ]);
+        if (stale) return;
+        setBankAccounts(
+          accountsSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() } as BankAccount))
+            .sort((a, b) => accountLabel(a).localeCompare(accountLabel(b))),
+        );
+        setEntries(
+          entriesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() } as BankExpense))
+            .sort((a, b) => compareDesc(txnDate(a), txnDate(b))),
+        );
+      } catch (error) {
+        if (stale) return;
+        console.error(`Error loading ${config.noun}s:`, error);
+        toast({ title: 'Error', description: `Failed to load ${config.noun} data.`, variant: 'destructive' });
+      }
+      setLoadedKind(kind);
+    };
     void load();
-  }, [authLoading, canView, load]);
+    return () => {
+      stale = true;
+    };
+  }, [canView, kind, config.noun, config.type, toast]);
 
   const accountById = useMemo(() => new Map(bankAccounts.map((account) => [account.id, account])), [bankAccounts]);
 
