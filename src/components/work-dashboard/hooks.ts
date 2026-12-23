@@ -16,7 +16,7 @@
  * the same reason, as `useEApprovalActorStandalone`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { loadEApprovalActorContext } from '@/lib/e-approval-service';
@@ -66,30 +66,45 @@ export interface WorkDashboardState {
 }
 
 const EMPTY_LANES: WorkLanes = { action: [], shared: [], meeting: [], watching: [] };
+const NO_FAILURES: WorkLoadResult['failures'] = [];
+
+interface LoadedBoard {
+  /** Compared by identity only: a different one on screen means this board is being refreshed. */
+  request: object;
+  userId: string;
+  lanes: WorkLanes;
+  failures: WorkLoadResult['failures'];
+}
 
 export function useWorkDashboard(): WorkDashboardState {
   const { user, loading: authLoading } = useAuth();
   const { can, isLoading: permissionsLoading } = useAuthorization();
 
-  const [lanes, setLanes] = useState<WorkLanes>(EMPTY_LANES);
+  /** The last board to arrive: whose it is, and which request it answers. */
+  const [board, setBoard] = useState<LoadedBoard | null>(null);
   // Held so the calendar can run its own range query without re-resolving the viewer's departments.
   const [context, setContext] = useState<WorkContext | null>(null);
-  const [failures, setFailures] = useState<WorkLoadResult['failures']>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [today, setToday] = useState(localToday);
 
-  const mounted = useRef(true);
-  /** Whether anything has been shown yet — a refresh must not drop back to the skeleton. */
-  const hasLoaded = useRef(false);
+  const identityReady = !authLoading && !permissionsLoading;
+  const userId = user?.id;
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  // One object per load. `can` is memoised on the permission set, so a new one is made when
+  // permissions arrive — which is what makes the board fill in rather than staying empty for a user
+  // whose role loaded late.
+  const request = useMemo(
+    () => (identityReady && user?.id ? { user, can, today, nonce } : null),
+    [identityReady, user, can, today, nonce],
+  );
+
+  // Only ever this viewer's own board: after a change of user the previous one is not theirs to see.
+  const ownBoard = board && board.userId === userId ? board : null;
+  const lanes = ownBoard?.lanes ?? EMPTY_LANES;
+  const failures = ownBoard?.failures ?? NO_FAILURES;
+  // A refresh keeps the board it is replacing on screen, so it is not "loading" again.
+  const isLoading = !ownBoard && !(identityReady && !userId);
+  const isRefreshing = !!ownBoard && !!request && ownBoard.request !== request;
 
   const refresh = useCallback(() => {
     // The cached project and workflow lookups would otherwise survive a manual refresh for up to a
@@ -130,16 +145,10 @@ export function useWorkDashboard(): WorkDashboardState {
   }, [refresh]);
 
   useEffect(() => {
-    if (authLoading || permissionsLoading) return;
-    if (!user?.id) {
-      setLanes(EMPTY_LANES);
-      setIsLoading(false);
-      return;
-    }
+    if (!request) return;
+    const { user, can, today } = request;
 
     let cancelled = false;
-    if (hasLoaded.current) setIsRefreshing(true);
-    else setIsLoading(true);
 
     void (async () => {
       // Departments come from the E-Approval actor context; a failure here costs the department
@@ -159,7 +168,7 @@ export function useWorkDashboard(): WorkDashboardState {
       } catch {
         departmentIds = [];
       }
-      if (cancelled || !mounted.current) return;
+      if (cancelled) return;
 
       const context: WorkContext = {
         userId: user.id,
@@ -175,30 +184,32 @@ export function useWorkDashboard(): WorkDashboardState {
       setContext(context);
 
       const result = await loadWorkItems(context);
-      if (cancelled || !mounted.current) return;
+      if (cancelled) return;
 
       // Collapse before grouping: a file that names the viewer *and* their department should appear
       // once, under the heading that says they are accountable for it.
-      setLanes(groupWorkItems(dropLowerLaneDuplicates(result.items), today));
-      setFailures(result.failures);
-      hasLoaded.current = true;
-      setIsLoading(false);
-      setIsRefreshing(false);
+      setBoard({
+        request,
+        userId: user.id,
+        lanes: groupWorkItems(dropLowerLaneDuplicates(result.items), today),
+        failures: result.failures,
+      });
     })();
 
     return () => {
       cancelled = true;
     };
-    // `can` is memoised on the permission set, so this re-runs when permissions arrive — which is
-    // what makes the board fill in rather than staying empty for a user whose role loaded late.
-  }, [authLoading, permissionsLoading, user, can, today, nonce]);
+  }, [request]);
 
   const summary = useMemo(() => summarizeWork(lanes, today), [lanes, today]);
 
   // Memoised on the context, so the calendar's effect does not re-fire on every parent render.
   const fetchMeetings = useMemo(
-    () => (context ? (from: string, to: string) => loadMeetingsInRange(context, from, to) : null),
-    [context],
+    () =>
+      context && context.userId === userId
+        ? (from: string, to: string) => loadMeetingsInRange(context, from, to)
+        : null,
+    [context, userId],
   );
 
   return { lanes, summary, failures, today, isLoading, isRefreshing, refresh, fetchMeetings };

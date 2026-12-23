@@ -479,6 +479,8 @@ function DayView({ anchor, today, items }: { anchor: string; today: string; item
 }
 /* ── the screen ────────────────────────────────────────────────────────────────────────────────── */
 
+const NO_MEETINGS: WorkItem[] = [];
+
 export default function WorkCalendar({
   lanes,
   today,
@@ -493,37 +495,38 @@ export default function WorkCalendar({
 }) {
   const [view, setView] = useState<CalendarView>(initialDate ? 'day' : 'month');
   const [anchor, setAnchor] = useState(initialDate ?? today);
-  const [meetings, setMeetings] = useState<WorkItem[]>([]);
-  const [isFetching, setIsFetching] = useState(false);
-  const [failed, setFailed] = useState(false);
+  /** The last meetings to arrive, and the request they answer. */
+  const [fetched, setFetched] = useState<{ request: object; rows: WorkItem[]; failed: boolean } | null>(null);
 
   const range = useMemo(() => viewRange(anchor, view), [anchor, view]);
+
+  const request = useMemo(
+    () => (fetchMeetings ? { fetchMeetings, from: range.from, to: range.to } : null),
+    [fetchMeetings, range.from, range.to],
+  );
+  // The previous span's meetings stay up while the next ones load.
+  const meetings = fetched?.rows ?? NO_MEETINGS;
+  const isFetching = request !== null && fetched?.request !== request;
+  const failed = !isFetching && !!fetched?.failed;
 
   // Refetched whenever the visible span changes, which is what lets the year view show a whole
   // year of history without the list tab ever having loaded it.
   useEffect(() => {
-    if (!fetchMeetings) return;
+    if (!request) return;
     let cancelled = false;
-    setIsFetching(true);
-    setFailed(false);
-    void fetchMeetings(range.from, range.to)
+    void request
+      .fetchMeetings(request.from, request.to)
       .then((rows) => {
-        if (!cancelled) setMeetings(rows);
+        if (!cancelled) setFetched({ request, rows, failed: false });
       })
       .catch(() => {
         // Same rule as the list's sources: a failure says so rather than showing a confident blank.
-        if (!cancelled) {
-          setMeetings([]);
-          setFailed(true);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsFetching(false);
+        if (!cancelled) setFetched({ request, rows: [], failed: true });
       });
     return () => {
       cancelled = true;
     };
-  }, [fetchMeetings, range.from, range.to]);
+  }, [request]);
 
   const { dated, undated } = useMemo(() => calendarItems(lanes), [lanes]);
 

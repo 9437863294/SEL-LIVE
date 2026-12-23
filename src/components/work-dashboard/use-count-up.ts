@@ -22,7 +22,7 @@
  *    on another monitor is not burning cycles counting to seventeen.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 /** Long enough to read as movement, short enough not to delay the number. */
 const DURATION_MS = 550;
@@ -30,14 +30,23 @@ const DURATION_MS = 550;
 /** Ease-out cubic: quick off the mark, settling gently, so the final value feels arrived-at. */
 const easeOut = (t: number): number => 1 - (1 - t) ** 3;
 
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return window.matchMedia(REDUCED_MOTION).matches;
+}
+
+function subscribeToReducedMotion(onChange: () => void): () => void {
+  if (!window.matchMedia) return () => {};
+  const query = window.matchMedia(REDUCED_MOTION);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
 }
 
 export function useCountUp(value: number): number {
   const [shown, setShown] = useState(value);
-  const [reduced, setReduced] = useState(false);
+  const reduced = useSyncExternalStore(subscribeToReducedMotion, prefersReducedMotion, () => false);
 
   // `from` is the value on screen when the target last changed, held in a ref so changing it does
   // not itself trigger the effect that reads it.
@@ -45,32 +54,19 @@ export function useCountUp(value: number): number {
   const frame = useRef<number | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setReduced(query.matches);
-    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
-  }, []);
-
-  useEffect(() => {
-    if (reduced || prefersReducedMotion()) {
+    if (reduced) {
       from.current = value;
-      setShown(value);
       return;
     }
 
     const start = from.current;
     const delta = value - start;
-    if (delta === 0) {
-      setShown(value);
-      return;
-    }
 
     let startedAt: number | null = null;
     const step = (now: number) => {
       if (startedAt === null) startedAt = now;
-      const progress = Math.min(1, (now - startedAt) / DURATION_MS);
+      // Nothing to count: land on the value in one frame.
+      const progress = delta === 0 ? 1 : Math.min(1, (now - startedAt) / DURATION_MS);
       // Rounded per frame so the reader only ever sees whole items, never 12.4 approvals.
       setShown(Math.round(start + delta * easeOut(progress)));
       if (progress < 1) {
@@ -89,5 +85,5 @@ export function useCountUp(value: number): number {
     };
   }, [value, reduced]);
 
-  return shown;
+  return reduced ? value : shown;
 }
