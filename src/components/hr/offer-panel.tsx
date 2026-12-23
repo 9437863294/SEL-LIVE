@@ -29,7 +29,6 @@ import {
   HR_COLLECTIONS,
   canReleaseOffer,
   evaluateOfferValidity,
-  hrCurrency,
   type Candidate,
   type HrOffer,
   type HrRequirement,
@@ -50,6 +49,8 @@ import {
 import { OFFER_ACCEPTANCE_FORM, OFFER_DECLINE_FORM, OFFER_FORM, OFFER_WITHDRAWAL_FORM } from '@/lib/hr-fields/offer';
 import { describeOfferEmail, requestOfferEmail } from '@/lib/hr-offer-email-client';
 import { cn } from '@/lib/utils';
+import { ctcFromInputText, ctcInputText, ctcText } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import {
@@ -68,7 +69,7 @@ import {
   HrDataList,
   HrEmptyState,
   HrLoader,
-  SensitiveMoney,
+  SensitiveCtc,
   hrBadgeTone,
   type HrListColumn,
 } from './hr-ui';
@@ -121,6 +122,7 @@ export default function OfferPanel({
   const { toast } = useToast();
   const { settings, actor, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const ctcBasis = useHrCtcBasis();
   const { profile } = useCompanyProfile();
   const declineFields = useHrFormFields(settings, OFFER_DECLINE_FORM);
   const withdrawalFields = useHrFormFields(settings, OFFER_WITHDRAWAL_FORM);
@@ -236,7 +238,7 @@ export default function OfferPanel({
     {
       header: 'CTC',
       align: 'right',
-      cell: row => <SensitiveMoney value={row.offeredCtc} canView={permissions.canViewSalary} />,
+      cell: row => <SensitiveCtc value={row.offeredCtc} canView={permissions.canViewSalary} />,
     },
     { header: 'Joining', cell: row => row.joiningDate || '—' },
     {
@@ -389,7 +391,7 @@ export default function OfferPanel({
               <Button key={proposal.id} size="sm" variant="outline" className="gap-1.5 bg-white" onClick={() => setCreateFor(proposal)}>
                 <FileSignature className="h-3.5 w-3.5" /> {proposal.candidateName}
                 {permissions.canViewSalary && (
-                  <span className="text-[10px] text-muted-foreground">{hrCurrency(proposal.approvedCtc || proposal.proposedCtc)}</span>
+                  <span className="text-[10px] text-muted-foreground">{ctcText(proposal.approvedCtc || proposal.proposedCtc, ctcBasis, { period: 'short' })}</span>
                 )}
               </Button>
             ))}
@@ -493,6 +495,8 @@ function CreateOfferDialog({
   const { toast } = useToast();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, OFFER_FORM);
+  // Typed in the basis HR Settings › Compensation chose; the offer stores the annual figure.
+  const ctcBasis = useHrCtcBasis();
   const [offeredCtc, setOfferedCtc] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
   const [validUntil, setValidUntil] = useState('');
@@ -501,7 +505,9 @@ function CreateOfferDialog({
   const [employmentConditions, setEmploymentConditions] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const ctcValue = Number(offeredCtc) || proposal?.approvedCtc || proposal?.proposedCtc || 0;
+  const clearedCtc = proposal?.approvedCtc || proposal?.proposedCtc || 0;
+  // A monthly figure equal to the cleared one, rounded, offers the cleared figure exactly.
+  const ctcValue = ctcFromInputText(offeredCtc, ctcBasis, clearedCtc) || clearedCtc;
 
   const gate = useMemo(
     () =>
@@ -514,9 +520,10 @@ function CreateOfferDialog({
             tolerancePercent: settings.compensation.tolerancePercent,
             // Off, the band no longer blocks the offer; a decision already taken still stands.
             compensationApprovalEnabled: settings.compensation.approvalEnabled !== false,
+            ctcBasis,
           })
         : { allowed: false, reason: '' },
-    [proposal, ctcValue, settings.compensation.tolerancePercent, settings.compensation.approvalEnabled],
+    [proposal, ctcValue, settings.compensation.tolerancePercent, settings.compensation.approvalEnabled, ctcBasis],
   );
 
   /** The first required field left empty, checked again on save; shown in the footer as it is filled in. */
@@ -606,7 +613,7 @@ function CreateOfferDialog({
           <HrDialogAsideCard title="At a glance">
             <HrGlanceRow
               label="Approved CTC"
-              value={<SensitiveMoney value={proposal.approvedCtc || proposal.proposedCtc} canView={permissions.canViewSalary} />}
+              value={<SensitiveCtc value={proposal.approvedCtc || proposal.proposedCtc} canView={permissions.canViewSalary} />}
             />
             <HrGlanceRow label="Compensation approval" value={proposal.compensationApprovalStatus?.replace(/_/g, ' ').toLowerCase()} />
             <HrGlanceRow label="Department" value={proposal.departmentName} />
@@ -638,7 +645,7 @@ function CreateOfferDialog({
               className={FIELD}
               value={offeredCtc}
               onChange={event => setOfferedCtc(event.target.value)}
-              placeholder={String(proposal.approvedCtc || proposal.proposedCtc || '')}
+              placeholder={ctcInputText(proposal.approvedCtc || proposal.proposedCtc, ctcBasis)}
             />
           </HrControlledField>
           <HrControlledField setting={fields.field('joiningBonus')}>

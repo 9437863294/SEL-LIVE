@@ -18,6 +18,8 @@ import {
   type HrSettings,
 } from '@/lib/hr-requirement';
 import { HrAlertNotice, HrSection } from './hr-ui';
+import { ctcInBasis, ctcPeriodWords, ctcToAnnual } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 
 /**
  * HR Settings › Masters: grades, designations, qualifications, skills and talent-pool categories as
@@ -363,11 +365,17 @@ function BandsCard({
     onChange(value.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   const banded = new Set(value.map(row => row.grade));
   const unbanded = grades.filter(grade => !banded.has(grade));
+  // Typed in the CTC basis (CTC rules › CTC basis), kept as the annual figure.
+  const ctcBasis = useHrCtcBasis();
+  const period = ctcPeriodWords(ctcBasis);
+  const typed = (annual: number) => (annual > 0 ? ctcInBasis(annual, ctcBasis) : '');
+  const stored = (text: string) => Math.max(0, ctcToAnnual(text, ctcBasis));
+  const storedHint = (annual: number) => (ctcBasis === 'monthly' ? `${rupees(annual)} a year` : rupees(annual));
 
   return (
     <HrSection
       title="CTC bands by grade"
-      tip="Annual CTC in rupees. A requirement or selection above its grade's band (plus the tolerance under CTC rules) needs compensation approval. A grade with no band is not checked. No figures are shipped: these are the company's own."
+      tip={`CTC in rupees, ${period} (HR Settings › CTC rules › CTC basis), kept as the annual figure. A requirement or selection above its grade's band (plus the tolerance under CTC rules) needs compensation approval. A grade with no band is not checked. No figures are shipped: these are the company's own.`}
       actions={
         <div className="flex items-center gap-1.5">
           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">{value.length}</span>
@@ -379,8 +387,8 @@ function BandsCard({
         {value.length > 0 && (
           <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_2.25rem] gap-2 px-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground sm:grid">
             <span>Grade</span>
-            <span>Minimum (₹ a year)</span>
-            <span>Maximum (₹ a year)</span>
+            <span>Minimum (₹ {period})</span>
+            <span>Maximum (₹ {period})</span>
             <span />
           </div>
         )}
@@ -405,10 +413,10 @@ function BandsCard({
                   aria-label={`Minimum for ${band.grade || 'this grade'}`}
                   disabled={!canEdit}
                   placeholder="Minimum"
-                  value={band.min || ''}
-                  onChange={event => update(index, { min: Math.max(0, Number(event.target.value) || 0) })}
+                  value={typed(band.min)}
+                  onChange={event => update(index, { min: stored(event.target.value) })}
                 />
-                {band.min > 0 && <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">{rupees(band.min)}</p>}
+                {band.min > 0 && <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">{storedHint(band.min)}</p>}
               </div>
               <div className="min-w-0">
                 <Input
@@ -417,12 +425,12 @@ function BandsCard({
                   aria-label={`Maximum for ${band.grade || 'this grade'}`}
                   disabled={!canEdit}
                   placeholder="Maximum"
-                  value={band.max || ''}
-                  onChange={event => update(index, { max: Math.max(0, Number(event.target.value) || 0) })}
+                  value={typed(band.max)}
+                  onChange={event => update(index, { max: stored(event.target.value) })}
                 />
                 {band.max > 0 && (
                   <p className={cn('mt-0.5 text-[11px] tabular-nums', inverted ? 'font-medium text-rose-700' : 'text-muted-foreground')}>
-                    {inverted ? 'Below the minimum' : rupees(band.max)}
+                    {inverted ? 'Below the minimum' : storedHint(band.max)}
                   </p>
                 )}
               </div>

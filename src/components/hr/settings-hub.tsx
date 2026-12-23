@@ -29,6 +29,8 @@ import { HrMastersSettings } from './settings-masters';
 import { HrDeletedRecords } from './settings-deleted-records';
 import { HrDocumentSettings } from './settings-documents';
 import { HrChipToggle } from './hr-multi-picker';
+import { HR_CTC_BASES } from '@/lib/hr-ctc';
+import { cn } from '@/lib/utils';
 import { HrHeroBanner } from './hr-hero';
 
 /** Who an escalation level can notify, in words. */
@@ -312,7 +314,77 @@ export default function HrSettingsHub() {
         </TabsContent>
 
         {/* ── Compensation ── */}
-        <TabsContent value="compensation">
+        <TabsContent value="compensation" className="space-y-3">
+          <HrSection
+            title="CTC basis"
+            description="Whether CTC is typed and shown as a year's figure or a month's, on every HR screen."
+            tip={
+              <>
+                Every CTC is kept as the annual figure, so the grade bands, compensation approvals, reports and records
+                already saved stay exactly as they are. On Monthly, an amount typed is multiplied by 12 when it is saved,
+                and every amount shown is the annual figure divided by 12. The offer and appointment letters keep their
+                own choice under Offer letter › CTC shown.
+              </>
+            }
+            actions={
+              canEdit ? (
+                <Button
+                  size="sm"
+                  className="gap-1.5"
+                  disabled={savingSection === 'ctcBasis' || draft.compensation.ctcBasis === settings.compensation.ctcBasis}
+                  onClick={() =>
+                    persist(
+                      'ctcBasis',
+                      { compensation: { ...settings.compensation, ctcBasis: draft.compensation.ctcBasis } },
+                      ['compensation.ctcBasis'],
+                      'CTC basis',
+                    )
+                  }
+                >
+                  {savingSection === 'ctcBasis' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} Save
+                </Button>
+              ) : null
+            }
+          >
+            <div role="radiogroup" aria-label="CTC basis" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {HR_CTC_BASES.map(option => {
+                const on = draft.compensation.ctcBasis === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={!canEdit}
+                    onClick={() =>
+                      setDraft(prev => ({ ...prev, compensation: { ...prev.compensation, ctcBasis: option.value } }))
+                    }
+                    className={cn(
+                      'rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-default',
+                      on ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600' : 'border-slate-200 bg-white hover:border-indigo-300',
+                    )}
+                  >
+                    <span className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                      <span
+                        className={cn(
+                          'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
+                          on ? 'border-indigo-600' : 'border-slate-300',
+                        )}
+                      >
+                        {on && <span className="h-2 w-2 rounded-full bg-indigo-600" />}
+                      </span>
+                      {option.label}
+                    </span>
+                    <span className="mt-0.5 block pl-6 text-[11px] text-muted-foreground">{option.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Saved figures do not change: switching only changes how they are shown and typed.
+            </p>
+          </HrSection>
+
           <HrSection
             title="CTC approval rules"
             description="Spec sections 9 and 28 — when a proposal has to be approved before an offer can be released."

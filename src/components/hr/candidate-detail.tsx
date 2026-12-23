@@ -32,7 +32,7 @@ import {
   HrDataList,
   HrEmptyState,
   HrLoader,
-  SensitiveMoney,
+  SensitiveCtc,
   hrBadgeTone,
   type HrListColumn,
 } from './hr-ui';
@@ -366,7 +366,7 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
     {
       header: 'CTC',
       align: 'right',
-      cell: row => <SensitiveMoney value={row.offeredCtc} canView={permissions.canViewSalary} />,
+      cell: row => <SensitiveCtc value={row.offeredCtc} canView={permissions.canViewSalary} />,
     },
     { header: 'Joining', cell: row => row.joiningDate || '—' },
     {
@@ -591,10 +591,10 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
               <ProfilePanel title="Compensation & availability" tone={TONES.amber}>
                 <ProfileFields>
                   <ProfileField label="Current CTC">
-                    <SensitiveMoney value={candidate.currentCtc} canView={permissions.canViewSalary} />
+                    <SensitiveCtc value={candidate.currentCtc} canView={permissions.canViewSalary} />
                   </ProfileField>
                   <ProfileField label="Expected CTC">
-                    <SensitiveMoney value={candidate.expectedCtc} canView={permissions.canViewSalary} />
+                    <SensitiveCtc value={candidate.expectedCtc} canView={permissions.canViewSalary} />
                   </ProfileField>
                   <ProfileField label="Notice period">
                     {candidate.noticePeriodDays ? `${candidate.noticePeriodDays} days` : '—'}

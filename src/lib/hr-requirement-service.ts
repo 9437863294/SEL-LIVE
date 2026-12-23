@@ -25,6 +25,8 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotification } from '@/lib/notifications';
 import { hrFormFields } from '@/lib/hr-field-control';
 import { guardInFlight } from '@/lib/hr-in-flight';
+import { ctcText, hrCtcBasis } from '@/lib/hr-ctc';
+import { currentHrCtcBasis, publishHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import {
   candidateChangeSummary,
   candidateProfileChanges,
@@ -181,6 +183,9 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
   const snapshot = await getDoc(doc(db, HR_COLLECTIONS.settings, organizationId));
   const saved = snapshot.exists() ? (snapshot.data() as Partial<HrSettings>) : {};
   const base = DEFAULT_HR_SETTINGS;
+  const ctcBasis = hrCtcBasis(saved.compensation?.ctcBasis);
+  // Every CTC figure on screen reads this (hr-ctc-basis-store.ts).
+  publishHrCtcBasis(ctcBasis);
   return {
     ...base,
     ...saved,
@@ -188,7 +193,7 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
     general: { ...base.general, ...(saved.general || {}) },
     approvals: { ...base.approvals, ...(saved.approvals || {}), actions: savedApprovalActions(saved.approvals) },
     sla: { ...base.sla, ...(saved.sla || {}) },
-    compensation: { ...base.compensation, ...(saved.compensation || {}) },
+    compensation: { ...base.compensation, ...(saved.compensation || {}), ctcBasis },
     offers: {
       ...base.offers,
       ...(saved.offers || {}),
@@ -3078,7 +3083,7 @@ async function createSelectionProposalUnguarded(
     entityId: ref.id,
     requirementId: requirement.id,
     action: 'Candidate selected',
-    summary: `${application.candidateName} selected at ${hrCurrency(input.proposedCtc)}${
+    summary: `${application.candidateName} selected at ${ctcText(input.proposedCtc, currentHrCtcBasis())}${
       requiresApproval
         ? ' — compensation approval required'
         : outsideBand
@@ -3215,7 +3220,7 @@ async function enterCompensationUnguarded(
     entityId: proposal.id,
     requirementId: proposal.requirementId,
     action: 'CTC entered',
-    summary: `${proposal.candidateName}: CTC set at ${hrCurrency(annualCtc)} by HR (compensation approval switched off)${
+    summary: `${proposal.candidateName}: CTC set at ${ctcText(annualCtc, currentHrCtcBasis())} by HR (compensation approval switched off)${
       closedApproval ? '; the pending approval was withdrawn' : ''
     }${evaluation.withinBand ? '' : ` — ${evaluation.severity.toLowerCase()}`}`,
     oldValue: { proposedCtc: proposal.proposedCtc, approvedCtc: proposal.approvedCtc || 0, status: proposal.status },
@@ -3296,7 +3301,7 @@ export async function raiseCompensationApproval(
     entityId: ref.id,
     requirementId: proposal.requirementId,
     action: 'Compensation approval raised',
-    summary: `${proposal.candidateName} at ${hrCurrency(proposal.proposedCtc)} — ${proposal.ctcVariancePercent || 0}% above band`,
+    summary: `${proposal.candidateName} at ${ctcText(proposal.proposedCtc, currentHrCtcBasis())} — ${proposal.ctcVariancePercent || 0}% above band`,
   });
 
   await notifyHr({
@@ -3305,7 +3310,7 @@ export async function raiseCompensationApproval(
     organizationId: acting.organizationId,
     recipients: { userIds: approvers },
     title: `Compensation approval: ${proposal.candidateName}`,
-    body: `${proposal.designation} at ${hrCurrency(proposal.proposedCtc)}, ${
+    body: `${proposal.designation} at ${ctcText(proposal.proposedCtc, currentHrCtcBasis())}, ${
       proposal.ctcVariancePercent || 0
     }% above the approved band.`,
     link: '/hr/selection',
@@ -3401,7 +3406,7 @@ async function actOnCompensationApprovalUnguarded(
       entityId: approvalId,
       requirementId: approval.requirementId,
       action: 'Compensation approved at stage',
-      summary: `${approval.currentStageLabel} approved ${hrCurrency(approvedCtc)} for ${approval.candidateName}; now with ${stageLabel(stage)}`,
+      summary: `${approval.currentStageLabel} approved ${ctcText(approvedCtc, currentHrCtcBasis())} for ${approval.candidateName}; now with ${stageLabel(stage)}`,
       remarks: options.remarks,
     });
     await notifyHr({
@@ -3410,7 +3415,7 @@ async function actOnCompensationApprovalUnguarded(
       organizationId: acting.organizationId,
       recipients: { userIds: nextApprovers },
       title: `Compensation approval: ${approval.candidateName}`,
-      body: `${approval.currentStageLabel} has cleared ${hrCurrency(approvedCtc)}; it now needs your decision.`,
+      body: `${approval.currentStageLabel} has cleared ${ctcText(approvedCtc, currentHrCtcBasis())}; it now needs your decision.`,
       link: '/hr/selection',
       itemId: approvalId,
       severity: 'WARNING',
@@ -3440,7 +3445,7 @@ async function actOnCompensationApprovalUnguarded(
     entityId: approvalId,
     requirementId: approval.requirementId,
     action: 'Compensation approved',
-    summary: `Compensation for ${approval.candidateName} approved at ${hrCurrency(approvedCtc)}`,
+    summary: `Compensation for ${approval.candidateName} approved at ${ctcText(approvedCtc, currentHrCtcBasis())}`,
     remarks: options.remarks,
   });
 
@@ -3451,7 +3456,7 @@ async function actOnCompensationApprovalUnguarded(
     organizationId: acting.organizationId,
     recipients: { userIds: [requirement?.primaryRecruiterId], roles: ['HR Manager'] },
     title: `Compensation approved: ${approval.candidateName}`,
-    body: `Approved at ${hrCurrency(approvedCtc)}. The offer can now be created.`,
+    body: `Approved at ${ctcText(approvedCtc, currentHrCtcBasis())}. The offer can now be created.`,
     link: '/hr/offers',
     itemId: approvalId,
   });
@@ -3520,6 +3525,7 @@ async function createOfferUnguarded(
     compensationApprovalStatus: proposal.compensationApprovalStatus,
     tolerancePercent: settings.compensation.tolerancePercent,
     compensationApprovalEnabled: settings.compensation.approvalEnabled !== false,
+    ctcBasis: currentHrCtcBasis(),
   });
   if (!gate.allowed) throw new HrControlError(gate.reason);
   if (!input.joiningDate) throw new HrControlError('Enter the joining date.');
@@ -3616,7 +3622,7 @@ async function createOfferUnguarded(
     entityId: created.id,
     requirementId: requirement.id,
     action: 'Offer created',
-    summary: `${created.offerNumber} for ${proposal.candidateName} at ${hrCurrency(input.offeredCtc)}, joining ${input.joiningDate}`,
+    summary: `${created.offerNumber} for ${proposal.candidateName} at ${ctcText(input.offeredCtc, currentHrCtcBasis())}, joining ${input.joiningDate}`,
   });
 
   if (firstStage && firstStage.approvers.length > 0) {
@@ -3626,7 +3632,7 @@ async function createOfferUnguarded(
       organizationId: acting.organizationId,
       recipients: { userIds: firstStage.approvers },
       title: `Offer approval: ${proposal.candidateName}`,
-      body: `${created.offerNumber} for ${proposal.designation} at ${hrCurrency(input.offeredCtc)} needs your approval (${stageLabel(firstStage.stage)}).`,
+      body: `${created.offerNumber} for ${proposal.designation} at ${ctcText(input.offeredCtc, currentHrCtcBasis())} needs your approval (${stageLabel(firstStage.stage)}).`,
       link: '/hr/offers',
       itemId: created.id,
       itemRef: created.offerNumber,

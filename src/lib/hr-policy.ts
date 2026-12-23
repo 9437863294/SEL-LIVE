@@ -2374,6 +2374,8 @@ export function canReleaseOffer(input: {
    * already pending, rejected or approved at a figure still stands.
    */
   compensationApprovalEnabled?: boolean;
+  /** HR Settings › CTC basis, for the figure a refusal names (hr-ctc.ts). The check is on annual figures. */
+  ctcBasis?: 'annual' | 'monthly';
 }): { allowed: boolean; reason: string } {
   const proposed = roundMoney(input.proposedCtc);
   if (proposed <= 0) return { allowed: false, reason: 'Enter the offered CTC.' };
@@ -2391,7 +2393,9 @@ export function canReleaseOffer(input: {
     if (proposed > approvedCtc) {
       return {
         allowed: false,
-        reason: `The offered CTC exceeds the approved ${hrCurrency(approvedCtc)}. Raise a fresh compensation approval.`,
+        reason: `The offered CTC exceeds the approved ${
+          input.ctcBasis === 'monthly' ? `${hrCurrency(Math.round(approvedCtc / 12))} a month` : hrCurrency(approvedCtc)
+        }. Raise a fresh compensation approval.`,
       };
     }
     return { allowed: true, reason: '' };

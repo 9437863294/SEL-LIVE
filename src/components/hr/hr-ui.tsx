@@ -9,6 +9,8 @@ import type { StatusTone } from '@/components/shared/status-badge';
 import { cn } from '@/lib/utils';
 import { hrCurrency, type RequirementPriority } from '@/lib/hr-requirement';
 import { personSubtitle, resolveDesignation, type PersonLike } from '@/lib/people-directory';
+import { ctcInBasis, ctcPeriodShort } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 
 /**
  * Presentation primitives shared across the HR screens.
@@ -96,6 +98,50 @@ export function SensitiveMoney({
     );
   }
   return <Money value={value} exact={exact} className={className} />;
+}
+
+/**
+ * A CTC figure in the basis HR Settings › Compensation chose: the stored annual figure, or a
+ * twelfth of it, with a quiet "/yr" or "/mo" so nobody has to guess which. Pass `period={false}`
+ * where the label beside it already says.
+ */
+export function Ctc({
+  value,
+  exact = false,
+  period = true,
+  className,
+}: {
+  value: number | undefined | null;
+  exact?: boolean;
+  period?: boolean;
+  className?: string;
+}) {
+  const basis = useHrCtcBasis();
+  if (!(Number(value) > 0)) return <Money value={value} exact={exact} className={className} />;
+  return (
+    <span className={cn('whitespace-nowrap', className)}>
+      <Money value={ctcInBasis(value, basis)} exact={exact} />
+      {period && <span className="ml-0.5 text-[0.85em] font-normal text-muted-foreground">{ctcPeriodShort(basis)}</span>}
+    </span>
+  );
+}
+
+/** `Ctc` for holders of the sensitive-data permission only; everyone else sees the mask (rule 63.12). */
+export function SensitiveCtc({
+  value,
+  canView,
+  exact = false,
+  period = true,
+  className,
+}: {
+  value: number | undefined | null;
+  canView: boolean;
+  exact?: boolean;
+  period?: boolean;
+  className?: string;
+}) {
+  if (!canView) return <SensitiveMoney value={value} canView={false} className={className} />;
+  return <Ctc value={value} exact={exact} period={period} className={className} />;
 }
 
 export function HrLoader({ label }: { label?: string }) {

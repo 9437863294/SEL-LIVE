@@ -59,6 +59,8 @@ import {
 import { HR_PERSON_TRIGGER, HrAlertNotice, HrLoader, HrPersonOption } from './hr-ui';
 import { HrSuggestInput, HrTagInput } from './hr-multi-picker';
 import { HrAdornedInput } from './hr-form-kit';
+import { ctcFromInputText, ctcInputText, ctcLabelInBasis, ctcPeriodWords, ctcToAnnual } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { REQUIREMENT_FORM, type RequirementFieldKey } from '@/lib/hr-fields/requirement';
 import { onePerPerson, personJobTitle } from '@/lib/people-directory';
@@ -292,6 +294,8 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   const { rows: allRequirements } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
   // HR's choices per field (Settings › Form fields): shown, required, label, help.
   const fields = useHrFormFields(settings, REQUIREMENT_FORM);
+  // The CTC, the band and the ceiling are typed in the basis HR Settings › Compensation chose; saved annual.
+  const ctcBasis = useHrCtcBasis();
   // Off, a submitted requirement is approved at once and goes straight to recruiter assignment.
   const approvalsOn = settings.approvals.enabled !== false;
 
@@ -394,10 +398,10 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
         certifications: fromList(requirement.skills?.certifications),
         softwareKnowledge: fromList(requirement.skills?.softwareKnowledge),
         equipmentExperience: fromList(requirement.skills?.equipmentExperience),
-        expectedCtc: requirement.budget?.expectedCtc ? String(requirement.budget.expectedCtc) : '',
-        bandMin: requirement.budget?.bandMin ? String(requirement.budget.bandMin) : '',
-        bandMax: requirement.budget?.bandMax ? String(requirement.budget.bandMax) : '',
-        maximumApprovedCtc: requirement.budget?.maximumApprovedCtc ? String(requirement.budget.maximumApprovedCtc) : '',
+        expectedCtc: ctcInputText(requirement.budget?.expectedCtc, ctcBasis),
+        bandMin: ctcInputText(requirement.budget?.bandMin, ctcBasis),
+        bandMax: ctcInputText(requirement.budget?.bandMax, ctcBasis),
+        maximumApprovedCtc: ctcInputText(requirement.budget?.maximumApprovedCtc, ctcBasis),
         costCentre: requirement.budget?.costCentre || '',
         budgetAvailable: requirement.budget?.budgetAvailable !== false,
         businessJustification: requirement.justification?.businessJustification || '',
@@ -413,7 +417,7 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
     return () => {
       cancelled = true;
     };
-  }, [requirementId, router, toast]);
+  }, [requirementId, router, toast, ctcBasis]);
 
   /* ---------- defaults from the signed-in user and the grade master ---------- */
 
@@ -431,11 +435,11 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
     if (band.max > 0) {
       setForm(prev => ({
         ...prev,
-        bandMin: prev.bandMin && prev.grade === form.grade ? prev.bandMin : band.min ? String(band.min) : '',
-        bandMax: prev.bandMax && prev.grade === form.grade ? prev.bandMax : String(band.max),
+        bandMin: prev.bandMin && prev.grade === form.grade ? prev.bandMin : ctcInputText(band.min, ctcBasis),
+        bandMax: prev.bandMax && prev.grade === form.grade ? prev.bandMax : ctcInputText(band.max, ctcBasis),
       }));
     }
-  }, [form.grade, settings]);
+  }, [form.grade, settings, ctcBasis]);
 
   /* ---------- derived ---------- */
 
@@ -504,12 +508,12 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
   const bandCheck = useMemo(
     () =>
       evaluateCtcAgainstBand({
-        proposedCtc: Number(form.expectedCtc) || 0,
-        bandMin: Number(form.bandMin) || 0,
-        bandMax: Number(form.bandMax) || 0,
+        proposedCtc: ctcToAnnual(form.expectedCtc, ctcBasis),
+        bandMin: ctcToAnnual(form.bandMin, ctcBasis),
+        bandMax: ctcToAnnual(form.bandMax, ctcBasis),
         tolerancePercent: settings.compensation.tolerancePercent,
       }),
-    [form.expectedCtc, form.bandMin, form.bandMax, settings.compensation.tolerancePercent],
+    [form.expectedCtc, form.bandMin, form.bandMax, settings.compensation.tolerancePercent, ctcBasis],
   );
 
   /** Spec section 11 — advisory, never blocking. */
@@ -561,12 +565,16 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
     const owner = users.find(row => row.id === form.requirementOwnerId);
     const reportingTo = users.find(row => row.id === form.reportingToId);
 
+    // Back to the annual figures. A figure still showing what it was loaded (or the grade's band)
+    // as, rounded to a month, keeps that figure exactly.
+    const gradeBand = ctcBandForGrade(settings, form.grade);
+    const annual = (text: string, previous?: number) => ctcFromInputText(text, ctcBasis, previous) || 0;
     const budget: RequirementBudget = {
       budgetedGrade: form.grade,
-      bandMin: Number(form.bandMin) || 0,
-      bandMax: Number(form.bandMax) || 0,
-      expectedCtc: Number(form.expectedCtc) || 0,
-      maximumApprovedCtc: Number(form.maximumApprovedCtc) || 0,
+      bandMin: annual(form.bandMin, existing?.budget?.bandMin || gradeBand.min),
+      bandMax: annual(form.bandMax, existing?.budget?.bandMax || gradeBand.max),
+      expectedCtc: annual(form.expectedCtc, existing?.budget?.expectedCtc),
+      maximumApprovedCtc: annual(form.maximumApprovedCtc, existing?.budget?.maximumApprovedCtc),
       costCentre: form.costCentre,
       budgetAvailable: form.budgetAvailable,
     };
@@ -854,10 +862,10 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
     { label: 'Positions', value: quantity > 0 ? String(quantity) : '', shown: true },
     { label: 'Priority', value: form.priority, shown: fields.shows('priority') },
     { label: 'Joining date', value: dayLabel(form.requiredJoiningDate), shown: fields.shows('requiredJoiningDate') },
-    { label: 'Expected annual CTC', value: expectedCtc > 0 ? rupees(expectedCtc) : '', shown: fields.shows('expectedCtc') },
+    { label: ctcLabelInBasis('Expected annual CTC', ctcBasis), value: expectedCtc > 0 ? rupees(expectedCtc) : '', shown: fields.shows('expectedCtc') },
     // The total is the budget step's "annual manpower cost", which only salary visibility shows.
     {
-      label: 'Total annual CTC',
+      label: ctcLabelInBasis('Total annual CTC', ctcBasis),
       value: expectedCtc > 0 && quantity > 0 ? rupees(expectedCtc * quantity) : '',
       shown: fields.shows('expectedCtc') && permissions.canViewSalary,
     },
@@ -1405,18 +1413,20 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                 )}
                 {!budgetShown && <p className="text-xs text-muted-foreground sm:col-span-2">Nothing to fill in on this step.</p>}
                 <HrControlledField setting={fields.field('expectedCtc')}>
-                  <Input type="number" inputMode="decimal" value={form.expectedCtc} onChange={event => set('expectedCtc', event.target.value)} />
+                  <HrAdornedInput prefix="₹" suffix={ctcPeriodWords(ctcBasis)} type="number" inputMode="decimal" value={form.expectedCtc} onChange={event => set('expectedCtc', event.target.value)} />
                 </HrControlledField>
                 {permissions.canViewSalary && (
                   <>
                     <HrControlledField setting={fields.field('bandMin')}>
-                      <Input type="number" inputMode="decimal" value={form.bandMin} onChange={event => set('bandMin', event.target.value)} />
+                      <HrAdornedInput prefix="₹" suffix={ctcPeriodWords(ctcBasis)} type="number" inputMode="decimal" value={form.bandMin} onChange={event => set('bandMin', event.target.value)} />
                     </HrControlledField>
                     <HrControlledField setting={fields.field('bandMax')}>
-                      <Input type="number" inputMode="decimal" value={form.bandMax} onChange={event => set('bandMax', event.target.value)} />
+                      <HrAdornedInput prefix="₹" suffix={ctcPeriodWords(ctcBasis)} type="number" inputMode="decimal" value={form.bandMax} onChange={event => set('bandMax', event.target.value)} />
                     </HrControlledField>
                     <HrControlledField setting={fields.field('maximumApprovedCtc')}>
-                      <Input
+                      <HrAdornedInput
+                        prefix="₹"
+                        suffix={ctcPeriodWords(ctcBasis)}
                         type="number"
                         inputMode="decimal"
                         value={form.maximumApprovedCtc}
@@ -1458,7 +1468,7 @@ export default function RequirementForm({ requirementId }: { requirementId?: str
                     )}
                     {Number(form.requestedQuantity) > 1 && permissions.canViewSalary && (
                       <p className="text-xs text-muted-foreground">
-                        Annual manpower cost at {form.requestedQuantity} positions:{' '}
+                        {ctcLabelInBasis('Annual manpower cost', ctcBasis)} at {form.requestedQuantity} positions:{' '}
                         <span className="font-semibold text-slate-700">
                           {hrCurrency(Number(form.expectedCtc) * Number(form.requestedQuantity))}
                         </span>

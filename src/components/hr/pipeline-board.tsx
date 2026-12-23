@@ -75,6 +75,9 @@ import {
 import { PIPELINE_ADD_CANDIDATE_FORM, PIPELINE_EXIT_FORM, PIPELINE_SCREENING_FORM } from '@/lib/hr-fields/pipeline';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import { HrDataList, HrEmptyState, HrLoader, hrBadgeTone, type HrListColumn } from './hr-ui';
+import { ctcFromInputText, ctcInputText, ctcPeriodWords } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
+import { HrAdornedInput } from './hr-form-kit';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import {
   HR_DIALOG_FIELD,
@@ -1115,6 +1118,8 @@ function ScreeningDialog({
   const { toast } = useToast();
   const fields = useHrFormFields(settings, PIPELINE_SCREENING_FORM);
   const permissions = useHrPermissions();
+  // CTC typed in the basis HR Settings › Compensation chose; recorded as the annual figure.
+  const ctcBasis = useHrCtcBasis();
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
     qualificationMatch: true,
@@ -1173,8 +1178,8 @@ function ScreeningDialog({
           qualificationMatch: form.qualificationMatch,
           experienceMatch: form.experienceMatch,
           skillMatch: form.skillMatch,
-          currentCtc: Number(form.currentCtc) || candidate?.currentCtc || 0,
-          expectedCtc: Number(form.expectedCtc) || candidate?.expectedCtc || 0,
+          currentCtc: ctcFromInputText(form.currentCtc, ctcBasis) || candidate?.currentCtc || 0,
+          expectedCtc: ctcFromInputText(form.expectedCtc, ctcBasis) || candidate?.expectedCtc || 0,
           noticePeriodDays: Number(form.noticePeriodDays) || candidate?.noticePeriodDays || 0,
           locationWilling: form.locationWilling,
           siteWilling: form.siteWilling,
@@ -1290,23 +1295,27 @@ function ScreeningDialog({
         hidden={!showsPay}
       >
         <HrControlledField setting={fields.field('currentCtc')}>
-          <Input
+          <HrAdornedInput
+            prefix="₹"
+            suffix={ctcPeriodWords(ctcBasis)}
             type="number"
             inputMode="decimal"
             className={HR_DIALOG_FIELD}
             value={form.currentCtc}
             onChange={event => set('currentCtc', event.target.value)}
-            placeholder={candidate?.currentCtc ? String(candidate.currentCtc) : ''}
+            placeholder={ctcInputText(candidate?.currentCtc, ctcBasis)}
           />
         </HrControlledField>
         <HrControlledField setting={fields.field('expectedCtc')}>
-          <Input
+          <HrAdornedInput
+            prefix="₹"
+            suffix={ctcPeriodWords(ctcBasis)}
             type="number"
             inputMode="decimal"
             className={HR_DIALOG_FIELD}
             value={form.expectedCtc}
             onChange={event => set('expectedCtc', event.target.value)}
-            placeholder={candidate?.expectedCtc ? String(candidate.expectedCtc) : ''}
+            placeholder={ctcInputText(candidate?.expectedCtc, ctcBasis)}
           />
         </HrControlledField>
         <HrControlledField setting={fields.field('noticePeriodDays')}>

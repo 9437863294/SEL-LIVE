@@ -87,6 +87,8 @@ import {
   REQUIREMENT_CLOSE_FORM,
   REQUIREMENT_HOLD_FORM,
 } from '@/lib/hr-fields/requirement-actions';
+import { ctcLabelInBasis, ctcRangeText } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
 import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
@@ -102,6 +104,7 @@ import {
   HrLoader,
   HrSection,
   Money,
+  SensitiveCtc,
   SensitiveMoney,
   hrBadgeTone,
   hrPriorityBadgeTone,
@@ -134,6 +137,7 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
   const router = useRouter();
   const { settings, users, actor, departments, projects, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const ctcBasis = useHrCtcBasis();
 
   const { rows: requirements, loading } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
   const { rows: applications } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
@@ -594,15 +598,15 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
               <HrSection title="Budget" description="Spec section 9.">
                 <div className="grid grid-cols-2 gap-3">
                   <HrField label="Expected CTC">
-                    <SensitiveMoney value={requirement.budget?.expectedCtc} canView={permissions.canViewSalary} />
+                    <SensitiveCtc value={requirement.budget?.expectedCtc} canView={permissions.canViewSalary} />
                   </HrField>
                   <HrField label="Approved band">
                     {permissions.canViewSalary && requirement.budget?.bandMax
-                      ? `${hrCurrency(requirement.budget.bandMin)} – ${hrCurrency(requirement.budget.bandMax)}`
+                      ? ctcRangeText(requirement.budget.bandMin, requirement.budget.bandMax, ctcBasis)
                       : '₹ ••••'}
                   </HrField>
-                  <HrField label="Annual manpower cost">
-                    <SensitiveMoney
+                  <HrField label={ctcLabelInBasis('Annual manpower cost', ctcBasis)}>
+                    <SensitiveCtc
                       value={(requirement.budget?.expectedCtc || 0) * requirement.requestedQuantity}
                       canView={permissions.canViewSalary}
                     />

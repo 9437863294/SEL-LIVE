@@ -93,10 +93,14 @@ export interface HrFormFields<K extends string> {
   missing: (values: Partial<Record<K, unknown>>) => string | null;
 }
 
-/** The accessor a form uses: every field of `form` as HR configured it. */
+/**
+ * The accessor a form uses: every field of `form` as HR configured it. `relabel` rewords a label
+ * after HR's own choice is applied — the CTC fields follow the CTC basis this way.
+ */
 export function hrFormFields<K extends string>(
   overrides: HrFieldOverrides | undefined | null,
   form: HrFormDef<K>,
+  relabel?: (key: K, label: string) => string,
 ): HrFormFields<K> {
   const stored = (overrides || {})[form.key] || {};
   const byKey = new Map<string, HrFieldDef<K>>(form.fields.map(def => [def.key, def]));
@@ -105,7 +109,9 @@ export function hrFormFields<K extends string>(
   const field = (key: K): HrFieldSetting => {
     const hit = cache.get(key);
     if (hit) return hit;
-    const setting = resolveHrField(byKey.get(key), stored[key], key);
+    const resolved = resolveHrField(byKey.get(key), stored[key], key);
+    const label = relabel ? relabel(key, resolved.label) : resolved.label;
+    const setting = label === resolved.label ? resolved : { ...resolved, label };
     cache.set(key, setting);
     return setting;
   };

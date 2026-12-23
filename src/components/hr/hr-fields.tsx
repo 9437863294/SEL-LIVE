@@ -5,6 +5,8 @@ import { Label } from '@/components/ui/label';
 import { InfoTip } from '@/components/shared/info-tip';
 import { hrFormFields, type HrFieldSetting, type HrFormDef, type HrFormFields } from '@/lib/hr-field-control';
 import type { HrSettings } from '@/lib/hr-requirement';
+import { ctcLabelInBasis } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import { cn } from '@/lib/utils';
 
 /**
@@ -25,7 +27,15 @@ import { cn } from '@/lib/utils';
 
 export function useHrFormFields<K extends string>(settings: Pick<HrSettings, 'fields'>, form: HrFormDef<K>): HrFormFields<K> {
   const overrides = settings.fields;
-  return useMemo(() => hrFormFields(overrides, form), [overrides, form]);
+  const ctcBasis = useHrCtcBasis();
+  return useMemo(
+    () =>
+      hrFormFields(overrides, form, (key, label) =>
+        // "Proposed CTC (annual)" reads "(monthly)" when HR Settings › Compensation says so.
+        /ctc/i.test(key) ? ctcLabelInBasis(label, ctcBasis) : label,
+      ),
+    [overrides, form, ctcBasis],
+  );
 }
 
 /**

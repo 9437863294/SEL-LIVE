@@ -49,6 +49,8 @@ import {
 } from '@/lib/hr-requirement';
 import { HrControlError, createCandidate, setCandidateDoNotHire, updateCandidate } from '@/lib/hr-requirement-service';
 import { candidateProfileChanges, type CandidateProfilePatch } from '@/lib/hr-candidate-edit';
+import { ctcFromInputText, ctcInBasis, ctcInputText, ctcPeriodWords, type HrCtcBasis } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import { CANDIDATE_DO_NOT_HIRE_FORM, CANDIDATE_FORM } from '@/lib/hr-fields/candidate';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
@@ -79,7 +81,7 @@ import {
   HrDataList,
   HrEmptyState,
   HrLoader,
-  SensitiveMoney,
+  SensitiveCtc,
   type HrListColumn,
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
@@ -360,7 +362,7 @@ export default function CandidateDatabase() {
       header: 'Expected CTC',
       align: 'right',
       className: 'hidden lg:table-cell',
-      cell: row => <SensitiveMoney value={row.expectedCtc} canView={permissions.canViewSalary} />,
+      cell: row => <SensitiveCtc value={row.expectedCtc} canView={permissions.canViewSalary} />,
     },
     { header: 'Notice', className: 'hidden xl:table-cell', cell: row => noticePill(row.noticePeriodDays) },
     { header: 'Source', className: 'hidden xl:table-cell', cell: row => row.source },
@@ -553,7 +555,7 @@ export default function CandidateDatabase() {
                   <div>
                     <dt className="text-[11px] text-[#68738a]">Expected CTC</dt>
                     <dd className="font-semibold">
-                      <SensitiveMoney value={row.expectedCtc} canView={permissions.canViewSalary} />
+                      <SensitiveCtc value={row.expectedCtc} canView={permissions.canViewSalary} />
                     </dd>
                   </div>
                   <div>
@@ -630,9 +632,13 @@ function DialogAdornedInput({ className, ...props }: ComponentProps<typeof HrAdo
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** The form's text values: blank for a new candidate, the profile as it stands for an edit. */
-function candidateFormValues(candidate?: Candidate | null) {
+/**
+ * The form's text values: blank for a new candidate, the profile as it stands for an edit. CTC is
+ * shown in the basis HR Settings › Compensation chose (stored annual).
+ */
+function candidateFormValues(candidate?: Candidate | null, ctcBasis: HrCtcBasis = 'annual') {
   const text = (value: string | number | undefined | null) => (value === undefined || value === null ? '' : String(value));
+  const ctc = (value: number | undefined | null) => (value === undefined || value === null ? '' : String(ctcInBasis(value, ctcBasis)));
   return {
     name: text(candidate?.name),
     mobile: text(candidate?.mobile),
@@ -644,8 +650,8 @@ function candidateFormValues(candidate?: Candidate | null) {
     address: text(candidate?.address),
     totalExperienceYears: text(candidate?.totalExperienceYears),
     relevantExperienceYears: text(candidate?.relevantExperienceYears),
-    currentCtc: text(candidate?.currentCtc),
-    expectedCtc: text(candidate?.expectedCtc),
+    currentCtc: ctc(candidate?.currentCtc),
+    expectedCtc: ctc(candidate?.expectedCtc),
     noticePeriodDays: text(candidate?.noticePeriodDays),
     qualification: text(candidate?.qualification),
     specialization: text(candidate?.specialization),
@@ -701,13 +707,14 @@ export function CandidateFormDialog({
   const { actor } = useHrConfig();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, CANDIDATE_FORM);
+  const ctcBasis = useHrCtcBasis();
   const editing = Boolean(candidate);
   // createCandidate refuses a candidate with neither a mobile nor an email, so Mobile stays on the
   // form when HR hides both.
   const showMobile = fields.shows('mobile') || !fields.shows('email');
   const [resume, setResume] = useState<UploadedResume | null>(() => candidateResume(candidate));
   const [resumeUploading, setResumeUploading] = useState(false);
-  const [form, setForm] = useState(() => candidateFormValues(candidate));
+  const [form, setForm] = useState(() => candidateFormValues(candidate, ctcBasis));
   const [saving, setSaving] = useState(false);
 
   // An edit opens on the profile as it is now, not as it was when the page loaded.
@@ -715,7 +722,7 @@ export function CandidateFormDialog({
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open && candidate) {
-      setForm(candidateFormValues(candidate));
+      setForm(candidateFormValues(candidate, ctcBasis));
       setResume(candidateResume(candidate));
     }
   }
@@ -770,7 +777,13 @@ export function CandidateFormDialog({
       for (const key of scanNotice?.filled ?? []) {
         if (base[key] === scanNotice?.values[key]) base[key] = '';
       }
-      const result = fillFormFromScan(base, scan, canFill);
+      // The scan reads CTC as the annual figure; the boxes take it in the chosen basis.
+      const inBasis = (value: string) => (value ? ctcInputText(value, ctcBasis) : '');
+      const result = fillFormFromScan(
+        base,
+        { ...scan, currentCtc: inBasis(scan.currentCtc), expectedCtc: inBasis(scan.expectedCtc) },
+        canFill,
+      );
       setForm(result.form);
       setScannedFileId(uploaded.resumeFileId);
       setScanNotice({
@@ -866,8 +879,8 @@ export function CandidateFormDialog({
     noticePeriodDays: typedNumber(form.noticePeriodDays),
     totalExperienceYears: typedNumber(form.totalExperienceYears),
     relevantExperienceYears: typedNumber(form.relevantExperienceYears),
-    currentCtc: typedNumber(form.currentCtc),
-    expectedCtc: typedNumber(form.expectedCtc),
+    currentCtc: ctcFromInputText(form.currentCtc, ctcBasis, candidate?.currentCtc),
+    expectedCtc: ctcFromInputText(form.expectedCtc, ctcBasis, candidate?.expectedCtc),
     qualification: form.qualification.trim(),
     specialization: form.specialization.trim(),
     skills,
@@ -885,11 +898,13 @@ export function CandidateFormDialog({
   /** Clear form (adding) or Undo changes (editing): back to blank, or to the profile as saved. */
   const canClear = editing ? !unchanged : Boolean(resume) || scanNotice !== null || JSON.stringify(form) !== BLANK_CANDIDATE_FORM;
   const clearForm = () => {
-    setForm(candidateFormValues(candidate));
+    setForm(candidateFormValues(candidate, ctcBasis));
     setResume(candidateResume(candidate));
     setScanNotice(null);
     setScannedFileId('');
   };
+  // Asked first: a scanned or typed form is a lot to lose to one click.
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const submit = async () => {
     if (!actor) {
@@ -920,8 +935,8 @@ export function CandidateFormDialog({
           address: form.address.trim() || undefined,
           totalExperienceYears: Number(form.totalExperienceYears) || undefined,
           relevantExperienceYears: Number(form.relevantExperienceYears) || undefined,
-          currentCtc: Number(form.currentCtc) || undefined,
-          expectedCtc: Number(form.expectedCtc) || undefined,
+          currentCtc: ctcFromInputText(form.currentCtc, ctcBasis) || undefined,
+          expectedCtc: ctcFromInputText(form.expectedCtc, ctcBasis) || undefined,
           noticePeriodDays: Number(form.noticePeriodDays) || undefined,
           qualification: form.qualification || undefined,
           specialization: form.specialization || undefined,
@@ -1011,7 +1026,7 @@ export function CandidateFormDialog({
           {fields.shows('currentLocation') && <HrGlanceRow label="Location" value={form.currentLocation.trim()} />}
           {fields.shows('totalExperienceYears') && <HrGlanceRow label="Experience" value={totalYears ? plural(totalYears, 'year', 'years') : ''} />}
           {fields.shows('noticePeriodDays') && <HrGlanceRow label="Notice" value={noticeDays ? plural(noticeDays, 'day', 'days') : ''} />}
-          {fields.shows('expectedCtc') && <HrGlanceRow label="Expected CTC" value={expectedCtc ? `₹${expectedCtc.toLocaleString('en-IN')}` : ''} />}
+          {fields.shows('expectedCtc') && <HrGlanceRow label="Expected CTC" value={expectedCtc ? `₹${expectedCtc.toLocaleString('en-IN')} ${ctcPeriodWords(ctcBasis)}` : ''} />}
           {fields.shows('source') && <HrGlanceRow label="Source" value={form.source} />}
           {fields.shows('resume') && <HrGlanceRow label="Resume" value={resume?.resumeFileName || (form.resumeUrl.trim() ? 'Link added' : '')} />}
         </div>
@@ -1023,6 +1038,7 @@ export function CandidateFormDialog({
   );
 
   return (
+    <>
     <HrThemedDialog
       open={open}
       onOpenChange={onOpenChange}
@@ -1050,7 +1066,7 @@ export function CandidateFormDialog({
               variant="ghost"
               disabled={saving || scanning || resumeUploading}
               className="gap-1.5 text-[#6b6d85]"
-              onClick={clearForm}
+              onClick={() => setConfirmClear(true)}
             >
               {editing ? <RotateCcw className="h-4 w-4" aria-hidden="true" /> : <Eraser className="h-4 w-4" aria-hidden="true" />}
               {editing ? 'Undo changes' : 'Clear form'}
@@ -1252,7 +1268,7 @@ export function CandidateFormDialog({
           <HrControlledField setting={fields.field('currentCtc')}>
             <DialogAdornedInput
               prefix="₹"
-              suffix="a year"
+              suffix={ctcPeriodWords(ctcBasis)}
               type="number"
               inputMode="numeric"
               value={form.currentCtc}
@@ -1262,7 +1278,7 @@ export function CandidateFormDialog({
           <HrControlledField setting={fields.field('expectedCtc')}>
             <DialogAdornedInput
               prefix="₹"
-              suffix="a year"
+              suffix={ctcPeriodWords(ctcBasis)}
               type="number"
               inputMode="numeric"
               value={form.expectedCtc}
@@ -1328,6 +1344,45 @@ export function CandidateFormDialog({
         </HrDialogSection>
       </HrDialogSections>
     </HrThemedDialog>
+
+    <HrThemedDialog
+      open={confirmClear}
+      onOpenChange={setConfirmClear}
+      eyebrow="PEOPLE & CULTURE · TALENT ACQUISITION"
+      title={editing ? 'Undo your changes?' : 'Clear the form?'}
+      subtitle={editing ? 'The form goes back to the profile as it is saved.' : 'Start again from a blank form.'}
+      size="sm"
+      message="This cannot be undone."
+      messageTone="warn"
+      actions={
+        <>
+          <Button type="button" variant="outline" onClick={() => setConfirmClear(false)}>
+            Keep it
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            className="gap-1.5"
+            onClick={() => {
+              clearForm();
+              setConfirmClear(false);
+            }}
+          >
+            {editing ? <RotateCcw className="h-4 w-4" aria-hidden="true" /> : <Eraser className="h-4 w-4" aria-hidden="true" />}
+            {editing ? 'Undo changes' : 'Clear form'}
+          </Button>
+        </>
+      }
+    >
+      <HrDialogSection tone="rose" icon={editing ? RotateCcw : Eraser} title={editing ? 'What goes back' : 'What is cleared'} columns={1}>
+        <p className="text-sm text-[#59536e]">
+          {editing
+            ? `${plural(changedFields.length, 'change', 'changes')} you have not saved ${changedFields.length === 1 ? 'is' : 'are'} undone.`
+            : `Every field${resume ? ', the attached resume' : ''}${scanNotice ? ' and what the scan filled' : ''} ${resume || scanNotice ? 'are' : 'is'} cleared. The candidate has not been added yet.`}
+        </p>
+      </HrDialogSection>
+    </HrThemedDialog>
+    </>
   );
 }
 

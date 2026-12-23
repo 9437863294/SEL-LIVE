@@ -1,5 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 import type { HrFieldOverrides } from './hr-field-control';
+import type { HrCtcBasis } from './hr-ctc';
 import {
   DEFAULT_APPOINTMENT_LETTER_TEMPLATE,
   DEFAULT_OFFER_LETTER_TEMPLATE,
@@ -1218,6 +1219,11 @@ export interface HrSettings {
   };
   compensation: {
     /**
+     * Whether CTC is typed and shown as the annual or the monthly figure (see hr-ctc.ts). Stored
+     * figures are always annual; this changes only the screens.
+     */
+    ctcBasis: HrCtcBasis;
+    /**
      * Compensation approval on or off. Off, a proposal above the band is still flagged, but it is
      * approved at the proposed CTC and the offer can go out up to that figure.
      */
@@ -1565,6 +1571,7 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     escalationEnabled: true,
   },
   compensation: {
+    ctcBasis: 'annual',
     approvalEnabled: true,
     tolerancePercent: 0,
     approvalStages: DEFAULT_COMPENSATION_APPROVAL_STAGES,

@@ -28,7 +28,6 @@ import {
   annualManpowerCost,
   dayDifference,
   findDuplicateRequirements,
-  hrCurrency,
   hrStatusLabel,
   type ApprovalAction,
   type CompensationApproval,
@@ -37,13 +36,15 @@ import {
 } from '@/lib/hr-requirement';
 import { HrControlError, actOnRequirement } from '@/lib/hr-requirement-service';
 import { personOptionLabel } from '@/lib/people-directory';
+import { ctcLabelInBasis, ctcRangeText } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import {
   HrAlertNotice,
   HrEmptyState,
   HrField,
   HrLoader,
   HrSection,
-  SensitiveMoney,
+  SensitiveCtc,
   hrBadgeTone,
   hrPriorityBadgeTone,
 } from './hr-ui';
@@ -196,6 +197,7 @@ function ApprovalCard({
    * approver's buttons follow HR's action settings, not a role permission they may not hold.
    */
   const offers = (action: ApprovalAction) => approvalActionAllowed(action, allowedActions);
+  const ctcBasis = useHrCtcBasis();
 
   const similar = useMemo(
     () =>
@@ -309,14 +311,14 @@ function ApprovalCard({
             {requirement.slaTargetDays || slaTargets[requirement.priority] || '—'} days
           </HrField>
           <HrField label="Expected CTC">
-            <SensitiveMoney value={requirement.budget?.expectedCtc} canView={canViewSalary} />
+            <SensitiveCtc value={requirement.budget?.expectedCtc} canView={canViewSalary} />
           </HrField>
-          <HrField label="Annual manpower cost">
-            <SensitiveMoney value={annualCost} canView={canViewSalary} />
+          <HrField label={ctcLabelInBasis('Annual manpower cost', ctcBasis)}>
+            <SensitiveCtc value={annualCost} canView={canViewSalary} />
           </HrField>
           <HrField label="Approved band">
             {canViewSalary && requirement.budget?.bandMax
-              ? `${hrCurrency(requirement.budget.bandMin)} – ${hrCurrency(requirement.budget.bandMax)}`
+              ? ctcRangeText(requirement.budget.bandMin, requirement.budget.bandMax, ctcBasis)
               : '₹ ••••'}
           </HrField>
           <HrField label="Routed by">{requirement.approvalRuleName || '—'}</HrField>

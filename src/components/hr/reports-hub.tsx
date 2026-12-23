@@ -38,6 +38,8 @@ import { exportRowsToExcel } from '@/lib/report-excel';
 import { HrEmptyState, HrLoader, HrSection } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HrHeroBanner } from './hr-hero';
+import { ctcInBasis, type HrCtcBasis } from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 
 /**
  * The seventeen reports of spec section 53, from one registry rather than seventeen screens.
@@ -64,6 +66,8 @@ interface ReportContext {
   compensation: CompensationApproval[];
   slaTargets: Record<string, number>;
   pauseOnHold: boolean;
+  /** HR Settings › CTC rules › CTC basis: the CTC columns are in this basis and say so. */
+  ctcBasis: HrCtcBasis;
 }
 
 interface ReportDefinition {
@@ -478,17 +482,20 @@ const REPORTS: ReportDefinition[] = [
     build: context =>
       context.proposals.map(proposal => {
         const offer = context.offers.find(row => row.selectionProposalId === proposal.id);
+        const basis = context.ctcBasis;
+        const per = basis === 'monthly' ? ' (Monthly)' : ' (Annual)';
+        const ctc = (value: number | undefined) => ctcInBasis(value, basis);
         return {
           Candidate: proposal.candidateName,
           Requirement: proposal.requirementNumber || '',
           Designation: proposal.designation,
           Grade: proposal.grade,
-          'Current CTC': proposal.currentCtc || 0,
-          'Budgeted CTC': proposal.budgetedCtc || 0,
-          'Band Maximum': proposal.bandMax || 0,
-          'Proposed CTC': proposal.proposedCtc,
-          'Approved CTC': proposal.approvedCtc || 0,
-          'Offered CTC': offer?.offeredCtc || 0,
+          [`Current CTC${per}`]: ctc(proposal.currentCtc),
+          [`Budgeted CTC${per}`]: ctc(proposal.budgetedCtc),
+          [`Band Maximum${per}`]: ctc(proposal.bandMax),
+          [`Proposed CTC${per}`]: ctc(proposal.proposedCtc),
+          [`Approved CTC${per}`]: ctc(proposal.approvedCtc),
+          [`Offered CTC${per}`]: ctc(offer?.offeredCtc),
           'Variance vs Band %': proposal.ctcVariancePercent || 0,
           'Increase vs Current %': proposal.increasePercent || 0,
           'Compensation Approval': proposal.compensationApprovalStatus
@@ -553,6 +560,7 @@ const REPORTS: ReportDefinition[] = [
 export default function ReportsHub({ slug }: { slug?: string }) {
   const { settings, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
+  const ctcBasis = useHrCtcBasis();
 
   const { rows: requirements, loading } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
   const { rows: applications } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
@@ -579,8 +587,9 @@ export default function ReportsHub({ slug }: { slug?: string }) {
       compensation,
       slaTargets: settings.sla.targets,
       pauseOnHold: settings.sla.pauseOnHold,
+      ctcBasis,
     }),
-    [requirements, applications, offers, joinings, plans, costs, agencies, proposals, compensation, settings],
+    [requirements, applications, offers, joinings, plans, costs, agencies, proposals, compensation, settings, ctcBasis],
   );
 
   const available = useMemo(

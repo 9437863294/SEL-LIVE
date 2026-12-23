@@ -37,6 +37,17 @@ import {
 } from '@/lib/hr-requirement-service';
 import { COMPENSATION_DECISION_FORM, SELECTION_PROPOSAL_FORM } from '@/lib/hr-fields/selection';
 import { cn } from '@/lib/utils';
+import {
+  ctcFromInputText,
+  ctcInputText,
+  ctcLabelInBasis,
+  ctcPeriodWords,
+  ctcRangeText,
+  ctcText,
+  ctcToAnnual,
+  type HrCtcBasis,
+} from '@/lib/hr-ctc';
+import { useHrCtcBasis } from '@/lib/hr-ctc-basis-store';
 import { HrControlledField, useHrFormFields } from './hr-fields';
 import {
   HR_DIALOG_FIELD,
@@ -57,7 +68,7 @@ import {
   HrEmptyState,
   HrField,
   HrLoader,
-  SensitiveMoney,
+  SensitiveCtc,
   hrBadgeTone,
   type HrListColumn,
 } from './hr-ui';
@@ -74,7 +85,7 @@ import { TableCard } from '@/components/shared/table-card';
  * can exist (control rule 63.5). Splitting them across screens is how a proposal sits for a week
  * with nobody realising it is waiting on them.
  *
- * Every CTC figure here routes through `SensitiveMoney`, so a screen that a project HOD can open
+ * Every CTC figure here routes through `SensitiveCtc`, so a screen that a project HOD can open
  * shows them the selection without showing them the salary (control rule 63.12).
  */
 
@@ -167,12 +178,12 @@ export default function SelectionPanel({
       header: 'Current',
       align: 'right',
       className: 'hidden xl:table-cell',
-      cell: row => <SensitiveMoney value={row.currentCtc} canView={permissions.canViewSalary} />,
+      cell: row => <SensitiveCtc value={row.currentCtc} canView={permissions.canViewSalary} />,
     },
     {
       header: 'Proposed',
       align: 'right',
-      cell: row => <SensitiveMoney value={row.proposedCtc} canView={permissions.canViewSalary} />,
+      cell: row => <SensitiveCtc value={row.proposedCtc} canView={permissions.canViewSalary} />,
     },
     {
       header: 'Increase',
@@ -398,6 +409,8 @@ function ProposalDialog({
   const router = useRouter();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, SELECTION_PROPOSAL_FORM);
+  // Typed in the basis HR Settings › Compensation chose; everything below works on the annual figure.
+  const ctcBasis = useHrCtcBasis();
   const [proposedCtc, setProposedCtc] = useState('');
   const [proposedJoiningDate, setProposedJoiningDate] = useState('');
   const [noticePeriodDays, setNoticePeriodDays] = useState('');
@@ -412,19 +425,20 @@ function ProposalDialog({
   const band = requirement ? ctcBandForGrade(settings, requirement.grade) : { min: 0, max: 0 };
   const bandMin = requirement?.budget?.bandMin ?? band.min;
   const bandMax = requirement?.budget?.bandMax ?? band.max;
+  const proposedAnnual = ctcToAnnual(proposedCtc, ctcBasis);
 
   const evaluation = useMemo(
     () =>
       evaluateCtcAgainstBand({
-        proposedCtc: Number(proposedCtc) || 0,
+        proposedCtc: proposedAnnual,
         bandMin,
         bandMax,
         tolerancePercent: settings.compensation.tolerancePercent,
       }),
-    [proposedCtc, bandMin, bandMax, settings.compensation.tolerancePercent],
+    [proposedAnnual, bandMin, bandMax, settings.compensation.tolerancePercent],
   );
 
-  const increase = ctcIncreasePercent(candidate?.currentCtc, Number(proposedCtc) || 0);
+  const increase = ctcIncreasePercent(candidate?.currentCtc, proposedAnnual);
 
   /** Off in HR Settings, an above-band proposal is flagged but approved at the proposed CTC. */
   const compensationApprovalOn = settings.compensation.approvalEnabled !== false;
@@ -435,7 +449,9 @@ function ProposalDialog({
   // Approval off, the figure is the final CTC rather than a proposal — said so unless HR renamed it.
   const ctcSetting = fields.field('proposedCtc');
   const ctcField =
-    !compensationApprovalOn && ctcSetting.label === PROPOSED_CTC_DEFAULT_LABEL ? { ...ctcSetting, label: 'Annual CTC' } : ctcSetting;
+    !compensationApprovalOn && ctcSetting.label === ctcLabelInBasis(PROPOSED_CTC_DEFAULT_LABEL, ctcBasis)
+      ? { ...ctcSetting, label: ctcLabelInBasis('Annual CTC', ctcBasis) }
+      : ctcSetting;
 
   /** The first required field left empty, checked again on save; shown in the footer as it is filled in. */
   const gap = fields.missing({
@@ -446,7 +462,7 @@ function ProposalDialog({
     ...(relocationRequired ? { relocationSupport } : {}),
     specialConditions,
   });
-  const ctcMissing = !(Number(proposedCtc) > 0);
+  const ctcMissing = !(proposedAnnual > 0);
 
   const submit = async () => {
     if (!actor || !application) return;
@@ -459,7 +475,7 @@ function ProposalDialog({
       const result = await createSelectionProposal(
         {
           applicationId: application.id,
-          proposedCtc: Number(proposedCtc) || 0,
+          proposedCtc: proposedAnnual,
           proposedJoiningDate,
           noticePeriodDays: Number(noticePeriodDays) || undefined,
           relocationRequired,
@@ -474,7 +490,7 @@ function ProposalDialog({
         description: result.requiresCompensationApproval
           ? 'Compensation approval has been raised; the offer stays locked until it clears.'
           : !compensationApprovalOn
-            ? `${application.candidateName} is selected at ${hrCurrency(Number(proposedCtc) || 0)} a year${
+            ? `${application.candidateName} is selected at ${ctcText(proposedAnnual, ctcBasis)}${
                 evaluation.requiresApproval ? ', flagged as above band' : ''
               }.`
             : 'The proposal is within band — you can create the offer now.',
@@ -542,15 +558,15 @@ function ProposalDialog({
             line={[requirement?.designation, requirement?.grade].filter(Boolean).join(' · ')}
           />
           <HrDialogAsideCard title="At a glance">
-            <HrGlanceRow label="Current CTC" value={<SensitiveMoney value={candidate?.currentCtc} canView={permissions.canViewSalary} />} />
-            <HrGlanceRow label="Expected CTC" value={<SensitiveMoney value={candidate?.expectedCtc} canView={permissions.canViewSalary} />} />
+            <HrGlanceRow label="Current CTC" value={<SensitiveCtc value={candidate?.currentCtc} canView={permissions.canViewSalary} />} />
+            <HrGlanceRow label="Expected CTC" value={<SensitiveCtc value={candidate?.expectedCtc} canView={permissions.canViewSalary} />} />
             <HrGlanceRow
               label="Budgeted CTC"
-              value={<SensitiveMoney value={requirement?.budget?.expectedCtc} canView={permissions.canViewSalary} />}
+              value={<SensitiveCtc value={requirement?.budget?.expectedCtc} canView={permissions.canViewSalary} />}
             />
             <HrGlanceRow
               label="Approved band"
-              value={permissions.canViewSalary && bandMax > 0 ? `${hrCurrency(bandMin)} – ${hrCurrency(bandMax)}` : '₹ ••••'}
+              value={permissions.canViewSalary && bandMax > 0 ? ctcRangeText(bandMin, bandMax, ctcBasis) : '₹ ••••'}
             />
             <HrGlanceRow label="Interview score" value={application.latestInterviewScore ? `${application.latestInterviewScore}/5` : undefined} />
             <HrGlanceRow label="Panel recommendation" value={application.panelRecommendation} />
@@ -587,7 +603,7 @@ function ProposalDialog({
             <div className="mt-1.5">
               <HrAdornedInput
                 prefix="₹"
-                suffix="a year"
+                suffix={ctcPeriodWords(ctcBasis)}
                 type="number"
                 inputMode="decimal"
                 className={HR_DIALOG_FIELD}
@@ -595,10 +611,10 @@ function ProposalDialog({
                 onChange={event => setProposedCtc(event.target.value)}
               />
             </div>
-            <CtcHint annual={Number(proposedCtc) || 0} currentCtc={candidate?.currentCtc} increase={increase} />
+            <CtcHint annual={proposedAnnual} basis={ctcBasis} currentCtc={candidate?.currentCtc} increase={increase} />
           </HrControlledField>
 
-          {Number(proposedCtc) > 0 && bandMax > 0 && (
+          {proposedAnnual > 0 && bandMax > 0 && (
             evaluation.requiresApproval && !compensationApprovalOn ? (
               <HrAlertNotice tone="amber" title="Above band">
                 The proposed CTC is {evaluation.variancePercent}% above the approved band. The proposal will be
@@ -676,12 +692,22 @@ const FIELD = cn(HR_DIALOG_FIELD, 'mt-1.5');
 
 const PROPOSED_CTC_DEFAULT_LABEL = SELECTION_PROPOSAL_FORM.fields.find(field => field.key === 'proposedCtc')?.label || '';
 
-/** The monthly figure and the change over the current CTC, under a CTC input. */
-function CtcHint({ annual, currentCtc, increase }: { annual: number; currentCtc?: number; increase: number }) {
+/** The same CTC in the other basis, and the change over the current CTC, under a CTC input. */
+function CtcHint({
+  annual,
+  basis,
+  currentCtc,
+  increase,
+}: {
+  annual: number;
+  basis: HrCtcBasis;
+  currentCtc?: number;
+  increase: number;
+}) {
   if (!(annual > 0)) return null;
   return (
     <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-      {hrCurrency(Math.round(annual / 12))} a month
+      {basis === 'monthly' ? `${hrCurrency(annual)} a year` : `${hrCurrency(Math.round(annual / 12))} a month`}
       {currentCtc ? ` · ${increase >= 0 ? 'increase' : 'decrease'} of ${Math.abs(increase)}% over the current CTC` : ''}
     </p>
   );
@@ -705,12 +731,14 @@ function CompensationEntryDialog({
   const { toast } = useToast();
   const router = useRouter();
   const permissions = useHrPermissions();
-  const [annualCtc, setAnnualCtc] = useState(() => (proposal.proposedCtc ? String(proposal.proposedCtc) : ''));
+  // Typed in the basis HR Settings › Compensation chose; saved as the annual figure.
+  const ctcBasis = useHrCtcBasis();
+  const [annualCtc, setAnnualCtc] = useState(() => ctcInputText(proposal.proposedCtc, ctcBasis));
   const [joiningDate, setJoiningDate] = useState(proposal.proposedJoiningDate || '');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const annual = Number(annualCtc) || 0;
+  const annual = ctcFromInputText(annualCtc, ctcBasis, proposal.proposedCtc) || 0;
   const evaluation = evaluateCtcAgainstBand({
     proposedCtc: annual,
     bandMin: proposal.bandMin,
@@ -731,7 +759,7 @@ function CompensationEntryDialog({
       );
       toast({
         title: 'Ready for offer',
-        description: `${proposal.candidateName}: CTC set at ${hrCurrency(annual)} a year${
+        description: `${proposal.candidateName}: CTC set at ${ctcText(annual, ctcBasis)}${
           result.closedApproval ? '; the pending approval was withdrawn' : ''
         }.`,
         action: permissions.can('Add', 'Offers') ? (
@@ -767,7 +795,7 @@ function CompensationEntryDialog({
       }
       size="md"
       preventClose={saving}
-      message={ctcMissing ? 'Annual CTC is required.' : `Ready: once saved, ${proposal.candidateName} is ready for an offer.`}
+      message={ctcMissing ? `${ctcLabelInBasis('Annual CTC', ctcBasis)} is required.` : `Ready: once saved, ${proposal.candidateName} is ready for an offer.`}
       messageTone={ctcMissing ? 'warn' : 'ok'}
       actions={
         <>
@@ -797,16 +825,16 @@ function CompensationEntryDialog({
         <HrDialogSection tone="blue" icon={Wallet} title="On record" columns={1}>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <HrField label="Current CTC">
-              <SensitiveMoney value={proposal.currentCtc} canView={permissions.canViewSalary} />
+              <SensitiveCtc value={proposal.currentCtc} canView={permissions.canViewSalary} />
             </HrField>
             <HrField label="Expected CTC">
-              <SensitiveMoney value={proposal.expectedCtc} canView={permissions.canViewSalary} />
+              <SensitiveCtc value={proposal.expectedCtc} canView={permissions.canViewSalary} />
             </HrField>
             <HrField label="Budgeted CTC">
-              <SensitiveMoney value={proposal.budgetedCtc} canView={permissions.canViewSalary} />
+              <SensitiveCtc value={proposal.budgetedCtc} canView={permissions.canViewSalary} />
             </HrField>
             <HrField label="Approved band">
-              {permissions.canViewSalary && bandMax > 0 ? `${hrCurrency(proposal.bandMin || 0)} – ${hrCurrency(bandMax)}` : '—'}
+              {permissions.canViewSalary && bandMax > 0 ? ctcRangeText(proposal.bandMin || 0, bandMax, ctcBasis) : '—'}
             </HrField>
           </div>
         </HrDialogSection>
@@ -814,15 +842,15 @@ function CompensationEntryDialog({
         <HrDialogSection tone="violet" icon={IndianRupee} title="Compensation">
           <div className="min-w-0">
             <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-700">
-              Annual CTC <span className="text-rose-600">*</span>
-              <InfoTip label="About the annual CTC">
+              {ctcLabelInBasis('Annual CTC', ctcBasis)} <span className="text-rose-600">*</span>
+              <InfoTip label="About this CTC">
                 Compensation approval is switched off in HR Settings › Approvals, so this CTC is final. It is what the offer
                 carries, and an offer cannot go above it.
               </InfoTip>
             </label>
             <HrAdornedInput
               prefix="₹"
-              suffix="a year"
+              suffix={ctcPeriodWords(ctcBasis)}
               type="number"
               inputMode="decimal"
               autoFocus
@@ -830,7 +858,7 @@ function CompensationEntryDialog({
               value={annualCtc}
               onChange={event => setAnnualCtc(event.target.value)}
             />
-            <CtcHint annual={annual} currentCtc={proposal.currentCtc} increase={increase} />
+            <CtcHint annual={annual} basis={ctcBasis} currentCtc={proposal.currentCtc} increase={increase} />
           </div>
           <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-slate-700">Proposed joining date</label>
@@ -887,6 +915,8 @@ function CompensationDecisionDialog({
   const { toast } = useToast();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, COMPENSATION_DECISION_FORM);
+  // An approved figure is typed in the basis HR Settings › Compensation chose.
+  const ctcBasis = useHrCtcBasis();
   const [approvedCtc, setApprovedCtc] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
@@ -910,7 +940,7 @@ function CompensationDecisionDialog({
     setSaving(true);
     try {
       const result = await actOnCompensationApproval(approval.id, action, actor, {
-        approvedCtc: approvedCtc ? Number(approvedCtc) : undefined,
+        approvedCtc: ctcFromInputText(approvedCtc, ctcBasis, approval.proposedCtc),
         remarks,
         context: { roleByUserId: Object.fromEntries(users.map(row => [row.id, row.role || ''])) },
       });
@@ -943,7 +973,7 @@ function CompensationDecisionDialog({
       subtitle={
         <>
           {approval.currentStageLabel} · proposed{' '}
-          {permissions.canViewSalary ? hrCurrency(approval.proposedCtc) : '₹ ••••'}
+          {permissions.canViewSalary ? ctcText(approval.proposedCtc, ctcBasis) : '₹ ••••'}
           {approval.variancePercent ? ` · ${approval.variancePercent}% above band` : ''}
         </>
       }
@@ -971,13 +1001,13 @@ function CompensationDecisionDialog({
       <HrDialogSections>
         <HrDialogSection tone="blue" icon={Wallet} title="The figures">
           <HrField label="Proposed">
-            <SensitiveMoney value={approval.proposedCtc} canView={permissions.canViewSalary} />
+            <SensitiveCtc value={approval.proposedCtc} canView={permissions.canViewSalary} />
           </HrField>
           <HrField label="Budgeted">
-            <SensitiveMoney value={approval.budgetedCtc} canView={permissions.canViewSalary} />
+            <SensitiveCtc value={approval.budgetedCtc} canView={permissions.canViewSalary} />
           </HrField>
           <HrField label="Band maximum">
-            <SensitiveMoney value={approval.bandMax} canView={permissions.canViewSalary} />
+            <SensitiveCtc value={approval.bandMax} canView={permissions.canViewSalary} />
           </HrField>
           <HrField label="Variance">{approval.variancePercent ? `+${approval.variancePercent}%` : '—'}</HrField>
         </HrDialogSection>
@@ -1000,7 +1030,7 @@ function CompensationDecisionDialog({
                 className={FIELD}
                 value={approvedCtc}
                 onChange={event => setApprovedCtc(event.target.value)}
-                placeholder={String(approval.proposedCtc)}
+                placeholder={ctcInputText(approval.proposedCtc, ctcBasis)}
               />
             </HrControlledField>
           )}

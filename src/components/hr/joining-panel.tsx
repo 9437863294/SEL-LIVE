@@ -59,7 +59,7 @@ import {
   HrField,
   HrLoader,
   HrMeter,
-  SensitiveMoney,
+  SensitiveCtc,
   hrBadgeTone,
   type HrListColumn,
 } from './hr-ui';
@@ -226,7 +226,7 @@ export default function JoiningPanel({
       header: 'CTC',
       align: 'right',
       className: 'hidden xl:table-cell',
-      cell: row => <SensitiveMoney value={row.ctc} canView={permissions.canViewSalary} />,
+      cell: row => <SensitiveCtc value={row.ctc} canView={permissions.canViewSalary} />,
     },
     {
       header: 'Employee code',
@@ -762,7 +762,7 @@ function ConfirmJoiningDialog({
             <HrField label="Location">{record.location || '—'}</HrField>
             <HrField label="Reporting to">{record.reportingToName || '—'}</HrField>
             <HrField label="CTC">
-              <SensitiveMoney value={record.ctc} canView={permissions.canViewSalary} />
+              <SensitiveCtc value={record.ctc} canView={permissions.canViewSalary} />
             </HrField>
             <HrField label="Mobile">{candidate?.mobile || '—'}</HrField>
             <HrField label="Email">{candidate?.email || '—'}</HrField>
