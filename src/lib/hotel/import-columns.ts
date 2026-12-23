@@ -1,0 +1,2 @@
+/** The template's columns. Names are matched to the hotel's own lists. */
+export const IMPORT_COLUMNS = ['Asset name', 'Category', 'Subcategory', 'Location', 'Exact location', 'Brand', 'Model', 'Serial number', 'Quantity', 'Unit', 'Condition', 'Purchase date', 'Purchase price', 'Supplier', 'PO number', 'Invoice number', 'Installation date', 'Warranty from', 'Warranty until', 'Useful life (years)', 'Old asset code', 'Remarks'] as const;

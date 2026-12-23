@@ -134,6 +134,17 @@ JOBS=(
   "fleet-digest|/api/fleet/cron/digest|0 8 * * *"
   # Last month's payment report, emailed (also accepted on the 2nd and 3rd as a retry).
   "fleet-monthly-report|/api/fleet/cron/monthly-report|0 6 1 * *"
+  # Hotel Management (docs/hotel-management.md): one route, /api/hotel/cron/<job>; safe to re-run.
+  # Critical complaints and overdue repairs move up a level.
+  "hotel-escalate|/api/hotel/cron/escalate|*/15 * * * *"
+  # Open the work orders that fall due, before the day starts.
+  "hotel-maintenance|/api/hotel/cron/maintenance|30 1 * * *"
+  # Warranty, AMC and low-stock alerts, and automatic purchase requisitions.
+  "hotel-alerts|/api/hotel/cron/alerts|0 7 * * *"
+  "hotel-reminders|/api/hotel/cron/reminders|0 9 * * *"
+  "hotel-daily-summary|/api/hotel/cron/daily-summary|0 20 * * *"
+  "hotel-weekly-report|/api/hotel/cron/weekly-report|30 7 * * 1"
+  "hotel-monthly-report|/api/hotel/cron/monthly-report|0 6 1 * *"
 )
 
 echo

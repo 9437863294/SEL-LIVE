@@ -245,6 +245,18 @@ export function SteeringWheelIcon(props: ModuleIconProps) {
   );
 }
 
+/** Hotel Management — a hotel front with its rooms lit. */
+export function HotelIcon(props: ModuleIconProps) {
+  return (
+    <Base {...props}>
+      <path d="M5 21V4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V21" />
+      <line x1="3" y1="21" x2="21" y2="21" />
+      <path d="M10 21v-4h4v4" />
+      <path d="M9 7h.01M12 7h.01M15 7h.01M9 10.5h.01M12 10.5h.01M15 10.5h.01M9 14h.01M15 14h.01" />
+    </Base>
+  );
+}
+
 /** Store & Stock Management — a stacked, open crate. */
 export function StackedBoxesIcon(props: ModuleIconProps) {
   return (

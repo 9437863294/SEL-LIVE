@@ -44,6 +44,7 @@ export const moduleIcons: Record<string, string> = {
   "Tour, Travel & Expense": "Plane",
   "Office Hub": "CalendarCheck",
   "Mail Hub": "MailOpen",
+  "Hotel Management": "Hotel",
   "Application Update Status": "Workflow",
 };
 
@@ -96,6 +97,8 @@ export const moduleDescriptions: Record<string, string> = {
   "Fixed Deposit Management":
     "Manage FD principal, BG/LC utilisation, availability, maturities, and interest.",
   Insurance: "Manage insurance policies and claims.",
+  "Hotel Management":
+    "Hotel assets, rooms, stock, transfers, repairs, maintenance, warranties and AMCs across every property.",
   "Store & Stock Management": "Manage inventory and stock levels.",
   "Subcontractors Management":
     "Manage subcontractors, work orders, and billing.",
@@ -186,6 +189,8 @@ export function moduleHref(moduleTitle: string): string {
       return "/bank-guarantee";
     case "Fixed Deposit Management":
       return "/fixed-deposit";
+    case "Hotel Management":
+      return "/hotel-management";
     case "Insurance":
       return "/insurance";
     case "Store & Stock Management":

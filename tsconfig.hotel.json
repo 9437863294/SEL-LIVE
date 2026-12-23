@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "node_modules/next/types/global.d.ts",
+    "node_modules/next/image-types/global.d.ts",
+    "src/env.d.ts",
+    "src/lib/hotel/**/*.ts",
+    "src/app/api/hotel/**/*.ts",
+    "src/app/(protected)/hotel-management/**/*.ts",
+    "src/app/(protected)/hotel-management/**/*.tsx",
+    "src/components/hotel/**/*.ts",
+    "src/components/hotel/**/*.tsx"
+  ],
+  "exclude": []
+}

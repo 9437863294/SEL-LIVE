@@ -12,6 +12,7 @@ import {
   EnvelopeSealIcon,
   GearIcon,
   HardHatIcon,
+  HotelIcon,
   IdBadgeIcon,
   KanbanIcon,
   LedgerChartIcon,
@@ -80,6 +81,7 @@ export const moduleIconRegistry: Record<string, ModuleIconEntry> = {
   CalendarCheck: { Icon: CalendarBoardIcon, gradient: "from-indigo-500 to-sky-600" },
   // Mail Hub. Sky-to-indigo, the same accent as the module's own shell.
   MailOpen: { Icon: OpenEnvelopeIcon, gradient: "from-sky-500 to-indigo-600" },
+  Hotel: { Icon: HotelIcon, gradient: "from-teal-500 to-cyan-700" },
   Settings: { Icon: GearIcon, gradient: "from-slate-500 to-slate-700" },
   // Tour, Travel & Expense. Sky/cyan matches the module's own theme (see module-layout-shell.tsx).
   Plane: { Icon: PlaneIcon, gradient: "from-sky-500 to-cyan-600" },

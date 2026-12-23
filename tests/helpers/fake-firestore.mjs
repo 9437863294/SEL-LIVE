@@ -89,6 +89,8 @@ const MATCHERS = {
   in: (field, values) => values.includes(field),
   'array-contains': (field, value) => Array.isArray(field) && field.includes(value),
   '>=': (field, value) => field !== undefined && field !== null && field >= value,
+  '<': (field, value) => field !== undefined && field !== null && field < value,
+  '<=': (field, value) => field !== undefined && field !== null && field <= value,
 };
 
 class Query {

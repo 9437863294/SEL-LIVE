@@ -62,6 +62,14 @@ service cloud.firestore {
         'fleetSettings', 'fleetUploads', 'vehicleManagementTripGeofenceEvents',
         // Once-only markers the scheduled jobs (digest, service due) write.
         'fleetJobRuns',
+        // Hotel Management: every read and write goes through /api/hotel on the Admin SDK
+        // (src/lib/hotel/server), which checks the caller's rights at the record's own hotel.
+        'hotelApprovals', 'hotelAssets', 'hotelCategories', 'hotelContracts', 'hotelCounters',
+        'hotelDisposals', 'hotelHistory', 'hotelJobRuns', 'hotelLocations', 'hotelNotificationLog',
+        'hotelProperties', 'hotelRepairs', 'hotelRequestClaims', 'hotelRoomBlocks', 'hotelRoomTypes',
+        'hotelSavedViews', 'hotelSchedules', 'hotelSettings', 'hotelStockBalances', 'hotelStockDocuments',
+        'hotelStockItems', 'hotelStockLedger', 'hotelTransfers', 'hotelUploads', 'hotelVendorProfiles',
+        'hotelVerifications', 'hotelWarrantyClaims', 'hotelWorkOrders',
         // Master Drawing List: every read and write goes through /api/master-drawing-list on the
         // Admin SDK (src/lib/master-drawing-list/server), which recalculates each item's status.
         'mdl_imports', 'mdl_items', 'mdl_projects', 'mdl_settings',

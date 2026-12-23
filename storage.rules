@@ -114,6 +114,15 @@ service firebase.storage {
       allow read, write: if false;
     }
 
+    // Hotel Management photos, bills and documents: hotel/{organizationId}/…
+    //
+    // Written and read only by the server (Admin SDK): uploaded through POST /api/hotel/uploads and
+    // opened through GET /api/hotel/uploads/[id], which checks the caller may see that hotel. Closed to
+    // clients and kept out of the catch-all below.
+    match /hotel/{allPaths=**} {
+      allow read, write: if false;
+    }
+
     // Master Drawing List round files: master-drawing-list/{list}/{item}/{item|sub-drawing}/…
     //
     // Written and read only by the server (Admin SDK): the Drawing Details dialog uploads through
@@ -170,6 +179,7 @@ service firebase.storage {
         && !allPaths.matches('mail-hub/.*')
         && !allPaths.matches('bill-tracking/.*')
         && !allPaths.matches('fleet/.*')
+        && !allPaths.matches('hotel/.*')
         && !allPaths.matches('master-drawing-list/.*')
         && !allPaths.matches('hr-resumes/.*')
         && !allPaths.matches('branding/.*')

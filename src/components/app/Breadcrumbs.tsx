@@ -29,6 +29,7 @@ export const MODULE_LABELS: Record<string, string> = {
   employee: 'Employee',
   expenses: 'Expenses',
   'fixed-deposit': 'Fixed Deposit Management',
+  'hotel-management': 'Hotel Management',
   hr: 'HR & Recruitment',
   insurance: 'Insurance',
   // The two legacy LC routes only redirect to /letter-of-credit.

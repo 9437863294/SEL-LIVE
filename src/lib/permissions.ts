@@ -998,6 +998,26 @@ export const permissionModules = {
     Reports: ["View", "Export"],
     Settings: ["View", "Manage", "Close Month"],
   },
+  // Hotel Management (docs/hotel-management.md): the same table as src/lib/hotel/access.ts, which the
+  // server checks; tests/hotel-domain.test.mjs keeps the two equal. A grant applies at the hotels whose
+  // team the person is on; "View All Hotels" makes it apply at every hotel. A hotel role (Settings ›
+  // Hotel roles inside the module) works without any of these.
+  "Hotel Management": {
+    "View Module": [],
+    Dashboard: ["View"],
+    Properties: ["View", "Create", "Edit", "Manage Team", "Manage Budget", "View All Hotels"],
+    Assets: ["View", "Create", "Edit", "Export"],
+    "Asset Transfers": ["View", "Transfer Assets", "Approve", "Dispatch", "Receive"],
+    Inventory: ["View", "Edit", "Create", "Receive Stock", "Issue Stock", "Adjust Stock", "Approve"],
+    Repairs: ["View", "Create", "Edit", "Assign", "Approve", "Close Repairs"],
+    Maintenance: ["View", "Edit", "Perform", "Verify"],
+    "Warranty & AMC": ["View", "Edit"],
+    "Service Vendors": ["View", "Edit"],
+    Verification: ["View", "Verify Assets", "Approve"],
+    Disposal: ["View", "Create", "Authorize Disposal"],
+    Reports: ["View", "Export"],
+    Settings: ["View", "Edit"],
+  },
   // Master Drawing List: drawings and documents submitted to the client for approval, revision by
   // revision. Separate from Project Management's BOQ-driven MDL. "All Projects" sees every drawing
   // list; without it a holder sees the lists linked to ERP projects granted to them. Drawings · Edit
