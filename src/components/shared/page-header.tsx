@@ -19,7 +19,7 @@
  */
 
 import Link from 'next/link';
-import type { MouseEventHandler, ReactNode } from 'react';
+import { createContext, useContext, type ComponentType, type MouseEventHandler, type ReactNode } from 'react';
 import { ArrowLeft, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -37,7 +37,7 @@ export interface HeaderMeta {
   hint?: ReactNode;
 }
 
-function isMetaList(meta: PageHeaderProps['meta']): meta is HeaderMeta[] {
+export function isMetaList(meta: PageHeaderProps['meta']): meta is HeaderMeta[] {
   return Array.isArray(meta) && meta.every((entry) => entry !== null && typeof entry === 'object' && 'label' in entry && 'value' in entry);
 }
 
@@ -128,8 +128,20 @@ export interface PageHeaderProps {
   className?: string;
 }
 
+/**
+ * A module's own drawing of the page header, set by its layout. Project Management draws every page
+ * title on its gradient band this way (`project-management/pm-theme.tsx`), without its pages knowing.
+ * `null` — everywhere else — is the standard header below.
+ */
+export const PageHeaderRendererContext = createContext<ComponentType<PageHeaderProps> | null>(null);
+
 /** The top of every page. See the file comment for the layout rules. */
-export function PageHeader({
+export function PageHeader(props: PageHeaderProps) {
+  const Renderer = useContext(PageHeaderRendererContext);
+  return Renderer ? <Renderer {...props} /> : <StandardPageHeader {...props} />;
+}
+
+function StandardPageHeader({
   title,
   icon,
   iconClassName,

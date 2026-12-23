@@ -8,11 +8,18 @@
  * and a monthly view divides by 12 and rounds to the rupee. Switching the setting migrates nothing
  * and can be undone at any time.
  *
- * Pure, so node tests and server code can use it; the browser keeps the live choice in
- * `hr-ctc-basis-store.ts`.
+ * Pure and import-free, so node tests and server code can use it; the browser keeps the live choice
+ * in `hr-ctc-basis-store.ts`.
  */
 
-import { hrCurrency } from './hr-policy';
+/** Rupees, compact past a lakh: the same figures as `hrCurrency` in hr-policy.ts. */
+function compactRupees(value: number): string {
+  const amount = Number(value) || 0;
+  const tenth = (n: number) => Math.round(n * 10) / 10;
+  if (Math.abs(amount) >= 10_000_000) return `₹${tenth(amount / 10_000_000)}Cr`;
+  if (Math.abs(amount) >= 100_000) return `₹${tenth(amount / 100_000)}L`;
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount);
+}
 
 export type HrCtcBasis = 'annual' | 'monthly';
 
@@ -88,7 +95,7 @@ export function ctcText(
   const amount = ctcInBasis(annual, basis);
   const figure = options.exact
     ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount)
-    : hrCurrency(amount);
+    : compactRupees(amount);
   const period = options.period ?? 'words';
   if (period === 'none') return figure;
   return period === 'short' ? `${figure}${ctcPeriodShort(basis)}` : `${figure} ${ctcPeriodWords(basis)}`;

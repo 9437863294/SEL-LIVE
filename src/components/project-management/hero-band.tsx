@@ -16,7 +16,7 @@
  * (the Windows 7 PCs) drops silently.
  */
 
-import type { MouseEvent, ReactNode } from "react";
+import { createContext, useContext, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -98,6 +98,13 @@ export const HERO_BANDS = {
 } as const;
 export type HeroBandColour = keyof typeof HERO_BANDS;
 
+/**
+ * One colouring for every band below it, whatever each screen asked for. Project Management sets it
+ * so its screens share one theme (`pm-theme.tsx`); `null` leaves each screen its own colour, as on
+ * Daily Progress, Tower Progress and the JMC screens Billing Recon hosts.
+ */
+export const HeroBandColourContext = createContext<HeroBandColour | null>(null);
+
 /** The band's own buttons: the white main action, and a translucent second one beside it. */
 export const HERO_PRIMARY_BUTTON = "rounded-xl bg-white font-extrabold text-violet-900 shadow-lg hover:bg-white/90";
 export const HERO_SECONDARY_BUTTON =
@@ -123,7 +130,10 @@ export function HeroBand({
   icon: Icon,
   crumbs,
   title,
+  badge,
+  meta,
   actions,
+  actionsClassName,
   inlineActions = false,
   children,
   band = "violet",
@@ -134,10 +144,15 @@ export function HeroBand({
   icon: LucideIcon;
   /** Where the page sits, nearest last; a `href` makes one a link. */
   crumbs?: readonly HeroCrumb[];
-  title: string;
+  title: ReactNode;
+  /** A status chip or count beside the title. */
+  badge?: ReactNode;
+  /** Short facts under the title. */
+  meta?: ReactNode;
   /** Not shown any more (the user, 2026-11-27): kept so callers that pass one need no change. */
   description?: ReactNode;
   actions?: ReactNode;
+  actionsClassName?: string;
   /** The actions are icon-sized on a phone: keep them on the title's row there, not on a row of their own. */
   inlineActions?: boolean;
   /** A row under the title: view tabs, quick links. */
@@ -145,13 +160,14 @@ export function HeroBand({
   band?: HeroBandColour;
   className?: string;
 }) {
+  const moduleBand = useContext(HeroBandColourContext);
   return (
     <section
       className={cn(
         "keep-light relative overflow-hidden rounded-2xl px-3 pb-3 pt-3 text-white shadow-sm sm:rounded-3xl sm:px-6 sm:pb-5 sm:pt-5",
         className,
       )}
-      style={{ backgroundImage: HERO_BANDS[band].join(", ") }}
+      style={{ backgroundImage: HERO_BANDS[moduleBand ?? band].join(", ") }}
     >
       <div className="pointer-events-none absolute inset-0" style={DOTS} aria-hidden="true" />
       <div className="relative flex flex-wrap items-center gap-2.5 sm:gap-3">
@@ -195,9 +211,17 @@ export function HeroBand({
               })}
             </nav>
           ) : null}
-          <h1 className="mt-px text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{title}</h1>
+          {badge ? (
+            <div className="mt-px flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <h1 className="min-w-0 break-words text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{title}</h1>
+              {badge}
+            </div>
+          ) : (
+            <h1 className="mt-px text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{title}</h1>
+          )}
+          {meta}
         </div>
-        {actions ? <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">{actions}</div> : null}
+        {actions ? <div className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0", actionsClassName)}>{actions}</div> : null}
       </div>
       {children ? <div className="relative mt-3 sm:mt-4">{children}</div> : null}
     </section>
