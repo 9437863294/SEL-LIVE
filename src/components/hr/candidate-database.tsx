@@ -7,6 +7,7 @@ import {
   Ban,
   Briefcase,
   Download,
+  Eraser,
   FileText,
   GraduationCap,
   IndianRupee,
@@ -655,6 +656,9 @@ function candidateFormValues(candidate?: Candidate | null) {
   };
 }
 
+/** A new candidate's form before anything is typed, to tell whether there is anything to clear. */
+const BLANK_CANDIDATE_FORM = JSON.stringify(candidateFormValues(null));
+
 /** The uploaded resume a profile already has, so an edit shows it (and can replace or remove it). */
 function candidateResume(candidate?: Candidate | null): UploadedResume | null {
   return candidate?.resumeFileId
@@ -878,6 +882,15 @@ export function CandidateFormDialog({
   const changedFields = candidate ? candidateProfileChanges(candidate, profilePatch()) : [];
   const unchanged = editing && changedFields.length === 0;
 
+  /** Clear form (adding) or Undo changes (editing): back to blank, or to the profile as saved. */
+  const canClear = editing ? !unchanged : Boolean(resume) || scanNotice !== null || JSON.stringify(form) !== BLANK_CANDIDATE_FORM;
+  const clearForm = () => {
+    setForm(candidateFormValues(candidate));
+    setResume(candidateResume(candidate));
+    setScanNotice(null);
+    setScannedFileId('');
+  };
+
   const submit = async () => {
     if (!actor) {
       toast({ title: 'Not signed in', description: 'Sign in again to continue.', variant: 'destructive' });
@@ -1031,6 +1044,18 @@ export function CandidateFormDialog({
       }}
       actions={
         <>
+          {canClear && (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={saving || scanning || resumeUploading}
+              className="gap-1.5 text-[#6b6d85]"
+              onClick={clearForm}
+            >
+              {editing ? <RotateCcw className="h-4 w-4" aria-hidden="true" /> : <Eraser className="h-4 w-4" aria-hidden="true" />}
+              {editing ? 'Undo changes' : 'Clear form'}
+            </Button>
+          )}
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {uiText('cancel')}
           </Button>
