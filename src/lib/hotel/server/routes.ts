@@ -9,7 +9,7 @@ import { NextResponse } from 'next/server';
 
 import { AccessDeniedError, accessErrorResponse } from '@/lib/access-control-server';
 import { decide, listApprovals } from './approvals';
-import { assetAction, assetDetail, createAsset, editAsset, historyFor, importAssets, itemLedger, listAssets } from './assets';
+import { assetAction, assetDetail, createAsset, createAssets, editAsset, historyFor, importAssets, itemLedger, listAssets } from './assets';
 import { contractAction, listContracts, listWarranties, saveClaim, saveContract } from './contracts';
 import { hotelContext, HotelError, str, type Body, type HotelContext } from './context';
 import { createDisposal, disposalAction, listDisposals } from './disposal';
@@ -56,6 +56,7 @@ export const HOTEL_ROUTES: Record<string, Handler> = {
 
   'GET assets': (call) => listAssets(call.context, hotel(call)),
   'POST assets': async ({ context, body }) => createAsset(context, await body()),
+  'POST assets/several': async ({ context, body }) => createAssets(context, await body()),
   'POST assets/import': async ({ context, body }) => importAssets(context, await body()),
   'GET assets/:id': ({ context, id }) => assetDetail(context, id),
   'PATCH assets/:id': async ({ context, id, body }) => editAsset(context, id, await body()),

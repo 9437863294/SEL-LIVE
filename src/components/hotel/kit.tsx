@@ -2,7 +2,7 @@
 
 /** The module's shared pieces: formats, badges, pickers, files, the form drawn from its definition. */
 
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { Camera, Check, ChevronsUpDown, FileText, Loader2, Paperclip, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -296,7 +296,8 @@ export function useForm(initial: FormValues) {
   const { toast } = useToast();
   // One id for as long as the form is open: pressing Save twice, or again after a lost answer, writes once.
   const [requestId, setRequestId] = useState(newId);
-  const set = (key: string, value: unknown) => { setValues((old) => ({ ...old, [key]: value })); setErrors(({ [key]: _gone, ...rest }) => { void _gone; return rest; }); };
+  const clear = useCallback((key: string) => setErrors((old) => { if (!(key in old)) return old; const { [key]: _gone, ...rest } = old; void _gone; return rest; }), []);
+  const set = (key: string, value: unknown) => { setValues((old) => ({ ...old, [key]: value })); clear(key); };
   const submit = async <T,>(work: (requestId: string) => Promise<T>, saved?: string): Promise<T | null> => {
     setBusy(true);
     try {
@@ -317,7 +318,7 @@ export function useForm(initial: FormValues) {
       setBusy(false);
     }
   };
-  return { values, setValues, errors, set, busy, submit };
+  return { values, setValues, errors, clear, set, busy, submit };
 }
 
 /** Add or edit a record of one of the module's forms. Mount it only while it is open. */

@@ -48,14 +48,15 @@ export function TransfersScreen() {
 }
 
 interface Free { id: string; code: string; name: string; quantity: number; tracking: string; condition: Condition; locationId: string | null; atVendorId: string | null }
-function NewTransfer({ first, onClose, onDone }: { first: string[]; onClose: () => void; onDone: () => Promise<void> }) {
+/** `to` opens it ready to bring assets to that place. */
+export function NewTransfer({ first = [], to, onClose, onDone }: { first?: string[]; to?: { hotelId: string; locationId: string }; onClose: () => void; onDone: (transfer: AssetTransfer) => void | Promise<void> }) {
   const hotel = useHotel();
-  const [from, setFrom] = useState(hotel.hotelId);
+  const [from, setFrom] = useState(hotel.hotelId ?? to?.hotelId ?? null);
   const { data, error, loading, reload } = useHotelQuery<{ rows: Free[] }>(from ? `transfers/available?hotelId=${from}` : null);
   const [picked, setPicked] = useState<{ assetId: string; quantity: string; condition: string }[]>(first.map((assetId) => ({ assetId, quantity: '', condition: '' })));
   const [kind, setKind] = useState<'location' | 'vendor'>('location');
-  const [target, setTarget] = useState<string | null>(hotel.hotelId);
-  const { values, errors, set, busy, submit } = useForm({ photos: [], documents: [] });
+  const [target, setTarget] = useState<string | null>(to?.hotelId ?? hotel.hotelId);
+  const { values, errors, set, busy, submit } = useForm({ locationId: to?.locationId ?? null, photos: [], documents: [] });
   const options = useOptions(target);
   const free = new Map((data?.rows ?? []).map((asset) => [asset.id, asset]));
   const chosen = picked.filter((line) => free.has(line.assetId));
@@ -67,16 +68,16 @@ function NewTransfer({ first, onClose, onDone }: { first: string[]; onClose: () 
       lines: chosen.map((line) => { const asset = free.get(line.assetId)!; return { assetId: line.assetId, quantity: Number(line.quantity || asset.quantity), condition: line.condition || asset.condition }; }),
       to: kind === 'vendor' ? { kind, vendorId: values.vendorId } : { kind, locationId: values.locationId }, reason: values.reason, photos: values.photos, documents: values.documents, draft, clientRequestId,
     }), draft ? 'Draft saved' : 'Transfer requested');
-    if (result) { await onDone(); onClose(); }
+    if (result) { await onDone(result.transfer); onClose(); }
   };
   const hotels = [...hotel.hotels.filter((entry) => entry.active), ...hotel.otherHotels].map((entry) => ({ value: entry.id, label: entry.name, hint: entry.code }));
   return (
     <FormDialog open onOpenChange={(open) => !open && onClose()} title="New transfer" size="xl" sheet submitting={busy} submitLabel="Request transfer" submitDisabled={!chosen.length} onSubmit={() => save(false)}>
-      {!hotel.hotelId && <div className="max-w-md"><HotelField value={from} onChange={(id) => { setFrom(id); setTarget(id); setPicked([]); }} /></div>}
+      {!hotel.hotelId && <div className="max-w-md"><HotelField value={from} onChange={(id) => { setFrom(id); if (!to) setTarget(id); setPicked([]); }} /></div>}
       {from && (loading ? <Loading /> : error ? <LoadError message={error} retry={reload} /> : (
         <div className="space-y-3">
           <Label htmlFor="transfer-asset">Assets</Label>
-          <div className="flex gap-2"><div className="min-w-0 flex-1"><Picker id="transfer-asset" value={null} placeholder="Add an asset" options={(data?.rows ?? []).filter((asset) => !picked.some((line) => line.assetId === asset.id)).map((asset) => ({ value: asset.id, label: `${asset.code} ${asset.name}`, hint: asset.atVendorId ? `With ${hotel.vendorName(asset.atVendorId)}` : hotel.place(asset.locationId) }))} onChange={(id) => id && add(id)} /></div><ScanButton onFound={add} /></div>
+          <div className="flex gap-2"><div className="min-w-0 flex-1"><Picker id="transfer-asset" value={null} placeholder="Add an asset" options={(data?.rows ?? []).filter((asset) => !picked.some((line) => line.assetId === asset.id) && !(to && !asset.atVendorId && asset.locationId === to.locationId)).map((asset) => ({ value: asset.id, label: `${asset.code} ${asset.name}`, hint: asset.atVendorId ? `With ${hotel.vendorName(asset.atVendorId)}` : hotel.place(asset.locationId) }))} onChange={(id) => id && add(id)} /></div><ScanButton onFound={add} /></div>
           {lost > 0 && <p className="text-sm text-amber-700">{lost} of the chosen assets cannot be transferred now: already on a transfer or disposal, or missing.</p>}
           {chosen.map((line) => {
             const asset = free.get(line.assetId)!;

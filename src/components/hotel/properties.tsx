@@ -13,8 +13,9 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { DEFAULT_ROLE_ACTIONS } from '@/lib/hotel/access';
 import type { FormValues } from '@/lib/hotel/forms';
 import { HOTEL_ROLES, LOCATION_LABEL, LOCATION_PARENTS, LOCATION_TYPES, type HotelLocation, type HotelProperty, type HotelRole, type LocationType } from '@/lib/hotel/types';
+import { AddRoomsDialog } from './add-rooms';
 import { hotelSend } from './api';
-import { day, Empty, Facts, money, Panel, Picker, RecordDialog, RecordHistoryPanel, StepDialog, useForm, useOptions } from './kit';
+import { day, Empty, Facts, money, Panel, Picker, RecordDialog, RecordHistoryPanel, useForm, useOptions } from './kit';
 import { HOME, MiniTable, Page, TextLink } from './page';
 import { useHotel } from './provider';
 import { Register } from './register';
@@ -71,11 +72,6 @@ export function LocationDialog({ hotelId, type, record, parentId, onClose, onSav
   const { reload } = useHotel();
   return <RecordDialog form="location" size="md" title={`${record ? 'Edit' : 'Add'} ${LOCATION_LABEL[type].toLowerCase()}`} path="locations" record={record as unknown as FormValues} defaults={{ parentId, use: type === 'room' ? 'Guest room' : null }} extra={record ? {} : { type }} omit={type === 'room' ? [] : ['roomTypeId']} hotelId={hotelId} onClose={onClose} onSaved={async () => { await reload(); await onSaved?.(); }} />;
 }
-export function AddRoomsDialog({ hotelId, parentId, onClose, onSaved }: { hotelId: string; parentId?: string | null; onClose: () => void; onSaved?: () => void | Promise<void> }) {
-  const { reload } = useHotel();
-  return <StepDialog title="Add rooms" path="rooms" body={{ hotelId }} defaults={{ parentId }} hotelId={hotelId} onClose={onClose} onDone={async () => { await reload(); await onSaved?.(); }} fields={[{ key: 'rooms', label: 'Room numbers', type: 'textarea', required: true, wide: true, help: 'A range such as 201-220, or a list separated by commas. Rooms that exist already are skipped.' }, { key: 'parentId', label: 'Floor or building', type: 'location' }, { key: 'roomTypeId', label: 'Room type', type: 'roomType' }]} />;
-}
-
 function Places({ hotelId }: { hotelId: string }) {
   const hotel = useHotel();
   const edit = hotel.can('properties.edit', hotelId);
@@ -112,7 +108,7 @@ function Places({ hotelId }: { hotelId: string }) {
     );
   };
   return (
-    <Panel title="Buildings, floors, rooms and stores" action={<div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => setInactive(!inactive)}>{inactive ? 'Hide inactive' : 'Show inactive'}</Button>{edit && <Button size="sm" variant="outline" onClick={() => setDialog('rooms')}>Add many rooms</Button>}{edit && adder(null)}</div>}>
+    <Panel title="Buildings, floors, rooms and stores" action={<div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => setInactive(!inactive)}>{inactive ? 'Hide inactive' : 'Show inactive'}</Button>{edit && <Button size="sm" variant="outline" onClick={() => setDialog('rooms')}>Add rooms</Button>}{edit && adder(null)}</div>}>
       {places.length ? <ul>{under(null).map(branch)}</ul> : <Empty>No places yet. Start with a building or a floor, then add rooms and a store.</Empty>}
       {dialog === 'rooms' ? <AddRoomsDialog hotelId={hotelId} onClose={() => setDialog(null)} /> : dialog && <LocationDialog hotelId={hotelId} {...dialog} onClose={() => setDialog(null)} />}
     </Panel>

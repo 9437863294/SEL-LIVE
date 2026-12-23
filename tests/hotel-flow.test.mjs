@@ -33,7 +33,7 @@ const db = globalThis.__db;
 const { resolveHotelRights, HOTEL_ACTIONS: HOTEL_ACTIONS_REF, HOTEL_ACTION_KEYS } = await import('../src/lib/hotel/access.ts');
 const store = await import('../src/lib/hotel/server/store.ts');
 const { saveProperty, saveTeam, saveLocation, addRooms, listRooms, roomDetail, saveRoomType, saveSettings, setRoomBlock, bootstrap, saveBudget, saveCategory } = await import('../src/lib/hotel/server/masters.ts');
-const { createAsset, editAsset, assetAction, assetDetail, listAssets, importAssets } = await import('../src/lib/hotel/server/assets.ts');
+const { createAsset, createAssets, editAsset, assetAction, assetDetail, listAssets, importAssets } = await import('../src/lib/hotel/server/assets.ts');
 const { createTransfer, transferAction } = await import('../src/lib/hotel/server/transfers.ts');
 const { saveItem, createStockDocument, stockAction, stockSummary, ledger } = await import('../src/lib/hotel/server/stock.ts');
 const { createRepair, repairAction, repairDetail, listRepairs } = await import('../src/lib/hotel/server/repairs.ts');
@@ -157,6 +157,51 @@ test('rooms against their standard', async () => {
   const detail = await roomDetail(await as('gm1'), ids.r101);
   assert.deepEqual(detail.comparison.map((line) => line.state), ['ok', 'missing']);
   assert.equal((await listRooms(await as('gm1'))).rows.length, 6);
+});
+
+test('many rooms at once, each on its own floor and of its own type', async () => {
+  const hotel = { hotelId: ids.h2 };
+  const floor = (await saveLocation(await as('admin'), { ...hotel, type: 'building', name: 'Annexe', clientRequestId: rid() })).location.id;
+  const type = (await store.roomTypes('org'))[0].id;
+  const lines = [{ rooms: '301', parentId: floor, roomTypeId: type }, { rooms: 'A1-A3' }, { rooms: '301' }, { rooms: '201' }];
+  await rejects(addRooms(await as('store2'), { ...hotel, lines, clientRequestId: rid() }), 403);
+  const before = (await store.locations('org')).length;
+  await assert.rejects(addRooms(await as('admin'), { ...hotel, lines: [...lines, { rooms: '' }, { rooms: '9-3' }, { rooms: '401', parentId: ids.f1 }], clientRequestId: rid() }), (error) => { assert.deepEqual(Object.keys(error.details.fields).sort(), ['lines.4.rooms', 'lines.5.rooms', 'lines.6.parentId']); return true; });
+  store.forgetEverything();
+  assert.equal((await store.locations('org')).length, before, 'a bad row saves nothing');
+  assert.deepEqual(await addRooms(await as('admin'), { ...hotel, lines, clientRequestId: rid() }), { added: 4, skipped: 2 });
+  store.forgetEverything();
+  const room = (await store.locations('org')).find((row) => row.hotelId === ids.h2 && row.name === '301');
+  assert.deepEqual([room.parentId, room.roomTypeId], [floor, type]);
+  ids.r301 = room.id;
+});
+
+test('several assets put in a room at once: all or none, each with its code', async () => {
+  const count = () => [...db._store.keys()].filter((path) => path.startsWith('hotelAssets/')).length;
+  const place = { hotelId: ids.h2, locationId: ids.r301 };
+  const line = (name, categoryId, extra) => ({ name, categoryId, condition: 'New', count: 1, ...extra });
+  const lines = [line('Split AC', ids.ac, { serialNumber: 'R301-1' }), line('Chair', 'org_seed-fur', { count: '2' }), line('Pillow', 'org_seed-acc', { count: 4 }), line('Table', 'org_seed-fur'), line('Second AC', ids.ac, { serialNumber: 'r301 1' })];
+  const before = count();
+  await rejects(createAssets(await as('gm1'), { ...place, lines, clientRequestId: rid() }), 403);
+  await assert.rejects(createAssets(await as('admin'), { ...place, lines: [...lines, line('', ids.ac), line('Fan', ids.ac, { count: 2, serialNumber: 'X' }), line('Lamp', ids.ac, { count: 0.5 })], clientRequestId: rid() }), (error) => { assert.deepEqual(Object.keys(error.details.fields).sort(), ['lines.5.name', 'lines.6.serialNumber', 'lines.7.count']); return true; });
+  await rejects(createAssets(await as('admin'), { ...place, locationId: ids.r101, lines, clientRequestId: rid() }), 400);
+  assert.equal(count(), before, 'nothing is half saved');
+  const request = { ...place, lines, clientRequestId: rid() };
+  assert.deepEqual(await createAssets(await as('admin'), request), { count: 6, duplicateSerials: 1 });
+  await createAssets(await as('admin'), request);
+  assert.equal(count() - before, 6, 'a repeated request adds nothing');
+  const inside = (await roomDetail(await as('gm2'), ids.r301)).assets;
+  assert.equal(new Set(inside.map((row) => row.code)).size, 6);
+  assert.equal(inside.find((row) => row.name === 'Pillow').quantity, 4);
+  // A code without the category in it: all categories then share one run of numbers.
+  const { assetCodeFormat } = await store.settingsFor('org');
+  await saveSettings(await as('admin'), { settings: { assetCodeFormat: '{HOTEL}-{SEQ:4}' } });
+  await createAssets(await as('admin'), { ...place, lines: lines.slice(1, 4), clientRequestId: rid() });
+  const plain = (await roomDetail(await as('gm2'), ids.r301)).assets.filter((row) => /^HTL02-\d{4}$/.test(row.code));
+  assert.equal(new Set(plain.map((row) => row.code)).size, 4);
+  await saveSettings(await as('admin'), { settings: { assetCodeFormat } });
+  for (const [path] of [...db._store]) if (path.startsWith('hotelAssets/') && inside.concat(plain).some((row) => path.endsWith(`/${row.id}`))) db._store.delete(path);
+  store.forgetEverything();
 });
 
 test('stock: a purchase requisition is approved, ordered and received in parts, never twice', async () => {

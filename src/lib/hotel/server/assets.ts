@@ -14,10 +14,18 @@ import { assets, categories, col, contracts, db, disposals, locations, propertie
 type Tx = FirebaseFirestore.Transaction;
 const fail = (field: string, message: string, status = 400) => new HotelRuleError(message, status, { fields: { [field]: message } });
 
+const codePattern = (context: HotelContext, hotel: HotelProperty, category: Pick<AssetCategory, 'code'>) => formatCode(context.settings.assetCodeFormat.replace(/\{SEQ(:\d{1,2})?\}/, '#'), { hotel: hotel.code, category: category.code, date: context.today, sequence: 0 });
+/** New assets by the counter their codes come from: one transaction may read each counter only once. */
+function byCounter<T extends { input: Prepared }>(context: HotelContext, rows: readonly T[]): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) { const key = codePattern(context, row.input.hotel, row.input.category); groups.set(key, [...(groups.get(key) ?? []), row]); }
+  return [...groups.values()];
+}
+
 /** The next `count` free codes: reads the counter and the codes already taken; `take` claims them. */
 export async function nextAssetCodes(tx: Tx, context: HotelContext, hotel: HotelProperty, category: Pick<AssetCategory, 'code'>, count: number): Promise<{ codes: string[]; take: (assetIds: string[]) => void }> {
   const format = context.settings.assetCodeFormat;
-  const pattern = formatCode(format.replace(/\{SEQ(:\d{1,2})?\}/, '#'), { hotel: hotel.code, category: category.code, date: context.today, sequence: 0 });
+  const pattern = codePattern(context, hotel, category);
   const counter = col('counters').doc(`${context.organizationId}_asset_${pattern}`);
   let sequence = Number((await tx.get(counter)).data()?.value ?? 0);
   const claimOf = (code: string) => col('claimsOnce').doc(`${context.organizationId}_assetcode_${code}`);
@@ -111,6 +119,61 @@ export async function createAsset(context: HotelContext, body: Body) {
   touched('assets');
   afterLog(context, 'Add Hotel Asset', created[0].id, created[0].code, { count: created.length });
   return { asset: created[0], count: created.length, duplicateSerials: matches.length };
+}
+
+const MAX_TOGETHER = 100;
+/**
+ * Several different assets put in one place at once, all or none. Each line is a new asset with
+ * `count`: the quantity where the category is tracked by quantity, else that many coded pieces.
+ */
+export async function createAssets(context: HotelContext, body: Body) {
+  const hotelId = String(body.hotelId ?? '');
+  need(context, 'assets.create', hotelId || null);
+  const lines = Array.isArray(body.lines) ? (body.lines as Body[]) : [];
+  if (!lines.length) throw new HotelRuleError('Add at least one asset.');
+  if (lines.length > MAX_TOGETHER) throw new HotelRuleError(`Register at most ${MAX_TOGETHER} assets at a time.`);
+  const base = requestId(body);
+  const errors: Record<string, string> = {};
+  const serials = new Map<string, string[]>();
+  const rows: { id: string; input: Prepared; matches: string[] }[] = [];
+  for (const [position, line] of lines.entries()) {
+    try {
+      const count = Number(line.count || 1);
+      if (!Number.isInteger(count) || count < 1) throw fail('count', 'Enter a whole number, 1 or more.');
+      const input = await prepare(context, { ...line, quantity: count, locationId: body.locationId }, hotelId);
+      const copies = input.category.tracking === 'quantity' ? 1 : count;
+      if (copies > MAX_TOGETHER) throw fail('count', `Register at most ${MAX_TOGETHER} pieces at a time.`);
+      const key = serialKey(input.values.serialNumber as string | null);
+      if (copies > 1 && key) throw fail('serialNumber', 'A serial number belongs to one piece: use a row for each.');
+      const known = key ? [...await serialMatches(context, key), ...(serials.get(key) ?? [])] : [];
+      for (let copy = 0; copy < copies; copy += 1) rows.push({ id: `${base}_${position}_${copy}`, input, matches: known });
+      if (key) serials.set(key, [...(serials.get(key) ?? []), `${base}_${position}_0`]);
+    } catch (error) {
+      if (!(error instanceof HotelRuleError)) throw error;
+      const fields = (error.details as { fields?: Record<string, string> } | undefined)?.fields ?? { name: error.message };
+      for (const [key, message] of Object.entries(fields)) errors[`lines.${position}.${key === 'quantity' ? 'count' : key}`] = message;
+    }
+  }
+  if (Object.keys(errors).length) throw new HotelRuleError([...new Set(Object.values(errors))].join(' '), 400, { fields: errors });
+  if (rows.length > MAX_TOGETHER) throw new HotelRuleError(`Register at most ${MAX_TOGETHER} pieces at a time; this is ${rows.length}.`);
+  const codes = await db().runTransaction(async (tx) => {
+    const first = await tx.get(col('assets').doc(rows[0].id));
+    if (first.exists) return null;
+    const claims: { group: typeof rows; codes: string[]; take: (assetIds: string[]) => void }[] = [];
+    for (const group of byCounter(context, rows)) claims.push({ group, ...(await nextAssetCodes(tx, context, group[0].input.hotel, group[0].input.category, group.length)) });
+    for (const { group, codes: free, take } of claims) {
+      take(group.map((row) => row.id));
+      group.forEach((row, index) => {
+        const asset = newAsset(context, row.id, free[index], row.input, row.matches);
+        tx.set(col('assets').doc(row.id), asset);
+        history(tx, context, { type: 'asset', id: row.id, ref: asset.code, hotelId, action: 'Registered asset', after: { code: asset.code, name: asset.name, locationId: asset.locationId, status: asset.status, purchasePrice: asset.purchasePrice } });
+      });
+    }
+    return claims.flatMap((claim) => claim.codes);
+  });
+  touched('assets');
+  if (codes) afterLog(context, 'Add Hotel Assets', String(body.locationId ?? hotelId), codes.join(', ').slice(0, 200), { count: codes.length });
+  return { count: rows.length, duplicateSerials: rows.filter((row) => row.matches.length).length };
 }
 
 export async function editAsset(context: HotelContext, assetId: string, body: Body) {
@@ -325,10 +388,8 @@ export async function importAssets(context: HotelContext, body: Body) {
       const refs = batch.map((entry) => col('assets').doc(`${base}_r${entry.row}`));
       const present = await tx.getAll(...refs);
       const todo = batch.filter((_, position) => !present[position].exists);
-      const groups = new Map<string, typeof todo>();
-      for (const entry of todo) groups.set(entry.input.category.id, [...(groups.get(entry.input.category.id) ?? []), entry]);
       const claims: { rows: typeof todo; codes: string[]; take: (ids: string[]) => void }[] = [];
-      for (const rows of groups.values()) claims.push({ rows, ...(await nextAssetCodes(tx, context, hotel, rows[0].input.category, rows.length)) });
+      for (const rows of byCounter(context, todo)) claims.push({ rows, ...(await nextAssetCodes(tx, context, hotel, rows[0].input.category, rows.length)) });
       for (const { rows, codes, take } of claims) {
         take(rows.map((entry) => `${base}_r${entry.row}`));
         rows.forEach((entry, position) => {

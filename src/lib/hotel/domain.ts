@@ -240,6 +240,20 @@ export const partOf = (id: string | null | undefined, type: HotelLocation['type'
 /** The place and everything under it. */
 export const isWithin = (id: string | null | undefined, ancestorId: string, index: LocationIndex) => locationChain(id, index).some((entry) => entry.id === ancestorId);
 
+/* ── room numbers ── */
+
+/** `201-220`, `A101-A120`, or names separated by commas or lines, as single room names. */
+export function expandRooms(text: string): string[] {
+  return text.split(/[,\n]/).flatMap((part) => {
+    const name = part.trim();
+    const range = name.match(/^([A-Za-z-]*)(\d{1,9})\s*-\s*([A-Za-z-]*?)(\d{1,9})$/);
+    if (!range || (range[3] && range[3].toLowerCase() !== range[1].toLowerCase())) return name ? [name.slice(0, 60)] : [];
+    const [from, to] = [Number(range[2]), Number(range[4])];
+    if (to < from || to - from > 299) throw new HotelRuleError(`“${name}” is not a usable range.`, 400, { fields: { rooms: `“${name}” is not a usable range.` } });
+    return Array.from({ length: to - from + 1 }, (_, index) => `${range[1]}${String(from + index).padStart(range[2].length, '0')}`);
+  });
+}
+
 /* ── room against its standard ── */
 
 export interface RoomComparisonLine { label: string; categoryId: string; subcategory: string | null; expected: number; present: number; working: number; difference: number; state: 'ok' | 'missing' | 'excess' | 'faulty' | 'extra' }

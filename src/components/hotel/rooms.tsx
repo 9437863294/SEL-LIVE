@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { BedDouble, Pencil, Plus, Wrench } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowLeftRight, BedDouble, Pencil, Plus, Wrench } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -12,11 +12,14 @@ import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import type { RoomComparisonLine } from '@/lib/hotel/domain';
 import type { HotelAsset, HotelRepair, RoomBlock } from '@/lib/hotel/types';
 import { cn } from '@/lib/utils';
+import { AddRoomsDialog } from './add-rooms';
 import { useHotelQuery } from './api';
 import { AssetStatusBadge, ConditionBadge, Empty, Facts, LoadError, Loading, moment, money, Panel, RecordHistoryPanel, RepairStatusBadge, StepDialog, Strip } from './kit';
 import { HOME, LinkButton, MiniTable, Page, TextLink } from './page';
-import { AddRoomsDialog, LocationDialog } from './properties';
+import { LocationDialog } from './properties';
 import { useHotel } from './provider';
+import { RoomAssetsDialog, type AssetDraft } from './room-assets';
+import { NewTransfer } from './transfers';
 
 interface RoomRow { id: string; name: string; hotelId: string; hotelName: string; floor: string | null; floorId: string | null; building: string | null; roomType: string | null; roomTypeId: string | null; blocked: { reason: string; since: string; byName: string; repairId: string | null } | null; total: number; working: number; faulty: number; missing: number; underRepair: number; excess: number; openComplaints: number }
 const STATES = {
@@ -45,14 +48,14 @@ function Rooms({ first }: { first: string }) {
   const floors = [...new Map(rows.filter((room) => room.floorId).map((room) => [room.floorId as string, heading(room)]))].sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
   const choose = (value: string, set: (value: string) => void, label: string, options: [string, string][]) => <Select value={value || '__all'} onValueChange={(next) => set(next === '__all' ? '' : next)}><SelectTrigger aria-label={label} className="text-left"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__all">{label}: all</SelectItem>{options.map(([key, text]) => <SelectItem key={key} value={key}>{text}</SelectItem>)}</SelectContent></Select>;
   return (
-    <Page title="Rooms" icon={BedDouble} actions={hotel.hotelId && hotel.can('properties.edit') && <Button onClick={() => setAdding(true)}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add rooms</Button>}>
+    <Page title="Rooms" icon={BedDouble} actions={hotel.can('properties.edit') && <Button onClick={() => setAdding(true)}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add rooms</Button>}>
       {loading ? <Loading /> : error ? <LoadError message={error} retry={reload} /> : (
         <>
           <Strip items={[{ label: 'Rooms', value: rows.length, active: !state, onClick: () => setState('') }, ...(Object.keys(STATES) as State[]).map((key) => ({ label: STATES[key][0], value: rows.filter(STATES[key][1]).length, active: state === key, onClick: () => setState(state === key ? '' : key) }))]} />
           <FilterBar search={{ value: query, onChange: setQuery, placeholder: 'Room number…' }} activeCount={Number(Boolean(type)) + Number(Boolean(floor)) + Number(Boolean(state))} onClear={() => { setQuery(''); setType(''); setFloor(''); setState(''); }} summary={`${shown.length} of ${rows.length}`}>
             {choose(floor, setFloor, 'Floor', floors)}{choose(type, setType, 'Room type', hotel.roomTypes.map((entry) => [entry.id, entry.name]))}
           </FilterBar>
-          {!shown.length && <Empty>{rows.length ? 'No room matches these filters.' : hotel.hotelId ? 'No rooms yet.' : 'No rooms yet. Choose a hotel above to add its rooms.'}</Empty>}
+          {!shown.length && <Empty>{rows.length ? 'No room matches these filters.' : hotel.hotelId ? 'No rooms yet.' : 'No rooms yet.'}</Empty>}
           {[...groups].map(([title, rooms]) => (
             <section key={title} className="mt-4">
               <h2 className="mb-2 text-sm font-semibold">{title} <span className="font-normal text-muted-foreground">({rooms.length})</span></h2>
@@ -72,7 +75,7 @@ function Rooms({ first }: { first: string }) {
           ))}
         </>
       )}
-      {adding && hotel.hotelId && <AddRoomsDialog hotelId={hotel.hotelId} onClose={() => setAdding(false)} onSaved={reload} />}
+      {adding && <AddRoomsDialog hotelId={hotel.hotelId} onClose={() => setAdding(false)} onSaved={reload} />}
     </Page>
   );
 }
@@ -82,7 +85,8 @@ const COMPARE: Record<RoomComparisonLine['state'], [string, StatusTone]> = { ok:
 export function RoomScreen({ roomId }: { roomId: string }) {
   const hotel = useHotel();
   const { data, error, loading, reload } = useHotelQuery<{ room: RoomRow; path: string; assets: HotelAsset[]; comparison: RoomComparisonLine[]; hasTemplate: boolean; repairs: HotelRepair[]; blocks: RoomBlock[] }>(`rooms/${roomId}`);
-  const [dialog, setDialog] = useState<'edit' | 'block' | null>(null);
+  const router = useRouter();
+  const [dialog, setDialog] = useState<'edit' | 'block' | 'move' | AssetDraft[] | null>(null);
   const frame = { icon: BedDouble, back: `${HOME}/rooms`, path: [{ label: 'Rooms', href: `${HOME}/rooms` }] };
   if (loading) return <Page title="Room" {...frame}><Loading /></Page>;
   if (error || !data) return <Page title="Room" {...frame}><LoadError message={error ?? 'Could not load.'} retry={reload} /></Page>;
@@ -90,23 +94,28 @@ export function RoomScreen({ roomId }: { roomId: string }) {
   const [label, tone] = look(room);
   const edit = hotel.can('properties.edit', room.hotelId);
   const record = hotel.index.get(roomId);
+  const create = hotel.can('assets.create', room.hotelId);
+  const move = hotel.can('transfers.create', room.hotelId);
+  const short = data.comparison.filter((line) => line.difference < 0).map((line): AssetDraft => ({ name: line.label, categoryId: line.categoryId, subcategory: line.subcategory, count: -line.difference }));
   return (
     <Page title={`Room ${room.name}`} {...frame} badge={<StatusBadge tone={tone}>{label}</StatusBadge>} actions={<>
       {edit && record && <Button variant="outline" onClick={() => setDialog('edit')}><Pencil className="mr-2 h-4 w-4" aria-hidden="true" />Edit</Button>}
       {edit && <Button variant="outline" onClick={() => setDialog('block')}>{room.blocked ? 'Release room' : 'Block room'}</Button>}
-      {hotel.can('assets.create', room.hotelId) && <LinkButton variant="outline" icon={Plus} href={`${HOME}/assets/new?hotel=${room.hotelId}&location=${roomId}`}>Add asset</LinkButton>}
+      {create && <Button variant="outline" className="hidden sm:inline-flex" onClick={() => setDialog([])}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add assets</Button>}
       {hotel.can('repairs.create', room.hotelId) && <LinkButton icon={Wrench} href={`${HOME}/repairs/new?hotel=${room.hotelId}&location=${roomId}`}><span className="sm:hidden">Repair</span><span className="hidden sm:inline">Raise complaint</span></LinkButton>}
     </>}>
       <div className="space-y-4">
         {room.blocked && <div role="status" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">Blocked since {moment(room.blocked.since)} by {room.blocked.byName}: {room.blocked.reason}{room.blocked.repairId && <> <Link className="font-medium underline" href={`${HOME}/repairs/${room.blocked.repairId}`}>See the repair</Link></>}</div>}
         <Panel><Facts items={[['Hotel', room.hotelName], ['Place', data.path], ['Room type', room.roomType], ['Assets', room.total], ['Working', room.working], ['Faulty', room.faulty], ['Under repair', room.underRepair], ['Missing', room.missing]]} /></Panel>
-        <Panel title="Against the standard room">{data.hasTemplate ? <MiniTable rows={data.comparison} keyOf={(_, index) => String(index)} columns={[{ header: 'Item', cell: (line) => line.label }, { header: 'Category', cell: (line) => hotel.categoryName(line.categoryId) }, { header: 'Standard', right: true, cell: (line) => line.expected }, { header: 'Present', right: true, cell: (line) => line.present }, { header: 'Working', right: true, cell: (line) => line.working }, { header: 'Result', cell: (line) => <StatusBadge tone={COMPARE[line.state][1]}>{COMPARE[line.state][0]}</StatusBadge> }]} /> : <p className="text-sm text-muted-foreground">{room.roomTypeId ? 'This room type has no standard list yet.' : 'Give the room a type to compare it with its standard list.'}{hotel.can('settings.edit', null) && <> <TextLink href={`${HOME}/settings?area=room-types`}>Set up room types</TextLink></>}</p>}</Panel>
-        <Panel title="Assets in this room"><MiniTable rows={data.assets} empty="No assets are registered here." keyOf={(asset) => asset.id} columns={[{ header: 'Code', cell: (asset) => <TextLink href={`${HOME}/assets/${asset.id}`}>{asset.code}</TextLink> }, { header: 'Asset', cell: (asset) => asset.name }, { header: 'Category', cell: (asset) => hotel.categoryName(asset.categoryId) }, { header: 'Quantity', right: true, cell: (asset) => asset.quantity }, { header: 'Condition', cell: (asset) => <ConditionBadge condition={asset.condition} /> }, { header: 'Status', cell: (asset) => <AssetStatusBadge status={asset.status} /> }]} /></Panel>
+        <Panel title="Assets in this room" action={(create || move) && <div className="flex flex-wrap gap-2">{move && <Button size="sm" variant="outline" onClick={() => setDialog('move')}><ArrowLeftRight className="mr-2 h-4 w-4" aria-hidden="true" />Move here</Button>}{create && <Button size="sm" onClick={() => setDialog([])}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add assets</Button>}</div>}><MiniTable rows={data.assets} empty="No assets are registered here." keyOf={(asset) => asset.id} columns={[{ header: 'Code', cell: (asset) => <TextLink href={`${HOME}/assets/${asset.id}`}>{asset.code}</TextLink> }, { header: 'Asset', cell: (asset) => asset.name }, { header: 'Category', cell: (asset) => hotel.categoryName(asset.categoryId) }, { header: 'Quantity', right: true, cell: (asset) => asset.quantity }, { header: 'Condition', cell: (asset) => <ConditionBadge condition={asset.condition} /> }, { header: 'Status', cell: (asset) => <AssetStatusBadge status={asset.status} /> }]} /></Panel>
+        <Panel title="Against the standard room" action={create && short.length > 0 && <Button size="sm" variant="outline" onClick={() => setDialog(short)}><Plus className="mr-2 h-4 w-4" aria-hidden="true" />Add what is missing</Button>}>{data.hasTemplate ? <MiniTable rows={data.comparison} keyOf={(_, index) => String(index)} columns={[{ header: 'Item', cell: (line) => line.label }, { header: 'Category', cell: (line) => hotel.categoryName(line.categoryId) }, { header: 'Standard', right: true, cell: (line) => line.expected }, { header: 'Present', right: true, cell: (line) => line.present }, { header: 'Working', right: true, cell: (line) => line.working }, { header: 'Result', cell: (line) => <StatusBadge tone={COMPARE[line.state][1]}>{COMPARE[line.state][0]}</StatusBadge> }]} /> : <p className="text-sm text-muted-foreground">{room.roomTypeId ? 'This room type has no standard list yet.' : 'Give the room a type to compare it with its standard list.'}{hotel.can('settings.edit', null) && <> <TextLink href={`${HOME}/settings?area=room-types`}>Set up room types</TextLink></>}</p>}</Panel>
         <Panel title="Complaints and repairs"><MiniTable rows={data.repairs} empty="None." keyOf={(repair) => repair.id} columns={[{ header: 'Number', cell: (repair) => <TextLink href={`${HOME}/repairs/${repair.id}`}>{repair.number}</TextLink> }, { header: 'Reported', cell: (repair) => moment(repair.reportedAt) }, { header: 'Equipment', cell: (repair) => repair.equipmentName }, { header: 'Problem', cell: (repair) => repair.problem }, { header: 'Cost', right: true, cell: (repair) => money(repair.totalCost) }, { header: 'Status', cell: (repair) => <RepairStatusBadge status={repair.status} /> }]} /></Panel>
         <Panel title="Times out of sale"><MiniTable rows={data.blocks} empty="Never blocked." keyOf={(block) => block.id} columns={[{ header: 'From', cell: (block) => moment(block.from) }, { header: 'Until', cell: (block) => (block.to ? moment(block.to) : 'Still blocked') }, { header: 'Reason', cell: (block) => block.reason }, { header: 'Released by', cell: (block) => block.releasedByName ?? '—' }]} /></Panel>
         <Panel title="History"><RecordHistoryPanel key={room.blocked?.since ?? 'free'} recordId={roomId} /></Panel>
       </div>
       {dialog === 'edit' && record && <LocationDialog hotelId={room.hotelId} type="room" record={record} onClose={() => setDialog(null)} onSaved={reload} />}
+      {Array.isArray(dialog) && <RoomAssetsDialog hotelId={room.hotelId} locationId={roomId} roomName={room.name} first={dialog} onClose={() => setDialog(null)} onSaved={reload} />}
+      {dialog === 'move' && <NewTransfer to={{ hotelId: room.hotelId, locationId: roomId }} onClose={() => setDialog(null)} onDone={(transfer) => router.push(`${HOME}/transfers?id=${transfer.id}`)} />}
       {dialog === 'block' && <StepDialog title={room.blocked ? 'Release room' : 'Block room'} path={`rooms/${roomId}/block`} body={{ block: !room.blocked }} hotelId={room.hotelId} fields={[{ key: 'reason', label: 'Reason', type: 'textarea', required: true, wide: true }]} onClose={() => setDialog(null)} onDone={reload} />}
     </Page>
   );

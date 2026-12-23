@@ -5,7 +5,7 @@ import 'server-only';
 import { FieldValue } from 'firebase-admin/firestore';
 
 import { userDirectory } from '@/lib/employee-trips/server/lookups';
-import { compareRoom, HotelRuleError, indexLocations, isOpenRepair, locationPath, partOf } from '../domain';
+import { compareRoom, expandRooms, HotelRuleError, indexLocations, isOpenRepair, locationPath, partOf } from '../domain';
 import { codeFormatError, normaliseSettings } from '../settings';
 import { GONE_STATUSES, HOTEL_ROLES, LOCATION_LABEL, LOCATION_PARENTS, LOCATION_TYPES, TRACKING_MODES, VENDORS_COLLECTION, stripUndefined, sum, type AssetCategory, type CustomField, type HotelLocation, type HotelMember, type HotelProperty, type LocationType, type RoomBlock, type RoomType, type TemplateLine, type VendorProfile } from '../types';
 import { amount, checkedFiles, history, hotelById, hotelsFor, may, need, needText, readForm, readRecord, requestId, stampEdit, stampNew, str, type Body, type HotelContext } from './context';
@@ -176,34 +176,42 @@ const locationPathHas = (from: string, target: string, index: Map<string, HotelL
   return false;
 };
 
-/** Many rooms at once: `201-220`, or a list. */
+/**
+ * Many rooms at once: `lines`, each with its own floor and type, or one `rooms` text such as
+ * `201-220` for a single floor and type. Rooms the hotel has already are skipped.
+ */
 export async function addRooms(context: HotelContext, body: Body) {
+  const org = context.organizationId;
   const hotelId = String(body.hotelId ?? '');
   await hotelById(context, hotelId);
   need(context, 'properties.edit', hotelId);
-  const names = String(body.rooms ?? '').split(/[,\n]/).flatMap((part) => {
-    const range = part.trim().match(/^([A-Za-z-]*)(\d+)\s*-\s*(\d+)$/);
-    if (!range) return part.trim() ? [part.trim().slice(0, 60)] : [];
-    const [from, to] = [Number(range[2]), Number(range[3])];
-    if (to < from || to - from > 299) throw fail('rooms', `“${part.trim()}” is not a usable range.`);
-    return Array.from({ length: to - from + 1 }, (_, index) => `${range[1]}${String(from + index).padStart(range[2].length, '0')}`);
+  const many = Array.isArray(body.lines);
+  const lines = many ? (body.lines as Body[]) : [body];
+  if (!lines.length || lines.length > 300) throw fail('rooms', lines.length ? 'Add at most 300 rooms at a time.' : 'Enter at least one room number.');
+  const [places, types] = await Promise.all([locations(org), roomTypes(org)]);
+  const errors: Record<string, string> = {};
+  const wanted = lines.flatMap((line, position) => {
+    const at = (key: string) => (many ? `lines.${position}.${key}` : key);
+    const parent = line.parentId ? places.find((place) => place.id === line.parentId && place.hotelId === hotelId && place.active) : null;
+    if (line.parentId && (!parent || !LOCATION_PARENTS.room.includes(parent.type))) errors[at('parentId')] = 'Choose a floor or building of this hotel.';
+    const roomTypeId = str(line, 'roomTypeId');
+    if (roomTypeId && !types.some((entry) => entry.id === roomTypeId)) errors[at('roomTypeId')] = 'Choose a room type from the list.';
+    let names: string[] = [];
+    try { names = expandRooms(String(line.rooms ?? '')); } catch (error) { errors[at('rooms')] = (error as Error).message; return []; }
+    if (!names.length) errors[at('rooms')] = many ? 'Enter the room number.' : 'Enter room numbers, such as 201-220.';
+    return names.map((name) => ({ name, parentId: parent?.id ?? null, roomTypeId }));
   });
-  if (!names.length) throw fail('rooms', 'Enter room numbers, such as 201-220.');
-  if (names.length > 300) throw fail('rooms', 'Add at most 300 rooms at a time.');
-  const places = await locations(context.organizationId);
-  const parent = body.parentId ? places.find((place) => place.id === body.parentId && place.hotelId === hotelId) : null;
-  if (body.parentId && (!parent || !LOCATION_PARENTS.room.includes(parent.type))) throw fail('parentId', 'Choose a floor or building of this hotel.');
-  const roomTypeId = str(body, 'roomTypeId');
-  if (roomTypeId && !(await roomTypes(context.organizationId)).some((entry) => entry.id === roomTypeId)) throw fail('roomTypeId', 'Choose a room type from the list.');
+  if (Object.keys(errors).length) throw new HotelRuleError([...new Set(Object.values(errors))].join(' '), 400, { fields: errors });
+  if (wanted.length > 300) throw fail('rooms', 'Add at most 300 rooms at a time.');
   const taken = new Set(places.filter((place) => place.hotelId === hotelId && place.type === 'room').map((place) => place.name.toLowerCase()));
-  const fresh = [...new Set(names)].filter((name) => !taken.has(name.toLowerCase()));
+  const fresh = wanted.filter(({ name }) => { const key = name.toLowerCase(); if (taken.has(key)) return false; taken.add(key); return true; });
   const request = requestId(body);
   const batch = db().batch();
-  fresh.forEach((name, index) => batch.set(col('locations').doc(`${request}_${index}`), { ...stampNew(context), hotelId, type: 'room', parentId: parent?.id ?? null, name, code: null, use: 'Guest room', roomTypeId, active: true, blocked: null, remarks: null }));
+  fresh.forEach((room, index) => batch.set(col('locations').doc(`${request}_${index}`), { ...stampNew(context), hotelId, type: 'room', parentId: room.parentId, name: room.name, code: null, use: 'Guest room', roomTypeId: room.roomTypeId, active: true, blocked: null, remarks: null }));
   if (fresh.length) await batch.commit();
   touched('locations');
-  afterLog(context, 'Add Hotel Rooms', hotelId, fresh.join(', ').slice(0, 200), { count: fresh.length });
-  return { added: fresh.length, skipped: names.length - fresh.length };
+  afterLog(context, 'Add Hotel Rooms', hotelId, fresh.map((room) => room.name).join(', ').slice(0, 200), { count: fresh.length });
+  return { added: fresh.length, skipped: wanted.length - fresh.length };
 }
 
 /* ── rooms ── */
