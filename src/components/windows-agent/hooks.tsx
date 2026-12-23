@@ -55,7 +55,7 @@ interface WindowsAgentContextValue {
   settings: WindowsAgentUiSettings;
   loading: boolean;
   canOpenModule: boolean;
-  refresh: () => Promise<void>;
+  refresh: () => void;
   /** Report a failure to the user once, rather than every render. */
   reportError: (context: string, error: unknown) => void;
 }
@@ -69,7 +69,9 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
   const [settings, setSettings] = useState<WindowsAgentUiSettings>(DEFAULT_UI_SETTINGS);
-  const [loading, setLoading] = useState(true);
+  /** The request the master data above answers. */
+  const [loadedRequest, setLoadedRequest] = useState<object | null>(null);
+  const [refreshCount, setRefreshCount] = useState(0);
 
   /**
    * Errors already surfaced, so a failing subscription does not raise a toast on every retry.
@@ -95,9 +97,18 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
     [toast],
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
+  // One object per load, so "loading" is simply "the current one has not been answered yet".
+  const request = useMemo(
+    () => (authLoading || !user ? null : { user, refreshCount }),
+    [authLoading, user, refreshCount],
+  );
+  const loading = !request || loadedRequest !== request;
+
+  useEffect(() => {
+    if (!request) return;
+    let cancelled = false;
+    const load = async () => {
+      // Each read answers its own failure, so this never rejects.
       const [people, depts, config] = await Promise.all([
         fetchDirectory().catch((error) => {
           reportError('Could not load the user directory', error);
@@ -106,18 +117,19 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
         fetchDepartments().catch(() => []),
         fetchSettings().catch(() => DEFAULT_UI_SETTINGS),
       ]);
+      if (cancelled) return;
       setDirectory(people);
       setDepartments(depts);
       setSettings(config);
-    } finally {
-      setLoading(false);
-    }
-  }, [reportError]);
-
-  useEffect(() => {
-    if (authLoading || !user) return;
+      setLoadedRequest(request);
+    };
     void load();
-  }, [authLoading, user, load]);
+    return () => {
+      cancelled = true;
+    };
+  }, [request, reportError]);
+
+  const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
 
   const viewer = useMemo<WindowsAgentViewer>(() => {
     return {
@@ -150,12 +162,12 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
       directoryById: new Map(directory.map((entry) => [entry.id, entry])),
       departments,
       settings,
-      loading: loading || authLoading,
+      loading,
       canOpenModule: canOpenWindowsAgent(viewer),
-      refresh: load,
+      refresh,
       reportError,
     }),
-    [viewer, directory, departments, settings, loading, authLoading, load, reportError],
+    [viewer, directory, departments, settings, loading, refresh, reportError],
   );
 
   return <WindowsAgentContext.Provider value={value}>{children}</WindowsAgentContext.Provider>;
@@ -168,6 +180,9 @@ export function useWindowsAgent(): WindowsAgentContextValue {
   }
   return value;
 }
+
+const sameInputs = (a: unknown[], b: unknown[]) =>
+  a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
 
 /**
  * A one-shot query with loading, error and manual refresh.
@@ -188,46 +203,50 @@ export function useWindowsAgentQuery<T>(
 ): { data: T | undefined; loading: boolean; error: Error | null; refresh: () => void } {
   const { reportError } = useWindowsAgent();
   const [data, setData] = useState<T | undefined>(options.initial);
-  const [loading, setLoading] = useState(options.enabled !== false);
-  const [error, setError] = useState<Error | null>(null);
   const [nonce, setNonce] = useState(0);
 
   const enabled = options.enabled !== false;
+
+  // A new request whenever something the query depends on changes; loading and error are then read
+  // off whether that request has been answered.
+  const inputs = [enabled, nonce, key, ...deps];
+  const [request, setRequest] = useState({ inputs });
+  if (!sameInputs(request.inputs, inputs)) setRequest({ inputs });
+  const [settled, setSettled] = useState<{ request: object; error: Error | null } | null>(null);
+  const isSettled = settled?.request === request;
+  const loading = enabled && !isSettled;
+  const error = isSettled ? settled.error : null;
+
   // The fetcher is a new closure every render; depending on it directly would loop for ever.
+  // Declared before the effect that reads it, so that one always finds the latest.
   const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
+  useEffect(() => {
+    fetcherRef.current = fetcher;
+  });
 
   useEffect(() => {
-    if (!enabled) {
-      setLoading(false);
-      return;
-    }
+    if (!enabled) return;
 
     let cancelled = false;
-    setLoading(true);
-    setError(null);
 
     fetcherRef
       .current()
       .then((result) => {
         if (cancelled) return;
         setData(result);
+        setSettled({ request, error: null });
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
         const asError = caught instanceof Error ? caught : new Error(String(caught));
-        setError(asError);
+        setSettled({ request, error: asError });
         reportError(key, asError);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, nonce, key, reportError, ...deps]);
+  }, [enabled, request, key, reportError]);
 
   return { data, loading, error, refresh: useCallback(() => setNonce((value) => value + 1), []) };
 }

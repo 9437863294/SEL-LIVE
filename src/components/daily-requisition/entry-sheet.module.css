@@ -757,6 +757,7 @@
   text-align: left;
   text-transform: uppercase;
   white-space: nowrap;
+  -webkit-user-select: none;
   user-select: none;
 }
 

@@ -48,6 +48,9 @@ import {
 /** Firestore caps an `in` filter at 30 values, and a bulk print can select more. */
 const IN_LIMIT = 30;
 
+/** Stands in for the chosen ids when printing Printing Setup's test page. */
+const SAMPLE_KEY = 'sample';
+
 async function getDocsWhereIn<T>(collectionName: string, field: string | FieldPath, values: string[]): Promise<T[]> {
   const unique = Array.from(new Set(values.filter(Boolean)));
   const chunks: string[][] = [];
@@ -103,9 +106,18 @@ function ChecklistPrint() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [expenseRequests, setExpenseRequests] = useState<ExpenseRequest[]>([]);
   const [settings, setSettings] = useState<DRPrintSettings>(defaultPrintSettings);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  /** What the state above was last loaded for, whether or not that worked. */
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const printed = useRef(false);
+
+  const nothingChosen = !isSample && !waitingForBatch && !ids.length;
+  const isLoading = waitingForBatch || (!nothingChosen && loadedKey !== (isSample ? SAMPLE_KEY : idsKey));
+  const error = !nothingChosen
+    ? loadError
+    : batch
+      ? 'This selection is no longer saved in this browser. Choose the entries again on the Entry Sheet.'
+      : 'No requisition was chosen to print.';
 
   // The test page from Printing Setup: a made-up requisition, printed with the settings still being
   // edited there (handed over through this browser's storage).
@@ -123,24 +135,13 @@ function ChecklistPrint() {
     setEntries([sample]);
     setProjects([{ id: sample.projectId, projectName: SAMPLE_PROJECT_NAME } as Project]);
     setExpenseRequests([{ ...SAMPLE_EXPENSE_HEADS, requestNo: sample.depNo, receptionNo: sample.receptionNo } as ExpenseRequest]);
-    setIsLoading(false);
+    setLoadedKey(SAMPLE_KEY);
   }, [isSample]);
 
   useEffect(() => {
+    if (waitingForBatch || isSample || !ids.length) return;
     let cancelled = false;
-    if (waitingForBatch || isSample) return;
-    if (!ids.length) {
-      setError(
-        batch
-          ? 'This selection is no longer saved in this browser. Choose the entries again on the Entry Sheet.'
-          : 'No requisition was chosen to print.',
-      );
-      setIsLoading(false);
-      return;
-    }
     const load = async () => {
-      setIsLoading(true);
-      setError('');
       try {
         const found = await getDocsWhereIn<DailyRequisitionEntry>('dailyRequisitions', documentId(), ids);
         // In the order they were chosen, not the order Firestore returned them.
@@ -157,19 +158,19 @@ function ChecklistPrint() {
         setEntries(found);
         setProjects(projectDocs);
         setExpenseRequests(expenseDocs);
-        if (!found.length) setError('That requisition could not be found. It may have been deleted.');
+        setLoadError(found.length ? '' : 'That requisition could not be found. It may have been deleted.');
       } catch (err) {
         console.error('Error fetching checklist data:', err);
-        if (!cancelled) setError('The checklist could not be loaded.');
+        if (!cancelled) setLoadError('The checklist could not be loaded.');
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled) setLoadedKey(idsKey);
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, [ids, batch, waitingForBatch, isSample]);
+  }, [ids, idsKey, waitingForBatch, isSample]);
 
   useEffect(() => {
     if (!entries.length) return;

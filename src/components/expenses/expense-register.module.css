@@ -79,6 +79,7 @@
   inset: 0;
   background-image: radial-gradient(#ffffff14 1px, transparent 1px);
   background-size: 18px 18px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 70%);
   mask-image: linear-gradient(90deg, transparent, #000 70%);
   pointer-events: none;
 }
@@ -239,6 +240,7 @@
   border: 1px solid #ffffff33;
   border-radius: 15px;
   background: #ffffff1a;
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
 
@@ -762,6 +764,7 @@
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -898,6 +901,7 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -1168,6 +1172,88 @@
 
 :global(.dark) .foot a {
   color: #c4b5fd;
+}
+
+/*
+ * Chrome before 111 (the Windows 7 PCs stop at 109) has no color-mix(). A fallback line above each
+ * use would not help: with a var() inside, the browser accepts the line and only then blanks it. So
+ * those browsers get plain accents and the theme's own tints here instead.
+ */
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .deptRowOn,
+  .deptRowOn:hover {
+    background: var(--cx-soft);
+    box-shadow: inset 0 0 0 1px var(--cx-line);
+  }
+
+  .deptShare {
+    color: var(--b);
+    background: var(--cx-soft);
+  }
+
+  .flag {
+    border: 1px solid var(--cx-line);
+    background: var(--cx-soft);
+  }
+
+  .flagTitle {
+    color: var(--b);
+  }
+
+  .flagBtn {
+    color: var(--b);
+    box-shadow: 0 0 0 1px var(--cx-line);
+  }
+
+  .flagBtn:hover {
+    background: var(--cx-soft);
+  }
+
+  .search:focus-within {
+    box-shadow: 0 0 0 2px var(--b);
+  }
+
+  .scope .sel:focus,
+  .scope .sel:focus-visible,
+  .scope .sel[data-state='open'] {
+    box-shadow: 0 0 0 2px var(--b);
+  }
+
+  .scope .selSet {
+    border-color: var(--cx-line) var(--cx-line) var(--cx-line) var(--b);
+    background: var(--cx-soft);
+    color: var(--b);
+  }
+
+  .pill {
+    border: 1px solid var(--cx-line);
+    background: var(--cx-soft);
+    color: var(--b);
+  }
+
+  .unavailable {
+    border: 1px solid var(--cx-line);
+    background: var(--cx-soft);
+    color: #d97706;
+  }
+
+  .dchip {
+    color: var(--dc);
+    background: var(--cx-soft);
+  }
+
+  .amtBar i {
+    background: var(--dc);
+  }
+
+  .stageChip {
+    color: var(--b);
+    background: var(--cx-soft);
+  }
+
+  .groupRow td {
+    background: var(--cx-soft);
+  }
 }
 
 /* ── Narrow screens ───────────────────────────────────────────────────────────────────────────── */

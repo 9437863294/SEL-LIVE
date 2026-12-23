@@ -73,7 +73,7 @@ function defaultRange(): { from: string; to: string } {
 }
 
 function useDateRange() {
-  const initial = useMemo(defaultRange, []);
+  const [initial] = useState(defaultRange);
   const [from, setFrom] = useState(initial.from);
   const [to, setTo] = useState(initial.to);
   return { from, to, setFrom, setTo };
