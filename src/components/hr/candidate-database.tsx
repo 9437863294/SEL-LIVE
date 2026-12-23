@@ -16,8 +16,10 @@ import {
   Mail,
   Megaphone,
   MoreHorizontal,
+  Pencil,
   Plus,
   RotateCcw,
+  Save,
   Search,
   Send,
   ShieldAlert,
@@ -42,7 +44,8 @@ import {
   type HrSettings,
   type RecruitmentSourceKind,
 } from '@/lib/hr-requirement';
-import { HrControlError, createCandidate, setCandidateDoNotHire } from '@/lib/hr-requirement-service';
+import { HrControlError, createCandidate, setCandidateDoNotHire, updateCandidate } from '@/lib/hr-requirement-service';
+import { candidateProfileChanges, type CandidateProfilePatch } from '@/lib/hr-candidate-edit';
 import { CANDIDATE_DO_NOT_HIRE_FORM, CANDIDATE_FORM } from '@/lib/hr-fields/candidate';
 import { HrControlledField, HrFieldLabel, useHrFormFields } from './hr-fields';
 import { HrDeleteButton } from './hr-delete-button';
@@ -134,6 +137,10 @@ export default function CandidateDatabase() {
   const [linkFor, setLinkFor] = useState<Candidate | null>(null);
   // The candidate being added to the talent pool from a row.
   const [poolFor, setPoolFor] = useState<Candidate | null>(null);
+  // The candidate being edited from a row. Kept after the dialog closes, so it does not turn into
+  // "Add Candidate" while it fades out.
+  const [editFor, setEditFor] = useState<Candidate | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
 
   const applicationCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -177,6 +184,7 @@ export default function CandidateDatabase() {
   const canDocuments = permissions.can('View', 'Pre-Joining');
   const canSendLink = permissions.can('Send Reminder', 'Pre-Joining');
   const canFlag = permissions.can('Set Do Not Hire', 'Candidates');
+  const canEdit = permissions.can('Edit', 'Candidates');
   const canPool = permissions.can('Add', 'Talent Pool');
   const filtersOn = search.trim() !== '' || source !== 'all' || tab !== 'all' || sort !== 'new';
 
@@ -258,7 +266,7 @@ export default function CandidateDatabase() {
   // Open and Documents stay in sight; the rest sit in the ⋯ menu, as in the design. Delete keeps its
   // own button because it confirms in a dialog of its own.
   const rowActions = (row: Candidate) => {
-    const menu = canSendLink || canFlag || (canPool && !row.inTalentPool && !row.doNotHire) || row.inTalentPool;
+    const menu = canEdit || canSendLink || canFlag || (canPool && !row.inTalentPool && !row.doNotHire) || row.inTalentPool;
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         <Button asChild size="sm" variant="outline" className="h-8 gap-1 rounded-[9px] px-2.5 text-xs">
@@ -281,6 +289,16 @@ export default function CandidateDatabase() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[200px]">
+              {canEdit && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    setEditFor(row);
+                    setEditOpen(true);
+                  }}
+                >
+                  <Pencil className="mr-2 h-3.5 w-3.5" /> Edit profile
+                </DropdownMenuItem>
+              )}
               {canSendLink && (
                 <DropdownMenuItem onClick={() => setLinkFor(row)}>
                   <Mail className="mr-2 h-3.5 w-3.5" /> {documentLinkButtonLabel(row)}
@@ -558,7 +576,16 @@ export default function CandidateDatabase() {
         </div>
       </section>
 
-      <AddCandidateDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} settings={settings} />
+      <CandidateFormDialog open={addOpen} onOpenChange={setAddOpen} candidates={candidates} settings={settings} />
+      {editFor && (
+        <CandidateFormDialog
+          open={editOpen}
+          onOpenChange={setEditOpen}
+          candidates={candidates}
+          settings={settings}
+          candidate={candidates.find(row => row.id === editFor.id) ?? editFor}
+        />
+      )}
 
       <DoNotHireDialog candidate={flagFor} onClose={() => setFlagFor(null)} settings={settings} />
       <SendDocumentLinkDialog candidate={linkFor} onClose={() => setLinkFor(null)} />
@@ -599,60 +626,103 @@ function DialogAdornedInput({ className, ...props }: ComponentProps<typeof HrAdo
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-export function AddCandidateDialog({
+/** The form's text values: blank for a new candidate, the profile as it stands for an edit. */
+function candidateFormValues(candidate?: Candidate | null) {
+  const text = (value: string | number | undefined | null) => (value === undefined || value === null ? '' : String(value));
+  return {
+    name: text(candidate?.name),
+    mobile: text(candidate?.mobile),
+    email: text(candidate?.email),
+    dateOfBirth: text(candidate?.dateOfBirth),
+    currentCompany: text(candidate?.currentCompany),
+    currentDesignation: text(candidate?.currentDesignation),
+    currentLocation: text(candidate?.currentLocation),
+    address: text(candidate?.address),
+    totalExperienceYears: text(candidate?.totalExperienceYears),
+    relevantExperienceYears: text(candidate?.relevantExperienceYears),
+    currentCtc: text(candidate?.currentCtc),
+    expectedCtc: text(candidate?.expectedCtc),
+    noticePeriodDays: text(candidate?.noticePeriodDays),
+    qualification: text(candidate?.qualification),
+    specialization: text(candidate?.specialization),
+    skills: (candidate?.skills || []).join(', '),
+    resumeUrl: text(candidate?.resumeUrl),
+    source: (candidate?.source || 'Direct Application') as RecruitmentSourceKind,
+    sourceDetail: text(candidate?.sourceDetail),
+  };
+}
+
+/** The uploaded resume a profile already has, so an edit shows it (and can replace or remove it). */
+function candidateResume(candidate?: Candidate | null): UploadedResume | null {
+  return candidate?.resumeFileId
+    ? {
+        resumeFileId: candidate.resumeFileId,
+        resumeFileName: candidate.resumeFileName || 'Resume',
+        resumeFileSize: candidate.resumeFileSize || 0,
+        resumeContentType: candidate.resumeContentType as UploadedResume['resumeContentType'],
+      }
+    : null;
+}
+
+/** A typed number, or nothing when the box is empty: 0 stays 0 (an immediate joiner's notice period). */
+const typedNumber = (value: string) => {
+  if (!value.trim()) return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+};
+
+/**
+ * Adds a candidate, or — given `candidate` — edits that profile (Candidates › Edit): the same form,
+ * fields and field control, opened on the profile as it stands.
+ */
+export function CandidateFormDialog({
   open,
   onOpenChange,
   candidates,
   settings,
+  candidate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   candidates: Candidate[];
   settings: HrSettings;
+  /** The profile to edit; without it the dialog adds a new candidate. */
+  candidate?: Candidate | null;
 }) {
   const { toast } = useToast();
   const uiText = useUiText();
   const { actor } = useHrConfig();
   const permissions = useHrPermissions();
   const fields = useHrFormFields(settings, CANDIDATE_FORM);
+  const editing = Boolean(candidate);
   // createCandidate refuses a candidate with neither a mobile nor an email, so Mobile stays on the
   // form when HR hides both.
   const showMobile = fields.shows('mobile') || !fields.shows('email');
-  const [resume, setResume] = useState<UploadedResume | null>(null);
+  const [resume, setResume] = useState<UploadedResume | null>(() => candidateResume(candidate));
   const [resumeUploading, setResumeUploading] = useState(false);
-  const [form, setForm] = useState({
-    name: '',
-    mobile: '',
-    email: '',
-    dateOfBirth: '',
-    currentCompany: '',
-    currentDesignation: '',
-    currentLocation: '',
-    address: '',
-    totalExperienceYears: '',
-    relevantExperienceYears: '',
-    currentCtc: '',
-    expectedCtc: '',
-    noticePeriodDays: '',
-    qualification: '',
-    specialization: '',
-    skills: '',
-    resumeUrl: '',
-    source: 'Direct Application' as RecruitmentSourceKind,
-    sourceDetail: '',
-  });
+  const [form, setForm] = useState(() => candidateFormValues(candidate));
   const [saving, setSaving] = useState(false);
+
+  // An edit opens on the profile as it is now, not as it was when the page loaded.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && candidate) {
+      setForm(candidateFormValues(candidate));
+      setResume(candidateResume(candidate));
+    }
+  }
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm(prev => ({ ...prev, [key]: value }));
 
-  /** Runs as the recruiter types, so the warning arrives before the profile is created. */
+  /** Runs as the recruiter types, so the warning arrives before the profile is saved. */
   const duplicates = useMemo(
     () =>
       findDuplicateCandidates(
         { name: form.name, mobile: form.mobile, email: form.email, dateOfBirth: form.dateOfBirth },
-        candidates,
+        candidate ? candidates.filter(row => row.id !== candidate.id) : candidates,
       ),
-    [form.name, form.mobile, form.email, form.dateOfBirth, candidates],
+    [form.name, form.mobile, form.email, form.dateOfBirth, candidates, candidate],
   );
 
   const exactDuplicate = duplicates.find(match => match.confidence === 'exact');
@@ -683,17 +753,52 @@ export function AddCandidateDialog({
     sourceDetail: form.sourceDetail,
   });
 
+  /** The profile as the form has it, for an edit: every field, emptied ones as blanks. */
+  const profilePatch = (): CandidateProfilePatch => ({
+    name: form.name.trim(),
+    mobile: form.mobile.trim(),
+    email: form.email.trim(),
+    dateOfBirth: form.dateOfBirth,
+    address: form.address.trim(),
+    currentCompany: form.currentCompany.trim(),
+    currentDesignation: form.currentDesignation.trim(),
+    currentLocation: form.currentLocation.trim(),
+    noticePeriodDays: typedNumber(form.noticePeriodDays),
+    totalExperienceYears: typedNumber(form.totalExperienceYears),
+    relevantExperienceYears: typedNumber(form.relevantExperienceYears),
+    currentCtc: typedNumber(form.currentCtc),
+    expectedCtc: typedNumber(form.expectedCtc),
+    qualification: form.qualification.trim(),
+    specialization: form.specialization.trim(),
+    skills,
+    resumeUrl: form.resumeUrl.trim(),
+    resumeFileId: resume?.resumeFileId,
+    resumeFileName: resume?.resumeFileName,
+    resumeFileSize: resume?.resumeFileSize,
+    resumeContentType: resume?.resumeContentType,
+    source: form.source,
+    sourceDetail: form.sourceDetail.trim(),
+  });
+  const changedFields = candidate ? candidateProfileChanges(candidate, profilePatch()) : [];
+  const unchanged = editing && changedFields.length === 0;
+
   const submit = async () => {
     if (!actor) {
       toast({ title: 'Not signed in', description: 'Sign in again to continue.', variant: 'destructive' });
       return;
     }
     if (gap) {
-      toast({ title: 'Could not add the candidate', description: `${gap} is required.`, variant: 'destructive' });
+      toast({ title: editing ? 'Could not save the changes' : 'Could not add the candidate', description: `${gap} is required.`, variant: 'destructive' });
       return;
     }
     setSaving(true);
     try {
+      if (candidate) {
+        await updateCandidate(candidate.id, profilePatch(), actor);
+        toast({ title: 'Candidate updated', description: candidate.candidateNumber || form.name.trim() });
+        onOpenChange(false);
+        return;
+      }
       const result = await createCandidate(
         {
           name: form.name.trim(),
@@ -725,7 +830,7 @@ export function AddCandidateDialog({
       onOpenChange(false);
     } catch (error) {
       toast({
-        title: 'Could not add the candidate',
+        title: editing ? 'Could not save the changes' : 'Could not add the candidate',
         description: error instanceof HrControlError || error instanceof Error ? error.message : 'Something went wrong.',
         variant: 'destructive',
       });
@@ -737,7 +842,7 @@ export function AddCandidateDialog({
   // Sections whose every field is switched off in Settings › Form fields are left out whole.
   const anyShown = (...keys: Parameters<typeof fields.shows>[0][]) => keys.some(key => fields.shows(key));
 
-  const submitDisabled = resumeUploading || !form.name.trim() || (!form.mobile.trim() && !form.email.trim());
+  const submitDisabled = resumeUploading || unchanged || !form.name.trim() || (!form.mobile.trim() && !form.email.trim());
 
   // "At a glance": the sections on the form, and which of them have anything typed in.
   const sections = [
@@ -769,10 +874,14 @@ export function AddCandidateDialog({
         ? 'Add a mobile number or an email address to continue.'
         : gap
           ? `${gap} is required.`
-          : exactDuplicate
-            ? `${exactDuplicate.candidate.name} already has a profile — check the match above before adding.`
-            : `Ready to add ${form.name.trim()}.`;
-  const messageTone = resumeUploading ? 'muted' : submitDisabled || gap || exactDuplicate ? 'warn' : 'ok';
+          : unchanged
+            ? 'Nothing changed yet.'
+            : exactDuplicate
+              ? `${exactDuplicate.candidate.name} already has a profile — check the match above before ${editing ? 'saving' : 'adding'}.`
+              : editing
+                ? `Ready to save ${plural(changedFields.length, 'change', 'changes')} to ${form.name.trim()}.`
+                : `Ready to add ${form.name.trim()}.`;
+  const messageTone = resumeUploading || unchanged ? 'muted' : submitDisabled || gap || exactDuplicate ? 'warn' : 'ok';
 
   const aside = (
     <>
@@ -802,8 +911,12 @@ export function AddCandidateDialog({
       open={open}
       onOpenChange={onOpenChange}
       eyebrow="PEOPLE & CULTURE · TALENT ACQUISITION"
-      title="Add Candidate"
-      subtitle="One profile per person. Build a reusable talent record."
+      title={editing ? 'Edit Candidate' : 'Add Candidate'}
+      subtitle={
+        editing
+          ? `${candidate?.candidateNumber ? `${candidate.candidateNumber} · ` : ''}Changes show on this profile and on what is made from it from now on.`
+          : 'One profile per person. Build a reusable talent record.'
+      }
       size="xl"
       aside={aside}
       message={message}
@@ -819,14 +932,23 @@ export function AddCandidateDialog({
             {uiText('cancel')}
           </Button>
           <Button type="submit" disabled={saving || submitDisabled} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
-            {resumeUploading ? 'Uploading resume…' : 'Add candidate'}
+            {saving ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : editing ? (
+              <Save className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            )}
+            {resumeUploading ? 'Uploading resume…' : editing ? 'Save changes' : 'Add candidate'}
           </Button>
         </>
       }
     >
       {duplicates.length > 0 && (
-        <HrAlertNotice tone={exactDuplicate ? 'rose' : 'amber'} title={exactDuplicate ? 'Candidate already exists' : 'Possible match'}>
+        <HrAlertNotice
+          tone={exactDuplicate ? 'rose' : 'amber'}
+          title={exactDuplicate ? (editing ? 'Another profile matches' : 'Candidate already exists') : 'Possible match'}
+        >
           <div className="space-y-1">
             {duplicates.slice(0, 3).map(match => (
               <p key={match.candidate.id}>
@@ -839,8 +961,10 @@ export function AddCandidateDialog({
             ))}
             <p className="pt-1 text-[11px]">
               {exactDuplicate
-                ? 'Use the existing profile so their interview history is not lost.'
-                : 'A shared name and date of birth may be a different person — check before adding.'}
+                ? editing
+                  ? 'Another profile has the same mobile or email. Check it is a different person before saving.'
+                  : 'Use the existing profile so their interview history is not lost.'
+                : `A shared name and date of birth may be a different person — check before ${editing ? 'saving' : 'adding'}.`}
             </p>
           </div>
         </HrAlertNotice>

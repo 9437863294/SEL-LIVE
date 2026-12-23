@@ -10,6 +10,7 @@ import {
   FileText,
   Handshake,
   MessageSquareText,
+  Pencil,
   Sparkles,
   Star,
   UserCheck,
@@ -38,6 +39,7 @@ import {
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { ResumeLink } from './resume-file';
 import { HrDeleteButton } from './hr-delete-button';
+import { CandidateFormDialog } from './candidate-database';
 import { HrPageBar } from './hr-page-bar';
 import { HrHeroArt } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -176,9 +178,10 @@ function ProfileEmpty({ icon: Icon, tone, title, text }: { icon: LucideIcon; ton
 }
 
 export default function CandidateDetail({ candidateId }: { candidateId: string }) {
-  const { loading: configLoading } = useHrConfig();
+  const { settings, loading: configLoading } = useHrConfig();
   const permissions = useHrPermissions();
   const router = useRouter();
+  const [editOpen, setEditOpen] = useState(false);
   const { rows: candidates, loading } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
   const { rows: applications } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
   const { rows: interviews } = useHrCollection<Interview>(HR_COLLECTIONS.interviews);
@@ -395,10 +398,17 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
             <ResumeLink candidate={candidate} asButton>
               Resume
             </ResumeLink>
+            {permissions.can('Edit', 'Candidates') && (
+              <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={() => setEditOpen(true)}>
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+              </Button>
+            )}
             <HrDeleteButton kind="candidate" id={candidate.id} name={candidate.name} variant="text" onDeleted={() => router.push('/hr/candidates')} />
           </>
         }
       />
+
+      <CandidateFormDialog open={editOpen} onOpenChange={setEditOpen} candidates={candidates} settings={settings} candidate={candidate} />
 
       {/* Banner */}
       <section

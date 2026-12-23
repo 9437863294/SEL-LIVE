@@ -2,6 +2,7 @@
 
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -24,6 +25,13 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { dispatchNotification } from '@/lib/notifications';
 import { hrFormFields } from '@/lib/hr-field-control';
 import { guardInFlight } from '@/lib/hr-in-flight';
+import {
+  candidateChangeSummary,
+  candidateProfileChanges,
+  candidateProfileProblem,
+  candidateProfileWrite,
+  type CandidateProfilePatch,
+} from '@/lib/hr-candidate-edit';
 import { sanitizeAppointmentEmailSettings, sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
 import { logUserActivity } from '@/lib/activity-logger';
 import { hrActivityAuditFields } from '@/lib/hr-audit';
@@ -2167,16 +2175,39 @@ async function createCandidateUnguarded(input: CandidateInput, actor: HrActor): 
   return { id: ref.id, candidateNumber };
 }
 
-export async function updateCandidate(candidateId: string, patch: Partial<CandidateInput>, actor: HrActor): Promise<void> {
+/**
+ * Edits a candidate's profile (Candidates › Edit). Only the profile fields change
+ * (CANDIDATE_EDITABLE_FIELDS), only those that really changed are written, and an emptied field is
+ * removed. Holds the same floor as adding one: a name, and a mobile or an email.
+ *
+ * Records made earlier keep the copy they took (a pipeline entry's name and mobile, an offer's
+ * email); what is made from now on reads the new profile.
+ */
+async function updateCandidateUnguarded(candidateId: string, patch: CandidateProfilePatch, actor: HrActor): Promise<void> {
   const acting = requireActor(actor);
-  await updateDoc(doc(db, HR_COLLECTIONS.candidates, candidateId), { ...patch, ...withUpdateAudit(acting) });
+  const ref = doc(db, HR_COLLECTIONS.candidates, candidateId);
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) throw new HrControlError('Candidate not found.');
+  const current = snapshot.data() as Candidate & { isDeleted?: boolean };
+  if (isHrDeleted(current)) throw new HrControlError('This candidate is deleted. Restore them from HR Settings › Deleted records first.');
+
+  const problem = candidateProfileProblem({ ...current, ...patch });
+  if (problem) throw new HrControlError(problem);
+  const changes = candidateProfileChanges(current, patch);
+  if (!changes.length) return;
+
+  await updateDoc(ref, { ...candidateProfileWrite(patch, changes, deleteField()), ...withUpdateAudit(acting) });
+
+  const { summary, oldValue, newValue } = candidateChangeSummary(current, patch, changes);
   await logHrActivity({
     actor: acting,
     entityType: 'candidate',
     entityId: candidateId,
     action: 'Candidate updated',
-    summary: `Updated candidate profile`,
-    newValue: patch as Record<string, unknown>,
+    summary,
+    oldValue,
+    newValue,
+    recordRef: current.candidateNumber || null,
   });
 }
 
@@ -5101,6 +5132,7 @@ export const closeRequirement = guardInFlight('closeRequirement', closeRequireme
 export const createReplacementRequirement = guardInFlight('createReplacementRequirement', createReplacementRequirementUnguarded);
 export const generateRequirementsFromTemplate = guardInFlight('generateRequirementsFromTemplate', generateRequirementsFromTemplateUnguarded);
 export const createCandidate = guardInFlight('createCandidate', createCandidateUnguarded);
+export const updateCandidate = guardInFlight('updateCandidate', updateCandidateUnguarded);
 export const setCandidateDoNotHire = guardInFlight('setCandidateDoNotHire', setCandidateDoNotHireUnguarded);
 export const addToTalentPool = guardInFlight('addToTalentPool', addToTalentPoolUnguarded);
 export const createApplication = guardInFlight('createApplication', createApplicationUnguarded);
