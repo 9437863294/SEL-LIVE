@@ -36,6 +36,8 @@ interface OfferView {
   reportingToName: string;
   employmentType: string;
   offeredCtc: number;
+  /** HR Settings › CTC basis: monthly leads with the monthly figure. Older responses have none. */
+  ctcBasis?: 'annual' | 'monthly';
   ctcBreakup: Array<{ component: string; annualAmount: number; monthlyAmount?: number }>;
   joiningBonus: number;
   probationMonths: number | null;
@@ -241,6 +243,9 @@ export default function CandidateOfferPage() {
                 ['Project / site', offer.projectName || '—'],
                 ['Location', offer.location || '—'],
                 ['Reporting to', offer.reportingToName || '—'],
+                ...(offer.ctcBasis === 'monthly'
+                  ? [['Monthly CTC', rupees(Math.round(offer.offeredCtc / 12))]]
+                  : []),
                 ['Annual CTC', rupees(offer.offeredCtc)],
                 ['Joining bonus', offer.joiningBonus ? rupees(offer.joiningBonus) : '—'],
                 ['Probation', offer.probationMonths ? `${offer.probationMonths} months` : '—'],

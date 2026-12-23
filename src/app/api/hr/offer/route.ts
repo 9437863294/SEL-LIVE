@@ -14,6 +14,7 @@ import {
 import { getCompanyProfile } from '@/lib/company-profile-server';
 import type { RenderedOfferLetter } from '@/lib/hr-offer-letter';
 import { loadIssuedOfferLetter } from '@/lib/hr-offer-server';
+import { hrCtcBasis, type HrCtcBasis } from '@/lib/hr-ctc';
 import { documentPortalSettingsOf, type DocumentChecklistEntry } from '@/lib/hr-document-portal';
 import {
   candidateDocumentContext,
@@ -40,9 +41,13 @@ import { recordHrActivity } from '@/lib/hr-activity-server';
  * `POST /api/hr/offer`          → `{ token, decision: 'accept' | 'reject', … }`
  */
 
-/** Never send the candidate the internal record — only what the letter itself contains. */
-function candidateView(offer: HrOffer & { id: string }) {
+/**
+ * Never send the candidate the internal record — only what the letter itself contains. `ctcBasis`
+ * is HR Settings › CTC basis, so the page leads with the monthly figure when HR works in months.
+ */
+function candidateView(offer: HrOffer & { id: string }, ctcBasis: HrCtcBasis) {
   return {
+    ctcBasis,
     offerNumber: offer.offerNumber,
     candidateName: offer.candidateName,
     designation: offer.designation,
@@ -84,6 +89,18 @@ async function candidateLetter(
   }
 }
 
+/** HR Settings › CTC basis for the offer's organisation; annual when it cannot be read. */
+async function offerCtcBasis(db: ReturnType<typeof getFirebaseAdminFirestore>, organizationId: string | undefined): Promise<HrCtcBasis> {
+  if (!organizationId) return 'annual';
+  try {
+    const snapshot = await db.collection(HR_COLLECTIONS.settings).doc(organizationId).get();
+    return hrCtcBasis((snapshot.data() as Partial<HrSettings> | undefined)?.compensation?.ctcBasis);
+  } catch (error) {
+    console.error('[hr/offer] could not read the CTC basis', error);
+    return 'annual';
+  }
+}
+
 async function findByToken(token: string) {
   const db = getFirebaseAdminFirestore();
   const snapshot = await db
@@ -118,10 +135,14 @@ export async function GET(request: Request) {
     await ref.update({ status: 'VIEWED', viewedAt: FieldValue.serverTimestamp() });
   }
 
-  const [letter, company] = await Promise.all([candidateLetter(found.db, offer), getCompanyProfile()]);
+  const [letter, company, ctcBasis] = await Promise.all([
+    candidateLetter(found.db, offer),
+    getCompanyProfile(),
+    offerCtcBasis(found.db, offer.organizationId),
+  ]);
 
   return NextResponse.json({
-    offer: candidateView(offer),
+    offer: candidateView(offer, ctcBasis),
     letter,
     company: letter ? company : null,
     canRespond: LIVE_OFFER_STATUSES.includes(offer.status) && offer.status !== 'ACCEPTED' && !validity.expired,
