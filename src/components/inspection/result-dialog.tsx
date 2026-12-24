@@ -39,6 +39,7 @@ import {
 import { inspectionFailure } from "@/components/inspection/use-inspection-workspace";
 import { useProjectLoad } from "@/components/mc/use-project-load";
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
@@ -352,7 +353,9 @@ function ResultLine({
     >
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
         <div className="min-w-0 flex-1 basis-[12rem]">
-          <h3 className="break-words text-sm font-semibold leading-snug">{item.itemDescription}</h3>
+          <h3 className="text-sm font-semibold leading-snug">
+            <ClampedText text={item.itemDescription} />
+          </h3>
           <p className="mt-0.5 break-words text-xs text-muted-foreground">{item.poNumber}</p>
         </div>
         <StatusBadge tone={outcome?.tone ?? "neutral"} className="shrink-0">

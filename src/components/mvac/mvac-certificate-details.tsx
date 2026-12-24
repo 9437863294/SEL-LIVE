@@ -13,6 +13,7 @@ import { CLOSE_TABLE, TWO_LINE_HEAD } from "@/components/jmc/record-table";
 import { RecordTrail } from "@/components/jmc/record-trail";
 import { PM_DIALOG, PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
 import { SupplyFileList } from "@/components/project-management/supply-document-files";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -111,7 +112,7 @@ export function MvacCertificateDetails({
       header: "Item",
       className: "min-w-[12rem]",
       mobile: "title",
-      cell: (item) => <span className="break-words font-medium">{item.itemDescription || "—"}</span>,
+      cell: (item) => <ClampedText text={item.itemDescription} className="font-medium" />,
     },
     ...(showsOrder
       ? [

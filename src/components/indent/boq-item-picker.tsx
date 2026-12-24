@@ -163,7 +163,7 @@ export function BoqItemPicker({
                       aria-hidden="true"
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block break-words">
+                      <span className="line-clamp-3 break-words" title={String(item["Description"] ?? "") || undefined}>
                         <span className="font-semibold">{boqItemSlNo(item) || "No number"}</span>
                         {" · "}
                         {String(item["Description"] ?? "") || "No description"}

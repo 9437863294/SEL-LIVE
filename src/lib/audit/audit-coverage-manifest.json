@@ -11,6 +11,7 @@
     "departments",
     "holidays",
     "paymentObligations",
+    "projects",
     "recurringPaymentApprovalRules",
     "recurringPaymentAutomationLogs",
     "recurringPaymentAutomationRuns",
@@ -2333,7 +2334,7 @@
    "route": "/employee",
    "file": "app/(protected)/employee/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2344,7 +2345,7 @@
    "route": "/employee/[id]",
    "file": "app/(protected)/employee/[employeeId]/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2355,7 +2356,7 @@
    "route": "/employee/attendance",
    "file": "app/(protected)/employee/attendance/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2384,7 +2385,7 @@
    "route": "/employee/current",
    "file": "app/(protected)/employee/current/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2395,7 +2396,7 @@
    "route": "/employee/leave",
    "file": "app/(protected)/employee/leave/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2406,7 +2407,7 @@
    "route": "/employee/manage",
    "file": "app/(protected)/employee/manage/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2435,7 +2436,7 @@
    "route": "/employee/reporting",
    "file": "app/(protected)/employee/reporting/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2446,7 +2447,7 @@
    "route": "/employee/reports",
    "file": "app/(protected)/employee/reports/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2475,7 +2476,7 @@
    "route": "/employee/swipes",
    "file": "app/(protected)/employee/swipes/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2486,7 +2487,7 @@
    "route": "/employee/sync",
    "file": "app/(protected)/employee/sync/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -2787,6 +2788,209 @@
    "route": "/fixed-deposit/settings",
    "file": "app/(protected)/fixed-deposit/settings/page.tsx",
    "writes": true,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management",
+   "file": "app/(protected)/hotel-management/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/amc",
+   "file": "app/(protected)/hotel-management/amc/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/approvals",
+   "file": "app/(protected)/hotel-management/approvals/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/assets",
+   "file": "app/(protected)/hotel-management/assets/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/assets/[id]",
+   "file": "app/(protected)/hotel-management/assets/[assetId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/assets/new",
+   "file": "app/(protected)/hotel-management/assets/new/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/dashboard",
+   "file": "app/(protected)/hotel-management/dashboard/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/disposal",
+   "file": "app/(protected)/hotel-management/disposal/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/inventory",
+   "file": "app/(protected)/hotel-management/inventory/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/inventory/adjustments",
+   "file": "app/(protected)/hotel-management/inventory/adjustments/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/inventory/issues",
+   "file": "app/(protected)/hotel-management/inventory/issues/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/inventory/ledger",
+   "file": "app/(protected)/hotel-management/inventory/ledger/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/inventory/receipts",
+   "file": "app/(protected)/hotel-management/inventory/receipts/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/inventory/returns",
+   "file": "app/(protected)/hotel-management/inventory/returns/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/maintenance",
+   "file": "app/(protected)/hotel-management/maintenance/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/maintenance/calendar",
+   "file": "app/(protected)/hotel-management/maintenance/calendar/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/properties",
+   "file": "app/(protected)/hotel-management/properties/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/properties/[id]",
+   "file": "app/(protected)/hotel-management/properties/[hotelId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/repairs",
+   "file": "app/(protected)/hotel-management/repairs/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/repairs/[id]",
+   "file": "app/(protected)/hotel-management/repairs/[repairId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/repairs/new",
+   "file": "app/(protected)/hotel-management/repairs/new/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/reports",
+   "file": "app/(protected)/hotel-management/reports/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/rooms",
+   "file": "app/(protected)/hotel-management/rooms/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/rooms/[id]",
+   "file": "app/(protected)/hotel-management/rooms/[roomId]/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/settings",
+   "file": "app/(protected)/hotel-management/settings/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/transfers",
+   "file": "app/(protected)/hotel-management/transfers/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/vendors",
+   "file": "app/(protected)/hotel-management/vendors/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/verification",
+   "file": "app/(protected)/hotel-management/verification/page.tsx",
+   "writes": false,
+   "logs": false,
+   "collections": []
+  },
+  {
+   "route": "/hotel-management/warranties",
+   "file": "app/(protected)/hotel-management/warranties/page.tsx",
+   "writes": false,
    "logs": false,
    "collections": []
   },
@@ -4085,6 +4289,7 @@
     "departments",
     "holidays",
     "paymentObligations",
+    "projects",
     "recurringPaymentApprovalRules",
     "recurringPaymentAutomationLogs",
     "recurringPaymentAutomationRuns",
@@ -4473,17 +4678,18 @@
   {
    "route": "/project-management/boq",
    "file": "app/(protected)/project-management/boq/page.tsx",
-   "writes": false,
-   "logs": false,
-   "collections": []
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/boq/add",
    "file": "app/(protected)/project-management/boq/add/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
-    "projectManagementProjects",
     "projects"
    ]
   },
@@ -4500,10 +4706,8 @@
    "route": "/project-management/boq/costing",
    "file": "app/(protected)/project-management/boq/costing/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
-    "projectManagementProjects",
-    "projectManagementSettings",
     "projects"
    ]
   },
@@ -4513,7 +4717,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projectManagementProjects",
     "projects"
    ]
   },
@@ -4536,9 +4739,11 @@
   {
    "route": "/project-management/boq/operational/[id]",
    "file": "app/(protected)/project-management/boq/operational/[project]/page.tsx",
-   "writes": false,
-   "logs": false,
-   "collections": []
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/boq/variation-orders",
@@ -4568,12 +4773,67 @@
    ]
   },
   {
-   "route": "/project-management/dispatch-instructions",
-   "file": "app/(protected)/project-management/dispatch-instructions/page.tsx",
+   "route": "/project-management/controls",
+   "file": "app/(protected)/project-management/controls/page.tsx",
    "writes": true,
    "logs": true,
    "collections": [
     "projects"
+   ]
+  },
+  {
+   "route": "/project-management/controls/[id]",
+   "file": "app/(protected)/project-management/controls/[register]/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/controls/baseline",
+   "file": "app/(protected)/project-management/controls/baseline/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/controls/earned-value",
+   "file": "app/(protected)/project-management/controls/earned-value/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/controls/settings",
+   "file": "app/(protected)/project-management/controls/settings/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/controls/settings/earned-value",
+   "file": "app/(protected)/project-management/controls/settings/earned-value/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/dispatch-instructions",
+   "file": "app/(protected)/project-management/dispatch-instructions/page.tsx",
+   "writes": true,
+   "logs": false,
+   "collections": [
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -4582,7 +4842,19 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/dispatch-instructions/documents/[id]/print",
+   "file": "app/(protected)/project-management/dispatch-instructions/documents/[docId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings",
+    "workflows"
    ]
   },
   {
@@ -4591,7 +4863,8 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -4601,7 +4874,8 @@
    "logs": true,
    "collections": [
     "projectManagementProjects",
-    "projects"
+    "projects",
+    "users"
    ]
   },
   {
@@ -4733,10 +5007,11 @@
    "route": "/project-management/drawing",
    "file": "app/(protected)/project-management/drawing/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "projectManagementProjects",
-    "projects"
+    "projects",
+    "users"
    ]
   },
   {
@@ -4961,9 +5236,10 @@
    "route": "/project-management/grn",
    "file": "app/(protected)/project-management/grn/page.tsx",
    "writes": true,
-   "logs": true,
+   "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -4972,7 +5248,19 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/grn/documents/[id]/print",
+   "file": "app/(protected)/project-management/grn/documents/[docId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings",
+    "workflows"
    ]
   },
   {
@@ -4981,23 +5269,34 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/indent",
    "file": "app/(protected)/project-management/indent/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
+  },
+  {
+   "route": "/project-management/indent/[id]/print",
+   "file": "app/(protected)/project-management/indent/[indentId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "settings"
+   ]
   },
   {
    "route": "/project-management/indent/new",
    "file": "app/(protected)/project-management/indent/new/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
-    "projectManagementProjects",
     "projectManagementSettings",
     "projects"
    ]
@@ -5008,9 +5307,8 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projectManagementProjects",
-    "projects",
-    "workflows"
+    "projectManagementSettings",
+    "projects"
    ]
   },
   {
@@ -5026,7 +5324,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -5038,6 +5335,7 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "projectManagementSettings",
     "projects"
    ]
   },
@@ -5047,7 +5345,8 @@
    "writes": true,
    "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5056,7 +5355,21 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projectManagementProjects",
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/inspections/calls/[id]/print",
+   "file": "app/(protected)/project-management/inspections/calls/[callId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects",
+    "settings",
+    "workflows"
    ]
   },
   {
@@ -5065,7 +5378,9 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projectManagementProjects",
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5081,7 +5396,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -5093,15 +5407,19 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projectManagementProjects",
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/jmc",
    "file": "app/(protected)/project-management/jmc/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "workflows"
+   ]
   },
   {
    "route": "/project-management/jmc/entry",
@@ -5119,8 +5437,7 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects",
-    "workflows"
+    "projects"
    ]
   },
   {
@@ -5159,9 +5476,7 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
-    "roles",
     "users",
     "workflows"
    ]
@@ -5170,10 +5485,9 @@
    "route": "/project-management/jmc/stage/[id]",
    "file": "app/(protected)/project-management/jmc/stage/[stageId]/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
-    "projects",
-    "workflows"
+    "projects"
    ]
   },
   {
@@ -5182,7 +5496,8 @@
    "writes": true,
    "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5191,7 +5506,19 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/manufacturing-clearance/documents/[id]/print",
+   "file": "app/(protected)/project-management/manufacturing-clearance/documents/[mcId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings",
+    "workflows"
    ]
   },
   {
@@ -5200,7 +5527,8 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5216,7 +5544,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -5228,16 +5555,18 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/mdcc",
    "file": "app/(protected)/project-management/mdcc/page.tsx",
    "writes": true,
-   "logs": true,
+   "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5246,7 +5575,19 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/mdcc/documents/[id]/print",
+   "file": "app/(protected)/project-management/mdcc/documents/[docId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings",
+    "workflows"
    ]
   },
   {
@@ -5255,14 +5596,15 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/mdl",
    "file": "app/(protected)/project-management/mdl/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "projectManagementProjects",
     "projects",
@@ -5270,11 +5612,25 @@
    ]
   },
   {
+   "route": "/project-management/mdl/transmittals/[id]/print",
+   "file": "app/(protected)/project-management/mdl/transmittals/[transmittalId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projectManagementProjects",
+    "projects",
+    "settings"
+   ]
+  },
+  {
    "route": "/project-management/mvac",
    "file": "app/(protected)/project-management/mvac/page.tsx",
-   "writes": false,
-   "logs": false,
-   "collections": []
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "workflows"
+   ]
   },
   {
    "route": "/project-management/mvac/documents",
@@ -5282,7 +5638,19 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
+   ]
+  },
+  {
+   "route": "/project-management/mvac/documents/[id]/print",
+   "file": "app/(protected)/project-management/mvac/documents/[docId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings",
+    "workflows"
    ]
   },
   {
@@ -5291,34 +5659,38 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/mvac/reports",
    "file": "app/(protected)/project-management/mvac/reports/page.tsx",
    "writes": true,
-   "logs": true,
+   "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/mvac/reports/mvac-summary",
    "file": "app/(protected)/project-management/mvac/reports/mvac-summary/page.tsx",
    "writes": true,
-   "logs": true,
+   "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/mvac/settings",
    "file": "app/(protected)/project-management/mvac/settings/page.tsx",
    "writes": true,
-   "logs": true,
+   "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5327,7 +5699,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -5339,7 +5710,8 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5352,9 +5724,11 @@
   {
    "route": "/project-management/purchase-orders",
    "file": "app/(protected)/project-management/purchase-orders/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/purchase-orders/[id]",
@@ -5362,11 +5736,18 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "clients",
-    "projectManagementProjects",
-    "projectManagementSettings",
     "projects",
-    "workflows"
+    "settings"
+   ]
+  },
+  {
+   "route": "/project-management/purchase-orders/[id]/edit",
+   "file": "app/(protected)/project-management/purchase-orders/[poId]/edit/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings"
    ]
   },
   {
@@ -5375,6 +5756,7 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "projects",
     "settings"
    ]
   },
@@ -5382,19 +5764,20 @@
    "route": "/project-management/purchase-orders/new",
    "file": "app/(protected)/project-management/purchase-orders/new/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
-    "clients",
-    "projectManagementProjects",
-    "projects"
+    "projects",
+    "settings"
    ]
   },
   {
    "route": "/project-management/purchase-orders/register",
    "file": "app/(protected)/project-management/purchase-orders/register/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/purchase-orders/settings",
@@ -5409,7 +5792,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -5421,7 +5803,8 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projects"
+    "projects",
+    "settings"
    ]
   },
   {
@@ -5437,10 +5820,8 @@
    "route": "/project-management/requirement-planner",
    "file": "app/(protected)/project-management/requirement-planner/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
-    "projectManagementProjects",
-    "projectManagementSettings",
     "projects"
    ]
   },
@@ -5459,10 +5840,18 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projectManagementProjects",
     "projects",
-    "settings",
-    "workflows"
+    "settings"
+   ]
+  },
+  {
+   "route": "/project-management/rfq/[id]/print",
+   "file": "app/(protected)/project-management/rfq/[rfqId]/print/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects",
+    "settings"
    ]
   },
   {
@@ -5471,9 +5860,7 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projectManagementProjects",
-    "projects",
-    "settings"
+    "projects"
    ]
   },
   {
@@ -5482,16 +5869,17 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projectManagementProjects",
     "projects"
    ]
   },
   {
    "route": "/project-management/rfq/settings",
    "file": "app/(protected)/project-management/rfq/settings/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/rfq/settings/workflow-configuration",
@@ -5499,7 +5887,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -5549,10 +5936,17 @@
    "route": "/project-management/settings/boq",
    "file": "app/(protected)/project-management/settings/boq/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "projects"
    ]
+  },
+  {
+   "route": "/project-management/settings/checks",
+   "file": "app/(protected)/project-management/settings/checks/page.tsx",
+   "writes": true,
+   "logs": true,
+   "collections": []
   },
   {
    "route": "/project-management/settings/clients",
@@ -5574,7 +5968,7 @@
    "route": "/project-management/settings/general",
    "file": "app/(protected)/project-management/settings/general/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
@@ -5583,6 +5977,7 @@
    "writes": true,
    "logs": true,
    "collections": [
+    "clients",
     "projects",
     "users"
    ]
@@ -5600,7 +5995,8 @@
    "writes": true,
    "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
@@ -5609,22 +6005,27 @@
    "writes": true,
    "logs": false,
    "collections": [
-    "projects"
+    "projects",
+    "workflows"
    ]
   },
   {
    "route": "/project-management/survey",
    "file": "app/(protected)/project-management/survey/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "workflows"
+   ]
   },
   {
    "route": "/project-management/survey/log",
    "file": "app/(protected)/project-management/survey/log/page.tsx",
-   "writes": false,
-   "logs": false,
-   "collections": []
+   "writes": true,
+   "logs": true,
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/survey/record",
@@ -5632,17 +6033,17 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "projectManagementSettings",
-    "projects",
-    "workflows"
+    "projects"
    ]
   },
   {
    "route": "/project-management/survey/reports",
    "file": "app/(protected)/project-management/survey/reports/page.tsx",
-   "writes": false,
+   "writes": true,
    "logs": false,
-   "collections": []
+   "collections": [
+    "projects"
+   ]
   },
   {
    "route": "/project-management/survey/settings",
@@ -5657,7 +6058,6 @@
    "writes": true,
    "logs": true,
    "collections": [
-    "departments",
     "projects",
     "users",
     "workflows"
@@ -6137,6 +6537,7 @@
     "departments",
     "holidays",
     "paymentObligations",
+    "projects",
     "recurringPaymentApprovalRules",
     "recurringPaymentAutomationLogs",
     "recurringPaymentAutomationRuns",
@@ -6153,14 +6554,14 @@
    "route": "/settings/access-management",
    "file": "app/(protected)/settings/access-management/page.tsx",
    "writes": false,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
    "route": "/settings/access-management/greythr-linking",
    "file": "app/(protected)/settings/access-management/greythr-linking/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -6171,28 +6572,28 @@
    "route": "/settings/access-management/roles/[id]",
    "file": "app/(protected)/settings/access-management/roles/[roleId]/page.tsx",
    "writes": false,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
    "route": "/settings/access-management/roles/new",
    "file": "app/(protected)/settings/access-management/roles/new/page.tsx",
    "writes": false,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
    "route": "/settings/access-management/templates/[id]",
    "file": "app/(protected)/settings/access-management/templates/[templateId]/page.tsx",
    "writes": false,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
    "route": "/settings/access-management/templates/new",
    "file": "app/(protected)/settings/access-management/templates/new/page.tsx",
    "writes": false,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
@@ -6208,14 +6609,14 @@
    "route": "/settings/access-management/users/[id]/logs",
    "file": "app/(protected)/settings/access-management/users/[userId]/logs/page.tsx",
    "writes": false,
-   "logs": false,
+   "logs": true,
    "collections": []
   },
   {
    "route": "/settings/access-management/users/new",
    "file": "app/(protected)/settings/access-management/users/new/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": [
     "employeeAttendance",
     "employeeLeaveBalance",
@@ -6269,6 +6670,7 @@
     "departments",
     "holidays",
     "paymentObligations",
+    "projects",
     "recurringPaymentApprovalRules",
     "recurringPaymentAutomationLogs",
     "recurringPaymentAutomationRuns",
@@ -7997,7 +8399,7 @@
    "route": "/work-calls",
    "file": "app/(protected)/work-calls/page.tsx",
    "writes": true,
-   "logs": false,
+   "logs": true,
    "collections": []
   }
  ]

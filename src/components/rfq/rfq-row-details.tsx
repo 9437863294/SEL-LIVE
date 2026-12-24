@@ -4,6 +4,7 @@
 
 import { Ban } from "lucide-react";
 import { ROW_DETAILS } from "@/components/indent/table-parts";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import {
@@ -89,11 +90,7 @@ export function RfqRowDetails({
           <ul className="divide-y divide-border rounded-lg border border-border/60 bg-card sm:hidden">
             {rfq.items.map((item) => (
               <li key={item.rfqItemId} className="px-3 py-2">
-                <p className="break-words text-sm">
-                  <span className="font-medium">{rfqItemRef(item)}</span>
-                  <span className="text-muted-foreground"> · </span>
-                  {item.description || "—"}
-                </p>
+                <ClampedText text={item.description} lead={rfqItemRef(item)} className="text-sm" />
                 <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-muted-foreground">
                   <span className="tabular-nums">
                     {formatQuantity(item.qty)} {item.unit}
@@ -126,7 +123,9 @@ export function RfqRowDetails({
               {rfq.items.map((item) => (
                 <TableRow key={item.rfqItemId}>
                   <TableCell className="whitespace-nowrap">{rfqItemRef(item)}</TableCell>
-                  <TableCell className="min-w-[14rem] max-w-md break-words">{item.description || "—"}</TableCell>
+                  <TableCell className="min-w-[14rem] max-w-md">
+                    <ClampedText text={item.description} />
+                  </TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums">
                     {formatQuantity(item.qty)}
                   </TableCell>

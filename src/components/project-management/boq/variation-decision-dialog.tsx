@@ -13,6 +13,7 @@ import { PmLoadError } from "@/components/project-management/pm-page-states";
 import { BoqTip } from "@/components/project-management/boq/boq-tip";
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
@@ -287,7 +288,7 @@ export function VariationDecisionDialog({
             <StatusBadge status={variation.status} tone={pmStatusTone(variation.status)} />
             <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Fact label="Description" wide>
-                {variation.description || "No description"}
+                <ClampedText text={variation.description} empty="No description" />
               </Fact>
               <Fact label="BOQ quantity when asked">
                 {formatVariationQuantity(variation.boqQty)} {unit}

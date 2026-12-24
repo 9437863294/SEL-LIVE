@@ -370,7 +370,7 @@ export default function JmcStagePage() {
 
   if (!canView) {
     return (
-      <JmcAccessDenied description="You do not have permission to view JMC stages. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC stage" description="You do not have permission to view JMC stages. Ask an administrator to give you access." />
     );
   }
 

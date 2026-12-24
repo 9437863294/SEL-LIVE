@@ -69,6 +69,8 @@ export const initialsOf = (name: string): string => {
 
 /** "netAmount" / "net_amount" → "Net amount". */
 export const humanizeField = (key: string): string => {
+  // Words already, with a name in them that must stay as it is: "Item 2, disc insulator 120 kN".
+  if (key.includes(", ")) return key;
   const words = key
     .replace(/[_-]+/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')

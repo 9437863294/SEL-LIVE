@@ -18,6 +18,7 @@ import {
   PmTableFoot,
   type PmListColumn,
 } from "@/components/project-management/pm-shell";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
@@ -287,7 +288,7 @@ export function JmcCertificateDetails({
       header: "Description",
       className: "min-w-[10rem]",
       mobile: "title",
-      cell: (line) => <span className="whitespace-pre-line break-words">{line.description || "—"}</span>,
+      cell: (line) => <ClampedText text={line.description} />,
     },
     { header: "Unit", cell: (line) => line.unit || "—" },
     {

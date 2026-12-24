@@ -28,7 +28,7 @@ export default function RfqSettingsPage() {
 
   if (!isAuthLoading && !can("View Settings", RFQ_PERMISSION_RESOURCE)) {
     return (
-      <RfqAccessDenied description="You do not have permission to open the RFQ settings. Ask an administrator to give you access." />
+      <RfqAccessDenied title="RFQ settings" description="You do not have permission to open the RFQ settings. Ask an administrator to give you access." />
     );
   }
   if (notFound && !failed) {

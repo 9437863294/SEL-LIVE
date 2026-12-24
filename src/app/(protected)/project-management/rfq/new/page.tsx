@@ -89,7 +89,7 @@ export default function NewRfqPage() {
 
   if (isAuthLoading || isResolving) return <RfqLoadingState blocks={3} />;
   if (!canAdd) {
-    return <RfqAccessDenied description="You do not have permission to create RFQs. Ask an administrator to give you access." />;
+    return <RfqAccessDenied title="New RFQ" description="You do not have permission to create RFQs. Ask an administrator to give you access." />;
   }
   if (failed || (error && !data)) {
     return (

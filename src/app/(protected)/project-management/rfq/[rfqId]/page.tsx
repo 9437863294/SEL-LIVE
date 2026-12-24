@@ -69,6 +69,7 @@ import { QuoteDialog } from "@/components/rfq/quote-dialog";
 import { RfqAccessDenied, RfqProjectNotFound } from "@/components/rfq/rfq-page-shell";
 import { SendRfqDialog, type RfqSent } from "@/components/rfq/send-rfq-dialog";
 import { useProjectManagementRfqContext } from "@/components/rfq/use-rfq-host-context";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { PageHeader, SectionHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
@@ -275,7 +276,7 @@ function RfqDetail({ mappingId, rfqId, opensToSend }: { mappingId: string; rfqId
   };
 
   if (!isAuthLoading && !canView) {
-    return <RfqAccessDenied description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
+    return <RfqAccessDenied title="RFQ" description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
   }
   if (notFound && !failed) {
     return <RfqProjectNotFound description="Choose a project to see its RFQs." href="/project-management" />;
@@ -564,9 +565,7 @@ function RfqDetail({ mappingId, rfqId, opensToSend }: { mappingId: string; rfqId
       mobile: "title",
       className: "min-w-[11rem]",
       cell: (item) => (
-        <span className="break-words sm:line-clamp-2" title={item.description}>
-          {item.description || "—"}
-        </span>
+        <ClampedText text={item.description} lines={2} />
       ),
     },
     {

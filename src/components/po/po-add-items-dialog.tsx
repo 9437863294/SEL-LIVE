@@ -54,7 +54,14 @@ const SL_NO: OfferColumn = {
   cell: ({ line }) => (line.boqItemId ? line.boqSlNo || "—" : "Non-BOQ"),
   isNamed: ({ line }) => Boolean(line.boqItemId),
 };
-const DESCRIPTION: OfferColumn = { header: "Description", cell: ({ line }) => line.description || "No description" };
+const DESCRIPTION: OfferColumn = {
+  header: "Description",
+  cell: ({ line }) => (
+    <span className="line-clamp-3" title={line.description || undefined}>
+      {line.description || "No description"}
+    </span>
+  ),
+};
 const UNIT: OfferColumn = { header: "Unit", cell: ({ line }) => line.unit || "—" };
 const BOQ_QTY: OfferColumn = { header: "BOQ qty", numeric: true, cell: (offer) => quantity(offer.boqQty) };
 const ORDERED: OfferColumn = { header: "Ordered", numeric: true, cell: (offer) => formatQuantity(offer.orderedQty) };

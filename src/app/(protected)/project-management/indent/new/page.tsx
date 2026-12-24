@@ -229,7 +229,7 @@ export default function NewIndentPage() {
   }, [canAdd, indentId, isStoredSelection, key, plannerIds, projectId]);
 
   if (isAuthLoading || isResolving) return <IndentLoadingState blocks={2} />;
-  if (!canAdd) return <IndentAccessDenied description="You do not have permission to create indents. Ask an administrator to give you access." />;
+  if (!canAdd) return <IndentAccessDenied title="New indent" description="You do not have permission to create indents. Ask an administrator to give you access." />;
 
   const current = loaded?.key === key ? loaded : null;
   const header = (

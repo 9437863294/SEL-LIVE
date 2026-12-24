@@ -61,6 +61,7 @@ import {
 import { PmExportButton } from "@/components/project-management/pm-export-button";
 import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { Pager } from "@/components/shared/pager";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -641,7 +642,7 @@ export function MdlDrawingList({
     // A line of its own: in half a card's width it would be five.
     ...(isGrouped
       ? []
-      : [{ header: "Item", mobile: "title" as const, cell: ({ unit }: Line) => (unit.sub ? unit.item || null : null) }]),
+      : [{ header: "Item", mobile: "title" as const, cell: ({ unit }: Line) => (unit.sub && unit.item ? <ClampedText text={unit.item} /> : null) }]),
     {
       // On a wrapping line of their own: two badges as long as "Re-collect from Vendor" beside the
       // name would leave it a word wide.

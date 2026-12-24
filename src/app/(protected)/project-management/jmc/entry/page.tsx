@@ -93,7 +93,7 @@ function EntryScreen({ mappingId }: { mappingId: string }) {
   if (isAuthLoading || isResolving) return <JmcLoadingState blocks={2} />;
   if (!can("Create JMC Entry", context.permissionResource)) {
     return (
-      <JmcAccessDenied description="You do not have permission to raise a JMC. Ask an administrator to give you access." />
+      <JmcAccessDenied title="Create JMC" description="You do not have permission to raise a JMC. Ask an administrator to give you access." />
     );
   }
   if (failed) {

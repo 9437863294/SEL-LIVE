@@ -19,11 +19,14 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { FolderOpen, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PmLinkCardGrid, PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
 import { PmStateCard } from "@/components/project-management/pm-page-states";
+import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { cn } from "@/lib/utils";
 
 /** The rhythm every Project Management screen uses. */
@@ -68,12 +71,22 @@ export function JmcCardGridLoadingState({ tiles = 6 }: { tiles?: number }) {
 }
 
 export function JmcAccessDenied({
+  title,
   description = "You do not have permission to view this module.",
 }: {
+  /** The page's own title, so a refused page still says which one it is and has its way back. */
+  title?: string;
   description?: string;
 }) {
+  const project = useSearchParams()?.get("project");
+  const back = useBackNavigation(`/project-management${project ? `?project=${encodeURIComponent(project)}` : ""}`, {
+    fallbackLabel: "Back to Project Management",
+  });
   return (
-    <main className={JMC_MAIN_FLAT_CLASS}>
+    <main className={title ? JMC_MAIN_CLASS : JMC_MAIN_FLAT_CLASS}>
+      {title ? (
+        <PageHeader title={title} backHref={back.href} backLabel={back.label} onBackClick={back.onClick} />
+      ) : null}
       <PmStateCard icon={ShieldAlert} tone="danger" title="Access denied" text={description} />
     </main>
   );

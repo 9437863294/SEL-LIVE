@@ -114,7 +114,7 @@ export function useRequestAssign<Request extends AssignableRequest>({
             recordId: chosen.id,
             recordRef: about.record,
           });
-          toast({ title: `${about.record} assigned`, description: `It waits at ${stageName}.` });
+          toast({ title: `${about.record.charAt(0).toUpperCase()}${about.record.slice(1)} assigned`, description: `It waits at ${stageName}.` });
           setChosen(null);
           onChanged();
         }}

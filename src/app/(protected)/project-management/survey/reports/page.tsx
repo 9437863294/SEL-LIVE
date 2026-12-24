@@ -201,7 +201,7 @@ export default function SurveyReportsPage() {
 
   if (!canViewReports) {
     return (
-      <SurveyAccessDenied description="You do not have permission to view survey reports. Ask an administrator to give you access." />
+      <SurveyAccessDenied title="Survey reports" description="You do not have permission to view survey reports. Ask an administrator to give you access." />
     );
   }
 

@@ -40,6 +40,7 @@ import {
 import { PmExportButton } from "@/components/project-management/pm-export-button";
 import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { Pager } from "@/components/shared/pager";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -457,7 +458,7 @@ export function MdlCollectionList({
   const cardColumns: PmListColumn<Line>[] = [
     { header: "Drawing", mobile: "title", cell: nameButton },
     // A line of its own: in half a card's width it would be five.
-    { header: "Item", mobile: "title", cell: ({ unit }) => unit.item || null },
+    { header: "Item", mobile: "title", cell: ({ unit }) => (unit.item ? <ClampedText text={unit.item} /> : null) },
     {
       // On a wrapping line of their own: beside the name, two long badges would leave it a word wide.
       header: "State",

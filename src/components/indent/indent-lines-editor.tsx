@@ -16,6 +16,7 @@ import Link from "next/link";
 import { Library, PackagePlus, Plus, Trash2 } from "lucide-react";
 import { BoqItemPicker } from "@/components/indent/boq-item-picker";
 import { FieldError, INVALID_CONTROL, focusField } from "@/components/indent/form-field";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -301,7 +302,9 @@ export function IndentLinesEditor({
                       }}
                     />
                     {row.description ? (
-                      <p className="mt-1.5 break-words text-xs text-muted-foreground xl:hidden">{row.description}</p>
+                      <div className="mt-1.5 xl:hidden">
+                        <ClampedText text={row.description} className="text-xs text-muted-foreground" />
+                      </div>
                     ) : null}
                   </>
                 )}

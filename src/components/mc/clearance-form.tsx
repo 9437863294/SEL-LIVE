@@ -109,11 +109,11 @@ const FIGURES = [
   { key: "held", header: "Awaiting decision" },
 ];
 
-/** Settings › Checks is at "Stop" and the item's drawing is not approved. */
-const waitingForDrawing = (text: string): LineAvailability => ({
+/** Settings › Checks is at "Stop" and the item's drawing is not approved; the Drawing column names it. */
+const waitingForDrawing = (count: number): LineAvailability => ({
   state: "waiting",
   label: "Drawing not approved",
-  reason: `${text} The line can be cleared after that.`,
+  reason: `Its ${count === 1 ? "drawing is" : "drawings are"} not approved yet. The line can be cleared after that.`,
 });
 
 /** Every line of the issued orders, with its balance, its vendor and its open drawings. */
@@ -126,7 +126,7 @@ function orderLines(workspace: McWorkspace, { level, openOf }: Pick<DrawingWatch
     const hasBalance = balance.state === "ready";
     const drawings = openOf(line.boqItemId);
     const availability =
-      hasBalance && drawings.length && level === "stop" ? waitingForDrawing(openDrawingsText(drawings)) : balance;
+      hasBalance && drawings.length && level === "stop" ? waitingForDrawing(drawings.length) : balance;
     // Rounding must not call a line that still has something left "100% cleared".
     const percent = Math.min(99, ledger.clearedPct);
     return [

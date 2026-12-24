@@ -71,6 +71,7 @@ import {
   type PmListColumn,
 } from "@/components/project-management/pm-shell";
 import { PINNED_COLUMN } from "@/components/project-management/register-tools";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pager } from "@/components/shared/pager";
@@ -866,7 +867,7 @@ export function ClearanceRegister({
             <ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-border/60 p-3 text-sm">
               {question.record.items.map((item) => (
                 <li key={item.id} className="flex items-start justify-between gap-3">
-                  <span className="min-w-0 break-words">{item.itemDescription}</span>
+                  <ClampedText text={item.itemDescription} lines={2} className="min-w-0" />
                   <span className="shrink-0 font-medium tabular-nums">{qtyWithUnit(item.currentMcQty, item.unit)}</span>
                 </li>
               ))}

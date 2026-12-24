@@ -13,6 +13,7 @@ import { FILTER_SELECT } from "@/components/indent/table-parts";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
 import { usePaging } from "@/components/project-management/use-paging";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Pager } from "@/components/shared/pager";
@@ -265,12 +266,11 @@ export function RfqSourcePicker({
                                 <span className="break-words text-muted-foreground max-sm:text-xs">
                                   {indentLineRef(line)}
                                 </span>
-                                <span
-                                  className="break-words max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 sm:line-clamp-2"
-                                  title={line.description}
-                                >
-                                  {line.description || "—"}
-                                </span>
+                                <ClampedText
+                                  text={line.description}
+                                  lines={2}
+                                  className="max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2"
+                                />
                                 <span className="whitespace-nowrap text-right tabular-nums max-sm:col-start-3 max-sm:row-start-1 max-sm:text-xs">
                                   {formatQuantity(line.requestedQty)}
                                   <span className="sm:hidden"> {line.unit}</span>

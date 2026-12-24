@@ -10,6 +10,7 @@
 
 import { useMemo, useState } from "react";
 import { PackageSearch } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { compareRows, type SortField } from "@/lib/list-sort";
 import {
   filterJmcLines,
@@ -166,12 +167,7 @@ export function JmcItemsDialog({
       header: "Description",
       mobile: "title",
       cell: (line) => (
-        <span
-          className="block font-medium max-sm:line-clamp-3 sm:line-clamp-2 sm:min-w-[14rem] sm:max-w-[24rem]"
-          title={line.description}
-        >
-          {line.description || "—"}
-        </span>
+        <ClampedText text={line.description} lines={2} className="font-medium sm:min-w-[14rem] sm:max-w-[24rem]" />
       ),
     },
     ...(scopes.length > 1

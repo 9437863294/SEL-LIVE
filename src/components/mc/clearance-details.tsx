@@ -3,6 +3,7 @@
 import { DrawingCell } from "@/components/mc/drawing-concerns";
 import { FactList, LineTable } from "@/components/mc/register-parts";
 import type { DrawingWatch } from "@/components/mc/use-drawing-check";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { poLineKey, type McItem } from "@/lib/project-management-mc-quantity";
 import {
@@ -58,7 +59,7 @@ export function ClearanceDetails({
         label={`Lines of ${record.mcNumber}`}
         lines={record.items}
         columns={[
-          { header: "Item", className: "min-w-[12rem] break-words font-medium", cell: (line) => line.itemDescription || "—" },
+          { header: "Item", className: "min-w-[12rem] font-medium", cell: (line) => <ClampedText text={line.itemDescription} /> },
           ...(record.items.some(boqSlNo)
             ? [{ header: "BOQ SL No", className: "whitespace-nowrap", cell: (line: McItem) => boqSlNo(line) || "—" }]
             : []),

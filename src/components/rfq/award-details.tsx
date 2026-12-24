@@ -12,6 +12,7 @@ import { ROW_DETAILS } from "@/components/indent/table-parts";
 import { WaitingWith } from "@/components/indent/waiting-with";
 import { PoFact } from "@/components/po/po-section";
 import { PoValueBreakdown } from "@/components/po/po-value";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import {
   Table,
@@ -88,11 +89,7 @@ export function AwardDetails({
       <ul className="divide-y divide-border rounded-lg border border-border/60 bg-card sm:hidden">
         {rows.map(({ item, ref, lowest, isLowest, isOrdered }) => (
           <li key={item.rfqItemId} className="px-3 py-2">
-            <p className="break-words text-sm">
-              <span className="font-medium">{ref}</span>
-              <span className="text-muted-foreground"> · </span>
-              {item.description || "—"}
-            </p>
+            <ClampedText text={item.description} lead={ref} className="text-sm" />
             <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 {formatQuantity(item.qty)} {item.unit} × {formatRate(item.rate)}
@@ -132,8 +129,8 @@ export function AwardDetails({
           {rows.map(({ item, ref, lowest, isLowest, isOrdered }) => (
             <TableRow key={item.rfqItemId}>
               <TableCell className="whitespace-nowrap">{ref}</TableCell>
-              <TableCell className="min-w-[14rem] max-w-md break-words">
-                {item.description || "—"}
+              <TableCell className="min-w-[14rem] max-w-md">
+                <ClampedText text={item.description} />
                 {isOrdered ? <> {ordered}</> : null}
               </TableCell>
               <TableCell className="whitespace-nowrap text-right tabular-nums">{formatQuantity(item.qty)}</TableCell>

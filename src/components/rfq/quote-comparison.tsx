@@ -13,6 +13,7 @@
 
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Table, TableBody, TableHeader } from "@/components/ui/table";
 import type {
@@ -171,9 +172,7 @@ export function QuoteComparison({
                   {rfqItemRef(line.item)}
                 </td>
                 <th scope="row" className={cn(cellBase, pinned, itemWidth, "left-14 border-r font-medium")}>
-                  <span className="line-clamp-3 break-words" title={line.item.description}>
-                    {line.item.description || "—"}
-                  </span>
+                  <ClampedText text={line.item.description} />
                 </th>
                 <td className={cn(cellBase, "text-right tabular-nums")}>{formatQuantity(line.item.qty)}</td>
                 <td className={cellBase}>{line.item.unit || "—"}</td>
@@ -250,7 +249,9 @@ export function QuoteComparison({
             aria-label={line.item.description || "Item"}
             className="rounded-xl border border-border/60 bg-card p-3.5 shadow-sm"
           >
-            <h3 className="break-words text-sm font-semibold">{line.item.description || "—"}</h3>
+            <h3 className="text-sm font-semibold">
+              <ClampedText text={line.item.description} />
+            </h3>
             <dl className="mt-2 grid grid-cols-3 gap-2 text-sm">
               {[
                 { label: "BOQ SL No", value: rfqItemRef(line.item) },

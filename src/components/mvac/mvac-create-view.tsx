@@ -22,6 +22,7 @@ import {
   Trash2,
   UserCheck,
 } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { parseQtyInput, qtyWithUnit } from "@/lib/project-management-mc-register";
 import { mvacFormTotals, type MvacFormRow, type MvacLine } from "@/lib/project-management-mvac-lines";
 import { supplyTotalText, type SupplyAttachment } from "@/lib/project-management-supply-register";
@@ -168,12 +169,7 @@ export function MvacCreateView({
       className: FLEXIBLE_COLUMN,
       mobile: "title",
       cell: ({ line }) => (
-        <span
-          className="block font-medium sm:line-clamp-3 min-[1400px]:line-clamp-2"
-          title={line?.ledger.itemDescription}
-        >
-          {line?.ledger.itemDescription || "Item no longer on an order"}
-        </span>
+        <ClampedText text={line?.ledger.itemDescription} empty="Item no longer on an order" className="font-medium" />
       ),
     },
     {

@@ -17,6 +17,7 @@ import { FieldError, INVALID_CONTROL, focusField } from "@/components/indent/for
 import type { PoOfferTab } from "@/components/po/po-add-items-dialog";
 import { PmEmptyState } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
@@ -44,7 +45,7 @@ export const PO_ADD_ITEMS_ID = "po-add-items";
 
 /** The row layout from `xl`; what was asked for and the BOQ quantity join it from `2xl`. */
 const ROW_COLUMNS =
-  "xl:grid-cols-[1.5rem_minmax(11rem,1fr)_minmax(6.5rem,9rem)_3.5rem_minmax(6rem,7.5rem)_6rem_6.5rem_7rem_2.25rem] 2xl:grid-cols-[1.5rem_minmax(11rem,1fr)_10.5rem_3.5rem_5.5rem_5.5rem_minmax(6.5rem,8rem)_6.5rem_7rem_8rem_2.25rem]";
+  "xl:grid-cols-[1.5rem_minmax(11rem,1fr)_minmax(6.5rem,9rem)_3.5rem_minmax(6rem,7.5rem)_6rem_6.5rem_8.25rem_2.25rem] 2xl:grid-cols-[1.5rem_minmax(11rem,1fr)_10.5rem_3.5rem_5.5rem_5.5rem_minmax(6.5rem,8rem)_6.5rem_7rem_9rem_2.25rem]";
 
 /** One value of a line: its label above it on a card, in the heading row (and read out) from `xl`. */
 function LineCell({
@@ -283,9 +284,11 @@ export function PoLineEditor({
                         className={inputClass("description")}
                       />
                     ) : (
-                      <span className="block break-words text-sm font-medium xl:line-clamp-3 xl:font-normal" title={line.description}>
-                        {line.description || "No description"}
-                      </span>
+                      <ClampedText
+                        text={line.description}
+                        empty="No description"
+                        className="text-sm font-medium xl:font-normal"
+                      />
                     )}
                   </LineCell>
 

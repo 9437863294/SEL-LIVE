@@ -38,7 +38,7 @@ export default function JmcSummaryPage() {
 
   if (!can("View Reports", context.permissionResource)) {
     return (
-      <JmcAccessDenied description="You do not have permission to view JMC reports. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC summary" description="You do not have permission to view JMC reports. Ask an administrator to give you access." />
     );
   }
 

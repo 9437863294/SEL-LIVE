@@ -19,6 +19,7 @@ import {
   type PmListColumn,
 } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { TableCard } from "@/components/shared/table-card";
 import { Button } from "@/components/ui/button";
@@ -121,7 +122,7 @@ export function PoRecordItems({
       header: "Description",
       className: DESCRIPTION_CELL,
       mobile: "title",
-      cell: (row) => <span className="break-words">{row.item.description || "Item without a description"}</span>,
+      cell: (row) => <ClampedText text={row.item.description} empty="Item without a description" />,
     },
     { header: "Unit", className: PO_CELL, cell: (row) => row.item.unit || dash },
     {
@@ -330,7 +331,7 @@ export function PoRecordSupply({
       header: "Description",
       className: DESCRIPTION_CELL,
       mobile: "title",
-      cell: (row) => <span className="break-words">{row.item.description || "Item without a description"}</span>,
+      cell: (row) => <ClampedText text={row.item.description} empty="Item without a description" />,
     },
     { header: "Unit", className: PO_CELL, cell: (row) => row.item.unit || dash },
     {
@@ -456,7 +457,7 @@ const COMMITMENT_COLUMNS: PmListColumn<PoCommitmentException & { id: string }>[]
     header: "Description",
     className: DESCRIPTION_CELL,
     mobile: "title",
-    cell: (row) => <span className="break-words">{row.description}</span>,
+    cell: (row) => <ClampedText text={row.description} />,
   },
   { header: "BOQ Value", align: "right", className: NUMBER_CELL, cell: (row) => formatMoney(row.boqValue) },
   {
@@ -523,4 +524,8 @@ export function PoRecordChecks({
             columns={COMMITMENT_COLUMNS}
             className={PO_LIST_IN_CARD}
           />
-        </TableCar
+        </TableCard>
+      ) : null}
+    </>
+  );
+}

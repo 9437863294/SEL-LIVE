@@ -19,6 +19,7 @@ import { StageReviewDialog, type ReviewChoice } from "@/components/jmc/stage-rev
 import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
 import type { PmListColumn } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { SurveyAssign } from "@/components/survey/survey-assign";
@@ -83,9 +84,7 @@ const COLUMNS: readonly PmListColumn<SurveyDeskRow>[] = [
     className: FLEXIBLE_COLUMN,
     mobile: "title",
     cell: ({ entry }) => (
-      <span className="line-clamp-2" title={entry.description}>
-        {entry.description || "—"}
-      </span>
+      <ClampedText text={entry.description} lines={2} />
     ),
   },
   { header: "Unit", cell: ({ entry }) => entry.unit || "—" },
@@ -274,7 +273,7 @@ export default function SurveyStagePage() {
 
   if (!canView) {
     return (
-      <SurveyAccessDenied description="You do not have permission to view surveys. Ask an administrator to give you access." />
+      <SurveyAccessDenied title="Survey stage" description="You do not have permission to view surveys. Ask an administrator to give you access." />
     );
   }
 

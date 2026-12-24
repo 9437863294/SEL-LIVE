@@ -33,6 +33,7 @@ import {
   type JmcBoqLine,
   type JmcFormRow,
 } from "@/lib/project-management-jmc-register";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { parseQtyInput, plural, qtyWithUnit, unitTotalText } from "@/lib/project-management-mc-register";
 import { formatQuantity } from "@/lib/quantity-format";
 import { CertificateField, atFault } from "@/components/jmc/certificate-form";
@@ -197,12 +198,7 @@ export function JmcCreateView({
       className: FLEXIBLE_COLUMN,
       mobile: "title",
       cell: ({ line }) => (
-        <span
-          className="block font-medium max-sm:line-clamp-4 sm:line-clamp-3 min-[1400px]:line-clamp-2"
-          title={line?.description}
-        >
-          {line ? line.description || "—" : "No longer in the BOQ"}
-        </span>
+        <ClampedText text={line?.description} empty={line ? "—" : "No longer in the BOQ"} className="font-medium" />
       ),
     },
     ...(hasSeveralScopes

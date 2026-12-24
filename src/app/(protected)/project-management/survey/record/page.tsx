@@ -31,6 +31,7 @@ import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/projec
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
 import { ROW_BUTTON } from "@/components/project-management/register-tools";
 import { usePaging } from "@/components/project-management/use-paging";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pager } from "@/components/shared/pager";
@@ -270,9 +271,7 @@ export default function RecordSurveyPage() {
       className: FLEXIBLE_COLUMN,
       mobile: "title",
       cell: ({ item }) => (
-        <span className="line-clamp-2" title={item.description}>
-          {item.description || "—"}
-        </span>
+        <ClampedText text={item.description} lines={2} />
       ),
     },
     { header: "Unit", cell: ({ item }) => item.unit || <Dash /> },
@@ -455,7 +454,7 @@ export default function RecordSurveyPage() {
   }
 
   if (!canView) {
-    return <SurveyAccessDenied description="You do not have permission to view surveys. Ask an administrator to give you access." />;
+    return <SurveyAccessDenied title="Record survey" description="You do not have permission to view surveys. Ask an administrator to give you access." />;
   }
 
   if (!failed && notFound) {

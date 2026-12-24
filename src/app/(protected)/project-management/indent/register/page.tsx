@@ -593,7 +593,7 @@ function IndentRegister({ mappingId }: { mappingId: string }) {
   ];
 
   if (!isAuthLoading && !canView) {
-    return <IndentAccessDenied description="You do not have permission to view indents. Ask an administrator to give you access." />;
+    return <IndentAccessDenied title="Indent register" description="You do not have permission to view indents. Ask an administrator to give you access." />;
   }
   if (notFound && !failed) {
     return (

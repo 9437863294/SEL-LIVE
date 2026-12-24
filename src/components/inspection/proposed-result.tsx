@@ -6,6 +6,7 @@
  */
 
 import { LineTable } from "@/components/mc/register-parts";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { formatIsoDate } from "@/lib/iso-date";
 import { punchText } from "@/lib/project-management-inspection-register";
 import type { InspectionResultApproval } from "@/lib/project-management-inspection-workflow";
@@ -36,7 +37,7 @@ export function ProposedResult({ request }: { request: InspectionResultApproval 
         label={`Result of ${request.callNumber || "the call"} sent for approval`}
         lines={lines}
         columns={[
-          { header: "Item", className: "min-w-[12rem] break-words font-medium", cell: (line) => line.itemDescription || "—" },
+          { header: "Item", className: "min-w-[12rem] font-medium", cell: (line) => <ClampedText text={line.itemDescription} /> },
           ...(severalOrders
             ? [{ header: "Purchase order", className: "whitespace-nowrap", cell: (line: (typeof lines)[number]) => line.poNumber || "—" }]
             : []),

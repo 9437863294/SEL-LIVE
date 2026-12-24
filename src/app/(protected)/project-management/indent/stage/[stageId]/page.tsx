@@ -448,7 +448,7 @@ function IndentStage({ mappingId, stageId }: { mappingId: string; stageId: strin
   ];
 
   if (!isAuthLoading && !canView) {
-    return <IndentAccessDenied description="You do not have permission to view indents. Ask an administrator to give you access." />;
+    return <IndentAccessDenied title="Indent approval" description="You do not have permission to view indents. Ask an administrator to give you access." />;
   }
   if (notFound && !failed) {
     return <IndentProjectNotFound description="Choose a project to see the indents waiting for approval." href="/project-management" />;

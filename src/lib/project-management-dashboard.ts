@@ -17,6 +17,8 @@ export type ProjectAttentionSeverity = "critical" | "warning" | "info";
 export type ProjectAttentionTarget =
   | "boq"
   | "requirement-planner"
+  | "indent"
+  | "rfq"
   | "mdl"
   | "purchase-orders"
   | "inspections"
@@ -542,7 +544,7 @@ const STALL_RULES: Array<{
     label: "Indents awaiting approval",
     waitingOn: "SEL approval",
     source: "indents",
-    target: "requirement-planner",
+    target: "indent",
     matches: (record) => record.status === "Submitted",
     ageFrom: (record) => record.indentDate,
   },
@@ -551,7 +553,7 @@ const STALL_RULES: Array<{
     label: "RFQs awaiting quotes",
     waitingOn: "Vendors",
     source: "rfqs",
-    target: "purchase-orders",
+    target: "rfq",
     matches: (record) => record.status === "Sent",
     ageFrom: (record) => record.rfqDate,
   },

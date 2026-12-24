@@ -211,6 +211,8 @@ const severityTone: Record<"critical" | "warning" | "info", StatusTone> = {
 const targetPath: Record<ProjectAttentionTarget, string> = {
   boq: "boq/costing",
   "requirement-planner": "requirement-planner",
+  indent: "indent/register",
+  rfq: "rfq/register",
   mdl: "mdl",
   "purchase-orders": "purchase-orders",
   inspections: "inspections",
@@ -351,6 +353,8 @@ export default function ProjectManagementPage() {
   const targetAllowed: Record<ProjectAttentionTarget, boolean> = {
     boq: canViewBoq,
     "requirement-planner": can("View", `${MODULE_NAME}.Requirement Planner`),
+    indent: can("View", `${MODULE_NAME}.Indent`),
+    rfq: can("View", `${MODULE_NAME}.RFQ`),
     mdl: canViewMdl,
     "purchase-orders": canViewPurchaseOrders,
     inspections: can("View", `${MODULE_NAME}.Inspections`),

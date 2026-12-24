@@ -91,6 +91,7 @@ import {
   type PmListColumn,
 } from "@/components/project-management/pm-shell";
 import { PINNED_COLUMN } from "@/components/project-management/register-tools";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pager } from "@/components/shared/pager";
@@ -385,7 +386,7 @@ function CallDetails({
         label={`Lines of ${record.callNumber}`}
         lines={allLines}
         columns={[
-          { header: "Item", className: "min-w-[12rem] break-words font-medium", cell: (line) => line.itemDescription || "—" },
+          { header: "Item", className: "min-w-[12rem] font-medium", cell: (line) => <ClampedText text={line.itemDescription} /> },
           ...(allLines.some(boqSlNo)
             ? [{ header: "BOQ SL No", className: "whitespace-nowrap", cell: (line: InspectionCallItem) => boqSlNo(line) || "—" }]
             : []),

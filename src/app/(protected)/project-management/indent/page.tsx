@@ -96,7 +96,7 @@ function IndentHub({ mappingId }: { mappingId: string }) {
   );
 
   if (!isAuthLoading && !canView) {
-    return <IndentAccessDenied description="You do not have permission to view indents. Ask an administrator to give you access." />;
+    return <IndentAccessDenied title="Indent" description="You do not have permission to view indents. Ask an administrator to give you access." />;
   }
   if (notFound && !failed) {
     return <IndentProjectNotFound description="Choose a project to see its indents." href="/project-management" />;

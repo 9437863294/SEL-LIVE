@@ -49,7 +49,7 @@ export default function JmcSettingsPage() {
 
   if (!can('View Settings', context.permissionResource)) {
     return (
-      <JmcAccessDenied description="You do not have permission to open the JMC settings. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC settings" description="You do not have permission to open the JMC settings. Ask an administrator to give you access." />
     );
   }
 

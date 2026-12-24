@@ -16,6 +16,7 @@ import { DialogFailure } from "@/components/jmc/dialog-failure";
 import { useJmcRegister } from "@/components/jmc/jmc-shell";
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import { useUnsavedGuard } from "@/components/project-management/use-unsaved-guard";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
@@ -230,9 +231,7 @@ export function JmcCertifyDialog({
                     >
                       <div className="col-span-2 min-w-0 text-sm sm:col-span-1">
                         <p className="font-medium">{line.boqSlNo || `Item ${index + 1}`}</p>
-                        <p className="line-clamp-2 break-words text-muted-foreground" title={line.description}>
-                          {line.description || "—"}
-                        </p>
+                        <ClampedText text={line.description} lines={2} className="text-muted-foreground" />
                       </div>
                       <div className="text-sm sm:text-right">
                         <p className="text-xs text-muted-foreground">Executed</p>

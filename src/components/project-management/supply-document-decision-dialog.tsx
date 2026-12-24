@@ -12,6 +12,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ClipboardCheck, Loader2 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
 import { todayIso } from "@/lib/iso-date";
@@ -441,8 +442,8 @@ export function SupplyDecisionDialog({
                 >
                   <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
                     <div className="min-w-0 flex-1 basis-[12rem]">
-                      <h3 className="break-words text-sm font-semibold leading-snug">
-                        {item.itemDescription}
+                      <h3 className="text-sm font-semibold leading-snug">
+                        <ClampedText text={item.itemDescription} />
                       </h3>
                       <p className="mt-0.5 text-xs text-muted-foreground">{item.poNumber}</p>
                     </div>

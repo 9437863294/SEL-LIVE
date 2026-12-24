@@ -512,7 +512,7 @@ function RfqRegister({ mappingId }: { mappingId: string }) {
   ];
 
   if (!isAuthLoading && !canView) {
-    return <RfqAccessDenied description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
+    return <RfqAccessDenied title="RFQ register" description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
   }
   if (notFound && !failed) {
     return <RfqProjectNotFound description="Choose a project to see its RFQs." href="/project-management" />;

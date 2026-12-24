@@ -10,6 +10,7 @@
 
 import { useMemo, useState } from "react";
 import { PackageSearch, Truck } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { formatIsoDate } from "@/lib/iso-date";
 import { qtyWithUnit } from "@/lib/project-management-mc-register";
 import type { MvacGrnSource } from "@/lib/project-management-mvac-dashboard";
@@ -162,12 +163,11 @@ export function MvacItemsDialog({
       header: "Item",
       mobile: "title",
       cell: (line) => (
-        <span
-          className="block font-medium sm:line-clamp-2 sm:min-w-[12rem] sm:max-w-[22rem]"
-          title={line.ledger.itemDescription}
-        >
-          {line.ledger.itemDescription || "—"}
-        </span>
+        <ClampedText
+          text={line.ledger.itemDescription}
+          lines={2}
+          className="font-medium sm:min-w-[12rem] sm:max-w-[22rem]"
+        />
       ),
     },
     {

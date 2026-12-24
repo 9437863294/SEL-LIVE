@@ -213,7 +213,7 @@ export function DataList<T extends { id: string }>({
                 and action rows wrap onto a second line.
               */}
               <div className="mb-2 flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere] [&_.truncate]:whitespace-normal [&_.whitespace-nowrap]:whitespace-normal">
+                <div data-slot="data-list-titles" className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere] [&_.truncate]:whitespace-normal [&_.whitespace-nowrap]:whitespace-normal">
                   {titles.map((column, index) => (
                     <div key={column.header} className={index === 0 ? 'text-sm font-semibold text-slate-800' : 'text-xs text-muted-foreground'}>
                       {column.cell(row)}

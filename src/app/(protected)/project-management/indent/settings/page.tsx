@@ -28,7 +28,7 @@ export default function IndentSettingsPage() {
 
   if (!isAuthLoading && !can("View Settings", INDENT_PERMISSION_RESOURCE)) {
     return (
-      <IndentAccessDenied description="You do not have permission to open the Indent settings. Ask an administrator to give you access." />
+      <IndentAccessDenied title="Indent settings" description="You do not have permission to open the Indent settings. Ask an administrator to give you access." />
     );
   }
   if (notFound && !failed) {

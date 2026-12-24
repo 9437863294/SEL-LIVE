@@ -47,7 +47,7 @@ export default function SurveyWorkflowConfigurationPage() {
   }
 
   if (!canViewPage) {
-    return <SurveyAccessDenied description="You do not have permission to open the Survey settings. Ask an administrator to give you access." />;
+    return <SurveyAccessDenied title="Survey workflow" description="You do not have permission to open the Survey settings. Ask an administrator to give you access." />;
   }
 
   if (!failed && notFound) {

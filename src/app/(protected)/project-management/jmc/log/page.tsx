@@ -139,7 +139,7 @@ export default function JmcLogPage() {
 
   if (!canView) {
     return (
-      <JmcAccessDenied description="You do not have permission to view the JMC log. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC log" description="You do not have permission to view the JMC log. Ask an administrator to give you access." />
     );
   }
 

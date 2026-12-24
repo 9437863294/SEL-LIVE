@@ -24,6 +24,7 @@ import {
 } from "@/components/project-management/pm-shell";
 import { PINNED_COLUMN } from "@/components/project-management/register-tools";
 import { usePaging } from "@/components/project-management/use-paging";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { Pager } from "@/components/shared/pager";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -363,9 +364,9 @@ export function LinePicker({
     },
     {
       header: "Item",
-      className: "max-w-[13rem] truncate 2xl:max-w-[24rem]",
+      className: "max-w-[13rem] 2xl:max-w-[24rem]",
       mobile: "title",
-      cell: (line) => <span title={line.description}>{line.description}</span>,
+      cell: (line) => <ClampedText text={line.description} lines={2} />,
     },
     ...(lines.some((line) => line.drawings?.length)
       ? [

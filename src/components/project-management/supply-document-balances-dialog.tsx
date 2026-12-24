@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, RotateCcw } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import type { SupplyBalanceMismatch } from "@/lib/project-management-supply-corrections";
 import {
   supplyStage,
@@ -139,7 +140,7 @@ export function SupplyBalancesDialog({
       header: "Item",
       className: "min-w-[12rem]",
       mobile: "title",
-      cell: (line) => <span className="break-words">{line.itemDescription || "—"}</span>,
+      cell: (line) => <ClampedText text={line.itemDescription} />,
     },
     {
       header: "Purchase order",

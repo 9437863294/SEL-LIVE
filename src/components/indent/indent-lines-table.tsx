@@ -7,6 +7,7 @@
  */
 
 import { AlertTriangle } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { InfoTip } from "@/components/shared/info-tip";
 import {
   Table,
@@ -74,11 +75,7 @@ export function IndentLinesTable({
       <ul className="divide-y divide-border rounded-lg border border-border/60 bg-card sm:hidden">
         {rows.map(({ key, line, check }) => (
           <li key={key} className="px-3 py-2">
-            <p className="break-words text-sm">
-              <span className="font-medium">{indentLineRef(line)}</span>
-              <span className="text-muted-foreground"> · </span>
-              {line.description || "—"}
-            </p>
+            <ClampedText text={line.description} lead={indentLineRef(line)} className="text-sm" />
             <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 {formatQuantity(line.requestedQty)} {line.unit} × {formatRate(line.budgetPrice)}
@@ -140,7 +137,9 @@ export function IndentLinesTable({
           {rows.map(({ key, line, check }) => (
             <TableRow key={key}>
               <TableCell className="whitespace-nowrap">{indentLineRef(line)}</TableCell>
-              <TableCell className="min-w-[14rem] max-w-lg break-words">{line.description || "—"}</TableCell>
+              <TableCell className="min-w-[14rem] max-w-lg">
+                <ClampedText text={line.description} />
+              </TableCell>
               <TableCell className="whitespace-nowrap">{line.unit || "—"}</TableCell>
               <TableCell className="whitespace-nowrap text-right tabular-nums">
                 {line.nonBoq ? "—" : formatQuantity(line.boqQty)}

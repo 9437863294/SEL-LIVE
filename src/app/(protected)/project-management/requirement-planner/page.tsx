@@ -32,6 +32,7 @@ import { PmLoadError } from "@/components/project-management/pm-page-states";
 import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
 import { usePaging } from "@/components/project-management/use-paging";
 import { useUnsavedGuard } from "@/components/project-management/use-unsaved-guard";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pager } from "@/components/shared/pager";
@@ -337,7 +338,7 @@ function RequirementPlanner({ mappingId }: { mappingId: string }) {
 
   if (!isAuthLoading && !canView) {
     return (
-      <IndentAccessDenied description="You do not have permission to view the Requirement Planner. Ask an administrator to give you access." />
+      <IndentAccessDenied title="Requirement Planner" description="You do not have permission to view the Requirement Planner. Ask an administrator to give you access." />
     );
   }
   if (notFound && !failed) {
@@ -378,9 +379,7 @@ function RequirementPlanner({ mappingId }: { mappingId: string }) {
       className: "min-w-[12rem]",
       mobile: "title",
       cell: (row) => (
-        <span className="break-words sm:line-clamp-2" title={row.description}>
-          {row.description || "—"}
-        </span>
+        <ClampedText text={row.description} lines={2} />
       ),
     },
     {

@@ -452,7 +452,7 @@ function RfqAwardStage({ mappingId, stageId }: { mappingId: string; stageId: str
   ];
 
   if (!isAuthLoading && !canView) {
-    return <RfqAccessDenied description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
+    return <RfqAccessDenied title="Award approval" description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
   }
   if (notFound && !failed) {
     return <RfqProjectNotFound description="Choose a project to see the awards waiting for approval." href="/project-management" />;

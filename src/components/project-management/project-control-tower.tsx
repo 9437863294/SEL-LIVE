@@ -72,6 +72,8 @@ const CARD = "rounded-2xl border border-border/60 bg-card shadow-sm";
 const TARGET_PATH: Record<ProjectAttentionTarget, string> = {
   boq: "boq/costing",
   "requirement-planner": "requirement-planner",
+  indent: "indent/register",
+  rfq: "rfq/register",
   mdl: "mdl",
   "purchase-orders": "purchase-orders",
   inspections: "inspections",
@@ -373,6 +375,8 @@ export default function ProjectControlTower({ mapping }: ProjectControlTowerProp
   const canOpenTarget: Record<ProjectAttentionTarget, boolean> = {
     boq: can("View", `${MODULE_NAME}.BOQ`),
     "requirement-planner": can("View", `${MODULE_NAME}.Requirement Planner`),
+    indent: can("View", `${MODULE_NAME}.Indent`),
+    rfq: can("View", `${MODULE_NAME}.RFQ`),
     mdl: can("View", `${MODULE_NAME}.MDL`),
     "purchase-orders": can("View", `${MODULE_NAME}.Purchase Orders`),
     inspections: can("View", `${MODULE_NAME}.Inspections`),

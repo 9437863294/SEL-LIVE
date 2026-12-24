@@ -38,7 +38,7 @@ export default function IndentWorkflowConfigurationPage() {
 
   if (!isAuthLoading && !can("View Settings", INDENT_PERMISSION_RESOURCE)) {
     return (
-      <IndentAccessDenied description="You do not have permission to see how indents are approved. Ask an administrator to give you access." />
+      <IndentAccessDenied title="Indent approval workflow" description="You do not have permission to see how indents are approved. Ask an administrator to give you access." />
     );
   }
   if (notFound && !failed) {

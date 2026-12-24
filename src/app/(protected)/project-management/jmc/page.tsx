@@ -43,7 +43,7 @@ export default function JmcDashboardPage() {
   const isWorkingItOut = isAuthLoading || isResolving;
   if (!isWorkingItOut && !may("View")) {
     return (
-      <JmcAccessDenied description="You do not have permission to view JMC. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC" description="You do not have permission to view JMC. Ask an administrator to give you access." />
     );
   }
   if (!isWorkingItOut && !failed && notFound) {

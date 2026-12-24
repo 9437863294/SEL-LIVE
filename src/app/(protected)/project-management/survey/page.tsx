@@ -74,7 +74,7 @@ export default function SurveyHubPage() {
 
   if (!canView) {
     return (
-      <SurveyAccessDenied description="You do not have permission to view surveys. Ask an administrator to give you access." />
+      <SurveyAccessDenied title="Survey" description="You do not have permission to view surveys. Ask an administrator to give you access." />
     );
   }
 

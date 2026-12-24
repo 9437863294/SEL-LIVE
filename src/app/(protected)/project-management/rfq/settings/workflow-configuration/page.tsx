@@ -37,7 +37,7 @@ export default function RfqAwardWorkflowConfigurationPage() {
 
   if (!isAuthLoading && !can("View Settings", RFQ_PERMISSION_RESOURCE)) {
     return (
-      <RfqAccessDenied description="You do not have permission to see how awards are approved. Ask an administrator to give you access." />
+      <RfqAccessDenied title="Award approval workflow" description="You do not have permission to see how awards are approved. Ask an administrator to give you access." />
     );
   }
   if (notFound && !failed) {

@@ -209,7 +209,7 @@ export default function BoqPage() {
   if (isAuthLoading) return <JmcCardGridLoadingState tiles={4} />;
 
   if (!canViewBoq) {
-    return <JmcAccessDenied description="You do not have permission to access Project Management BOQ." />;
+    return <JmcAccessDenied title="BOQ" description="You do not have permission to access Project Management BOQ." />;
   }
 
   if (!mappingId) {

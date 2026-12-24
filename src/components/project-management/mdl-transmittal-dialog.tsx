@@ -119,7 +119,7 @@ const DRAWING_COLUMNS: PickColumn<DrawingRow>[] = [
   { header: "SL No", cell: ({ line }) => line.slNo, isNamed: true, className: "tabular-nums" },
   { header: "Drawing", cell: ({ line }) => lineLabel(line), className: PICK_NAME },
   // An item's own drawing goes by the item's name, which is there already.
-  { header: "Item", cell: ({ line }) => (line.title ? line.item : ""), className: "sm:max-lg:hidden" },
+  { header: "Item", cell: ({ line }) => (line.title ? <span className="line-clamp-2" title={line.item}>{line.item}</span> : ""), className: "sm:max-lg:hidden" },
   { header: "Doc No.", cell: ({ line }) => line.docNo, isNamed: true, className: "sm:max-lg:hidden" },
   { header: "Drawing No.", cell: ({ line }) => line.drawingNo, isNamed: true },
   { header: "Revision", cell: ({ line }) => line.revision },

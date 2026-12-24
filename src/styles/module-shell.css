@@ -456,6 +456,17 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
+  /* A BOQ description can run to a page: a card's title keeps three lines of it. The record itself, or
+     a tap where the text is a `ClampedText`, shows the rest. */
+  [data-pm-theme] [data-slot='data-list-titles'] .truncate,
+  [data-pm-theme] [data-slot='data-list-titles'] [class*='sm:line-clamp-'],
+  body:has([data-pm-theme]) [role='dialog'] [data-slot='data-list-titles'] .truncate,
+  body:has([data-pm-theme]) [role='dialog'] [data-slot='data-list-titles'] [class*='sm:line-clamp-'] {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
   /* Text for screen readers is placed absolutely. Without a positioned body it counted against the
      dialog itself, which then scrolled past its own foot. */
   body:has([data-pm-theme]) .hr-mobile-dialog .hr-dialog-body {
@@ -526,12 +537,16 @@
   flex-shrink: 0;
 }
 
-/* What a finding means is read whole where there is no pointer to hover with (`DprFindingsList`). */
+/* What a finding means is read whole where there is no pointer to hover with (`DprFindingsList`), but
+   for a finding that names an item by a description of its own length. */
 @media (max-width: 767px) {
   [data-pm-theme] li > .basis-full.truncate {
-    overflow: visible;
+    display: -webkit-box;
+    overflow: hidden;
     overflow-wrap: anywhere;
     white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
   }
 }
 

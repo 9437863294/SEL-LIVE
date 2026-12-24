@@ -105,7 +105,7 @@ export default function JmcSerialNumbersPage() {
 
   if (!canView) {
     return (
-      <JmcAccessDenied description="You do not have permission to see the JMC serial numbers. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC serial numbers" description="You do not have permission to see the JMC serial numbers. Ask an administrator to give you access." />
     );
   }
 

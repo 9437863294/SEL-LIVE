@@ -9,6 +9,7 @@
  */
 
 import { CheckCircle2 } from "lucide-react";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { formatIsoDate } from "@/lib/iso-date";
 import {
   supplyPoLineKey,
@@ -158,10 +159,10 @@ export function SupplyDocumentDetails({
             {lines.map(({ line, figures }) => (
               <li key={line.id} className="space-y-1.5 border-t border-border/60 pt-2 first:border-t-0 first:pt-0">
                 <div className="flex items-start justify-between gap-2">
-                  <p className="min-w-0 break-words text-sm font-medium leading-snug">
-                    {showsBoqSlNo && boqSlNo(line) ? `${boqSlNo(line)}. ` : ""}
-                    {line.itemDescription}
-                  </p>
+                  <ClampedText
+                    text={`${showsBoqSlNo && boqSlNo(line) ? `${boqSlNo(line)}. ` : ""}${line.itemDescription}`}
+                    className="min-w-0 text-sm font-medium leading-snug"
+                  />
                   <StatusBadge status={line.status} className="shrink-0" />
                 </div>
                 {showsOrder ? <p className="break-words text-xs text-muted-foreground">{line.poNumber}</p> : null}
@@ -206,7 +207,9 @@ export function SupplyDocumentDetails({
                 {lines.map(({ line, figures }) => (
                   <TableRow key={line.id} className="hover:bg-transparent">
                     {showsBoqSlNo ? <TableCell className="whitespace-nowrap">{boqSlNo(line) || "—"}</TableCell> : null}
-                    <TableCell className="min-w-[12rem] break-words font-medium">{line.itemDescription}</TableCell>
+                    <TableCell className="min-w-[12rem]">
+                      <ClampedText text={line.itemDescription} className="font-medium" />
+                    </TableCell>
                     {showsOrder ? <TableCell className="whitespace-nowrap">{line.poNumber}</TableCell> : null}
                     <TableCell>{line.unit || "—"}</TableCell>
                     {figures.map((figure) => (

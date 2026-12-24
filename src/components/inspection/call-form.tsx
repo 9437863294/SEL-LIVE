@@ -34,6 +34,7 @@ import { PmLoadError } from "@/components/project-management/pm-page-states";
 import { PmContent, PmEmptyState, PmShell } from "@/components/project-management/pm-shell";
 import { useFieldControl } from "@/components/project-management/use-field-control";
 import { useUnsavedGuard } from "@/components/project-management/use-unsaved-guard";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { PageHeader } from "@/components/shared/page-header";
@@ -799,11 +800,11 @@ export function InspectionCallForm({
                       className="grid grid-cols-1 gap-2 py-3 first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] sm:items-center sm:gap-4"
                     >
                       <Label htmlFor={`call-again-${line.id}`} className="min-w-0 font-normal leading-snug">
-                        <span className="break-words font-medium">{line.description}</span>
+                        <ClampedText text={line.description} className="font-medium" />
                         <span className="text-muted-foreground">
                           {rejection.qty
-                            ? `: ${qtyWithUnit(rejection.qty, line.unit)} rejected on ${rejection.callNumber}`
-                            : `: rejected on ${rejection.callNumber}`}
+                            ? `${qtyWithUnit(rejection.qty, line.unit)} rejected on ${rejection.callNumber}`
+                            : `Rejected on ${rejection.callNumber}`}
                         </span>
                       </Label>
                       <Select

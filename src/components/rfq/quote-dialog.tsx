@@ -14,6 +14,7 @@ import { DialogFailure, useReturnFocus } from "@/components/indent/dialog-parts"
 import { FieldError, FormField, INVALID_CONTROL, focusField } from "@/components/indent/form-field";
 import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import { useUnsavedGuard } from "@/components/project-management/use-unsaved-guard";
+import { ClampedText } from "@/components/shared/clamped-text";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Button } from "@/components/ui/button";
@@ -246,9 +247,13 @@ export function QuoteDialog({
                         )}
                       >
                         <span className="hidden truncate text-sm tabular-nums lg:block">{rfqItemRef(item)}</span>
-                        <label htmlFor={id} className="col-span-full break-words text-sm font-medium lg:col-span-1">
-                          <span className="font-normal text-muted-foreground lg:hidden">{rfqItemRef(item)} · </span>
-                          {item.description || "No description"}
+                        <label htmlFor={id} className="col-span-full min-w-0 text-sm font-medium lg:col-span-1">
+                          <ClampedText
+                            text={item.description}
+                            empty="No description"
+                            lead={rfqItemRef(item)}
+                            leadClassName="lg:hidden"
+                          />
                           <span className="sr-only">, rate in rupees</span>
                         </label>
                         <RateCell label="Quantity" className="lg:text-right">

@@ -29,7 +29,7 @@ export default function JmcWorkflowConfigurationPage() {
 
   if (!can("View Settings", context.permissionResource)) {
     return (
-      <JmcAccessDenied description="You do not have permission to view the JMC workflow. Ask an administrator to give you access." />
+      <JmcAccessDenied title="JMC workflow" description="You do not have permission to view the JMC workflow. Ask an administrator to give you access." />
     );
   }
 
