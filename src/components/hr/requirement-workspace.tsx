@@ -81,7 +81,6 @@ import {
 } from '@/lib/hr-requirement-service';
 import {
   ASSIGN_RECRUITER_FORM,
-  JOB_DESCRIPTION_FORM,
   RECRUITMENT_COST_FORM,
   REQUIREMENT_CANCEL_FORM,
   REQUIREMENT_CLOSE_FORM,
@@ -113,9 +112,12 @@ import {
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 import InterviewPanel, { ReasonDialog } from './interview-panel';
+import { JobDescriptionEditor } from './job-description-editor';
 import JoiningPanel from './joining-panel';
 import OfferPanel from './offer-panel';
 import PipelineBoard from './pipeline-board';
+import { RequirementScreeningQuestions } from './requirement-screening-questions';
+import { AnalysePendingResumesButton, ResumeAnalysisCell, ResumeAnalysisDialog, useResumeAnalysis } from './resume-analysis';
 import SelectionPanel from './selection-panel';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 
@@ -148,6 +150,7 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
   const { rows: costs } = useHrCollection<RecruitmentCost>(HR_COLLECTIONS.costs);
   const { rows: talentPool } = useHrCollection<TalentPoolEntry>(HR_COLLECTIONS.talentPool);
   const { rows: candidates } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
+  const resumeAnalysis = useResumeAnalysis();
 
   const [assignOpen, setAssignOpen] = useState(false);
   const [holdOpen, setHoldOpen] = useState(false);
@@ -526,6 +529,7 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
         <TabsList className="mb-3 w-full justify-start overflow-x-auto">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="jd">Job description</TabsTrigger>
+          {settings.screening?.enabled !== false && <TabsTrigger value="screening">Screening questions</TabsTrigger>}
           <TabsTrigger value="candidates">
             Candidates
             {scoped.applications.length > 0 && (
@@ -713,9 +717,20 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
           <JobDescriptionTab requirement={requirement} />
         </TabsContent>
 
+        {/* Screening questions — what the screening form asks this requirement's candidates (screening-link.tsx). */}
+        {settings.screening?.enabled !== false && (
+          <TabsContent value="screening">
+            <RequirementScreeningQuestions requirement={requirement} settings={settings} />
+          </TabsContent>
+        )}
+
         {/* Candidates — the list view of the same applications the board shows. */}
         <TabsContent value="candidates">
-          <TableCard title="Candidates" description={`${scoped.applications.length} applications against this requirement.`}>
+          <TableCard
+            title="Candidates"
+            description={`${scoped.applications.length} applications against this requirement.`}
+            actions={<AnalysePendingResumesButton requirementId={requirementId} applications={scoped.applications} candidates={candidates} />}
+          >
             <div className="p-3 sm:p-0">
             <HrDataList
               frameless
@@ -738,6 +753,21 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
                   align: 'right',
                   cell: row => (row.latestInterviewScore ? `${row.latestInterviewScore}/5` : '—'),
                 },
+                // AI resume analysis (resume-analysis.tsx); hidden when switched off.
+                ...(resumeAnalysis.available
+                  ? [
+                      {
+                        header: 'AI match',
+                        cell: (row: CandidateApplication) => (
+                          <ResumeAnalysisCell
+                            application={row}
+                            candidate={candidates.find(entry => entry.id === row.candidateId)}
+                            controller={resumeAnalysis}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   header: 'Stage',
                   mobile: 'aside',
@@ -773,6 +803,7 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
             />
             </div>
           </TableCard>
+          <ResumeAnalysisDialog controller={resumeAnalysis} applications={scoped.applications} candidates={candidates} />
         </TabsContent>
 
         <TabsContent value="pipeline">
@@ -1053,90 +1084,9 @@ export default function RequirementWorkspace({ requirementId }: { requirementId:
  * Job description (spec section 17)
  * ---------------------------------------------------------------------------------------------- */
 
+/** The requirement's job description, its versions and Draft with AI (src/components/hr/job-description-editor.tsx). */
 function JobDescriptionTab({ requirement }: { requirement: HrRequirement }) {
-  const { toast } = useToast();
-  const { settings, actor } = useHrConfig();
-  const permissions = useHrPermissions();
-  const fields = useHrFormFields(settings, JOB_DESCRIPTION_FORM);
-  const [purpose, setPurpose] = useState('');
-  const [responsibilities, setResponsibilities] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  /**
-   * Seeded from the requirement rather than started blank (spec section 17): everything a JD needs
-   * except the prose is already on the requisition, and retyping it is how the published JD ends up
-   * disagreeing with the approved requirement.
-   */
-  const generated = useMemo(
-    () =>
-      [
-        `Job title: ${requirement.jobTitle || requirement.designation}`,
-        `Location: ${requirement.location || requirement.projectName || '—'}`,
-        `Employment type: ${requirement.employmentType}`,
-        `Reporting to: ${requirement.reportingToName || '—'}`,
-        `Experience: ${requirement.minExperienceYears}${requirement.maxExperienceYears ? `–${requirement.maxExperienceYears}` : '+'} years`,
-        `Qualification: ${requirement.qualification}${requirement.specialization ? ` (${requirement.specialization})` : ''}`,
-        requirement.skills?.domain ? `Domain: ${requirement.skills.domain}` : '',
-        requirement.skills?.primarySkills?.length ? `Technical skills: ${requirement.skills.primarySkills.join(', ')}` : '',
-        requirement.skills?.mandatorySkills?.length ? `Mandatory: ${requirement.skills.mandatorySkills.join(', ')}` : '',
-        requirement.travelRequirement ? `Travel: ${requirement.travelRequirement}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
-    [requirement],
-  );
-
-  const save = async () => {
-    if (!actor) return;
-    const gap = fields.missing({ purpose, responsibilities });
-    if (gap) {
-      toast({ title: 'Could not save the job description', description: `${gap} is required.`, variant: 'destructive' });
-      return;
-    }
-    setBusy(true);
-    try {
-      await logHrActivity({
-        actor,
-        entityType: 'jobDescription',
-        entityId: requirement.id,
-        requirementId: requirement.id,
-        action: 'JD updated',
-        summary: `Job description drafted for ${requirement.designation}`,
-        newValue: { purpose, responsibilities },
-      });
-      toast({ title: 'Job description saved to the requirement activity' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <HrSection
-      title="Job description"
-      description="Spec section 17 — seeded from the requirement so the published JD cannot drift from what was approved."
-      actions={
-        permissions.can('Edit', 'Job Descriptions') && (
-          <Button size="sm" onClick={save} disabled={busy}>
-            {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />} Save draft
-          </Button>
-        )
-      }
-    >
-      <div className="space-y-3">
-        <HrControlledField setting={fields.field('generated')}>
-          <pre className="mt-1 whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-            {generated}
-          </pre>
-        </HrControlledField>
-        <HrControlledField setting={fields.field('purpose')}>
-          <Textarea rows={3} value={purpose} onChange={event => setPurpose(event.target.value)} />
-        </HrControlledField>
-        <HrControlledField setting={fields.field('responsibilities')} tip="One per line.">
-          <Textarea rows={6} value={responsibilities} onChange={event => setResponsibilities(event.target.value)} />
-        </HrControlledField>
-      </div>
-    </HrSection>
-  );
+  return <JobDescriptionEditor requirement={requirement} />;
 }
 
 /* ------------------------------------------------------------------------------------------------

@@ -38,6 +38,8 @@ import {
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { ResumeLink } from './resume-file';
+import { ResumeAnalysisCell, ResumeAnalysisDialog, useResumeAnalysis } from './resume-analysis';
+import { ScreeningAnswersDialog, ScreeningStatusChip } from './screening-link';
 import { HrDeleteButton } from './hr-delete-button';
 import { CandidateFormDialog } from './candidate-database';
 import { HrPageBar } from './hr-page-bar';
@@ -188,6 +190,9 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
   const { rows: feedback } = useHrCollection<InterviewFeedback>(HR_COLLECTIONS.interviewFeedback);
   const { rows: offers } = useHrCollection<HrOffer>(HR_COLLECTIONS.offers);
   const { rows: joinings } = useHrCollection<JoiningRecord>(HR_COLLECTIONS.joiningRecords);
+  const resumeAnalysis = useResumeAnalysis();
+  // The screening answers dialog (screening-link.tsx), by application id — mounted once, outside the list cells.
+  const [screeningAnswersId, setScreeningAnswersId] = useState<string | null>(null);
 
   const [tab, setTab] = useState<ProfileTab>('overview');
   const tabsId = useId();
@@ -294,6 +299,20 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
       cell: row => (row.latestInterviewScore ? `${row.latestInterviewScore}/5` : '—'),
     },
     { header: 'Panel', className: 'hidden xl:table-cell', cell: row => row.panelRecommendation || '—' },
+    // AI resume analysis against each requirement (resume-analysis.tsx); hidden when switched off.
+    ...(resumeAnalysis.available
+      ? [{ header: 'AI match', cell: (row: CandidateApplication) => <ResumeAnalysisCell application={row} candidate={candidate} controller={resumeAnalysis} /> }]
+      : []),
+    {
+      header: 'Screening',
+      className: 'hidden lg:table-cell',
+      cell: row =>
+        row.screeningInvite?.token || row.screeningAnswers ? (
+          <ScreeningStatusChip application={row} onClick={row.screeningAnswers ? () => setScreeningAnswersId(row.id) : undefined} />
+        ) : (
+          '—'
+        ),
+    },
     {
       header: 'Stage',
       mobile: 'aside',
@@ -659,6 +678,11 @@ export default function CandidateDetail({ candidateId }: { candidateId: string }
                 }
               />
             </div>
+            <ResumeAnalysisDialog controller={resumeAnalysis} applications={scoped.applications} candidates={candidates} />
+            {(() => {
+              const answersFor = screeningAnswersId ? scoped.applications.find(row => row.id === screeningAnswersId) : undefined;
+              return answersFor ? <ScreeningAnswersDialog application={answersFor} onClose={() => setScreeningAnswersId(null)} /> : null;
+            })()}
           </ProfilePanel>
         )}
 

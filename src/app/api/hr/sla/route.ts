@@ -20,6 +20,9 @@ import {
 import { dispatchNotificationServer } from '@/lib/notifications-server';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import type { NotificationPayload } from '@/lib/notifications';
+import { publicBaseUrl } from '@/lib/hr-document-portal-server';
+import { sendDueScreeningReminders } from '@/lib/hr-screening-server';
+import { sendDueInterviewReminders } from '@/lib/hr-interview-reminders-server';
 
 /**
  * The HR module's daily sweep: SLA escalations (spec section 41), offer expiry (section 29) and
@@ -299,12 +302,27 @@ export async function GET(request: Request) {
     });
   }
 
+  // Screening links not yet answered, and interview reminders (HR Settings › AI & automation). Each
+  // checks its own switches and never throws; a failure here must not undo the sweep above.
+  const baseUrl = publicBaseUrl(request);
+  const screening = await sendDueScreeningReminders(db, { baseUrl }).catch(error => {
+    console.error('[hr sla] screening reminders failed', error);
+    return { sent: 0 };
+  });
+  const interviewReminders = await sendDueInterviewReminders(db, { baseUrl }).catch(error => {
+    console.error('[hr sla] interview reminders failed', error);
+    return { candidateReminders: 0, feedbackReminders: 0 };
+  });
+
   return NextResponse.json({
     ok: true,
     requirementsChecked,
     escalationsSent,
     offersExpired,
     remindersSent,
+    screeningRemindersSent: screening.sent,
+    interviewRemindersSent: interviewReminders.candidateReminders,
+    feedbackRemindersSent: interviewReminders.feedbackReminders,
     tookMs: Date.now() - startedAt,
   });
 }

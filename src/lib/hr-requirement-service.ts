@@ -35,6 +35,13 @@ import {
   type CandidateProfilePatch,
 } from '@/lib/hr-candidate-edit';
 import { sanitizeAppointmentEmailSettings, sanitizeOfferEmailSettings } from '@/lib/hr-offer-email';
+import {
+  sanitizeHrAiSettings,
+  sanitizeHrCareersSettings,
+  sanitizeHrInterviewPlanningSettings,
+  sanitizeHrScreeningSettings,
+} from '@/lib/hr-recruitment-automation';
+import { hrApi } from '@/lib/hr-api-client';
 import { logUserActivity } from '@/lib/activity-logger';
 import { hrActivityAuditFields } from '@/lib/hr-audit';
 import {
@@ -127,6 +134,7 @@ import type { CandidateInviteChoice, HrDocKind, InterviewAttendance } from '@/li
 import { checklistEntryOf, documentLevelOf, documentPortalSettingsOf, isRequiredLevel, sanitizeDocumentPortalSettings } from '@/lib/hr-document-portal';
 import { sanitizeInterviewEmailSettings } from '@/lib/hr-interview-email';
 import { resolveInterviewSeating } from '@/lib/hr-interview-meeting';
+import { roundPlanProgress, selectionGateVerdict } from '@/lib/hr-interview-planning';
 
 /**
  * Write-side service for HR Requirement Management.
@@ -212,7 +220,11 @@ export async function loadHrSettings(organizationId: string): Promise<HrSettings
       ...(saved.interviews || {}),
       officeHub: interviewOfficeHubOverDefaults(base.interviews.officeHub, saved.interviews?.officeHub),
       email: sanitizeInterviewEmailSettings(saved.interviews?.email),
+      planning: sanitizeHrInterviewPlanningSettings(saved.interviews?.planning),
     },
+    ai: sanitizeHrAiSettings(saved.ai),
+    careers: sanitizeHrCareersSettings(saved.careers),
+    screening: sanitizeHrScreeningSettings(saved.screening),
     notifications: { ...base.notifications, ...(saved.notifications || {}) },
     referrals: { ...base.referrals, ...(saved.referrals || {}) },
     masters: mastersOverDefaults(base.masters, saved.masters),
@@ -2403,6 +2415,22 @@ async function createApplicationUnguarded(
   }
 
   await refreshRequirementCounters(requirement.id);
+
+  // HR Settings › AI & automation, in the background so they never hold up or fail the add:
+  //  - analyse new applications: Claude reads the uploaded resume against the requirement
+  //    (/api/hr/ai/resume-analysis; a failure is stored on the application by the route);
+  //  - send the screening link when an application arrives (/api/hr/screening/auto).
+  void loadHrSettings(acting.organizationId)
+    .then(settings => {
+      if (candidate.resumeFileId && settings.ai.resumeAnalysis && settings.ai.autoAnalyseApplications) {
+        void hrApi('/api/hr/ai/resume-analysis', { body: { applicationId: ref.id, trigger: 'auto' } }).catch(() => undefined);
+      }
+      if (settings.screening.enabled && settings.screening.autoSend) {
+        void hrApi('/api/hr/screening/auto', { body: { applicationId: ref.id } }).catch(() => undefined);
+      }
+    })
+    .catch(() => undefined);
+
   return { id: ref.id, applicationNumber };
 }
 
@@ -2598,7 +2626,7 @@ async function scheduleInterviewUnguarded(
 
   // The interview round the candidate has reached is part of the pipeline, so the board moves too.
   const stage: ApplicationStage =
-    input.round === 'Final Round' || input.round === 'Director Round'
+    input.round === 'Final Round' || input.round === 'Director Round' || input.round === 'Management Round'
       ? 'FINAL_INTERVIEW'
       : roundNumber >= 2
         ? 'INTERVIEW_2'
@@ -2950,6 +2978,25 @@ export async function recomputeInterviewSummary(interviewId: string): Promise<vo
  * ---------------------------------------------------------------------------------------------- */
 
 /**
+ * HR Settings › AI & automation › round plan: the planned interview rounds not yet done for an
+ * application, held to the selection rule (src/lib/hr-interview-planning.ts). Stop throws; warn
+ * throws unless the caller confirmed it. Returns the rounds passed over, for the record.
+ */
+async function plannedRoundsPassedOver(application: CandidateApplication, settings: HrSettings, confirmed: boolean): Promise<string[]> {
+  const planning = settings.interviews.planning;
+  if (!planning.roundPlanEnabled || planning.selectionGate === 'off' || !planning.roundPlan.length) return [];
+  const snapshot = await getDocs(query(collection(db, HR_COLLECTIONS.interviews), where('applicationId', '==', application.id))).catch(error => {
+    throw new HrControlError(`The planned interview rounds could not be checked: ${error instanceof Error ? error.message : error}`);
+  });
+  const interviews = snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as Interview);
+  const verdict = selectionGateVerdict(planning, roundPlanProgress({ applicationId: application.id, interviews, roundPlan: planning.roundPlan }));
+  if (verdict.state === 'stop' || (verdict.state === 'warn' && !confirmed)) {
+    throw new HrControlError(verdict.message || 'A planned interview round is not done yet.');
+  }
+  return verdict.pending;
+}
+
+/**
  * Raises a selection proposal (spec section 27).
  *
  * Decides on the spot whether compensation approval is needed, from the grade band and the
@@ -2966,6 +3013,8 @@ async function createSelectionProposalUnguarded(
     relocationRequired?: boolean;
     relocationSupport?: string;
     specialConditions?: string;
+    /** Confirmed on the form: proposing with planned interview rounds not done (the round plan's warning). */
+    acknowledgedPendingRounds?: boolean;
   },
   actor: HrActor,
 ): Promise<{ id: string; proposalNumber: string; requiresCompensationApproval: boolean }> {
@@ -2985,6 +3034,7 @@ async function createSelectionProposalUnguarded(
   }
   const candidate = candidateSnapshot.exists() ? (candidateSnapshot.data() as Candidate) : null;
   if (!input.proposedCtc || input.proposedCtc <= 0) throw new HrControlError('Enter the proposed CTC.');
+  const roundsPassedOver = await plannedRoundsPassedOver(application, settings, Boolean(input.acknowledgedPendingRounds));
 
   const band = ctcBandForGrade(settings, requirement.grade);
   const bandMin = requirement.budget?.bandMin ?? band.min;
@@ -3091,6 +3141,9 @@ async function createSelectionProposalUnguarded(
           : ''
     }`,
     newValue: { proposedCtc: input.proposedCtc, variancePercent: evaluation.variancePercent },
+    remarks: roundsPassedOver.length
+      ? `Selected before the planned interview rounds were done (${roundsPassedOver.join(', ')}); confirmed by ${acting.userName}.`
+      : undefined,
   });
 
   await notifyHr({

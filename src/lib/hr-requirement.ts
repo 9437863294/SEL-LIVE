@@ -10,6 +10,22 @@ import {
 import { DEFAULT_APPOINTMENT_EMAIL_SETTINGS, DEFAULT_OFFER_EMAIL_SETTINGS, type HrOfferEmailSettings } from './hr-offer-email';
 import { DEFAULT_INTERVIEW_EMAIL_SETTINGS, type HrInterviewEmailSettings } from './hr-interview-email';
 import {
+  DEFAULT_HR_AI_SETTINGS,
+  DEFAULT_HR_CAREERS_SETTINGS,
+  DEFAULT_HR_INTERVIEW_PLANNING_SETTINGS,
+  DEFAULT_HR_SCREENING_SETTINGS,
+  type HrAiSettings,
+  type HrCareersSettings,
+  type HrInterviewPlanningSettings,
+  type HrScreeningSettings,
+  type JobChannelKey,
+  type JobPosting,
+  type ResumeAnalysis,
+  type ScreeningAnswers,
+  type ScreeningInvite,
+  type ScreeningQuestion,
+} from './hr-recruitment-automation';
+import {
   DEFAULT_DOCUMENT_PORTAL_SETTINGS,
   type CandidateDocumentPortal,
   type DocumentChecklistEntry,
@@ -353,6 +369,14 @@ export interface HrRequirement extends HrAuditFields {
   cancelledAt?: Timestamp | null;
 
   notes?: string;
+
+  /**
+   * The questions this requirement's screening link asks, instead of HR Settings › Screening's
+   * (src/lib/hr-recruitment-automation.ts). Written by /api/hr/screening/questions only.
+   */
+  screeningQuestions?: ScreeningQuestion[] | null;
+  screeningQuestionsUpdatedAt?: string | null;
+  screeningQuestionsUpdatedByName?: string | null;
 }
 
 /** One decision on one approval stage (spec sections 14, 57). */
@@ -408,6 +432,20 @@ export interface JobDescription extends HrAuditFields {
   approvedBy?: string;
   approvedByName?: string;
   approvedAt?: Timestamp | null;
+
+  /** A short opening paragraph about the role. */
+  summary?: string;
+  /** About the company, as the posting shows it. */
+  aboutCompany?: string;
+  industryExperience?: string;
+  preferredSkills?: string[];
+  certifications?: string[];
+  /** Anything else the position asks for: site work, travel, licences, languages. */
+  otherRequirements?: string[];
+  /** Drafted by Claude (and then reviewed by HR). */
+  aiDrafted?: boolean;
+  /** The vacancy as published (careers site, portals, referral board); written by /api/hr/careers. */
+  posting?: JobPosting | null;
 }
 
 /** A reusable manpower template for a project type (spec sections 50, 51). */
@@ -571,6 +609,18 @@ export interface CandidateApplication extends HrAuditFields {
   receivingHodApproved?: boolean;
 
   appliedAt?: Timestamp | null;
+
+  /** The resume read against the requirement by Claude; written by /api/hr/ai/resume-analysis. */
+  aiAnalysis?: ResumeAnalysis | null;
+  /** Why the last analysis could not run, when it could not. */
+  aiAnalysisError?: string | null;
+  /** The candidate's screening link; written by /api/hr/screening/*. */
+  screeningInvite?: ScreeningInvite | null;
+  /** What the candidate answered on it. */
+  screeningAnswers?: ScreeningAnswers | null;
+  /** The published vacancy the candidate applied through, and the channel. */
+  postingId?: string;
+  postingChannel?: JobChannelKey;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -631,6 +681,11 @@ export interface Interview extends HrAuditFields {
   panelRecommendation?: string;
   hasDissent?: boolean;
   completedAt?: Timestamp | null;
+
+  /** Candidate reminders already emailed, as "<days before>:<YYYY-MM-DD>" (the daily sweep). */
+  candidateRemindersSent?: string[];
+  /** Panel members already reminded for missing feedback. */
+  feedbackRemindedIds?: string[];
 }
 
 export interface InterviewFeedback extends HrAuditFields {
@@ -1270,7 +1325,15 @@ export interface HrSettings {
     allowAuthorFeedbackRevision: boolean;
     requireCommentsOnRejection: boolean;
     feedbackReminderHours: number;
+    /** Availability, reminders and the round plan (HR Settings › AI & automation). */
+    planning: HrInterviewPlanningSettings;
   };
+  /** Claude in recruitment: JD drafting, resume analysis, screening questions (AI & automation). */
+  ai: HrAiSettings;
+  /** Careers website, job portals and the referral board (AI & automation). */
+  careers: HrCareersSettings;
+  /** Screening without calling: the candidate's question link (AI & automation). */
+  screening: HrScreeningSettings;
   notifications: {
     requirementSubmitted: boolean;
     approvalRequested: boolean;
@@ -1602,7 +1665,11 @@ export const DEFAULT_HR_SETTINGS: HrSettings = {
     allowAuthorFeedbackRevision: false,
     requireCommentsOnRejection: true,
     feedbackReminderHours: 24,
+    planning: DEFAULT_HR_INTERVIEW_PLANNING_SETTINGS,
   },
+  ai: DEFAULT_HR_AI_SETTINGS,
+  careers: DEFAULT_HR_CAREERS_SETTINGS,
+  screening: DEFAULT_HR_SCREENING_SETTINGS,
   notifications: {
     requirementSubmitted: true,
     approvalRequested: true,

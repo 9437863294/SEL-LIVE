@@ -46,7 +46,7 @@ const STUBS = {
     export async function sendEmail(options) { (globalThis.__emails ??= []).push(options); return { messageId: 'test' }; }
   `,
   '@/lib/company-profile-server': `
-    export async function getCompanyProfile() { return { legalName: 'SEL Test Ltd' }; }
+    export async function getCompanyProfile() { return { legalName: 'SEL Test Ltd', addressLines: [] }; }
   `,
   '@/lib/notifications-server': `
     export async function dispatchNotificationServer(recipients, payload) { (globalThis.__notices ??= []).push({ ...payload, userIds: recipients.userIds ?? [] }); return (recipients.userIds ?? []).length; }

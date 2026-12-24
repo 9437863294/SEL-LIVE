@@ -36,6 +36,7 @@ import { useEmployees, useHrCollection, useHrConfig, useHrPermissions } from './
 import { HR_PURPLE, HrHeroBanner } from './hr-hero';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
+import { ReferralJobBoard } from './referral-job-board';
 
 /**
  * Employee referrals, spec section 46.
@@ -184,6 +185,17 @@ export default function Referrals() {
           </HrAlertNotice>
         </div>
       )}
+
+      {/* Vacancies HR published to the referral board, each with the employee's own link. */}
+      <ReferralJobBoard
+        settings={settings}
+        userId={actor?.userId || null}
+        requirements={requirements}
+        onRefer={requirement => {
+          setPreselected(requirement);
+          setReferOpen(true);
+        }}
+      />
 
       {/* Eligible openings — what an employee actually came here for. */}
       <HrSection title="Open positions you can refer for" description={`${openings.length} ${openings.length === 1 ? 'opening' : 'openings'} with seats remaining.`} className="mb-4">

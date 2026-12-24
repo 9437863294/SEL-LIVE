@@ -69,6 +69,15 @@ const HR_ACTION_TYPES: Record<string, ActionType> = {
   'Document link closed': 'UPDATE',
   'Document link reopened': 'UPDATE',
   'Document link changed': 'UPDATE',
+  // AI & automation (HR Settings › AI & automation).
+  'JD revised': 'UPDATE',
+  'JD archived': 'UPDATE',
+  'Vacancy published': 'UPDATE',
+  'Application received': 'CREATE',
+  'Resume analysed': 'UPDATE',
+  'Screening link created': 'CREATE',
+  'Screening link sent': 'OTHER',
+  'Screening link failed': 'OTHER',
 };
 
 export const hrAuditActionType = (action: string): ActionType | undefined => HR_ACTION_TYPES[action.trim()];

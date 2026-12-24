@@ -28,6 +28,7 @@ import { HrInterviewEmailSettings } from './settings-interview-email';
 import { HrMastersSettings } from './settings-masters';
 import { HrDeletedRecords } from './settings-deleted-records';
 import { HrDocumentSettings } from './settings-documents';
+import { HrAutomationSettings } from './settings-automation';
 import { HrChipToggle } from './hr-multi-picker';
 import { HR_CTC_BASES } from '@/lib/hr-ctc';
 import { cn } from '@/lib/utils';
@@ -60,7 +61,7 @@ const ESCALATION_AUDIENCES = [
 type SectionKey = keyof HrSettings;
 
 const TABS = [
-  'general', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'appointment', 'documents', 'interviews', 'referrals', 'notifications', 'deleted',
+  'general', 'automation', 'masters', 'approvals', 'fields', 'compensation', 'sla', 'offers', 'letter', 'appointment', 'documents', 'interviews', 'referrals', 'notifications', 'deleted',
 ] as const;
 type TabKey = (typeof TABS)[number];
 
@@ -142,6 +143,7 @@ export default function HrSettingsHub() {
       <Tabs value={tab} onValueChange={changeTab}>
         <TabsList className="mb-3 w-full justify-start overflow-x-auto">
           <TabsTrigger value="general">General</TabsTrigger>
+          <TabsTrigger value="automation">AI &amp; automation</TabsTrigger>
           <TabsTrigger value="masters">Masters</TabsTrigger>
           <TabsTrigger value="approvals">Approvals</TabsTrigger>
           <TabsTrigger value="fields">Form fields</TabsTrigger>
@@ -171,11 +173,6 @@ export default function HrSettingsHub() {
                   ['blockAboveSanctionedStrength', 'Block requirements above sanctioned strength', 'Off by default — they route to Finance and management instead of being refused.'],
                   ['warnOnDuplicateRequirement', 'Warn about duplicate requirements', 'Advisory only; the requester can still proceed (spec section 11).'],
                   ['allowEmergencyRequirements', 'Allow emergency requirements', ''],
-                  [
-                    'resumeScanning',
-                    'Scan resumes to fill the Add candidate form',
-                    'Claude reads an uploaded resume and fills the form; HR checks it before adding. Nothing is saved by the scan.',
-                  ],
                 ] as const
               ).map(([key, label, hint]) => (
                 <label key={key} className="flex items-start justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
@@ -256,6 +253,17 @@ export default function HrSettingsHub() {
               </div>
             </div>
           </HrSection>
+        </TabsContent>
+
+        {/* ── AI & automation ── */}
+        <TabsContent value="automation">
+          <HrAutomationSettings
+            draft={draft}
+            setDraft={setDraft}
+            canEdit={canEdit}
+            savingSection={savingSection}
+            persist={persist}
+          />
         </TabsContent>
 
         {/* ── Masters ── */}

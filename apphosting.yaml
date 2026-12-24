@@ -82,6 +82,16 @@ env:
     availability:
       - RUNTIME
 
+  # ── Claude API (HR resume scanning and HR Settings › AI & automation) ──
+  # Secret Manager secret anthropic-api-key (created 2026-12-24, readable by
+  # firebase-app-hosting-compute). Without it the AI features say they are not
+  # configured and everything else runs. To replace the key, add a new version:
+  #   firebase apphosting:secrets:set anthropic-api-key
+  - variable: ANTHROPIC_API_KEY
+    secret: anthropic-api-key
+    availability:
+      - RUNTIME
+
   # ── Office Hub → Google Meet (docs/office-hub.md §14) ───────────────
   #
   # Deliberately NOT declared here. Its three variables live in the App Hosting

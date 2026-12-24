@@ -93,6 +93,9 @@ const MATCHERS = {
   '<=': (field, value) => field !== undefined && field !== null && field <= value,
 };
 
+/** As in the real SDK, a dotted field in a query is a path into nested maps. */
+const valueAt = (data, field) => field.split('.').reduce((value, part) => value?.[part], data);
+
 class Query {
   constructor(db, collection, filters = [], max = Infinity) {
     this._db = db;
@@ -117,7 +120,7 @@ class Query {
     for (const [path, data] of this._db._store) {
       if (!path.startsWith(prefix) || path.slice(prefix.length).includes('/')) continue;
       if (docs.length >= this._max) break;
-      if (this._filters.every(({ field, op, value }) => MATCHERS[op](data[field], value))) {
+      if (this._filters.every(({ field, op, value }) => MATCHERS[op](valueAt(data, field), value))) {
         docs.push(new Snapshot(new DocRef(this._db, this._collection, path.slice(prefix.length)), clone(data)));
       }
     }

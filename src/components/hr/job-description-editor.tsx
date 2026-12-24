@@ -1,0 +1,851 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { Archive, BadgeCheck, Briefcase, Clock, Eye, FileText, Loader2, Lock, MapPin, RefreshCw, Save, Send, Sparkles } from 'lucide-react';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { StatusBadge } from '@/components/shared/status-badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { useToast } from '@/hooks/use-toast';
+import { db } from '@/lib/firebase';
+import { hrApi, useHrAiStatus } from '@/lib/hr-api-client';
+import type { HrFormFields } from '@/lib/hr-field-control';
+import { JOB_DESCRIPTION_FORM } from '@/lib/hr-fields/requirement-actions';
+import {
+  JD_EDITABLE_STATUSES,
+  JD_FIELDS,
+  JD_POSTABLE_STATUSES,
+  applyJdDraft,
+  currentJobDescription,
+  jdContentOf,
+  jdContentToForm,
+  jdDraftOverwrites,
+  jdExperienceText,
+  jdFormToContent,
+  jdHasBody,
+  jdSeedFromRequirement,
+  jdVersions,
+  postableJobDescription,
+  sameJdContent,
+  sanitizeJdContent,
+  type JdAction,
+  type JdActionRequest,
+  type JdActionResponse,
+  type JdContent,
+  type JdDraftResponse,
+  type JdField,
+  type JdFormValues,
+} from '@/lib/hr-jd';
+import {
+  EMPLOYMENT_TYPES,
+  HR_COLLECTIONS,
+  isTerminalRequirementStatus,
+  type HrRequirement,
+  type JobDescription,
+} from '@/lib/hr-requirement';
+import { cn } from '@/lib/utils';
+import { HrControlledField, useHrFormFields } from './hr-fields';
+import { HR_DIALOG_PRIMARY, HrThemedDialog } from './hr-dialog-kit';
+import { HrTagInput } from './hr-multi-picker';
+import { HrAlertNotice, HrDataList, HrEmptyState, HrLoader, HrSection } from './hr-ui';
+import { JobPostingPanel } from './job-posting-panel';
+import { hrOrganizationId, useHrConfig, useHrPermissions } from './use-hr-config';
+
+/**
+ * Requirement › Job description (src/lib/hr-jd.ts): the requirement's job description, its versions,
+ * Draft with AI (HR Settings › AI & automation), approval, and the candidate's view of it — then the
+ * vacancy's publishing panel, fed the newest Approved or Published version.
+ *
+ * Every write goes through `/api/hr/jd` (the rules keep `jobDescriptions` read-only in the browser);
+ * the screen reads the versions live and re-opens the editor on whichever is current after a save.
+ */
+
+type StoredJd = JobDescription & { isDeleted?: boolean };
+type JdFields = HrFormFields<(typeof JOB_DESCRIPTION_FORM.fields)[number]['key']>;
+
+const asDate = (value: unknown): Date | null =>
+  value && typeof (value as { toDate?: unknown }).toDate === 'function' ? (value as { toDate: () => Date }).toDate() : null;
+
+const millis = (value: unknown) => asDate(value)?.getTime() ?? 0;
+
+const when = (value: unknown) =>
+  asDate(value)?.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) ?? '—';
+
+const titleOf = (requirement: HrRequirement) => (requirement.jobTitle || requirement.designation || 'Job description').trim();
+
+export function JobDescriptionEditor({ requirement }: { requirement: HrRequirement }) {
+  const { user } = useAuth();
+  const { settings, loading: configLoading } = useHrConfig();
+  const permissions = useHrPermissions();
+  const fields = useHrFormFields(settings, JOB_DESCRIPTION_FORM);
+  const aiStatus = useHrAiStatus();
+
+  const organizationId = requirement.organizationId || hrOrganizationId(user);
+  const listenKey = organizationId ? `${organizationId}|${requirement.id}` : '';
+  const [loaded, setLoaded] = useState<{ key: string; rows: StoredJd[]; error: string | null }>({ key: '', rows: [], error: null });
+  const [preview, setPreview] = useState<{ heading: string; content: JdContent } | null>(null);
+
+  useEffect(() => {
+    if (!organizationId) return;
+    const key = `${organizationId}|${requirement.id}`;
+    return onSnapshot(
+      query(
+        collection(db, HR_COLLECTIONS.jobDescriptions),
+        where('organizationId', '==', organizationId),
+        where('requirementId', '==', requirement.id),
+      ),
+      snapshot => setLoaded({ key, rows: snapshot.docs.map(entry => ({ id: entry.id, ...entry.data() }) as StoredJd), error: null }),
+      error => {
+        console.error('[hr] Could not load the job description', error);
+        setLoaded({ key, rows: [], error: 'The job description could not be loaded. Reload the page to try again.' });
+      },
+    );
+  }, [organizationId, requirement.id]);
+
+  const rows = listenKey && loaded.key === listenKey ? loaded.rows : null;
+  const versions = useMemo(() => jdVersions(rows || []), [rows]);
+  const current = useMemo(() => currentJobDescription(rows || []), [rows]);
+  const postable = useMemo(() => postableJobDescription(rows || []), [rows]);
+  const seed = useMemo(() => jdSeedFromRequirement(requirement, settings.ai.companyIntro), [requirement, settings.ai.companyIntro]);
+
+  const can = (action: string) => permissions.can(action, 'Job Descriptions');
+  const canView = ['View', 'Add', 'Edit', 'Approve', 'Publish', 'Archive'].some(can);
+  // The server's rule: the first version needs Add, every later save Edit.
+  const canWrite = versions.length === 0 ? can('Add') : can('Edit');
+  const title = titleOf(requirement);
+  const label = (field: JdField) => fields.field(field).label;
+
+  if (configLoading || permissions.isLoading || rows === null) {
+    return (
+      <HrSection title="Job description">
+        <HrLoader label="Loading the job description…" />
+      </HrSection>
+    );
+  }
+
+  if (!canView) {
+    return (
+      <HrSection title="Job description">
+        <HrEmptyState icon={Lock} title="You do not have permission to view job descriptions." />
+      </HrSection>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {loaded.error && <HrAlertNotice tone="rose">{loaded.error}</HrAlertNotice>}
+
+      {/* A fresh editor whenever the current version changes: a save, an approval, someone else's edit. */}
+      <JdWorkbench
+        key={current ? `${current.id}|${current.status}|${millis(current.updatedAt)}` : 'new'}
+        requirement={requirement}
+        current={current}
+        nextVersion={versions.reduce((max, row) => Math.max(max, row.version || 0), 0) + 1}
+        seed={seed}
+        fields={fields}
+        skillSuggestions={settings.masters.skills}
+        canWrite={canWrite}
+        canApprove={can('Approve')}
+        canArchive={can('Archive')}
+        aiReady={Boolean(aiStatus?.jdDrafting)}
+        onPreview={content => setPreview({ heading: 'Preview', content })}
+      />
+
+      {versions.length > 0 && (
+        <HrSection
+          title="Versions"
+          tip="An approved version is kept exactly as approved. Editing it starts the next version as a draft; the approved one stays in use until the new one is approved."
+        >
+          <HrDataList
+            frameless
+            rows={versions}
+            columns={[
+              { header: 'Version', mobile: 'title', cell: row => <span className="font-medium text-slate-800">v{row.version || 1}</span> },
+              { header: 'Status', mobile: 'aside', cell: row => <StatusBadge status={row.status} /> },
+              { header: 'Drafted with AI', cell: row => (row.aiDrafted ? 'Yes' : 'No') },
+              { header: 'Saved by', cell: row => row.updatedByName || row.createdByName || '—' },
+              { header: 'Saved on', cell: row => when(row.updatedAt || row.createdAt) },
+              { header: 'Approved by', cell: row => row.approvedByName || '—' },
+              { header: 'Approved on', cell: row => when(row.approvedAt) },
+              { header: 'Vacancy', cell: row => (row.posting ? (row.posting.status === 'LIVE' ? 'Live' : 'Closed') : '—') },
+              {
+                header: '',
+                mobile: 'footer',
+                align: 'right',
+                cell: row => (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() => setPreview({ heading: `Version ${row.version || 1}`, content: jdContentOf(row) })}
+                  >
+                    <Eye className="h-3.5 w-3.5" /> View
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </HrSection>
+      )}
+
+      <HrThemedDialog
+        open={preview !== null}
+        onOpenChange={open => {
+          if (!open) setPreview(null);
+        }}
+        eyebrow="PEOPLE & CULTURE · JOB DESCRIPTION"
+        title={preview?.heading || 'Preview'}
+        subtitle="As a candidate reads it"
+        size="lg"
+        actions={
+          <Button variant="outline" onClick={() => setPreview(null)}>
+            Close
+          </Button>
+        }
+      >
+        {preview && (
+          <div className="rounded-[15px] border border-[#e7e5ef] bg-white p-4 sm:p-6">
+            <JobDescriptionPreview title={title} content={preview.content} label={label} />
+          </div>
+        )}
+      </HrThemedDialog>
+
+      <JobPostingPanel requirement={requirement} jobDescription={postable ?? null} />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * The editor
+ * ---------------------------------------------------------------------------------------------- */
+
+type AiDraftState =
+  | { phase: 'loading' }
+  | { phase: 'ready'; draft: JdContent; confirming: boolean }
+  | { phase: 'error'; message: string };
+
+function JdWorkbench({
+  requirement,
+  current,
+  nextVersion,
+  seed,
+  fields,
+  skillSuggestions,
+  canWrite,
+  canApprove,
+  canArchive,
+  aiReady,
+  onPreview,
+}: {
+  requirement: HrRequirement;
+  current: StoredJd | null;
+  nextVersion: number;
+  seed: JdContent;
+  fields: JdFields;
+  skillSuggestions: string[];
+  canWrite: boolean;
+  canApprove: boolean;
+  canArchive: boolean;
+  aiReady: boolean;
+  onPreview: (content: JdContent) => void;
+}) {
+  const { toast } = useToast();
+  const closed = isTerminalRequirementStatus(requirement.status);
+  const baseline = useMemo(() => (current ? jdContentOf(current) : seed), [current, seed]);
+  const [values, setValues] = useState<JdFormValues>(() => jdContentToForm(current ? jdContentOf(current) : seed));
+  const [usedAi, setUsedAi] = useState(false);
+  const [busy, setBusy] = useState<JdAction | null>(null);
+  // After a write, until the saved version arrives and re-opens the editor.
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<'approve' | 'archive' | null>(null);
+  const [ai, setAi] = useState<AiDraftState | null>(null);
+  const aiTicket = useRef(0);
+
+  const content = useMemo(() => jdFormToContent(values), [values]);
+  const dirty = !sameJdContent(content, baseline);
+  const editable = canWrite && !closed;
+  const locked = !editable || busy !== null || syncing;
+  const status = current?.status ?? null;
+  const approvedEdit = Boolean(current && JD_POSTABLE_STATUSES.includes(current.status) && dirty);
+  const liveVacancy = current?.posting?.status === 'LIVE';
+  const set = <K extends keyof JdFormValues>(key: K, value: JdFormValues[K]) => setValues(prev => ({ ...prev, [key]: value }));
+
+  const run = async (action: JdAction, extra: Partial<JdActionRequest>, done: (result: JdActionResponse) => string) => {
+    setBusy(action);
+    setError(null);
+    try {
+      const result = await hrApi<JdActionResponse>('/api/hr/jd', {
+        body: { action, requirementId: requirement.id, ...extra },
+        fallback: 'The job description could not be saved.',
+      });
+      toast({ title: done(result) });
+      if (!result.unchanged) {
+        setSyncing(true);
+        window.setTimeout(() => setSyncing(false), 8000);
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Something went wrong. Try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const save = () => {
+    const gap = fields.missing(Object.fromEntries(JD_FIELDS.map(field => [field, content[field]])) as Partial<Record<JdField, unknown>>);
+    if (gap) return setError(`${gap} is required.`);
+    if (!jdHasBody(content)) return setError('Write the job description before saving it.');
+    void run('save', { jobDescriptionId: current?.id ?? null, content, aiDrafted: usedAi }, result =>
+      result.unchanged
+        ? 'Nothing had changed'
+        : current && JD_POSTABLE_STATUSES.includes(current.status)
+          ? `Version ${result.version} started as a draft`
+          : 'Job description saved',
+    );
+  };
+
+  const draftWithAi = async () => {
+    const ticket = ++aiTicket.current;
+    setAi({ phase: 'loading' });
+    try {
+      const { draft } = await hrApi<JdDraftResponse>('/api/hr/ai/jd', {
+        body: { requirementId: requirement.id },
+        fallback: 'The job description could not be drafted.',
+      });
+      if (aiTicket.current === ticket) setAi({ phase: 'ready', draft: sanitizeJdContent(draft), confirming: false });
+    } catch (failure) {
+      if (aiTicket.current === ticket) {
+        setAi({ phase: 'error', message: failure instanceof Error ? failure.message : 'The job description could not be drafted.' });
+      }
+    }
+  };
+
+  const closeAi = () => {
+    aiTicket.current += 1;
+    setAi(null);
+  };
+
+  const takeDraft = () => {
+    if (ai?.phase !== 'ready') return;
+    if (!ai.confirming && jdDraftOverwrites(content, seed)) {
+      setAi({ ...ai, confirming: true });
+      return;
+    }
+    setValues(jdContentToForm(applyJdDraft(content, ai.draft, field => !fields.shows(field))));
+    setUsedAi(true);
+    setError(null);
+    closeAi();
+  };
+
+  const showSubmit = Boolean(current && status === 'Draft' && canWrite && !canApprove && !closed);
+  const showApprove = Boolean(current && status && JD_EDITABLE_STATUSES.includes(status) && canApprove && !closed);
+  const showArchive = Boolean(current && canArchive);
+  const canSave = editable && !busy && !syncing && (current ? dirty : jdHasBody(content));
+
+  return (
+    <HrSection
+      title="Job description"
+      tip="Starts from the requirement — qualification, experience, skills, location — so the published description agrees with what was approved. Draft with AI writes the rest for you to review. An approved version never changes: editing it starts the next version."
+      actions={
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {(current?.aiDrafted || usedAi) && (
+            <span className="rounded bg-violet-50 px-1.5 py-px text-[10px] font-medium text-violet-700">Drafted with AI</span>
+          )}
+          {current ? (
+            <>
+              <span className="text-xs font-medium tabular-nums text-slate-500">v{current.version || 1}</span>
+              <StatusBadge status={current.status} />
+            </>
+          ) : (
+            <span className="text-xs text-slate-500">Not saved yet</span>
+          )}
+        </div>
+      }
+    >
+      <div className="space-y-3">
+        {/* Actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          {aiReady && editable && (
+            <Button variant="outline" size="sm" className="gap-1.5 text-violet-700" disabled={locked || ai?.phase === 'loading'} onClick={draftWithAi}>
+              <Sparkles className="h-3.5 w-3.5" /> Draft with AI
+            </Button>
+          )}
+          <Button variant="outline" size="sm" className="gap-1.5" disabled={!jdHasBody(content)} onClick={() => onPreview(content)}>
+            <Eye className="h-3.5 w-3.5" /> Preview
+          </Button>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {showArchive && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="gap-1.5"
+                disabled={busy !== null || syncing || liveVacancy}
+                title={liveVacancy ? 'Close the vacancy before archiving this version.' : undefined}
+                onClick={() => setConfirm('archive')}
+              >
+                <Archive className="h-3.5 w-3.5" /> Archive
+              </Button>
+            )}
+            {showSubmit && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5"
+                disabled={busy !== null || syncing || dirty}
+                title={dirty ? 'Save your changes first.' : undefined}
+                onClick={() => current && void run('submit', { jobDescriptionId: current.id }, () => 'Sent for approval')}
+              >
+                {busy === 'submit' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />} Send for approval
+              </Button>
+            )}
+            {showApprove && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5"
+                disabled={busy !== null || syncing || dirty}
+                title={dirty ? 'Save your changes first.' : undefined}
+                onClick={() => setConfirm('approve')}
+              >
+                <BadgeCheck className="h-3.5 w-3.5" /> Approve
+              </Button>
+            )}
+            {editable && (
+              <Button size="sm" className="gap-1.5" disabled={!canSave} onClick={save}>
+                {busy === 'save' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} Save
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {error && <HrAlertNotice tone="rose">{error}</HrAlertNotice>}
+        {closed && (
+          <HrAlertNotice tone="amber">This requirement is closed, so its job description can no longer change.</HrAlertNotice>
+        )}
+        {!closed && !canWrite && current && (
+          <HrAlertNotice tone="blue">You can read this job description; changing it needs Job Descriptions › Edit.</HrAlertNotice>
+        )}
+        {approvedEdit && (
+          <HrAlertNotice tone="blue">
+            Saving starts version {nextVersion} as a draft. Version {current?.version || 1} stays {current?.status.toLowerCase()} until the new one is
+            approved.
+          </HrAlertNotice>
+        )}
+        {current && dirty && !approvedEdit && editable && (
+          <p className="text-xs text-amber-700" role="status">
+            Unsaved changes.
+          </p>
+        )}
+
+        {!current && !editable ? (
+          <HrEmptyState icon={FileText} title="No job description yet." />
+        ) : (
+          <div className={cn('grid grid-cols-1 gap-4', fields.shows('generated') && 'lg:grid-cols-[minmax(0,1fr)_260px]')}>
+            {editable ? (
+              <JdForm values={values} set={set} fields={fields} locked={locked} skillSuggestions={skillSuggestions} />
+            ) : (
+              <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-4">
+                <JobDescriptionPreview title={titleOf(requirement)} content={content} label={field => fields.field(field).label} />
+              </div>
+            )}
+            <RequirementFacts requirement={requirement} fields={fields} />
+          </div>
+        )}
+      </div>
+
+      {/* Draft with AI */}
+      <HrThemedDialog
+        open={ai !== null}
+        onOpenChange={open => {
+          if (!open) closeAi();
+        }}
+        eyebrow="PEOPLE & CULTURE · JOB DESCRIPTION"
+        title="Draft with AI"
+        subtitle={titleOf(requirement)}
+        size="lg"
+        message={
+          ai?.phase === 'loading'
+            ? 'Drafting…'
+            : ai?.phase === 'error'
+              ? 'The draft could not be made.'
+              : ai?.phase === 'ready' && ai.confirming
+                ? 'The editor already has text. Using this draft replaces what Claude writes there; hidden fields and the position details you changed stay.'
+                : 'Review the draft. Nothing is saved until you save the job description.'
+        }
+        messageTone={ai?.phase === 'error' ? 'error' : ai?.phase === 'ready' && ai.confirming ? 'warn' : 'muted'}
+        actions={
+          <>
+            <Button variant="outline" onClick={closeAi}>
+              Cancel
+            </Button>
+            {ai && ai.phase !== 'loading' && (
+              <Button variant="outline" className="gap-1.5" onClick={draftWithAi}>
+                <RefreshCw className="h-3.5 w-3.5" /> Draft again
+              </Button>
+            )}
+            {ai?.phase === 'ready' && (
+              <Button className={HR_DIALOG_PRIMARY} onClick={takeDraft}>
+                {ai.confirming ? 'Replace the editor’s text' : 'Use this draft'}
+              </Button>
+            )}
+          </>
+        }
+      >
+        {ai?.phase === 'loading' && (
+          <div className="flex flex-col items-center gap-3 py-16 text-center text-sm text-[#59536e]">
+            <Loader2 className="h-6 w-6 animate-spin text-[#7545d6]" />
+            Claude is drafting the job description from the requirement. This can take up to a minute.
+          </div>
+        )}
+        {ai?.phase === 'error' && <HrAlertNotice tone="rose">{ai.message}</HrAlertNotice>}
+        {ai?.phase === 'ready' && (
+          <div className="rounded-[15px] border border-[#e7e5ef] bg-white p-4 sm:p-6">
+            <JobDescriptionPreview title={titleOf(requirement)} content={ai.draft} label={field => fields.field(field).label} />
+          </div>
+        )}
+      </HrThemedDialog>
+
+      {/* Approve / archive */}
+      <HrThemedDialog
+        open={confirm !== null}
+        onOpenChange={open => {
+          if (!open && busy === null) setConfirm(null);
+        }}
+        eyebrow="PEOPLE & CULTURE · JOB DESCRIPTION"
+        title={confirm === 'approve' ? `Approve version ${current?.version || 1}?` : `Archive version ${current?.version || 1}?`}
+        size="sm"
+        preventClose={busy !== null}
+        message={
+          confirm === 'approve'
+            ? 'Once approved, this version can be posted as a vacancy. Later edits start a new version.'
+            : 'The version is kept in the history but is no longer the one HR works on.'
+        }
+        actions={
+          <>
+            <Button variant="outline" disabled={busy !== null} onClick={() => setConfirm(null)}>
+              Cancel
+            </Button>
+            <Button
+              className={HR_DIALOG_PRIMARY}
+              disabled={busy !== null || !current}
+              onClick={async () => {
+                if (!current || !confirm) return;
+                const action = confirm;
+                await run(action, { jobDescriptionId: current.id }, result =>
+                  action === 'approve' ? `Version ${result.version} approved` : `Version ${result.version} archived`,
+                );
+                setConfirm(null);
+              }}
+            >
+              {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+              {confirm === 'approve' ? 'Approve' : 'Archive'}
+            </Button>
+          </>
+        }
+      >
+        <div className="rounded-[15px] border border-[#e7e5ef] bg-white p-4 text-sm text-[#25263e]">
+          {titleOf(requirement)} · version {current?.version || 1} · {current?.status}
+        </div>
+      </HrThemedDialog>
+    </HrSection>
+  );
+}
+
+/** The editor's fields, each as HR set it up in Settings › Form fields. */
+function JdForm({
+  values,
+  set,
+  fields,
+  locked,
+  skillSuggestions,
+}: {
+  values: JdFormValues;
+  set: <K extends keyof JdFormValues>(key: K, value: JdFormValues[K]) => void;
+  fields: JdFields;
+  locked: boolean;
+  skillSuggestions: string[];
+}) {
+  const employmentTypes: string[] = EMPLOYMENT_TYPES.includes(values.employmentType as (typeof EMPLOYMENT_TYPES)[number]) || !values.employmentType
+    ? [...EMPLOYMENT_TYPES]
+    : [...EMPLOYMENT_TYPES, values.employmentType];
+  const group = (name: string, keys: JdField[]) =>
+    keys.some(key => fields.shows(key)) ? <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{name}</p> : null;
+
+  return (
+    <div className="min-w-0 space-y-3">
+      {group('Opening', ['summary', 'aboutCompany', 'purpose'])}
+      <HrControlledField setting={fields.field('summary')} htmlFor="jd-field-summary">
+        <Textarea id="jd-field-summary" className="mt-1" rows={3} disabled={locked} value={values.summary} onChange={event => set('summary', event.target.value)} />
+      </HrControlledField>
+      <HrControlledField setting={fields.field('aboutCompany')} htmlFor="jd-field-aboutCompany" tip="Starts from HR Settings › AI & automation › Job descriptions.">
+        <Textarea id="jd-field-aboutCompany" className="mt-1" rows={3} disabled={locked} value={values.aboutCompany} onChange={event => set('aboutCompany', event.target.value)} />
+      </HrControlledField>
+      <HrControlledField setting={fields.field('purpose')} htmlFor="jd-field-purpose">
+        <Textarea id="jd-field-purpose" className="mt-1" rows={3} disabled={locked} value={values.purpose} onChange={event => set('purpose', event.target.value)} />
+      </HrControlledField>
+
+      {group('Role', ['responsibilities'])}
+      <HrControlledField setting={fields.field('responsibilities')} htmlFor="jd-field-responsibilities" tip="One per line.">
+        <Textarea id="jd-field-responsibilities"
+          className="mt-1"
+          rows={8}
+          disabled={locked}
+          value={values.responsibilities}
+          onChange={event => set('responsibilities', event.target.value)}
+        />
+      </HrControlledField>
+
+      {group('Requirements', ['qualification', 'experience', 'industryExperience'])}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <HrControlledField setting={fields.field('qualification')} htmlFor="jd-field-qualification">
+          <Input id="jd-field-qualification" className="mt-1" disabled={locked} value={values.qualification} onChange={event => set('qualification', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('experience')} htmlFor="jd-field-experience">
+          <Input id="jd-field-experience" className="mt-1" disabled={locked} value={values.experience} onChange={event => set('experience', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('industryExperience')} htmlFor="jd-field-industryExperience" className="sm:col-span-2">
+          <Input id="jd-field-industryExperience"
+            className="mt-1"
+            disabled={locked}
+            value={values.industryExperience}
+            onChange={event => set('industryExperience', event.target.value)}
+          />
+        </HrControlledField>
+      </div>
+
+      {group('Skills', ['technicalSkills', 'preferredSkills', 'behaviouralSkills', 'certifications', 'otherRequirements'])}
+      <HrControlledField setting={fields.field('technicalSkills')}>
+        <HrTagInput
+          className="mt-1"
+          disabled={locked}
+          value={values.technicalSkills}
+          suggestions={skillSuggestions}
+          onChange={value => set('technicalSkills', value)}
+        />
+      </HrControlledField>
+      <HrControlledField setting={fields.field('preferredSkills')}>
+        <HrTagInput
+          className="mt-1"
+          disabled={locked}
+          value={values.preferredSkills}
+          suggestions={skillSuggestions}
+          onChange={value => set('preferredSkills', value)}
+        />
+      </HrControlledField>
+      <HrControlledField setting={fields.field('behaviouralSkills')}>
+        <HrTagInput className="mt-1" disabled={locked} value={values.behaviouralSkills} onChange={value => set('behaviouralSkills', value)} />
+      </HrControlledField>
+      <HrControlledField setting={fields.field('certifications')}>
+        <HrTagInput className="mt-1" disabled={locked} value={values.certifications} onChange={value => set('certifications', value)} />
+      </HrControlledField>
+      <HrControlledField setting={fields.field('otherRequirements')} htmlFor="jd-field-otherRequirements" tip="One per line: site work, travel, licences, languages.">
+        <Textarea id="jd-field-otherRequirements"
+          className="mt-1"
+          rows={4}
+          disabled={locked}
+          value={values.otherRequirements}
+          onChange={event => set('otherRequirements', event.target.value)}
+        />
+      </HrControlledField>
+
+      {group('Position', ['location', 'reportingTo', 'travel', 'employmentType'])}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <HrControlledField setting={fields.field('location')} htmlFor="jd-field-location">
+          <Input id="jd-field-location" className="mt-1" disabled={locked} value={values.location} onChange={event => set('location', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('reportingTo')} htmlFor="jd-field-reportingTo" tip="Candidates read this: a role such as “Project Manager” often reads better than a name.">
+          <Input id="jd-field-reportingTo" className="mt-1" disabled={locked} value={values.reportingTo} onChange={event => set('reportingTo', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('travel')} htmlFor="jd-field-travel">
+          <Input id="jd-field-travel" className="mt-1" disabled={locked} value={values.travel} onChange={event => set('travel', event.target.value)} />
+        </HrControlledField>
+        <HrControlledField setting={fields.field('employmentType')}>
+          <Select value={values.employmentType} disabled={locked} onValueChange={value => set('employmentType', value)}>
+            <SelectTrigger className="mt-1 text-left [&>span]:truncate">
+              <SelectValue placeholder="Choose" />
+            </SelectTrigger>
+            <SelectContent>
+              {employmentTypes.map(option => (
+                <SelectItem key={option} value={option}>
+                  {option}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </HrControlledField>
+      </div>
+    </div>
+  );
+}
+
+/** The requirement's own details beside the editor ("From the requirement" in Settings › Form fields). */
+function RequirementFacts({ requirement, fields }: { requirement: HrRequirement; fields: JdFields }) {
+  const skills = requirement.skills;
+  const join = (value: string[] | undefined) => (value || []).filter(Boolean).join(', ');
+  const facts: Array<[string, string | undefined]> = [
+    ['Designation', requirement.designation],
+    ['Job title', requirement.jobTitle],
+    ['Grade', requirement.grade],
+    ['Department', requirement.departmentName],
+    ['Project', requirement.projectName],
+    ['Location', requirement.location || requirement.siteName],
+    ['Employment type', requirement.employmentType],
+    ['Experience', jdExperienceText(requirement.minExperienceYears, requirement.maxExperienceYears)],
+    ['Qualification', [requirement.qualification, requirement.specialization].filter(Boolean).join(' — ')],
+    ['Mandatory skills', join(skills?.mandatorySkills)],
+    ['Primary skills', join(skills?.primarySkills)],
+    ['Preferred skills', join(skills?.preferredSkills)],
+    ['Certifications', join(skills?.certifications)],
+    ['Industry experience', skills?.industryExperience],
+    ['Travel', requirement.travelRequirement],
+    ['Shift', requirement.shift],
+  ];
+  const shown = facts.filter(([, value]) => value && String(value).trim());
+  return (
+    <HrControlledField setting={fields.field('generated')} className="min-w-0 self-start rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <dl className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+        {shown.map(([name, value]) => (
+          <div key={name} className="min-w-0">
+            <dt className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{name}</dt>
+            <dd className="break-words text-xs font-medium text-slate-800">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </HrControlledField>
+  );
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * The candidate's view
+ * ---------------------------------------------------------------------------------------------- */
+
+const DEFAULT_HEADINGS: Record<JdField, string> = {
+  summary: 'Role summary',
+  aboutCompany: 'About the company',
+  purpose: 'Purpose of the role',
+  responsibilities: 'Key responsibilities',
+  qualification: 'Qualification',
+  experience: 'Experience',
+  industryExperience: 'Industry experience',
+  technicalSkills: 'Technical skills',
+  preferredSkills: 'Preferred skills',
+  behaviouralSkills: 'Behavioural skills',
+  certifications: 'Certifications',
+  otherRequirements: 'Other requirements',
+  location: 'Location',
+  reportingTo: 'Reports to',
+  travel: 'Travel',
+  employmentType: 'Employment type',
+};
+
+/**
+ * A job description as a candidate reads it: read-only, only the parts that have something in them.
+ * `label` gives the headings (the field names HR set in Settings › Form fields).
+ */
+export function JobDescriptionPreview({
+  title,
+  content,
+  label,
+}: {
+  title: string;
+  content: JdContent;
+  label?: (field: JdField) => string;
+}) {
+  const heading = (field: JdField) => label?.(field) || DEFAULT_HEADINGS[field];
+  const details: JdField[] = ['qualification', 'experience', 'industryExperience', 'reportingTo', 'travel'];
+  const shownDetails = details.filter(field => content[field]);
+
+  return (
+    <article className="min-w-0 space-y-4 text-sm leading-relaxed text-slate-700">
+      <header className="space-y-1.5">
+        <h2 className="text-xl font-bold tracking-tight text-slate-900">{title}</h2>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+          {content.location && (
+            <span className="inline-flex items-center gap-1">
+              <MapPin className="h-3.5 w-3.5" /> {content.location}
+            </span>
+          )}
+          {content.employmentType && (
+            <span className="inline-flex items-center gap-1">
+              <Briefcase className="h-3.5 w-3.5" /> {content.employmentType}
+            </span>
+          )}
+          {content.experience && (
+            <span className="inline-flex items-center gap-1">
+              <Clock className="h-3.5 w-3.5" /> {content.experience}
+            </span>
+          )}
+        </div>
+      </header>
+
+      {content.summary && <p className="whitespace-pre-line text-[15px] text-slate-800">{content.summary}</p>}
+
+      <PreviewText heading={heading('aboutCompany')} text={content.aboutCompany} />
+      <PreviewText heading={heading('purpose')} text={content.purpose} />
+      <PreviewList heading={heading('responsibilities')} items={content.responsibilities} />
+
+      {shownDetails.length > 0 && (
+        <section className="space-y-1.5">
+          <h3 className="text-sm font-semibold text-slate-900">What we are looking for</h3>
+          <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {shownDetails.map(field => (
+              <div key={field} className="min-w-0">
+                <dt className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{heading(field)}</dt>
+                <dd className="break-words text-slate-800">{content[field] as string}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
+      <PreviewChips heading={heading('technicalSkills')} items={content.technicalSkills} />
+      <PreviewChips heading={heading('preferredSkills')} items={content.preferredSkills} />
+      <PreviewChips heading={heading('behaviouralSkills')} items={content.behaviouralSkills} />
+      <PreviewList heading={heading('certifications')} items={content.certifications} />
+      <PreviewList heading={heading('otherRequirements')} items={content.otherRequirements} />
+    </article>
+  );
+}
+
+function PreviewText({ heading, text }: { heading: string; text: string }) {
+  if (!text) return null;
+  return (
+    <section className="space-y-1">
+      <h3 className="text-sm font-semibold text-slate-900">{heading}</h3>
+      <p className="whitespace-pre-line">{text}</p>
+    </section>
+  );
+}
+
+function PreviewList({ heading, items }: { heading: string; items: string[] }) {
+  if (!items.length) return null;
+  return (
+    <section className="space-y-1">
+      <h3 className="text-sm font-semibold text-slate-900">{heading}</h3>
+      <ul className="list-disc space-y-1 pl-5">
+        {items.map(item => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function PreviewChips({ heading, items }: { heading: string; items: string[] }) {
+  if (!items.length) return null;
+  return (
+    <section className="space-y-1.5">
+      <h3 className="text-sm font-semibold text-slate-900">{heading}</h3>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map(item => (
+          <span key={item} className="rounded-full border border-indigo-100 bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-900">
+            {item}
+          </span>
+        ))}
+      </div>
+    </section>
+  );
+}

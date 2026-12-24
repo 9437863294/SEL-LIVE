@@ -4,6 +4,7 @@ import { useMemo, useState, type CSSProperties } from 'react';
 import Link from 'next/link';
 import {
   Archive,
+  ArrowDownWideNarrow,
   ArrowUpRight,
   Briefcase,
   CalendarClock,
@@ -92,6 +93,8 @@ import {
 } from './hr-dialog-kit';
 import { HrDeleteButton } from './hr-delete-button';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
+import { AiMatchChip, ResumeAnalysisButton, ResumeAnalysisDialog, useResumeAnalysis } from './resume-analysis';
+import { ScreeningAnswersHint, screeningFormStart, useScreeningDialogs } from './screening-link';
 import { HrHeroArt } from './hr-hero';
 import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -192,6 +195,10 @@ export default function PipelineBoard({
   const { rows: applications, loading } = useHrCollection<CandidateApplication>(HR_COLLECTIONS.applications);
   const { rows: requirements } = useHrCollection<HrRequirement>(HR_COLLECTIONS.requirements);
   const { rows: candidates } = useHrCollection<Candidate>(HR_COLLECTIONS.candidates);
+  // AI resume analysis (resume-analysis.tsx): one controller and one dialog for every card and row.
+  const resumeAnalysis = useResumeAnalysis();
+  const candidateById = useMemo(() => new Map(candidates.map(row => [row.id, row])), [candidates]);
+  const [bestMatchFirst, setBestMatchFirst] = useState(false);
 
   const [selectedRequirement, setSelectedRequirement] = useState<string>(requirementId || 'all');
   const [search, setSearch] = useState('');
@@ -203,6 +210,8 @@ export default function PipelineBoard({
   const [addOpen, setAddOpen] = useState(false);
   const [screeningFor, setScreeningFor] = useState<CandidateApplication | null>(null);
   const [exitFor, setExitFor] = useState<{ application: CandidateApplication; stage: ApplicationStage } | null>(null);
+  // Screening without calling (screening-link.tsx): the card's menu and chip, and their dialogs once.
+  const screeningLinks = useScreeningDialogs({ applications, candidates, requirements, settings, onRecordScreening: setScreeningFor });
 
   const scopedRequirementId = requirementId || (selectedRequirement === 'all' ? '' : selectedRequirement);
 
@@ -229,8 +238,13 @@ export default function PipelineBoard({
       if (bucket) bucket.push(application);
       else map.set(application.stage, [application]);
     }
+    // Best AI match first (resume-analysis.tsx): highest score at the top of each lane, unanalysed last.
+    if (bestMatchFirst && resumeAnalysis.available) {
+      const score = (row: CandidateApplication) => row.aiAnalysis?.score ?? -1;
+      map.forEach(rows => rows.sort((a, b) => score(b) - score(a)));
+    }
     return map;
-  }, [visible]);
+  }, [visible, bestMatchFirst, resumeAnalysis.available]);
 
   const exitCounts = PIPELINE_EXITS.map(stage => ({ stage, count: byStage.get(stage)?.length || 0 })).filter(row => row.count > 0);
 
@@ -375,8 +389,12 @@ export default function PipelineBoard({
     </Button>
   );
 
-  // Move stage (or Open, for someone who cannot move candidates) and remove. One spec serves the
-  // board cards and the list rows; a card stretches the first button, as in the design.
+  // Move stage (or Open, for someone who cannot move candidates), Analyse, Screening and remove. One
+  // spec serves the board cards and the list rows; a card stretches the first button, as in the
+  // design, and keeps its delete button in the card's top row (cardDelete) so the footer fits a lane.
+  const cardDelete = (application: CandidateApplication) => (
+    <HrDeleteButton kind="application" id={application.id} name={application.candidateName} className="-my-1 h-6 w-6 rounded-[7px]" />
+  );
   const actionsFor = (application: CandidateApplication, stretch: boolean) => {
     if (busyId === application.id) {
       return (
@@ -385,7 +403,7 @@ export default function PipelineBoard({
         </span>
       );
     }
-    const buttonClass = cn('h-8 gap-1 rounded-[9px] px-2.5 text-[11px] font-semibold text-[#45465e]', stretch && 'flex-1');
+    const buttonClass = cn('h-8 gap-1 rounded-[9px] px-2.5 text-[11px] font-semibold text-[#45465e]', stretch && 'min-w-0 flex-1');
     return (
       <>
         {canMove ? (
@@ -401,7 +419,9 @@ export default function PipelineBoard({
             </Link>
           </Button>
         )}
-        <HrDeleteButton kind="application" id={application.id} name={application.candidateName} className="h-8 w-8 rounded-[9px]" />
+        <ResumeAnalysisButton iconOnly application={application} candidate={candidateById.get(application.candidateId)} controller={resumeAnalysis} />
+        {screeningLinks.menu(application)}
+        {!stretch && <HrDeleteButton kind="application" id={application.id} name={application.candidateName} className="h-8 w-8 rounded-[9px]" />}
       </>
     );
   };
@@ -446,7 +466,7 @@ export default function PipelineBoard({
 
   const board = (
     <div
-      className="grid auto-cols-[240px] grid-flow-col gap-[11px] overflow-x-auto overscroll-x-contain pb-[13px] sm:auto-cols-[minmax(215px,1fr)]"
+      className="grid auto-cols-[240px] grid-flow-col gap-[11px] overflow-x-auto overscroll-x-contain pb-[13px] sm:auto-cols-[minmax(228px,1fr)]"
       style={{ scrollbarColor: '#c3b6e8 #f4f2fa' }}
     >
       {stages.map(stage => {
@@ -498,8 +518,11 @@ export default function PipelineBoard({
                   >
                     <div className="flex items-center gap-[9px]">
                       {avatar(application)}
-                      <div className="min-w-0">
-                        {nameLink(application)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1">
+                          <div className="min-w-0 flex-1">{nameLink(application)}</div>
+                          {cardDelete(application)}
+                        </div>
                         {subline && <span className="block truncate text-xs text-[#777d91]">{subline}</span>}
                       </div>
                     </div>
@@ -521,6 +544,8 @@ export default function PipelineBoard({
                         {application.isInternal && (
                           <span className="inline-block rounded-md bg-[#e5f7ee] px-[7px] py-[3px] text-[11px] text-[#228263]">Internal</span>
                         )}
+                        <AiMatchChip application={application} controller={resumeAnalysis} />
+                        {screeningLinks.chip(application)}
                       </div>
                     </div>
 
@@ -568,6 +593,17 @@ export default function PipelineBoard({
     { header: 'Mobile', className: 'hidden md:table-cell', cell: row => row.candidateMobile || '—' },
     { header: 'Source', className: 'hidden lg:table-cell', cell: sourceTag },
     { header: 'Stage', mobile: 'aside', cell: row => stagePill(row.stage) },
+    ...(resumeAnalysis.available
+      ? [
+          {
+            header: 'AI match',
+            className: 'hidden md:table-cell',
+            // The chip alone: Analyse / View sits with the row's actions.
+            cell: (row: CandidateApplication) =>
+              row.aiAnalysis || row.aiAnalysisError ? <AiMatchChip application={row} controller={resumeAnalysis} /> : '—',
+          },
+        ]
+      : []),
     {
       header: 'Actions',
       mobile: 'footer',
@@ -694,6 +730,23 @@ export default function PipelineBoard({
               </SelectContent>
             </Select>
           )}
+          {resumeAnalysis.available && (
+            <Button
+              type="button"
+              variant="outline"
+              aria-pressed={bestMatchFirst}
+              title="Best AI match first"
+              aria-label="Best AI match first"
+              onClick={() => setBestMatchFirst(on => !on)}
+              className={cn(
+                'h-10 shrink-0 gap-1.5 rounded-[10px] border-[#e1e2ec] px-3 font-semibold text-[#45465e]',
+                bestMatchFirst && 'border-[#b9a5ea] bg-[#f1ebff] text-[#6943b5]',
+              )}
+            >
+              <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Best match first</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -803,6 +856,7 @@ export default function PipelineBoard({
       />
 
       <ScreeningDialog
+        key={screeningFor?.id ?? 'none'}
         application={screeningFor}
         onClose={() => setScreeningFor(null)}
         candidate={candidates.find(row => row.id === screeningFor?.candidateId) || null}
@@ -819,6 +873,9 @@ export default function PipelineBoard({
           await performMove(application, stage, reason, remarks);
         }}
       />
+
+      <ResumeAnalysisDialog controller={resumeAnalysis} applications={applications} candidates={candidates} />
+      {screeningLinks.dialogs}
     </div>
   );
 }
@@ -1121,7 +1178,8 @@ function ScreeningDialog({
   // CTC typed in the basis HR Settings › Compensation chose; recorded as the annual figure.
   const ctcBasis = useHrCtcBasis();
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({
+  // Starts from the candidate's screening answers when they sent some (fields HR has not typed yet).
+  const [form, setForm] = useState(() => ({
     qualificationMatch: true,
     experienceMatch: true,
     skillMatch: true,
@@ -1135,7 +1193,8 @@ function ScreeningDialog({
     interviewAvailability: '',
     recruiterRecommendation: '',
     result: 'Shortlist' as ScreeningResult,
-  });
+    ...screeningFormStart(application?.screeningAnswers, ctcBasis),
+  }));
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm(prev => ({ ...prev, [key]: value }));
   const shownChecks = SCREENING_CHECKS.filter(key => fields.shows(key));
@@ -1270,6 +1329,7 @@ function ScreeningDialog({
               screening is saved.
             </HrDialogHint>
           )}
+          {application.screeningAnswers && <ScreeningAnswersHint submittedAt={application.screeningAnswers.submittedAt} />}
         </>
       }
     >

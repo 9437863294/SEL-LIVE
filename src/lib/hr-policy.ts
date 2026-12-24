@@ -169,6 +169,7 @@ export type RecruitmentSourceKind =
   | 'Internal Job Posting'
   | 'LinkedIn'
   | 'Naukri'
+  | 'Indeed'
   | 'Job Portal'
   | 'Recruitment Agency'
   | 'Consultant'
@@ -180,7 +181,7 @@ export type RecruitmentSourceKind =
   | 'Other';
 
 export const RECRUITMENT_SOURCES: RecruitmentSourceKind[] = [
-  'Career Portal', 'Employee Referral', 'Internal Job Posting', 'LinkedIn', 'Naukri', 'Job Portal',
+  'Career Portal', 'Employee Referral', 'Internal Job Posting', 'LinkedIn', 'Naukri', 'Indeed', 'Job Portal',
   'Recruitment Agency', 'Consultant', 'Campus Hiring', 'Direct Application', 'Talent Pool',
   'Walk-in', 'Social Media', 'Other',
 ];
@@ -192,10 +193,11 @@ export type InterviewRound =
   | 'Project Head Round'
   | 'Functional Round'
   | 'Director Round'
+  | 'Management Round'
   | 'Final Round';
 
 export const INTERVIEW_ROUNDS: InterviewRound[] = [
-  'HR Round', 'Technical Round', 'Project Head Round', 'Functional Round', 'Director Round', 'Final Round',
+  'HR Round', 'Technical Round', 'Project Head Round', 'Functional Round', 'Director Round', 'Management Round', 'Final Round',
 ];
 
 export type InterviewMode = 'In Person' | 'Video' | 'Hybrid' | 'Telephonic' | 'Walk-in';

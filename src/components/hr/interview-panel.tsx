@@ -86,6 +86,7 @@ import { HrDeleteButton } from './hr-delete-button';
 import { HR_DIALOG_FIELD, HR_DIALOG_PRIMARY, HrDialogSection, HrThemedDialog } from './hr-dialog-kit';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HR_PURPLE, HrHeroArt, HrHeroBanner } from './hr-hero';
+import { CandidateAvailabilityNote, PanelAvailabilityNotice, RoundPlanStrip, useRoundPlanFor } from './interview-availability';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
@@ -530,6 +531,9 @@ export function ScheduleDialog({
   const application = eligible.find(row => row.id === applicationId) || null;
   const candidateId = application?.candidateId || '';
   const candidateName = application?.candidateName || 'The candidate';
+  // HR Settings › AI & automation › Interview & selection planning (interview-availability.tsx).
+  const planning = settings.interviews.planning;
+  const roundPlan = useRoundPlanFor(application, planning, setRound);
 
   // The candidate's email, read once per candidate, so the invitation says where it goes — or that
   // it cannot go anywhere. Applications do not carry it.
@@ -859,6 +863,7 @@ export function ScheduleDialog({
                     )}
                   </HrControlledField>
 
+                  {application && <RoundPlanStrip steps={roundPlan} className="sm:col-span-2" />}
                   <HrControlledField setting={fields.field('round')}>
                     <Select value={round} onValueChange={value => setRound(value as InterviewRound)}>
                       <SelectTrigger className={SCHEDULE_FIELD}><SelectValue /></SelectTrigger>
@@ -883,8 +888,9 @@ export function ScheduleDialog({
                       </SelectContent>
                     </Select>
                   </HrControlledField>
-                  <HrControlledField setting={fields.field('scheduledAt')} className="sm:col-span-2">
-                    <Input type="datetime-local" className={SCHEDULE_FIELD} value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} />
+                  {planning.showCandidateAvailability && <CandidateAvailabilityNote application={application} className="sm:col-span-2" />}
+                  <HrControlledField setting={fields.field('scheduledAt')} htmlFor="hr-schedule-at" className="sm:col-span-2">
+                    <Input id="hr-schedule-at" type="datetime-local" className={SCHEDULE_FIELD} value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} />
                   </HrControlledField>
                   {hasVenue && (
                     <HrControlledField setting={venueSetting} className={fields.shows('locationMapUrl') ? undefined : 'sm:col-span-2'}>
@@ -955,6 +961,14 @@ export function ScheduleDialog({
                       </span>
                     </div>
                     <HrPeoplePicker people={users} value={interviewerIds} onChange={setInterviewerIds} emptyText="Choose at least one interviewer." />
+                    <PanelAvailabilityNotice
+                      enabled={planning.availabilityCheck}
+                      scheduledAt={scheduledAt}
+                      durationMinutes={minutes}
+                      panelIds={interviewerIds}
+                      people={users}
+                      className="mt-2"
+                    />
                   </div>
                   {isBoth && fields.shows('panelAttendance') && (
                     <div className="min-w-0">

@@ -84,14 +84,33 @@ export const RECRUITMENT_COST_FORM = defineHrForm({
   ],
 });
 
+/**
+ * The job description editor (src/components/hr/job-description-editor.tsx). The labels are also the
+ * headings of the candidate-facing preview, so a renamed field reads the same to HR and to candidates.
+ * A hidden field is left alone by "Draft with AI" and keeps what it held.
+ */
 export const JOB_DESCRIPTION_FORM = defineHrForm({
   key: 'jobDescription',
-  title: 'Job description draft',
+  title: 'Job description',
   where: 'Requirement › Job description',
   fields: [
-    { key: 'generated', label: 'From the requirement', noRequired: true, note: 'Read-only: seeded from the requirement itself.' },
-    { key: 'purpose', label: 'Purpose of the role' },
-    { key: 'responsibilities', label: 'Key responsibilities' },
+    { key: 'generated', label: 'From the requirement', noRequired: true, group: 'Reference', note: 'Read-only: the requirement’s own details, beside the editor.' },
+    { key: 'summary', label: 'Role summary', group: 'Opening', note: 'Two or three sentences that open the description.' },
+    { key: 'aboutCompany', label: 'About the company', group: 'Opening', note: 'Starts from HR Settings › AI & automation › Job descriptions.' },
+    { key: 'purpose', label: 'Purpose of the role', group: 'Opening' },
+    { key: 'responsibilities', label: 'Key responsibilities', group: 'Role', note: 'One per line.' },
+    { key: 'qualification', label: 'Qualification', group: 'Requirements', note: 'Starts from the requirement’s qualification and specialization.' },
+    { key: 'experience', label: 'Experience', group: 'Requirements', note: 'Starts from the requirement’s experience range.' },
+    { key: 'industryExperience', label: 'Industry experience', group: 'Requirements' },
+    { key: 'technicalSkills', label: 'Technical skills', group: 'Skills', note: 'Starts from the requirement’s mandatory and primary skills.' },
+    { key: 'preferredSkills', label: 'Preferred skills', group: 'Skills' },
+    { key: 'behaviouralSkills', label: 'Behavioural skills', group: 'Skills' },
+    { key: 'certifications', label: 'Certifications', group: 'Skills' },
+    { key: 'otherRequirements', label: 'Other requirements', group: 'Skills', note: 'Site work, travel, licences, languages. One per line.' },
+    { key: 'location', label: 'Location', group: 'Position', note: 'Starts from the requirement’s location.' },
+    { key: 'reportingTo', label: 'Reports to', group: 'Position', note: 'Starts from the requirement’s reporting manager.' },
+    { key: 'travel', label: 'Travel', group: 'Position' },
+    { key: 'employmentType', label: 'Employment type', group: 'Position', note: 'Starts from the requirement’s employment type.' },
   ],
 });
 

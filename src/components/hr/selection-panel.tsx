@@ -74,6 +74,7 @@ import {
 } from './hr-ui';
 import { useHrCollection, useHrConfig, useHrPermissions } from './use-hr-config';
 import { HR_PURPLE, HrHeroBanner } from './hr-hero';
+import { useSelectionRoundGate } from './selection-round-gate';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 
@@ -418,6 +419,8 @@ function ProposalDialog({
   const [relocationSupport, setRelocationSupport] = useState('');
   const [specialConditions, setSpecialConditions] = useState('');
   const [saving, setSaving] = useState(false);
+  // Planned interview rounds not done: warned (tick to continue) or stopped (selection-round-gate.tsx).
+  const roundGate = useSelectionRoundGate(application, settings);
 
   const candidate = candidates.find(row => row.id === application?.candidateId) || null;
   const requirement = requirements.find(row => row.id === application?.requirementId) || null;
@@ -465,7 +468,7 @@ function ProposalDialog({
   const ctcMissing = !(proposedAnnual > 0);
 
   const submit = async () => {
-    if (!actor || !application) return;
+    if (!actor || !application || roundGate.blocked) return;
     if (gap) {
       toast({ title: 'Could not raise the proposal', description: `${gap} is required.`, variant: 'destructive' });
       return;
@@ -481,6 +484,7 @@ function ProposalDialog({
           relocationRequired,
           relocationSupport,
           specialConditions,
+          acknowledgedPendingRounds: roundGate.acknowledged,
         },
         actor,
       );
@@ -533,19 +537,21 @@ function ProposalDialog({
       message={
         ctcMissing
           ? `${ctcField.label} is required.`
-          : gap
-            ? `${gap} is required.`
-            : compensationApprovalOn
-              ? 'Ready to raise the proposal.'
-              : 'Ready: once saved, the candidate is ready for an offer.'
+          : roundGate.blockedMessage
+            ? roundGate.blockedMessage
+            : gap
+              ? `${gap} is required.`
+              : compensationApprovalOn
+                ? 'Ready to raise the proposal.'
+                : 'Ready: once saved, the candidate is ready for an offer.'
       }
-      messageTone={ctcMissing || gap ? 'warn' : 'ok'}
+      messageTone={ctcMissing || gap || roundGate.blockedMessage ? 'warn' : 'ok'}
       actions={
         <>
           <Button variant="outline" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={submit} disabled={saving || ctcMissing} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
+          <Button onClick={submit} disabled={saving || ctcMissing || roundGate.blocked} className={cn('gap-2', HR_DIALOG_PRIMARY)}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             {compensationApprovalOn ? 'Raise proposal' : 'Save — ready for offer'}
           </Button>
@@ -583,6 +589,7 @@ function ProposalDialog({
         </>
       }
     >
+      {roundGate.notice}
       {application.panelRecommendation === 'Not Recommended' && (
         <HrAlertNotice tone="rose" title="Panel did not recommend">
           The interview panel did not recommend this candidate. Selecting them anyway is possible, but
