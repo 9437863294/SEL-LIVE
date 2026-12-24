@@ -88,17 +88,20 @@ export function ScreeningPortalPage({ token }: { token: string }) {
   return (
     <div className="keep-light min-h-screen text-[15px] leading-normal" style={{ background: PAGE_BG, color: INK }}>
       <PortalHeader company={company} />
-      <main className="mx-auto w-full max-w-3xl px-3.5 pb-10 sm:px-6">
+      {/* The whole width, as the document portal: the questions sit beside a pinned panel on wide screens. */}
+      <main className="w-full px-4 pb-10 sm:px-8">
         {loading ? (
-          <div className="mt-10 flex items-center justify-center gap-2 rounded-2xl border border-[#dfe8eb] bg-white px-4 py-14 text-sm text-slate-600">
+          <div className="mx-auto mt-10 flex max-w-3xl items-center justify-center gap-2 rounded-2xl border border-[#dfe8eb] bg-white px-4 py-14 text-sm text-slate-600">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading your questions…
           </div>
         ) : failure ? (
-          <div className="mt-6 sm:mt-10">
+          <div className="mx-auto mt-6 max-w-3xl sm:mt-10">
             <LinkProblem failure={failure} company={company} onRetry={() => void load()} />
           </div>
         ) : view?.state === 'submitted' ? (
-          <ThankYou firstName={view.firstName} company={company} submittedAt={view.submittedAt} />
+          <div className="mx-auto max-w-3xl">
+            <ThankYou firstName={view.firstName} company={company} submittedAt={view.submittedAt} />
+          </div>
         ) : view ? (
           <QuestionForm view={view} token={token} company={company} />
         ) : null}
@@ -234,6 +237,19 @@ function QuestionForm({ view, token, company }: { view: ScreeningPortalView; tok
   const requiredCount = view.questions.filter(question => question.required).length;
   const answeredCount = view.questions.filter(question => answered(values[question.id])).length;
   const percent = view.questions.length ? Math.round((answeredCount / view.questions.length) * 100) : 0;
+  const requiredLeft = view.questions.filter(question => question.required && !answered(values[question.id])).length;
+  const progressBar = (
+    <div
+      className="h-[7px] flex-1 overflow-hidden rounded-lg bg-[#e2eeed]"
+      role="progressbar"
+      aria-label="Questions answered"
+      aria-valuemin={0}
+      aria-valuemax={view.questions.length}
+      aria-valuenow={answeredCount}
+    >
+      <div className="h-full rounded-lg transition-all duration-300 motion-reduce:transition-none" style={{ width: `${percent}%`, background: '#147d83' }} />
+    </div>
+  );
   // The browser's check mirrors the server's (which has the last word, with the exact limits).
   const asQuestions = useMemo(
     () => view.questions.map(question => ({ ...question, options: question.options, help: question.help ?? undefined, mapsTo: null })),
@@ -304,10 +320,16 @@ function QuestionForm({ view, token, company }: { view: ScreeningPortalView; tok
     }
   };
 
-  if (done) return <ThankYou firstName={view.firstName} company={company} submittedAt={done.at} />;
+  if (done) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <ThankYou firstName={view.firstName} company={company} submittedAt={done.at} />
+      </div>
+    );
+  }
   if (closed) {
     return (
-      <div className="mt-6 sm:mt-10">
+      <div className="mx-auto mt-6 max-w-3xl sm:mt-10">
         <LinkProblem failure={closed} company={company} onRetry={() => setClosed(null)} />
       </div>
     );
@@ -320,7 +342,7 @@ function QuestionForm({ view, token, company }: { view: ScreeningPortalView; tok
         <div className="px-5 py-6 sm:px-9 sm:py-8">
           <Eyebrow>Your application{view.designation ? ` · ${view.designation}` : ''}</Eyebrow>
           <h1 className="my-2.5 text-[27px] font-bold leading-[1.15] tracking-[-1px] sm:text-[36px]">Hello, {view.firstName}.</h1>
-          <p className="max-w-[560px] whitespace-pre-line text-[#496373]">
+          <p className="max-w-[720px] whitespace-pre-line text-[#496373]">
             {view.intro ||
               `Please answer a few questions about your application${view.designation ? ` for the ${view.designation} position` : ''}. You can submit only once.`}
           </p>
@@ -338,102 +360,109 @@ function QuestionForm({ view, token, company }: { view: ScreeningPortalView; tok
         </div>
       </section>
 
-      {/* Progress, pinned under the header */}
-      <div className="sticky top-16 z-20 -mx-1 mt-4 px-1 py-2 sm:top-[76px]" style={{ background: PAGE_BG }}>
+      {/* Phones: progress pinned under the header. Wider screens show it in the side panel. */}
+      <div className="sticky top-16 z-20 -mx-1 mt-4 px-1 py-2 sm:top-[76px] md:hidden" style={{ background: PAGE_BG }}>
         <div className="flex items-center gap-3 rounded-[14px] border border-[#dfe8eb] bg-white px-4 py-2.5">
           <span className="shrink-0 text-xs font-semibold" aria-live="polite">
             {answeredCount} of {view.questions.length} answered
           </span>
-          <div
-            className="h-[7px] flex-1 overflow-hidden rounded-lg bg-[#e2eeed]"
-            role="progressbar"
-            aria-label="Questions answered"
-            aria-valuemin={0}
-            aria-valuemax={view.questions.length}
-            aria-valuenow={answeredCount}
-          >
-            <div className="h-full rounded-lg transition-all duration-300 motion-reduce:transition-none" style={{ width: `${percent}%`, background: '#147d83' }} />
-          </div>
+          {progressBar}
         </div>
       </div>
 
       <form
         ref={formRef}
         noValidate
-        className="mt-2 space-y-3"
+        className="mt-2 grid grid-cols-1 gap-4 md:mt-5 md:grid-cols-[minmax(0,1fr)_270px] md:items-start md:gap-6 lg:grid-cols-[minmax(0,1fr)_310px]"
         onSubmit={event => {
           event.preventDefault();
           if (confirming) void send();
           else review();
         }}
       >
-        {view.questions.map((question, index) => (
-          <QuestionCard
-            key={question.id}
-            number={index + 1}
-            question={question}
-            value={values[question.id] ?? ''}
-            error={errors[question.id]}
-            amountPeriod={view.amountPeriod}
-            disabled={sending}
-            onChange={value => set(question.id, value)}
-          />
-        ))}
+        {/* Two columns from xl up; long answers and long option lists take the whole row. */}
+        <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
+          {view.questions.map((question, index) => (
+            <QuestionCard
+              key={question.id}
+              number={index + 1}
+              question={question}
+              value={values[question.id] ?? ''}
+              error={errors[question.id]}
+              amountPeriod={view.amountPeriod}
+              disabled={sending}
+              wide={question.type === 'longText' || (question.type === 'choice' && (question.options?.length ?? 0) > 4)}
+              onChange={value => set(question.id, value)}
+            />
+          ))}
+        </div>
 
-        <section className="rounded-[15px] border border-[#dfe8eb] bg-white p-[18px]">
-          {confirming ? (
-            <div className="space-y-3" role="alertdialog" aria-label="Send your answers">
-              <div>
-                <strong className="text-sm">Send your answers now?</strong>
-                <p className="mt-0.5 text-xs" style={{ color: MUTED }}>
-                  You can submit only once. After this the answers cannot be changed here.
-                </p>
+        <aside className="flex min-w-0 flex-col gap-3 md:sticky md:top-[94px]">
+          <section className="hidden rounded-[15px] border border-[#dfe8eb] bg-white p-[18px] md:block">
+            <Eyebrow>Your progress</Eyebrow>
+            <p className="mt-2 text-[26px] font-bold leading-none tabular-nums" aria-live="polite">
+              {answeredCount}
+              <span className="text-base font-semibold text-[#6c818c]"> of {view.questions.length} answered</span>
+            </p>
+            <div className="mt-3 flex">{progressBar}</div>
+            <p className="mt-2.5 text-xs" style={{ color: MUTED }}>
+              {requiredLeft ? `${requiredLeft} required question${requiredLeft === 1 ? '' : 's'} still to answer.` : 'Every required question is answered.'}
+            </p>
+          </section>
+
+          <section className="rounded-[15px] border border-[#dfe8eb] bg-white p-[18px]">
+            {confirming ? (
+              <div className="space-y-3" role="alertdialog" aria-label="Send your answers">
+                <div>
+                  <strong className="text-sm">Send your answers now?</strong>
+                  <p className="mt-0.5 text-xs" style={{ color: MUTED }}>
+                    You can submit only once. After this the answers cannot be changed here.
+                  </p>
+                </div>
+                <div className="flex flex-col-reverse gap-2">
+                  <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirming(false)}>
+                    Go back and check
+                  </Button>
+                  <button
+                    type="submit"
+                    disabled={sending}
+                    className="inline-flex items-center justify-center gap-2 rounded-[9px] px-[18px] py-3 text-[13px] font-semibold text-white transition-colors disabled:opacity-60"
+                    style={{ background: TEAL }}
+                  >
+                    {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Yes, send my answers
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirming(false)}>
-                  Go back and check
-                </Button>
+            ) : (
+              <div className="flex flex-col items-stretch gap-3">
+                <div className="min-w-0">
+                  <strong className="text-sm">Ready to send?</strong>
+                  <p className="text-xs" style={{ color: MUTED }}>
+                    Your answers go to the {companyName} HR team. You will be asked to confirm.
+                  </p>
+                </div>
                 <button
                   type="submit"
-                  disabled={sending}
-                  className="inline-flex items-center justify-center gap-2 rounded-[9px] px-[18px] py-3 text-[13px] font-semibold text-white transition-colors disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[9px] px-[18px] py-3 text-[13px] font-semibold text-white"
                   style={{ background: TEAL }}
                 >
-                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Yes, send my answers
+                  Submit answers <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
-            </div>
-          ) : (
-            <div className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
-              <div className="min-w-0">
-                <strong className="text-sm">Ready to send?</strong>
-                <p className="text-xs" style={{ color: MUTED }}>
-                  Your answers go to the {companyName} HR team. You will be asked to confirm.
-                </p>
-              </div>
-              <button
-                type="submit"
-                className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[9px] px-[18px] py-3 text-[13px] font-semibold text-white"
-                style={{ background: TEAL }}
-              >
-                Submit answers <ArrowRight className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-          {problem && (
-            <p role="alert" className="mt-3 text-[13px] text-rose-700">
-              {problem}
-            </p>
-          )}
-        </section>
-      </form>
+            )}
+            {problem && (
+              <p role="alert" className="mt-3 text-[13px] text-rose-700">
+                {problem}
+              </p>
+            )}
+          </section>
 
-      <footer className="px-2 pb-2 pt-6 text-center text-xs" style={{ color: '#6c818c' }}>
-        <p className="inline-flex items-start gap-1.5 text-left">
-          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-          <span>Your answers go only to the {companyName} HR team and are used only for your application.</span>
-        </p>
-      </footer>
+          <p className="flex items-start gap-1.5 px-1 text-xs" style={{ color: '#6c818c' }}>
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            <span>Your answers go only to the {companyName} HR team and are used only for your application.</span>
+          </p>
+        </aside>
+      </form>
     </>
   );
 }
@@ -445,6 +474,7 @@ function QuestionCard({
   error,
   amountPeriod,
   disabled,
+  wide = false,
   onChange,
 }: {
   number: number;
@@ -453,6 +483,8 @@ function QuestionCard({
   error?: string;
   amountPeriod: string;
   disabled: boolean;
+  /** Takes the whole row when the questions run in two columns. */
+  wide?: boolean;
   onChange: (value: AnswerValue) => void;
 }) {
   const inputId = `screening-${question.id}`;
@@ -587,7 +619,7 @@ function QuestionCard({
   return (
     <article
       data-question={question.id}
-      className={cn('min-w-0 rounded-[15px] border bg-white p-4 sm:p-5', error ? 'border-rose-300' : answered(value) ? 'border-[#a9d3cf]' : 'border-[#dfe8eb]')}
+      className={cn('min-w-0 rounded-[15px] border bg-white p-4 sm:p-5', wide && 'xl:col-span-2', error ? 'border-rose-300' : answered(value) ? 'border-[#a9d3cf]' : 'border-[#dfe8eb]')}
     >
       <div className="mb-3 flex items-start gap-3">
         <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#e4f3f2] text-xs font-bold text-[#146b72]" aria-hidden="true">
