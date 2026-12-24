@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { Archive, BadgeCheck, Briefcase, Clock, Eye, FileText, Loader2, Lock, MapPin, RefreshCw, Save, Send, Sparkles } from 'lucide-react';
+import { Archive, BadgeCheck, Briefcase, Clock, Eye, FileText, Loader2, Lock, MapPin, PenLine, RefreshCw, Save, Send, Sparkles, Undo2, Wand2 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,8 +16,10 @@ import { hrApi, useHrAiStatus } from '@/lib/hr-api-client';
 import type { HrFormFields } from '@/lib/hr-field-control';
 import { JOB_DESCRIPTION_FORM } from '@/lib/hr-fields/requirement-actions';
 import {
+  JD_CHANGE_REQUEST_MAX,
   JD_EDITABLE_STATUSES,
   JD_FIELDS,
+  JD_POSITION_FIELDS,
   JD_POSTABLE_STATUSES,
   applyJdDraft,
   currentJobDescription,
@@ -35,6 +38,7 @@ import {
   type JdActionRequest,
   type JdActionResponse,
   type JdContent,
+  type JdDraftRequest,
   type JdDraftResponse,
   type JdField,
   type JdFormValues,
@@ -224,8 +228,24 @@ export function JobDescriptionEditor({ requirement }: { requirement: HrRequireme
 
 type AiDraftState =
   | { phase: 'loading' }
-  | { phase: 'ready'; draft: JdContent; confirming: boolean }
+  | {
+      phase: 'ready';
+      /** The draft as HR now has it: Claude's, plus HR's own edits and every change asked for. */
+      form: JdFormValues;
+      /** The draft as it first arrived, to tell which position details HR changed in the dialog. */
+      base: JdContent;
+      /** Earlier drafts, newest last: Undo steps back through them. */
+      history: JdFormValues[];
+      view: 'preview' | 'edit';
+      confirming: boolean;
+      /** Claude is applying a change request. */
+      revising: boolean;
+      reviseError: string | null;
+    }
   | { phase: 'error'; message: string };
+
+/** Starting points for a change request; a tap fills the box, HR still sends it. */
+const JD_CHANGE_IDEAS = ['Make it shorter', 'Use simpler language', 'More focus on site work', 'Add safety responsibilities'];
 
 function JdWorkbench({
   requirement,
@@ -263,6 +283,7 @@ function JdWorkbench({
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'approve' | 'archive' | null>(null);
   const [ai, setAi] = useState<AiDraftState | null>(null);
+  const [aiChange, setAiChange] = useState('');
   const aiTicket = useRef(0);
 
   const content = useMemo(() => jdFormToContent(values), [values]);
@@ -309,32 +330,89 @@ function JdWorkbench({
 
   const draftWithAi = async () => {
     const ticket = ++aiTicket.current;
+    // Drafting again keeps the draft HR had: Undo brings it back, and a failure leaves it in place.
+    const before = ai?.phase === 'ready' ? ai : null;
     setAi({ phase: 'loading' });
     try {
       const { draft } = await hrApi<JdDraftResponse>('/api/hr/ai/jd', {
-        body: { requirementId: requirement.id },
+        body: { requirementId: requirement.id } satisfies JdDraftRequest,
         fallback: 'The job description could not be drafted.',
       });
-      if (aiTicket.current === ticket) setAi({ phase: 'ready', draft: sanitizeJdContent(draft), confirming: false });
-    } catch (failure) {
-      if (aiTicket.current === ticket) {
-        setAi({ phase: 'error', message: failure instanceof Error ? failure.message : 'The job description could not be drafted.' });
+      if (aiTicket.current !== ticket) return;
+      // The position details shown are the editor's where it has them, as using the draft keeps them.
+      const clean = sanitizeJdContent(draft);
+      for (const field of JD_POSITION_FIELDS) {
+        if (content[field]) clean[field] = content[field];
       }
+      setAi({
+        phase: 'ready',
+        form: jdContentToForm(clean),
+        base: clean,
+        history: before ? [...before.history, before.form] : [],
+        view: before?.view ?? 'preview',
+        confirming: false,
+        revising: false,
+        reviseError: null,
+      });
+    } catch (failure) {
+      if (aiTicket.current !== ticket) return;
+      const message = failure instanceof Error ? failure.message : 'The job description could not be drafted.';
+      setAi(before ? { ...before, reviseError: message } : { phase: 'error', message });
     }
   };
+
+  /** Claude applies HR's change request to the draft as HR has it now, own edits included. */
+  const reviseWithAi = async () => {
+    const change = aiChange.trim();
+    if (ai?.phase !== 'ready' || ai.revising || !change) return;
+    const ticket = ++aiTicket.current;
+    const before = ai;
+    setAi({ ...before, revising: true, reviseError: null, confirming: false });
+    try {
+      const { draft } = await hrApi<JdDraftResponse>('/api/hr/ai/jd', {
+        body: { requirementId: requirement.id, change, current: jdFormToContent(before.form) } satisfies JdDraftRequest,
+        fallback: 'The draft could not be changed.',
+      });
+      if (aiTicket.current !== ticket) return;
+      setAi({ ...before, form: jdContentToForm(sanitizeJdContent(draft)), history: [...before.history, before.form], revising: false, reviseError: null });
+      setAiChange('');
+    } catch (failure) {
+      if (aiTicket.current !== ticket) return;
+      setAi({ ...before, revising: false, reviseError: failure instanceof Error ? failure.message : 'The draft could not be changed.' });
+    }
+  };
+
+  /** HR's own edit in the dialog's Edit view. */
+  const setAiField = <K extends keyof JdFormValues>(key: K, value: JdFormValues[K]) =>
+    setAi(prev => (prev?.phase === 'ready' && !prev.revising ? { ...prev, form: { ...prev.form, [key]: value }, confirming: false } : prev));
+
+  const undoAi = () =>
+    setAi(prev =>
+      prev?.phase === 'ready' && prev.history.length && !prev.revising
+        ? { ...prev, form: prev.history[prev.history.length - 1], history: prev.history.slice(0, -1), confirming: false, reviseError: null }
+        : prev,
+    );
 
   const closeAi = () => {
     aiTicket.current += 1;
     setAi(null);
+    setAiChange('');
   };
 
   const takeDraft = () => {
-    if (ai?.phase !== 'ready') return;
+    if (ai?.phase !== 'ready' || ai.revising) return;
     if (!ai.confirming && jdDraftOverwrites(content, seed)) {
       setAi({ ...ai, confirming: true });
       return;
     }
-    setValues(jdContentToForm(applyJdDraft(content, ai.draft, field => !fields.shows(field))));
+    const draft = jdFormToContent(ai.form);
+    const hidden = (field: JdField) => !fields.shows(field);
+    const next = applyJdDraft(content, draft, hidden);
+    // A position detail HR changed here, in the dialog, is taken as HR left it.
+    for (const field of JD_POSITION_FIELDS) {
+      if (!hidden(field) && draft[field] !== ai.base[field]) next[field] = draft[field];
+    }
+    setValues(jdContentToForm(sanitizeJdContent(next)));
     setUsedAi(true);
     setError(null);
     closeAi();
@@ -471,9 +549,11 @@ function JdWorkbench({
             ? 'Drafting…'
             : ai?.phase === 'error'
               ? 'The draft could not be made.'
-              : ai?.phase === 'ready' && ai.confirming
-                ? 'The editor already has text. Using this draft replaces what Claude writes there; hidden fields and the position details you changed stay.'
-                : 'Review the draft. Nothing is saved until you save the job description.'
+              : ai?.phase === 'ready' && ai.revising
+                ? 'Changing the draft…'
+                : ai?.phase === 'ready' && ai.confirming
+                  ? 'The editor already has text. Using this draft replaces what Claude writes there; hidden fields and the position details you changed in the editor stay.'
+                  : 'Change it by hand under Edit, or ask AI below. Nothing is saved until you save the job description.'
         }
         messageTone={ai?.phase === 'error' ? 'error' : ai?.phase === 'ready' && ai.confirming ? 'warn' : 'muted'}
         actions={
@@ -482,12 +562,12 @@ function JdWorkbench({
               Cancel
             </Button>
             {ai && ai.phase !== 'loading' && (
-              <Button variant="outline" className="gap-1.5" onClick={draftWithAi}>
+              <Button variant="outline" className="gap-1.5" disabled={ai.phase === 'ready' && ai.revising} onClick={draftWithAi}>
                 <RefreshCw className="h-3.5 w-3.5" /> Draft again
               </Button>
             )}
             {ai?.phase === 'ready' && (
-              <Button className={HR_DIALOG_PRIMARY} onClick={takeDraft}>
+              <Button className={HR_DIALOG_PRIMARY} disabled={ai.revising} onClick={takeDraft}>
                 {ai.confirming ? 'Replace the editor’s text' : 'Use this draft'}
               </Button>
             )}
@@ -502,8 +582,120 @@ function JdWorkbench({
         )}
         {ai?.phase === 'error' && <HrAlertNotice tone="rose">{ai.message}</HrAlertNotice>}
         {ai?.phase === 'ready' && (
-          <div className="rounded-[15px] border border-[#e7e5ef] bg-white p-4 sm:p-6">
-            <JobDescriptionPreview title={titleOf(requirement)} content={ai.draft} label={field => fields.field(field).label} />
+          <div className="space-y-3">
+            {/* Preview or edit by hand; Undo steps back through drafts and changes */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div role="tablist" aria-label="Draft view" className="inline-flex rounded-[11px] border border-[#e7e5ef] bg-[#f5f3fb] p-0.5">
+                {(
+                  [
+                    { view: 'preview', label: 'Preview', icon: Eye },
+                    { view: 'edit', label: 'Edit here', icon: PenLine },
+                  ] as const
+                ).map(tab => (
+                  <button
+                    key={tab.view}
+                    type="button"
+                    role="tab"
+                    aria-selected={ai.view === tab.view}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-xs font-medium transition-colors',
+                      ai.view === tab.view ? 'bg-white text-[#5b33c4] shadow-sm' : 'text-[#59536e] hover:text-[#25263e]',
+                    )}
+                    onClick={() => setAi({ ...ai, view: tab.view })}
+                  >
+                    <tab.icon className="h-3.5 w-3.5" /> {tab.label}
+                  </button>
+                ))}
+              </div>
+              {ai.history.length > 0 && (
+                <Button variant="ghost" size="sm" className="gap-1.5 text-[#59536e]" disabled={ai.revising} onClick={undoAi}>
+                  <Undo2 className="h-3.5 w-3.5" /> Undo last change
+                </Button>
+              )}
+            </div>
+
+            <div className="relative" aria-busy={ai.revising}>
+              <div
+                className={cn(
+                  'rounded-[15px] border border-[#e7e5ef] bg-white p-4 transition-opacity sm:p-6',
+                  ai.revising && 'pointer-events-none opacity-50',
+                )}
+              >
+                {ai.view === 'edit' ? (
+                  <JdForm idPrefix="jd-ai" values={ai.form} set={setAiField} fields={fields} locked={ai.revising} skillSuggestions={skillSuggestions} />
+                ) : (
+                  <JobDescriptionPreview title={titleOf(requirement)} content={jdFormToContent(ai.form)} label={field => fields.field(field).label} />
+                )}
+              </div>
+              {ai.revising && (
+                <div className="absolute inset-x-0 top-10 flex justify-center">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-white px-4 py-2 text-sm text-[#5b33c4] shadow-sm">
+                    <Loader2 className="h-4 w-4 animate-spin" /> Claude is making your change…
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Ask AI to change the draft: pinned to the bottom of the dialog so it stays in view while HR reads or edits */}
+            <div className="sticky bottom-0 z-10 -mx-1 bg-white px-1 pb-1 pt-2 shadow-[0_-10px_14px_-12px_rgba(37,38,62,0.35)]">
+              <div className="rounded-[15px] border border-violet-200 bg-[#f7f3ff] p-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-[#7545d6]" />
+                    <label htmlFor="jd-ai-change" className="text-sm font-semibold text-[#25263e]">
+                      Ask AI to change the draft
+                    </label>
+                    <InfoTip label="About changing the draft with AI">
+                      Say what to add, remove or reword. Claude changes only that and keeps the rest as it is, including your own edits. Each change
+                      is one AI request; Undo last change brings the earlier draft back. Ctrl + Enter sends it.
+                    </InfoTip>
+                  </div>
+                  <div className="-mx-3 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-3 sm:mx-0 sm:flex-wrap sm:justify-end sm:px-0">
+                    {JD_CHANGE_IDEAS.map(idea => (
+                      <button
+                        key={idea}
+                        type="button"
+                        disabled={ai.revising}
+                        className="shrink-0 rounded-full border border-violet-200 bg-white px-2.5 py-1 text-xs text-[#5b33c4] transition-colors hover:bg-violet-100 disabled:opacity-50"
+                        onClick={() => setAiChange(idea)}
+                      >
+                        {idea}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+                  <Textarea
+                    id="jd-ai-change"
+                    className="min-h-[60px] min-w-0 flex-1 bg-white"
+                    rows={2}
+                    maxLength={JD_CHANGE_REQUEST_MAX}
+                    disabled={ai.revising}
+                    value={aiChange}
+                    placeholder="e.g. Add SAP HR as a preferred skill, remove the appraisal duty, keep the summary to two lines"
+                    onChange={event => setAiChange(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                        event.preventDefault();
+                        void reviseWithAi();
+                      }
+                    }}
+                  />
+                  <Button
+                    className={cn(HR_DIALOG_PRIMARY, 'shrink-0 gap-1.5 self-end')}
+                    disabled={ai.revising || !aiChange.trim()}
+                    onClick={() => void reviseWithAi()}
+                  >
+                    {ai.revising ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />} Apply change
+                  </Button>
+                </div>
+                {ai.reviseError && (
+                  <p className="mt-2 text-xs text-rose-700" role="alert">
+                    {ai.reviseError}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </HrThemedDialog>
@@ -561,12 +753,15 @@ function JdForm({
   fields,
   locked,
   skillSuggestions,
+  idPrefix = 'jd-field',
 }: {
   values: JdFormValues;
   set: <K extends keyof JdFormValues>(key: K, value: JdFormValues[K]) => void;
   fields: JdFields;
   locked: boolean;
   skillSuggestions: string[];
+  /** Keeps label ids unique when a second copy of the form is open (the Draft with AI dialog). */
+  idPrefix?: string;
 }) {
   const employmentTypes: string[] = EMPLOYMENT_TYPES.includes(values.employmentType as (typeof EMPLOYMENT_TYPES)[number]) || !values.employmentType
     ? [...EMPLOYMENT_TYPES]
@@ -577,19 +772,19 @@ function JdForm({
   return (
     <div className="min-w-0 space-y-3">
       {group('Opening', ['summary', 'aboutCompany', 'purpose'])}
-      <HrControlledField setting={fields.field('summary')} htmlFor="jd-field-summary">
-        <Textarea id="jd-field-summary" className="mt-1" rows={3} disabled={locked} value={values.summary} onChange={event => set('summary', event.target.value)} />
+      <HrControlledField setting={fields.field('summary')} htmlFor={`${idPrefix}-summary`}>
+        <Textarea id={`${idPrefix}-summary`} className="mt-1" rows={3} disabled={locked} value={values.summary} onChange={event => set('summary', event.target.value)} />
       </HrControlledField>
-      <HrControlledField setting={fields.field('aboutCompany')} htmlFor="jd-field-aboutCompany" tip="Starts from HR Settings › AI & automation › Job descriptions.">
-        <Textarea id="jd-field-aboutCompany" className="mt-1" rows={3} disabled={locked} value={values.aboutCompany} onChange={event => set('aboutCompany', event.target.value)} />
+      <HrControlledField setting={fields.field('aboutCompany')} htmlFor={`${idPrefix}-aboutCompany`} tip="Starts from HR Settings › AI & automation › Job descriptions.">
+        <Textarea id={`${idPrefix}-aboutCompany`} className="mt-1" rows={3} disabled={locked} value={values.aboutCompany} onChange={event => set('aboutCompany', event.target.value)} />
       </HrControlledField>
-      <HrControlledField setting={fields.field('purpose')} htmlFor="jd-field-purpose">
-        <Textarea id="jd-field-purpose" className="mt-1" rows={3} disabled={locked} value={values.purpose} onChange={event => set('purpose', event.target.value)} />
+      <HrControlledField setting={fields.field('purpose')} htmlFor={`${idPrefix}-purpose`}>
+        <Textarea id={`${idPrefix}-purpose`} className="mt-1" rows={3} disabled={locked} value={values.purpose} onChange={event => set('purpose', event.target.value)} />
       </HrControlledField>
 
       {group('Role', ['responsibilities'])}
-      <HrControlledField setting={fields.field('responsibilities')} htmlFor="jd-field-responsibilities" tip="One per line.">
-        <Textarea id="jd-field-responsibilities"
+      <HrControlledField setting={fields.field('responsibilities')} htmlFor={`${idPrefix}-responsibilities`} tip="One per line.">
+        <Textarea id={`${idPrefix}-responsibilities`}
           className="mt-1"
           rows={8}
           disabled={locked}
@@ -600,14 +795,14 @@ function JdForm({
 
       {group('Requirements', ['qualification', 'experience', 'industryExperience'])}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <HrControlledField setting={fields.field('qualification')} htmlFor="jd-field-qualification">
-          <Input id="jd-field-qualification" className="mt-1" disabled={locked} value={values.qualification} onChange={event => set('qualification', event.target.value)} />
+        <HrControlledField setting={fields.field('qualification')} htmlFor={`${idPrefix}-qualification`}>
+          <Input id={`${idPrefix}-qualification`} className="mt-1" disabled={locked} value={values.qualification} onChange={event => set('qualification', event.target.value)} />
         </HrControlledField>
-        <HrControlledField setting={fields.field('experience')} htmlFor="jd-field-experience">
-          <Input id="jd-field-experience" className="mt-1" disabled={locked} value={values.experience} onChange={event => set('experience', event.target.value)} />
+        <HrControlledField setting={fields.field('experience')} htmlFor={`${idPrefix}-experience`}>
+          <Input id={`${idPrefix}-experience`} className="mt-1" disabled={locked} value={values.experience} onChange={event => set('experience', event.target.value)} />
         </HrControlledField>
-        <HrControlledField setting={fields.field('industryExperience')} htmlFor="jd-field-industryExperience" className="sm:col-span-2">
-          <Input id="jd-field-industryExperience"
+        <HrControlledField setting={fields.field('industryExperience')} htmlFor={`${idPrefix}-industryExperience`} className="sm:col-span-2">
+          <Input id={`${idPrefix}-industryExperience`}
             className="mt-1"
             disabled={locked}
             value={values.industryExperience}
@@ -641,8 +836,8 @@ function JdForm({
       <HrControlledField setting={fields.field('certifications')}>
         <HrTagInput className="mt-1" disabled={locked} value={values.certifications} onChange={value => set('certifications', value)} />
       </HrControlledField>
-      <HrControlledField setting={fields.field('otherRequirements')} htmlFor="jd-field-otherRequirements" tip="One per line: site work, travel, licences, languages.">
-        <Textarea id="jd-field-otherRequirements"
+      <HrControlledField setting={fields.field('otherRequirements')} htmlFor={`${idPrefix}-otherRequirements`} tip="One per line: site work, travel, licences, languages.">
+        <Textarea id={`${idPrefix}-otherRequirements`}
           className="mt-1"
           rows={4}
           disabled={locked}
@@ -653,14 +848,14 @@ function JdForm({
 
       {group('Position', ['location', 'reportingTo', 'travel', 'employmentType'])}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <HrControlledField setting={fields.field('location')} htmlFor="jd-field-location">
-          <Input id="jd-field-location" className="mt-1" disabled={locked} value={values.location} onChange={event => set('location', event.target.value)} />
+        <HrControlledField setting={fields.field('location')} htmlFor={`${idPrefix}-location`}>
+          <Input id={`${idPrefix}-location`} className="mt-1" disabled={locked} value={values.location} onChange={event => set('location', event.target.value)} />
         </HrControlledField>
-        <HrControlledField setting={fields.field('reportingTo')} htmlFor="jd-field-reportingTo" tip="Candidates read this: a role such as “Project Manager” often reads better than a name.">
-          <Input id="jd-field-reportingTo" className="mt-1" disabled={locked} value={values.reportingTo} onChange={event => set('reportingTo', event.target.value)} />
+        <HrControlledField setting={fields.field('reportingTo')} htmlFor={`${idPrefix}-reportingTo`} tip="Candidates read this: a role such as “Project Manager” often reads better than a name.">
+          <Input id={`${idPrefix}-reportingTo`} className="mt-1" disabled={locked} value={values.reportingTo} onChange={event => set('reportingTo', event.target.value)} />
         </HrControlledField>
-        <HrControlledField setting={fields.field('travel')} htmlFor="jd-field-travel">
-          <Input id="jd-field-travel" className="mt-1" disabled={locked} value={values.travel} onChange={event => set('travel', event.target.value)} />
+        <HrControlledField setting={fields.field('travel')} htmlFor={`${idPrefix}-travel`}>
+          <Input id={`${idPrefix}-travel`} className="mt-1" disabled={locked} value={values.travel} onChange={event => set('travel', event.target.value)} />
         </HrControlledField>
         <HrControlledField setting={fields.field('employmentType')}>
           <Select value={values.employmentType} disabled={locked} onValueChange={value => set('employmentType', value)}>

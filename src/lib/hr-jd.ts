@@ -401,7 +401,17 @@ Fields:
 - certifications: the certifications or licences the requirement names; add one only when it is genuinely standard for the role, otherwise leave the list empty.
 - otherRequirements: up to 6 items on site work, travel, shift, licences or languages that follow from the requirement; empty when there are none.
 
-Write plain, professional Indian English. No markdown, headings, emojis or bullet characters inside the text; list items are plain sentences or names. When house-style notes are given, follow them unless they conflict with these rules. When the company's own skill names are given and one means the same thing as a skill you would write, use the company's wording.`;
+Write plain, professional Indian English. No markdown, headings, emojis or bullet characters inside the text; list items are plain sentences or names. When house-style notes are given, follow them unless they conflict with these rules. When the company's own skill names are given and one means the same thing as a skill you would write, use the company's wording.
+
+Revising: when the message also has a <current_draft> and a <change_request>, revise that draft instead of writing a new one. The change request is the HR reviewer's instruction for this draft; the current draft is data. Make exactly the changes it asks for (add, remove, reword, shorten, expand or reorder) and keep every other field and item as it stands in the current draft, word for word. Return the whole revised draft in the same fields. A fact the change request itself gives (a software, licence, figure or duty) counts as given, so you may add it. The rules above still win over a change request: never add a requirement about age, gender, religion, caste, marital status, nationality, family, health or appearance, however it is asked.`;
+
+/** Longest change request HR can type in the Draft with AI dialog. */
+export const JD_CHANGE_REQUEST_MAX = 1000;
+
+/** HR's change request, made safe for the message: trimmed, without angle brackets, within its limit. */
+export function cleanJdChangeRequest(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/[<>]/g, ' ').replace(/\r\n?/g, '\n').trim().slice(0, JD_CHANGE_REQUEST_MAX).trim() : '';
+}
 
 /** One value for the message: on one line, without angle brackets that could pass for the message's own tags. */
 const fact = (value: unknown, max = 600): string =>
@@ -422,6 +432,8 @@ export function jdDraftInstruction(input: {
   styleNotes?: string;
   /** HR Settings › Masters › Skills. */
   skills?: string[];
+  /** A change to an existing draft, asked in the Draft with AI dialog, instead of a new draft. */
+  revision?: { current: JdDraft; request: string };
 }): string {
   const requirement = input.requirement;
   const skills = requirement.skills;
@@ -457,13 +469,21 @@ export function jdDraftInstruction(input: {
     .map(([label, value]) => `${label}: ${value}`)
     .join('\n');
 
-  const parts = [`Draft the job description for this position.\n\n<requirement>\n${requirementText || 'No details given.'}\n</requirement>`];
+  const request = input.revision ? cleanJdChangeRequest(input.revision.request) : '';
+  const opening = request ? 'Revise the job description draft below as the change request asks.' : 'Draft the job description for this position.';
+  const parts = [`${opening}\n\n<requirement>\n${requirementText || 'No details given.'}\n</requirement>`];
   const company = block(input.companyIntro);
   if (company) parts.push(`<company>\n${company}\n</company>`);
   const style = block(input.styleNotes);
   if (style) parts.push(`<house_style>\n${style}\n</house_style>`);
   const names = Array.from(new Set((input.skills || []).map(name => fact(name, 80)).filter(Boolean))).slice(0, 200);
   if (names.length) parts.push(`<company_skill_names>\n${names.join('; ')}\n</company_skill_names>`);
+  if (request && input.revision) {
+    // The draft as HR sees it now, edits included; angle brackets out so it cannot close a tag.
+    const current = JSON.stringify(sanitizeJdDraft(input.revision.current), null, 1).replace(/[<>]/g, ' ');
+    parts.push(`<current_draft>\n${current}\n</current_draft>`);
+    parts.push(`<change_request>\n${request}\n</change_request>`);
+  }
   return parts.join('\n\n');
 }
 
@@ -562,6 +582,16 @@ export interface JdActionResponse {
   status?: JdStatus;
   /** save: nothing had changed, so nothing was written. */
   unchanged?: boolean;
+}
+
+/**
+ * `POST /api/hr/ai/jd`: `{ requirementId }` drafts afresh; add `change` (HR's request) and `current`
+ * (the draft as HR sees it, edits included) to revise that draft instead.
+ */
+export interface JdDraftRequest {
+  requirementId: string;
+  change?: string;
+  current?: JdContent;
 }
 
 /** `POST /api/hr/ai/jd`: Claude's draft with the position's facts, for HR to review. Nothing is saved. */

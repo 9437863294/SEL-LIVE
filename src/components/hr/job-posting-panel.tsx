@@ -281,7 +281,13 @@ export function JobPostingPanel(props: { requirement: HrRequirement; jobDescript
               <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-slate-700">
                 <Globe className="h-3.5 w-3.5" /> Vacancy page
               </span>
-              <Input readOnly value={careersVacancyUrl(base, posting.slug)} className="h-8 min-w-0 flex-1 bg-white text-xs" onFocus={event => event.target.select()} />
+              <Input
+                readOnly
+                value={careersVacancyUrl(base, posting.slug)}
+                className="h-8 min-w-0 flex-1 bg-white text-xs"
+                onFocus={event => event.target.select()}
+                aria-label="Vacancy page link"
+              />
               <div className="flex gap-1.5">
                 {copyButton('page', careersVacancyUrl(base, posting.slug), 'link')}
                 <Button asChild size="sm" variant="outline" className="h-8 gap-1.5">

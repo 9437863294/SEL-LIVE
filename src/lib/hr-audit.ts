@@ -72,6 +72,8 @@ const HR_ACTION_TYPES: Record<string, ActionType> = {
   // AI & automation (HR Settings › AI & automation).
   'JD revised': 'UPDATE',
   'JD archived': 'UPDATE',
+  // A draft changed in the Draft with AI dialog saves nothing, like "JD drafted with AI".
+  'JD draft changed with AI': 'OTHER',
   'Vacancy published': 'UPDATE',
   'Application received': 'CREATE',
   'Resume analysed': 'UPDATE',
