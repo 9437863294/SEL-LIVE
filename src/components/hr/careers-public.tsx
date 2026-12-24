@@ -191,8 +191,10 @@ export function CareersIndexView({
 
   return (
     <>
-      <section className="mt-4 grid overflow-hidden rounded-3xl bg-[#e3eeef] sm:mt-7 md:min-h-[260px] md:grid-cols-[1.05fr_1fr]">
-        <div className="px-6 py-6 sm:px-9 sm:py-9" style={{ background: 'linear-gradient(115deg,#e9f5f1,#f5efdf)' }}>
+      {/* The skyline covers the whole banner; the text sits on its faded side. */}
+      <section className="relative isolate mt-4 overflow-hidden rounded-3xl bg-[#e3eeef] sm:mt-7 md:min-h-[260px]">
+        <CareersSkyline />
+        <div className="max-w-[720px] px-6 pb-[110px] pt-6 sm:px-9 sm:pt-9 md:pb-9">
           <Eyebrow>Careers</Eyebrow>
           <h1 className="my-3 text-[28px] font-bold leading-[1.12] tracking-[-1px] sm:text-[38px]">{title}</h1>
           {intro && <p className="max-w-[520px] whitespace-pre-line text-[#496373]">{intro}</p>}
@@ -206,9 +208,6 @@ export function CareersIndexView({
               </Chip>
             )}
           </div>
-        </div>
-        <div className="relative h-[150px] overflow-hidden bg-[#d5e9e5] md:h-auto">
-          <CareersSkyline />
         </div>
       </section>
 
@@ -387,8 +386,9 @@ export function CareersVacancyView({
         </Link>
       </div>
 
-      <section className="mt-3 grid overflow-hidden rounded-3xl bg-[#e3eeef] md:min-h-[240px] md:grid-cols-[1.25fr_1fr]">
-        <div className="px-6 py-6 sm:px-9 sm:py-8" style={{ background: 'linear-gradient(115deg,#e9f5f1,#f5efdf)' }}>
+      <section className="relative isolate mt-3 overflow-hidden rounded-3xl bg-[#e3eeef] md:min-h-[240px]">
+        <CareersSkyline />
+        <div className="max-w-[720px] px-6 pb-[96px] pt-6 sm:px-9 sm:pt-8 md:pb-8">
           <Eyebrow>{vacancy.department ? `${vacancy.department} · Open position` : 'Open position'}</Eyebrow>
           <h1 className="my-3 text-[27px] font-bold leading-[1.12] tracking-[-1px] sm:text-[36px]">{vacancy.title}</h1>
           <div className="flex flex-wrap gap-2">
@@ -414,9 +414,6 @@ export function CareersVacancyView({
           >
             Apply now <ArrowRight className="h-4 w-4" />
           </a>
-        </div>
-        <div className="relative hidden overflow-hidden bg-[#d5e9e5] md:block">
-          <CareersSkyline />
         </div>
       </section>
 
@@ -834,12 +831,17 @@ function ApplyForm({
 /* ── the banner's picture ────────────────────────────────────────────────────────────────────── */
 
 /**
- * The transmission skyline of the candidate pages: a dawn sky, towers on the hills, energy running
- * along the lines. Still for anyone whose device asks for reduced motion; ids prefixed per instance.
+ * The transmission skyline of the candidate pages, across the whole banner: a dawn sky, city blocks,
+ * three towers on the hills with the lines running edge to edge, energy along the lines. Drawn wide
+ * (1600 × 300, the top 100 open sky so very wide banners lose only sky) and scaled to cover the banner
+ * at any width (`slice`, anchored bottom-centre). The heading's side fades back to the banner's own
+ * colour so the text stays readable: left to right from a tablet up, top to bottom on a phone.
+ * Still for anyone whose device asks for reduced motion; ids prefixed per instance. Render it as the
+ * first child of a `relative isolate overflow-hidden` banner.
  */
 const SKYLINE_CSS = `
 .sel-cr-clouds{animation:sel-cr-drift 17s ease-in-out infinite alternate}
-.sel-cr-sun{transform-origin:480px 86px;animation:sel-cr-shine 5s ease-in-out infinite alternate}
+.sel-cr-sun{transform-origin:1350px 104px;animation:sel-cr-shine 5s ease-in-out infinite alternate}
 .sel-cr-energy{animation:sel-cr-flow 4s linear infinite}
 @keyframes sel-cr-drift{to{transform:translateX(60px)}}
 @keyframes sel-cr-shine{to{opacity:.7;transform:scale(1.1)}}
@@ -847,13 +849,17 @@ const SKYLINE_CSS = `
 @media (prefers-reduced-motion:reduce){.sel-cr *{animation:none!important}}
 `;
 
+/** The lines, edge to edge, broken only where they meet a tower's cross-arms. */
+const CR_WIRE_HIGH = 'M0 118Q420 214 794 154M866 154Q1010 214 1152 170M1208 170Q1330 222 1448 183M1492 183Q1552 202 1600 176';
+const CR_WIRE_LOW = 'M0 150Q410 244 788 174M872 174Q1015 240 1148 185M1212 185Q1330 240 1445 194M1495 194Q1552 214 1600 196';
+
 function CareersSkyline() {
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const ref = (name: string) => `${id}-${name}`;
   return (
-    <div className="sel-cr absolute inset-0">
+    <div className="sel-cr pointer-events-none absolute inset-0 -z-10">
       <style>{SKYLINE_CSS}</style>
-      <svg viewBox="0 0 650 300" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" role="img" aria-label="Transmission towers over a city at dawn">
+      <svg viewBox="0 0 1600 300" preserveAspectRatio="xMidYMax slice" className="block h-full w-full" role="img" aria-label="Transmission towers over a city at dawn">
         <defs>
           <linearGradient id={ref('sky')} x2="0" y2="1">
             <stop stopColor="#f8d8bc" />
@@ -863,44 +869,62 @@ function CareersSkyline() {
             <stop stopColor="#7fb5b2" />
             <stop offset="1" stopColor="#386c83" />
           </linearGradient>
-          <g id={ref('tower')} fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinejoin="round">
+          <g id={ref('tower')} fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinejoin="round">
             <path d="M-37 190 -12 78 0 0 12 78 37 190M-30 160H30L-22 125H22L-30 160M-22 125 12 78H-12L22 125M-12 78 7 42H-7L12 78M-7 42 0 0 7 42M-6 30 -34 42H34L6 30M-9 54 -45 68H45L9 54M-12 78 -52 92H52L12 78" />
           </g>
         </defs>
-        <rect width="650" height="300" fill={`url(#${ref('sky')})`} />
+        <rect width="1600" height="300" fill={`url(#${ref('sky')})`} />
         <g className="sel-cr-sun">
-          <circle cx="480" cy="86" r="63" fill="#fff0c8" opacity=".45" />
-          <circle cx="480" cy="86" r="42" fill="#fff2c7" />
+          <circle cx="1350" cy="104" r="63" fill="#fff0c8" opacity=".45" />
+          <circle cx="1350" cy="104" r="42" fill="#fff2c7" />
         </g>
         <g className="sel-cr-clouds" fill="#fff" opacity=".65">
-          <path d="M50 65q0-13 16-13q12-27 36-6q18-5 26 19Z" />
-          <path d="M330 38q8-14 20-10q12-20 30-3q17-3 20 13Z" />
+          <path d="M300 118q0-13 16-13q12-27 36-6q18-5 26 19Z" />
+          <path d="M700 104q8-14 20-10q12-20 30-3q17-3 20 13Z" />
+          <path d="M1080 122q0-12 15-12q11-24 33-5q16-4 23 17Z" />
         </g>
-        <path d="M0 175Q100 100 220 161T450 144T650 116V300H0Z" fill="#adbfce" />
+        <path d="M0 204Q220 150 450 190T900 176T1350 158T1600 148V300H0Z" fill="#adbfce" />
         <g fill="#718fa9" opacity=".7">
-          <rect x="15" y="145" width="35" height="115" rx="2" />
-          <rect x="56" y="119" width="40" height="141" rx="2" />
-          <rect x="101" y="155" width="24" height="105" rx="2" />
-          <rect x="130" y="132" width="38" height="128" rx="2" />
-          <rect x="495" y="140" width="35" height="120" rx="2" />
-          <rect x="536" y="120" width="35" height="140" rx="2" />
-          <rect x="578" y="152" width="55" height="108" rx="2" />
+          <rect x="110" y="168" width="34" height="100" rx="2" />
+          <rect x="150" y="146" width="40" height="122" rx="2" />
+          <rect x="196" y="176" width="26" height="92" rx="2" />
+          <rect x="520" y="162" width="36" height="106" rx="2" />
+          <rect x="562" y="140" width="42" height="128" rx="2" />
+          <rect x="610" y="170" width="30" height="98" rx="2" />
+          <rect x="980" y="150" width="36" height="118" rx="2" />
+          <rect x="1022" y="134" width="40" height="134" rx="2" />
+          <rect x="1068" y="160" width="52" height="108" rx="2" />
+          <rect x="1290" y="150" width="34" height="118" rx="2" />
+          <rect x="1330" y="166" width="48" height="102" rx="2" />
+          <rect x="1540" y="156" width="40" height="112" rx="2" />
         </g>
-        <path d="M0 219Q160 175 320 216T650 183V300H0Z" fill={`url(#${ref('hill')})`} />
+        <path d="M0 238Q260 202 520 232T1050 220T1600 206V300H0Z" fill={`url(#${ref('hill')})`} />
         <g color="#284c64">
-          <use href={`#${ref('tower')}`} transform="translate(220 38)" />
-          <use href={`#${ref('tower')}`} transform="translate(530 100) scale(.68)" />
+          <use href={`#${ref('tower')}`} transform="translate(830 100) scale(.8)" />
+          <use href={`#${ref('tower')}`} transform="translate(1180 128) scale(.62)" />
+          <use href={`#${ref('tower')}`} transform="translate(1470 150) scale(.48)" />
         </g>
         <g fill="none" stroke="#335d72" strokeWidth="1.6">
-          <path id={ref('wire1')} d="M0 70Q90 130 175 106Q350 210 495 146Q570 190 650 151" />
-          <path id={ref('wire2')} d="M0 95Q90 155 168 130Q350 235 495 162Q570 207 650 170" />
+          <path d={CR_WIRE_HIGH} />
+          <path d={CR_WIRE_LOW} />
         </g>
         <g className="sel-cr-energy" fill="none" stroke="#eaffc7" strokeWidth="3" strokeLinecap="round" strokeDasharray="5 160">
-          <use href={`#${ref('wire1')}`} />
-          <use href={`#${ref('wire2')}`} />
+          <path d={CR_WIRE_HIGH} />
+          <path d={CR_WIRE_LOW} />
         </g>
-        <path d="M0 257Q180 218 350 257T650 226V300H0Z" fill="#254b5f" />
+        <path d="M0 276Q320 246 650 272T1300 260T1600 252V300H0Z" fill="#254b5f" />
       </svg>
+      {/* The heading's side fades back to the banner's own colour, so the text reads cleanly. */}
+      <div
+        className="absolute inset-0 md:hidden"
+        aria-hidden="true"
+        style={{ background: 'linear-gradient(180deg,rgba(236,245,241,.95) 0%,rgba(238,244,238,.86) 58%,rgba(240,243,235,0) 100%)' }}
+      />
+      <div
+        className="absolute inset-0 hidden md:block"
+        aria-hidden="true"
+        style={{ background: 'linear-gradient(90deg,rgba(234,245,241,.97) 0%,rgba(238,245,239,.9) 32%,rgba(242,243,234,.45) 50%,rgba(242,243,234,0) 64%)' }}
+      />
     </div>
   );
 }
