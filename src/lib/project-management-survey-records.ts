@@ -312,7 +312,7 @@ export function correctionWords(before: SurveyRecord, after: SurveyMeasured): st
   }
   const wasRemarks = text(before.remarks).trim();
   if (wasRemarks !== after.remarks) {
-    words.push(wasRemarks ? `Remarks changed, were: ${wasRemarks}` : "Remarks added.");
+    words.push(wasRemarks ? `Remarks changed, were “${wasRemarks}”.` : "Remarks added.");
   }
   const old = new Set(readPhotos(before.photos).map(({ url }) => url));
   const now = new Set(after.photos.map(({ url }) => url));

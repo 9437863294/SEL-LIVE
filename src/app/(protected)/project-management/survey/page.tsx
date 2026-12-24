@@ -104,7 +104,7 @@ export default function SurveyHubPage() {
       key: "unowned",
       tone: "danger",
       title: `${plural(figures.unowned, "survey")} with nobody to act on ${figures.unowned === 1 ? "it" : "them"}`,
-      detail: "Somebody with the Edit Settings right on Survey can assign them there.",
+      detail: "Somebody with the Edit Settings right on Survey can assign them in the register.",
       action: showIn("unowned"),
     });
   }
@@ -114,7 +114,7 @@ export default function SurveyHubPage() {
       key: "stranded",
       tone: "danger",
       title: `${plural(figures.stranded, "survey")} at a stage that no longer exists`,
-      detail: "Somebody with the Edit Settings right on Survey can send them to another stage there.",
+      detail: "Somebody with the Edit Settings right on Survey can send them to another stage from the register.",
       action: showIn("removed"),
     });
   }
@@ -253,4 +253,8 @@ export default function SurveyHubPage() {
               <DprStat label="Same as BOQ" value={formatQuantity(figures.same)} accent="#64748b" />
             </DprStatStrip>
           </div>
-    
+        </>
+      ) : null}
+    </SurveyPageShell>
+  );
+}

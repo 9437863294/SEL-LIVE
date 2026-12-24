@@ -17,7 +17,6 @@ import { AlertTriangle, ChevronDown, ChevronRight, GitMerge, ListChecks, Printer
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
   approvalResolvers,
-  assigneeNames,
   handover,
   stageActions,
   type StageAction,
@@ -58,6 +57,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { Pager } from "@/components/shared/pager";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useRequestAssign } from "@/components/workflow/use-request-assign";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
 import { useAuthorization } from "@/hooks/useAuthorization";
@@ -77,6 +77,7 @@ import {
   type IndentRecord,
 } from "@/lib/project-management-indent-register";
 import {
+  INDENT_COLLECTION,
   INDENT_ACTIONS,
   INDENT_PERMISSION_RESOURCE,
   canActOnIndent,
@@ -198,6 +199,22 @@ function IndentStage({ mappingId, stageId }: { mappingId: string; stageId: strin
   );
   const paging = usePaging(shown);
   const toFirstPage = () => paging.pager.onPage(1);
+  const assign = useRequestAssign<IndentRecord>({
+    mayAssign: can("Edit Settings", INDENT_PERMISSION_RESOURCE),
+    projectId,
+    projectName,
+    collection: INDENT_COLLECTION,
+    activityModule: context.activityModule,
+    activityAction: "Assign Indent",
+    steps: data?.steps ?? [],
+    stageId,
+    describe: (indent) => ({
+      record: indent.indentNumber,
+      about: indent.items.map((item) => item.description).join("; "),
+      amount: indent.totalAmount,
+    }),
+    onChanged: reload,
+  });
 
   /** The indent's BOQ items against what may still be indented; null when that is not known. */
   const checksOf = (indent: IndentRecord): IndentItemCheck[] | null => {
@@ -383,7 +400,6 @@ function IndentStage({ mappingId, stageId }: { mappingId: string; stageId: strin
       mobile: "footer",
       cell: (indent) => {
         const isOpen = expandedIds.has(indent.id);
-        const names = users.length ? assigneeNames(indent.assignees, users) : "";
         return (
           <div
             className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-nowrap sm:gap-1"
@@ -402,15 +418,8 @@ function IndentStage({ mappingId, stageId }: { mappingId: string; stageId: strin
                   {action.name}
                 </Button>
               ))
-            ) : indent.assignees?.length ? (
-              <span
-                className="max-w-full truncate text-xs text-muted-foreground max-sm:w-full sm:max-w-[14rem]"
-                title={names || undefined}
-              >
-                {names ? `With ${names}` : "With somebody else"}
-              </span>
             ) : (
-              <span className="text-xs font-medium text-amber-800 max-sm:w-full">Nobody is set to act on it</span>
+              assign.waitingWith(indent)
             )}
             <Button
               type="button"
@@ -727,6 +736,7 @@ function IndentStage({ mappingId, stageId }: { mappingId: string; stageId: strin
       </PmContent>
 
       {asked && question ? <StageActionDialog key={asked.id} question={question} /> : null}
+      {assign.dialog}
       {cancelling ? (
         <CancelIndentDialog
           key={cancelling.id}

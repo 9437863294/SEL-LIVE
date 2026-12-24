@@ -51,9 +51,17 @@ test('points from every call that was sent count, also from one that failed', ()
 test('a withdrawn call, a draft, a withdrawn line and a line of a missing call count for nothing', () => {
   const points = openInspectionPoints(
     [call({ id: 'gone', status: 'Cancelled' }), call({ id: 'draft', status: 'Draft' }), call()],
-    [item({ callId: 'gone' }), item({ callId: 'draft' }), item({ status: 'Cancelled' }), item({ callId: 'missing' })],
+    [item({ callId: 'gone', status: 'Pending' }), item({ callId: 'draft' }), item({ status: 'Cancelled' }), item({ callId: 'missing' })],
   );
   assert.equal(points.size, 0);
+});
+
+test('a call cancelled after part of it had its result still counts for that part', () => {
+  const points = openInspectionPoints(
+    [call({ status: 'Cancelled' })],
+    [item(), item({ poLineId: 'b', status: 'Cancelled' })],
+  );
+  assert.deepEqual([...points], [['po-1::a', { critical: 1, major: 0, callNumbers: ['IC-1'] }]]);
 });
 
 test('the sentence reads right for one point, for several, and for a call without a number', () => {

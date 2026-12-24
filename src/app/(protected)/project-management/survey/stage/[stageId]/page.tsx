@@ -13,7 +13,7 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { GitMerge } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
-import { FLEXIBLE_COLUMN, ROOMY_ONLY, WIDE_ONLY } from "@/components/jmc/record-table";
+import { FLEXIBLE_COLUMN, WIDE_ONLY } from "@/components/jmc/record-table";
 import { StageDesk, type StageDeskRow } from "@/components/jmc/stage-desk";
 import { StageReviewDialog, type ReviewChoice } from "@/components/jmc/stage-review-dialog";
 import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
@@ -123,7 +123,7 @@ const COLUMNS: readonly PmListColumn<SurveyDeskRow>[] = [
   },
   {
     header: "Recorded on",
-    className: cn(ROOMY_ONLY, "whitespace-nowrap"),
+    className: cn(WIDE_ONLY, "whitespace-nowrap"),
     cell: ({ raised }) => (
       <span className="tabular-nums" title={raised ? formatMoment(raised) : undefined}>
         {formatDay(raised)}
@@ -260,9 +260,9 @@ export default function SurveyStagePage() {
           ? "The measured quantity is now on the BOQ."
           : action === "Needs Correction"
             ? `It is now with ${entry.surveyedByName || "the surveyor"}, to correct and send again.`
-          : action === "Approve" && nextName
-            ? `It is now with ${nextName}.`
-            : undefined,
+            : action === "Approve" && nextName
+              ? `It is now with ${nextName}.`
+              : undefined,
       variant: nobodyAt ? "destructive" : undefined,
     });
     void register.reload();

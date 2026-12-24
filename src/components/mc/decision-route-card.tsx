@@ -10,6 +10,7 @@ import { AlertTriangle, Eye, Loader2 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useProjectLoad } from "@/components/mc/use-project-load";
 import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { setStagesInUse } from "@/components/project-management/workflow-stage-links";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { InfoTip } from "@/components/shared/info-tip";
 import { Label } from "@/components/ui/label";
@@ -49,6 +50,8 @@ export function useDecisionRoute(workflowDocId: string, defaults: WorkflowStep[]
     choose: async (route: DecisionRoute, actor: DecisionActor) => {
       await saveDecisionRoute(workflowDocId, defaults, route, actor);
       setSaved((current) => ({ ...current, route }));
+      // The sidebar lists the stages only while they decide.
+      setStagesInUse(workflowDocId, route === "stages");
     },
   };
 }

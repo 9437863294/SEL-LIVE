@@ -144,8 +144,8 @@ export function AwardDialog({
             ))}
           </ul>
           <p className="text-xs text-muted-foreground">
-            The value is quantity × rate, without the discount, freight and GST of the quote. Check those and its terms
-            on the draft purchase order before it is issued.
+            The value is quantity × rate. The discount, freight, GST and payment terms of the quote go on the draft
+            purchase order with it, where they can still be changed before it is issued.
           </p>
 
           {firstStage ? (

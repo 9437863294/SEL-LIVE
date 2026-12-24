@@ -416,8 +416,8 @@ export function StageDesk<Row extends StageDeskRow>({
               {plural(unowned, nouns)} here {unowned === 1 ? "has" : "have"} nobody to act on{" "}
               {unowned === 1 ? "it" : "them"}.{" "}
               {onAssign
-                ? "Assign them on the “With others” list."
-                : "Ask an administrator to assign them, and to choose the people for this stage."}
+                ? `Assign ${unowned === 1 ? "it" : "them"} on the “With others” list.`
+                : `Ask an administrator to assign ${unowned === 1 ? "it" : "them"}, and to choose the people for this stage.`}
             </p>
           ) : null}
         </div>

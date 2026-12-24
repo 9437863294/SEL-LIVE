@@ -24,6 +24,7 @@ import {
   mvacTabHref,
 } from "@/lib/project-management-mvac-module";
 import { supplyStage } from "@/lib/project-management-supply-ledger";
+import type { SupplyRegisterRecord } from "@/lib/project-management-supply-register";
 
 export default function MvacDashboardPage() {
   const mappingId = useSearchParams()?.get("project") ?? "";
@@ -34,7 +35,8 @@ export default function MvacDashboardPage() {
   const register = useMvacRegister();
   const records = useMvacRecords();
   const { workflow } = register;
-  const [assigning, setAssigning] = useState<"unowned" | "stranded" | null>(null);
+  /** The certificates somebody is about to give away, as they were listed when it was asked. */
+  const [assigning, setAssigning] = useState<readonly SupplyRegisterRecord[] | null>(null);
   const canAssign = !isAuthLoading && can("Edit Settings", PM_MVAC_PERMISSION_RESOURCE);
   const stuck = useMemo(() => {
     const of = (trouble: "unowned" | "stranded") =>
@@ -48,4 +50,43 @@ export default function MvacDashboardPage() {
     ? null
     : supplyGate({
         isAuthLoading,
-        canView: can("View", PM_MVAC_PERMISSION_
+        canView: can("View", PM_MVAC_PERMISSION_RESOURCE),
+        project,
+        permission: "see MVAC",
+        purpose: "see its joint acceptance certificates",
+        skeleton: null,
+      });
+
+  return (
+    <>
+      <MvacDashboardView
+        back={back}
+        create={canCreate && project.globalProjectId ? { href: mvacTabHref("new", mappingId) } : undefined}
+        registerHref={mvacTabHref("documents", mappingId)}
+        // The register does not know who has left, so a certificate only they hold is counted here.
+        reading={{ ...register.reading, unowned: stuck.unowned.length }}
+        onAssign={canAssign ? (trouble) => setAssigning(stuck[trouble]) : undefined}
+        isReady={!gate && register.isReady}
+        isLoading={isWorkingItOut || (!gate && register.isLoading)}
+        notice={
+          gate ||
+          (register.loadError ? (
+            <PmLoadError
+              message={register.loadError}
+              onRetry={() => void register.reload()}
+              retrying={register.isRefreshing}
+            />
+          ) : null)
+        }
+      />
+      {assigning?.length ? (
+        <MvacAssign
+          records={assigning}
+          globalProjectId={project.globalProjectId}
+          projectName={project.projectName}
+          onClose={() => setAssigning(null)}
+        />
+      ) : null}
+    </>
+  );
+}

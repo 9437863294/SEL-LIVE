@@ -1147,12 +1147,12 @@ test('rejection closes a survey and correction returns it to the surveyor, neith
   assert.equal(rejected.currentStepIndex, -1);
   assert.equal(rejected.applyToBoq, false);
 
-  // Correction re-enters at the first stage rather than resuming mid-workflow, so a changed
-  // quantity is re-verified from the top.
+  // Sent back it is at no stage: it waits with the surveyor. Sent again it enters at the first one
+  // rather than resuming mid-workflow, so a changed quantity is re-verified from the top.
   const correction = nextSurveyState('Needs Correction', 1, steps);
   assert.equal(correction.status, 'Needs Correction');
-  assert.equal(correction.currentStepIndex, 0);
-  assert.equal(correction.currentStepName, 'Verification');
+  assert.equal(correction.currentStepIndex, -1);
+  assert.equal(correction.currentStepName, 'With the surveyor');
   assert.equal(correction.applyToBoq, false);
 });
 
@@ -1431,20 +1431,10 @@ test('RFQ context carries the project handle and stays inert without a mapping',
 
 /* ---------------- PO issue approval workflow ---------------- */
 
-test('issue approval is required only for workflow-aware POs with stages configured', async () => {
-  const { poIssueRequiresApproval, isLegacyPo } = await import(
-    '../src/lib/project-management-po-workflow.ts'
-  );
-  const steps = [{ id: '1', name: 'Commercial Review' }];
-
-  // Raised before the workflow existed: issues directly, so nothing already in flight stalls.
-  const legacy = { status: 'Draft' };
-  assert.equal(poIssueRequiresApproval(legacy, steps), false);
-  assert.equal(isLegacyPo(legacy), true);
-
-  assert.equal(poIssueRequiresApproval({ status: 'Draft', workflowEnrolled: true }, steps), true);
-  // A project that never configured stages keeps issuing directly.
-  assert.equal(poIssueRequiresApproval({ status: 'Draft', workflowEnrolled: true }, []), false);
+test('an order from before issue approval existed is told apart', async () => {
+  const { isLegacyPo } = await import('../src/lib/project-management-po-workflow.ts');
+  assert.equal(isLegacyPo({ status: 'Draft' }), true);
+  assert.equal(isLegacyPo({ status: 'Draft', workflowEnrolled: true }), false);
 });
 
 test('an issue request advances one stage per approval and only issues at the last one', async () => {

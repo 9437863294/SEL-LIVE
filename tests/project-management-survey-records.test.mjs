@@ -449,4 +449,99 @@ test('a failure is put in words, never as a code', () => {
   assert.match(readableFailure(new TypeError('Failed to fetch'), 'x'), /connection dropped/);
   assert.equal(readableFailure(coded('invalid-argument'), 'Not saved'), 'Not saved');
   assert.equal(readableFailure(new Error("Cannot read properties of undefined (reading 'id')"), 'Not saved'), 'Not saved');
-  assert.equal(readableFailure(new Error('This survey entry no longer exists.'), 'x'), 
+  assert.equal(readableFailure(new Error('This survey entry no longer exists.'), 'x'), 'This survey entry no longer exists.');
+  assert.equal(readableFailure(undefined, 'Not saved'), 'Not saved');
+});
+
+/* ── Sent back, and stuck ───────────────────────────────────────────────────────────────────── */
+
+const photo = (name) => ({ name, url: `https://files.test/${name}`, path: `survey/${name}` });
+
+test('a survey sent back waits for its surveyor, at no stage and past no time', () => {
+  const now = new Date('2026-12-23T12:00:00');
+  const back = entry('back', {
+    status: 'Needs Correction',
+    currentStepIndex: -1,
+    assignees: ['u1'],
+    deadline: at('2026-12-01T12:00:00'),
+  });
+  assert.equal(surveyWaitingAt(back), 'Surveyor One, to correct it');
+  assert.equal(surveyWaitingAt({ ...back, surveyedByName: '' }), 'The surveyor, to correct it');
+  assert.equal(surveyWaitingAt(entry('a')), 'Verification');
+  assert.equal(surveyWaitingAt(entry('a', { status: 'Approved' })), '');
+
+  const figures = readSurveyDashboard([back, entry('a')], 2, now);
+  assert.equal(figures.open, 2);
+  assert.equal(figures.atStages, 1);
+  assert.equal(figures.byStatus['Needs Correction'], 1);
+  assert.equal(figures.overdue + figures.unowned + figures.stranded, 0);
+  assert.deepEqual(figures.byStep, [1, 0]);
+  assert.equal(readSurveyLog([back], now).overdue, 0);
+  assert.deepEqual(filterSurveyLog([back], { ...NO_SURVEY_LOG_FILTER, stage: 'Verification' }), []);
+
+  const row = { boqSlNo: '4.2', description: '', surveyedQty: null, isInReview: true, hasDraft: false, classification: 'Match' };
+  const filter = { search: '', classification: '', state: 'correction' };
+  assert.equal(matchesSurveyRow({ ...row, needsCorrection: true }, filter), true);
+  assert.equal(matchesSurveyRow({ ...row, needsCorrection: false }, filter), false);
+});
+
+test('the surveyor sees what was asked for last', () => {
+  const log = (action, comment, userName) => ({ action, comment, userName, stepName: 'Verification', timestamp: at('2026-12-20T10:00:00') });
+  const back = entry('back', {
+    actionLogs: [log('Needs Correction', 'First', 'One'), log('Corrected', '', 'S'), log('Needs Correction', ' Second ', 'Two')],
+  });
+  assert.equal(correctionAsked(back).comment, 'Second');
+  assert.equal(correctionAsked(back).userName, 'Two');
+  assert.equal(correctionAsked(entry('a')), null);
+  assert.equal(correctionAsked(entry('a', { actionLogs: undefined })), null);
+});
+
+test('a correction says what it replaced, and nothing when it changed nothing', () => {
+  const before = entry('back', {
+    remarks: 'Rock at 2 m',
+    photos: [photo('a.jpg'), photo('b.jpg')],
+    location: { latitude: 20.29, longitude: 85.82, accuracyM: 8, capturedAt: '2026-12-10T10:00:00.000Z' },
+  });
+  const same = {
+    surveyedQty: 110,
+    remarks: 'Rock at 2 m',
+    photos: readPhotos(before.photos),
+    location: readLocation(before.location),
+  };
+  assert.equal(correctionWords(before, same), '');
+  const words = correctionWords(before, {
+    surveyedQty: 95.5,
+    remarks: '',
+    photos: [photo('b.jpg'), photo('c.jpg'), photo('d.jpg')],
+    location: null,
+  });
+  assert.equal(
+    words,
+    'Quantity 95.5 Cum, was 110. Remarks changed, were “Rock at 2 m”. 2 photos added. 1 photo taken off. Location taken off, was 20.29, 85.82.',
+  );
+  assert.equal(correctionWords(entry('plain'), { ...same, photos: [], location: null }), 'Remarks added.');
+  const opened = surveyFormOf(before);
+  assert.equal(opened.quantity, '110');
+  assert.equal(opened.latitude, '20.29');
+
+  // The answer was lost, not the survey: sent again, it is known as the same correction.
+  const arrived = { ...before, surveyedQty: 95.5, status: 'Pending', actionLogs: [{ action: 'Corrected', userId: 'u1' }] };
+  assert.equal(hasCorrectionArrived(arrived, { ...same, surveyedQty: 95.5 }, 'u1'), true);
+  assert.equal(hasCorrectionArrived(arrived, { ...same, surveyedQty: 95.5 }, 'u9'), false);
+  assert.equal(hasCorrectionArrived(arrived, same, 'u1'), false);
+  assert.equal(hasCorrectionArrived({ ...arrived, status: 'Needs Correction' }, { ...same, surveyedQty: 95.5 }, 'u1'), false);
+});
+
+test('a survey is stuck at a stage that is gone, or with people who have left', () => {
+  const people = [{ id: 'u2', status: 'Active' }, { id: 'u3', status: 'Inactive' }];
+  assert.equal(isSurveyStuck(entry('a'), 2, people), false);
+  assert.equal(isSurveyStuck(entry('a', { assignees: [] }), 2, people), true);
+  assert.equal(isSurveyStuck(entry('a', { assignees: ['u3'] }), 2, people), true);
+  assert.equal(isSurveyStuck(entry('a', { currentStepIndex: 2 }), 2, people), true);
+  assert.equal(isSurveyStuck(entry('a', { status: 'Needs Correction', assignees: [] }), 2, people), false);
+  assert.equal(isSurveyStuck(entry('a', { status: 'Approved', assignees: [] }), 2, people), false);
+  const now = new Date('2026-12-23T12:00:00');
+  const left = [entry('left', { assignees: ['u3'] })];
+  assert.equal(readSurveyDashboard(left, 2, now, people).unowned, 1);
+  assert.equal(filterSurveyLog(left, surveyFilterFromLink('unowned'), 2, now, people).length, 1);
+});

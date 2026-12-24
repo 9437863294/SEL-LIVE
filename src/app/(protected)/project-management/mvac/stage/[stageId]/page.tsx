@@ -500,3 +500,21 @@ function MvacReview({
           {wantsFile ? (
             <p className="text-xs text-muted-foreground">{stage.name} needs a file with every decision.</p>
           ) : null}
+          <SupplyFilePicker uploads={uploads} disabled={isBusy} />
+        </div>
+      )}
+      fieldProblem={() =>
+        uploads.hasRefused
+          ? "Take the file that cannot be added off first."
+          : wantsFile && !uploads.files.length
+            ? `Add a file first: ${stage.name} needs one with every decision.`
+            : ""
+      }
+      onConfirm={decide}
+      isFilled={uploads.files.length > 0}
+      onClose={onClose}
+    >
+      <MvacCertificateDetails record={record} records={records} steps={steps} people={users} />
+    </StageReviewDialog>
+  );
+}

@@ -63,7 +63,7 @@ function whereNow(run: MvacDocLike, steps: readonly WorkflowStepLike[], people: 
       return `Now waiting at ${mvacPlaceText(place, steps)}, ${who ? `with ${who}` : "with nobody to act on it"}.`;
     }
     case "stranded":
-      return "Now waiting at a stage that is no longer in the workflow. Ask an administrator.";
+      return "Now waiting at a stage that is no longer in the workflow, so it has to be assigned to another.";
     case "rejected":
       return "It holds its quantity until it is cancelled on the register.";
     case "draft":

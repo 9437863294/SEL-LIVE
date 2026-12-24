@@ -2,13 +2,24 @@
 
 /**
  * What has happened to a record in its approval: one line per action, newest last, with the comment
- * that came with it. Used by the indent and RFQ award screens.
+ * that came with it. Used wherever a request goes through approval stages.
  */
 
-import { Ban, CheckCircle2, Pencil, RotateCcw, SendHorizontal, XCircle, type LucideIcon } from "lucide-react";
+import {
+  Ban,
+  CheckCircle2,
+  History,
+  Pencil,
+  RotateCcw,
+  SendHorizontal,
+  UserCheck,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
 import { formatMoment } from "@/lib/project-management-supply-deadline";
 import { timestampMillis } from "@/lib/project-management-indent-register";
 import type { ActionLog } from "@/lib/types";
+import { ASSIGN_ACTION } from "@/lib/workflow-assign";
 import { cn } from "@/lib/utils";
 
 const LOOKS: Record<string, { icon: LucideIcon; tone: string; words: string; outcome: string }> = {
@@ -23,6 +34,7 @@ const LOOKS: Record<string, { icon: LucideIcon; tone: string; words: string; out
     outcome: "Sent back",
   },
   Cancelled: { icon: Ban, tone: "text-rose-600", words: "cancelled it", outcome: "Cancelled" },
+  [ASSIGN_ACTION]: { icon: UserCheck, tone: "text-sky-600", words: "assigned it", outcome: "Assigned" },
   // An award request that was sent back, and then its RFQ was closed.
   "RFQ closed": { icon: Ban, tone: "text-slate-500", words: "closed the RFQ", outcome: "RFQ closed" },
 };
@@ -41,7 +53,7 @@ export function ApprovalTrail({ logs, className }: { logs: readonly ActionLog[] 
     <ol className={cn("space-y-2 text-sm", className)}>
       {entries.map((entry) => {
         const look = LOOKS[entry.action];
-        const Icon = look?.icon ?? CheckCircle2;
+        const Icon = look?.icon ?? History;
         const at = timestampMillis(entry.timestamp);
         return (
           <li key={`${at}-${entry.userId}-${entry.action}`} className="flex min-w-0 items-start gap-2">

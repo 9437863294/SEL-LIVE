@@ -394,6 +394,19 @@ test('nothing is ordered from an indent that was cancelled meanwhile', async () 
   assert.equal(rfq().items[2].poId, 'new2');
 });
 
+test('nothing is ordered from an indent that was sent back for correction meanwhile', async () => {
+  const isUnapproved = (error) => error.message === 'IND-1 is not approved yet, so its items cannot be bought.' && error.indentIds[0] === 'n1';
+  reset({ ...base(), [`${P}/indents/n1`]: { status: 'Needs Correction', workflowEnrolled: true } });
+  await assert.rejects(() => create('new1', [conductor]), isUnapproved);
+  await assert.rejects(() => edit((lines) => [...lines, conductor]), isUnapproved);
+  assert.equal(read(`${P}/purchaseOrders/new1`), undefined);
+
+  // One from before approvals existed counts as approved, whatever its status.
+  reset({ ...base(), [`${P}/indents/n1`]: { status: 'Submitted' } });
+  await create('new1', [conductor]);
+  assert.equal(read(`${P}/purchaseOrders/new1`).items[0].qty, 30);
+});
+
 test('drawings to be reviewed again are sent back to Pending with the order in their remark', async () => {
   const { MDL_COLLECTION } = await import('../src/lib/mdl.ts');
   reset({ ...base(), [`${P}/${MDL_COLLECTION}/b1`]: { status: 'Approved', remark: 'Rev 2' } });

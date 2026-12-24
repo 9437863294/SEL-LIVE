@@ -229,4 +229,23 @@ export function MvacDashboardView({
 
           <MvacUnitBars totals={reading.totals} empty="Nothing has been submitted for joint acceptance yet." />
 
- 
+          <ModuleTrendCharts
+            months={reading.months.map((month) => ({
+              key: month.key,
+              label: month.label,
+              count: month.raised,
+              value: onlyUnit ? month.acceptedQty : month.acceptedLines,
+            }))}
+            countTitle="Certificates raised each month"
+            countLabel="Raised"
+            countEmpty="No certificate was raised in the last six months."
+            valueTitle={onlyUnit ? `Quantity accepted each month (${onlyUnit})` : "Items accepted each month"}
+            valueLabel="Accepted"
+            valueEmpty="Nothing was accepted in the last six months."
+            formatValue={formatQuantity}
+          />
+        </>
+      ) : null}
+    </MvacPageShell>
+  );
+}

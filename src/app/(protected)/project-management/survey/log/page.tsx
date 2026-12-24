@@ -18,6 +18,7 @@ import {
   ROOMY_ONLY,
   RowButtons,
   RowIconButton,
+  WIDEST_ONLY,
   WIDE_ONLY,
 } from "@/components/jmc/record-table";
 import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
@@ -259,12 +260,13 @@ export default function SurveyLogPage() {
     {
       header: "Deviation",
       align: "right",
-      className: WIDE_ONLY,
+      className: WIDEST_ONLY,
       cell: ({ deviation }) => <span className="tabular-nums">{formatSignedQuantity(deviation)}</span>,
     },
     {
       header: "Deviation %",
       align: "right",
+      className: WIDE_ONLY,
       mobile: "omit",
       cell: ({ entry, deviationPct }) => (
         <span className="tabular-nums">{deviationPctText(toNumber(entry.boqQty), deviationPct)}</span>
@@ -278,7 +280,7 @@ export default function SurveyLogPage() {
     },
     {
       header: "Measured by",
-      className: cn(WIDE_ONLY, "max-w-[12rem]"),
+      className: cn(WIDEST_ONLY, "max-w-[12rem]"),
       cell: ({ surveyor }) => (
         <span className="block truncate" title={surveyor}>
           {surveyor}
@@ -287,7 +289,7 @@ export default function SurveyLogPage() {
     },
     {
       header: "Recorded on",
-      className: cn(ROOMY_ONLY, "whitespace-nowrap"),
+      className: cn(WIDE_ONLY, "whitespace-nowrap"),
       cell: ({ recordedAt }) => (
         <span className="tabular-nums" title={recordedAt ? formatMoment(recordedAt) : undefined}>
           {formatDay(recordedAt)}
@@ -296,7 +298,7 @@ export default function SurveyLogPage() {
     },
     {
       header: "Waiting at",
-      className: cn(WIDE_ONLY, "max-w-[12rem]"),
+      className: cn(ROOMY_ONLY, "max-w-[11rem]"),
       cell: ({ stage }) =>
         stage ? (
           <span className="block truncate" title={stage}>

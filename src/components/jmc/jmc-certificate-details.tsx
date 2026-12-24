@@ -396,7 +396,7 @@ export function JmcCertificateDetails({
           This JMC is through every stage, but{" "}
           {totals.uncertified === lines.length
             ? "no certified quantity was entered on it"
-            : `${totals.uncertified} of its ${lines.length} items have no certified quantity`}
+            : `${totals.uncertified} of its ${lines.length} items ${totals.uncertified === 1 ? "has" : "have"} no certified quantity`}
           . What has none counts as not certified. {certifyNote}
         </p>
       ) : null}

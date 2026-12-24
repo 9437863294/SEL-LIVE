@@ -46,6 +46,7 @@ import {
   type FlowDownObligation,
   type PurchaseOrderItem,
 } from "@/lib/purchase-orders";
+import { cn } from "@/lib/utils";
 
 const NUMBER_CELL = `${PO_CELL} whitespace-nowrap tabular-nums`;
 const LINE_CELL = "w-8 px-2 tabular-nums text-muted-foreground";
@@ -102,6 +103,10 @@ export function PoRecordItems({
   }));
   const budget = poBudget(po, boq);
   const value = poValue(po);
+  /** One source for every line is named once, under Order; a column would only repeat it. */
+  const isOneSource = (key: "sourceRfqNumber" | "sourceIndentNumber") =>
+    new Set(rows.map((row) => row.item[key] ?? "")).size < 2;
+  const hasSources = !isOneSource("sourceRfqNumber") || !isOneSource("sourceIndentNumber");
 
   // A column that would be empty all the way down is left out.
   const columns: Array<PmListColumn<LineRow> & { isEmpty?: boolean }> = [
@@ -163,7 +168,8 @@ export function PoRecordItems({
     {
       header: "Total Budget Price",
       align: "right",
-      className: NUMBER_CELL,
+      // Beside the sources there is no room for it on a laptop; the export always has it.
+      className: cn(NUMBER_CELL, hasSources && "min-[640px]:max-[1535px]:hidden"),
       cell: (row) => (row.budgetPrice ? formatMoney(row.budgetPrice * toNumber(row.item.qty)) : dash),
     },
     {
@@ -175,13 +181,13 @@ export function PoRecordItems({
     {
       header: "Source RFQ",
       className: SOURCE_CELL,
-      isEmpty: rows.every((row) => !row.item.sourceRfqNumber),
+      isEmpty: isOneSource("sourceRfqNumber"),
       cell: (row) => row.item.sourceRfqNumber || dash,
     },
     {
       header: "Source Indent",
       className: SOURCE_CELL,
-      isEmpty: rows.every((row) => !row.item.sourceIndentNumber),
+      isEmpty: isOneSource("sourceIndentNumber"),
       cell: (row) => row.item.sourceIndentNumber || dash,
     },
   ];
@@ -237,9 +243,12 @@ export function PoRecordItems({
               )
             }
             right={
-              <>
-                Order value <span className="font-semibold tabular-nums">{formatMoney(po.totalAmount)}</span>
-              </>
+              // With terms on it, the sums below start from the same figure.
+              value.hasTerms ? null : (
+                <>
+                  Order value <span className="font-semibold tabular-nums">{formatMoney(po.totalAmount)}</span>
+                </>
+              )
             }
           />
         }
@@ -514,8 +523,4 @@ export function PoRecordChecks({
             columns={COMMITMENT_COLUMNS}
             className={PO_LIST_IN_CARD}
           />
-        </TableCard>
-      ) : null}
-    </>
-  );
-}
+        </TableCar

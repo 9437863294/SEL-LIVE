@@ -13,9 +13,9 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { AlertTriangle, ChevronDown, ChevronRight, GitMerge, ListChecks, SearchX, Settings } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, GitMerge, ListChecks, SearchX } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
-import { assigneeNames, stageActions } from "@/components/indent/approval-support";
+import { stageActions } from "@/components/indent/approval-support";
 import { StageBrief } from "@/components/indent/stage-parts";
 import { useProjectData } from "@/components/indent/use-project-data";
 import { loadPoStage } from "@/components/po/load-po-stage";
@@ -45,6 +45,7 @@ import { Pager } from "@/components/shared/pager";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useRequestAssign } from "@/components/workflow/use-request-assign";
 import { useBackNavigation, type BackNavigation } from "@/hooks/use-back-navigation";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { formatIsoDate } from "@/lib/iso-date";
@@ -62,6 +63,7 @@ import {
   type PoRequestSort,
 } from "@/lib/project-management-po-stage";
 import {
+  PO_ISSUE_APPROVAL_COLLECTION,
   PO_ISSUE_ACTIONS,
   canActOnPoIssue,
   mustBeSentAgain,
@@ -127,7 +129,8 @@ function PoIssueStage({
   project: PmPoContextState;
   back: BackNavigation;
 }) {
-  const { user, users } = useAuth();
+  const { user } = useAuth();
+  const { can } = useAuthorization();
   const userId = user?.id ?? "";
   const { data, error, isReloading, loadedAt, reload } = useProjectData(`${context.globalProjectId}/${stageId}`, () =>
     loadPoStage(context.globalProjectId, stageId),
@@ -159,6 +162,18 @@ function PoIssueStage({
   );
   const paging = usePaging(shown);
   const toFirstPage = () => paging.pager.onPage(1);
+  const assign = useRequestAssign<PoIssueApproval>({
+    mayAssign: can("Edit Settings", PO_PERMISSION_RESOURCE),
+    projectId: context.globalProjectId,
+    projectName,
+    collection: PO_ISSUE_APPROVAL_COLLECTION,
+    activityModule: context.activityModule,
+    activityAction: "Assign PO",
+    steps: data?.steps ?? [],
+    stageId,
+    describe: (request) => ({ record: request.poNumber, about: request.vendorName, amount: request.totalAmount }),
+    onChanged: reload,
+  });
   const stateOf = (request: PoIssueApproval) => poRequestOrderState(request.poId, orders);
 
   const clearFilters = () => {
@@ -316,7 +331,6 @@ function PoIssueStage({
       mobile: "footer",
       cell: (request) => {
         const isOpen = expandedIds.has(request.id);
-        const names = users.length ? assigneeNames(request.assignees, users) : "";
         return (
           <div
             className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-nowrap sm:gap-1"
@@ -336,15 +350,8 @@ function PoIssueStage({
                   {action.name}
                 </Button>
               ))
-            ) : request.assignees.length ? (
-              <span
-                className="max-w-full truncate text-xs text-muted-foreground max-sm:w-full sm:max-w-[14rem]"
-                title={names || undefined}
-              >
-                {names ? `With ${names}` : "With somebody else"}
-              </span>
             ) : (
-              <span className="text-xs font-medium text-amber-800 max-sm:w-full">Nobody is set to act on it</span>
+              assign.waitingWith(request)
             )}
             <Button
               type="button"
@@ -391,15 +398,6 @@ function PoIssueStage({
                   count: poIssuesForStep(data.approvals, candidate.id, data.steps).length,
                   active: candidate.id === stageId,
                 })),
-              },
-            ]}
-            footerLinks={[
-              {
-                href: context.poHref("settings/workflow-configuration"),
-                label: "Approval workflow",
-                icon: Settings,
-                color: "text-slate-600",
-                bg: "bg-slate-100",
               },
             ]}
           />
@@ -594,6 +592,7 @@ function PoIssueStage({
       </PmContent>
 
       {acting.dialog}
+      {assign.dialog}
     </PmShell>
   );
 }

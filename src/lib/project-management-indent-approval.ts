@@ -1,6 +1,6 @@
 /**
- * Settings › Checks, "Indent approved before it is bought": asked when items of an indent go on an
- * RFQ, or on a purchase order made straight from the indent.
+ * Settings › Checks, "Indent approved before its RFQ": asked when items of an indent go on an RFQ. A
+ * purchase order made straight from an indent asks at "stop" always; there is no choice about that.
  *
  * Pure (no Firebase, no React) so the rule stays unit-testable.
  */

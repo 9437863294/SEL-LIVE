@@ -19,7 +19,6 @@ import { ChevronDown, ChevronRight, GitMerge, ListChecks } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
   approvalResolvers,
-  assigneeNames,
   handover,
   stageActions,
   type StageAction,
@@ -49,6 +48,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { Pager } from "@/components/shared/pager";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useRequestAssign } from "@/components/workflow/use-request-assign";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
 import { useAuthorization } from "@/hooks/useAuthorization";
@@ -67,6 +67,7 @@ import {
 } from "@/lib/project-management-rfq-register";
 import { awardCautions } from "@/lib/project-management-rfq-terms";
 import {
+  RFQ_AWARD_APPROVAL_COLLECTION,
   RFQ_AWARD_ACTIONS,
   RFQ_PERMISSION_RESOURCE,
   canActOnRfqAward,
@@ -205,6 +206,22 @@ function RfqAwardStage({ mappingId, stageId }: { mappingId: string; stageId: str
   );
   const paging = usePaging(shown);
   const toFirstPage = () => paging.pager.onPage(1);
+  const assign = useRequestAssign<RfqAwardApproval>({
+    mayAssign: can("Edit Settings", RFQ_PERMISSION_RESOURCE),
+    projectId,
+    projectName,
+    collection: RFQ_AWARD_APPROVAL_COLLECTION,
+    activityModule: context.activityModule,
+    activityAction: "Assign RFQ Award",
+    steps: data?.steps ?? [],
+    stageId,
+    describe: (award) => ({
+      record: `the award of ${award.rfqNumber}`,
+      about: award.vendorName,
+      amount: award.totalAmount,
+    }),
+    onChanged: reload,
+  });
 
   const clearFilters = () => {
     setSearch("");
@@ -397,7 +414,6 @@ function RfqAwardStage({ mappingId, stageId }: { mappingId: string; stageId: str
       mobile: "footer",
       cell: (award) => {
         const isOpen = expandedIds.has(award.id);
-        const names = users.length ? assigneeNames(award.assignees, users) : "";
         return (
           <div
             className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-nowrap sm:gap-1"
@@ -416,15 +432,8 @@ function RfqAwardStage({ mappingId, stageId }: { mappingId: string; stageId: str
                   {action.name}
                 </Button>
               ))
-            ) : award.assignees.length ? (
-              <span
-                className="max-w-full truncate text-xs text-muted-foreground max-sm:w-full sm:max-w-[14rem]"
-                title={names || undefined}
-              >
-                {names ? `With ${names}` : "With somebody else"}
-              </span>
             ) : (
-              <span className="text-xs font-medium text-amber-800 max-sm:w-full">Nobody is set to act on it</span>
+              assign.waitingWith(award)
             )}
             <Button
               type="button"
@@ -730,6 +739,7 @@ function RfqAwardStage({ mappingId, stageId }: { mappingId: string; stageId: str
       </PmContent>
 
       {asked && question ? <StageActionDialog key={asked.id} question={question} /> : null}
+      {assign.dialog}
     </PmShell>
   );
 }

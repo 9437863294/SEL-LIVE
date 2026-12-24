@@ -75,12 +75,12 @@ export const PM_CHECK_GROUPS: ReadonlyArray<{ title: string; checks: readonly Pm
     checks: [
       {
         key: "approvedIndentBeforeBuying",
-        title: "Indent approved before it is bought",
-        info: "Looks at an indent when its items go on an RFQ or a purchase order. Where indents have no approval stages, one counts as approved once it is submitted. Indents from before approvals existed count as approved.",
+        title: "Indent approved before its RFQ",
+        info: "Looks at an indent when its items go on an RFQ. Where indents have no approval stages, one counts as approved once it is submitted. Indents from before approvals existed count as approved. A purchase order made straight from an indent always needs an approved one, whatever is chosen here.",
         effect: {
-          off: "Items of a draft or submitted indent can be bought. New RFQ only counts them.",
-          warn: "Whoever buys items of a draft or submitted indent is told which indents are not approved yet, and can go on.",
-          stop: "Items of an indent cannot go on an RFQ or a purchase order until the indent is approved.",
+          off: "Quotes can be asked for items of a draft or submitted indent. New RFQ only counts them.",
+          warn: "Whoever raises the RFQ is told which indents are not approved yet, and can go on.",
+          stop: "Items of an indent cannot go on an RFQ until the indent is approved.",
         },
       },
       {

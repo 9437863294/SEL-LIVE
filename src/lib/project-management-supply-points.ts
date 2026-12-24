@@ -6,12 +6,17 @@
  * to site; an open critical or major one is something the client is about to be asked to clear.
  *
  * Counted by purchase order line, over every call that was sent and not withdrawn: a point found on
- * a call that failed stays open until somebody closes it, also after a later call passed.
+ * a call that failed stays open until somebody closes it, also after a later call passed. So does one
+ * on a call that was cancelled after part of it had its result: that part still counts.
  *
  * Pure (no Firebase, no React), so the rules run under `node --test`.
  */
 
-import type { InspectionCall, InspectionCallItem } from "./project-management-inspection-quantity.ts";
+import {
+  settleInspectionCalls,
+  type InspectionCall,
+  type InspectionCallItem,
+} from "./project-management-inspection-quantity.ts";
 import { supplyPoLineKey } from "./project-management-supply-ledger.ts";
 
 export interface OpenInspectionPoints {
@@ -30,7 +35,7 @@ export function openInspectionPoints(
   calls: readonly Pick<InspectionCall, "id" | "callNumber" | "status">[],
   items: readonly Pick<InspectionCallItem, "callId" | "poId" | "poLineId" | "status" | "punchItems">[],
 ): Map<string, OpenInspectionPoints> {
-  const callById = new Map(calls.map((call) => [call.id, call]));
+  const callById = new Map(settleInspectionCalls(calls, items).map((call) => [call.id, call]));
   const byLine = new Map<string, OpenInspectionPoints>();
   for (const item of items) {
     const call = callById.get(item.callId);

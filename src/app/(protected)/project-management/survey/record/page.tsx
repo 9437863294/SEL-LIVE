@@ -327,8 +327,17 @@ export default function RecordSurveyPage() {
     {
       header: "Waiting at",
       mobile: "omit",
-      className: cn(WIDEST_ONLY, "whitespace-nowrap"),
-      cell: ({ openEntry }) => (openEntry && surveyWaitingAt(openEntry)) || <Dash />,
+      className: cn(WIDEST_ONLY, "max-w-[8rem]"),
+      cell: ({ openEntry }) => {
+        const place = openEntry ? surveyWaitingAt(openEntry) : "";
+        return place ? (
+          <span className="block truncate" title={place}>
+            {place}
+          </span>
+        ) : (
+          <Dash />
+        );
+      },
     },
     {
       header: "Indented",

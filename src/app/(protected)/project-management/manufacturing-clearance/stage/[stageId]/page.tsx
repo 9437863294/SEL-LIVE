@@ -43,6 +43,7 @@ import {
 } from "@/lib/project-management-mc-register";
 import { loadMcWorkspace } from "@/lib/project-management-mc-service";
 import {
+  MC_CLEARANCE_APPROVAL_COLLECTION,
   canActOnMcApproval,
   mcApprovalsForStep,
   type McClearanceApproval,
@@ -53,19 +54,25 @@ import { MC_PERMISSION_RESOURCE } from "@/lib/supply-gates";
 const clearanceDay = (request: McClearanceApproval) =>
   request.clearedDate ? formatIsoDate(request.clearedDate) : "—";
 
+/** On the phone's card always; in the table from these widths up. */
+const FROM_WIDE = "whitespace-nowrap min-[640px]:max-[1535px]:hidden";
+const FROM_FULL = "whitespace-nowrap min-[640px]:max-[1899px]:hidden";
+
 const COLUMNS: readonly PmListColumn<McClearanceApproval>[] = [
   {
     header: "Vendor",
     cell: (request) => (
-      <span className="block truncate sm:max-w-[10rem]" title={request.vendorName || undefined}>
+      <span className="block truncate sm:max-w-[10rem] min-[1700px]:max-w-[14rem]" title={request.vendorName || undefined}>
         {request.vendorName || "—"}
       </span>
     ),
   },
-  { header: "Purchase order", className: "whitespace-nowrap", cell: (request) => request.poNumber || "—" },
-  { header: "Clearance date", className: "whitespace-nowrap", cell: clearanceDay },
+  // Each column that gives way on a narrower screen is under the row as well.
+  { header: "Purchase order", className: FROM_WIDE, cell: (request) => request.poNumber || "—" },
+  { header: "Clearance date", className: FROM_FULL, cell: clearanceDay },
   {
     header: "Requested by",
+    className: FROM_FULL,
     cell: (request) => (
       <span className="block truncate sm:max-w-[9rem]" title={request.requestedByName || undefined}>
         {request.requestedByName || "—"}
@@ -207,6 +214,10 @@ export default function McClearanceStagePage() {
       isDocument={(request) => Boolean(request.mcId)}
       numberOf={(request) => request.mcNumber || (request.boqSlNo ? `Item ${request.boqSlNo}` : "")}
       effectsOf={effectsOf}
+      assigning={{
+        collection: MC_CLEARANCE_APPROVAL_COLLECTION,
+        mayAssign: can("Edit Settings", MC_PERMISSION_RESOURCE),
+      }}
       notice={<DrawingLoadError watch={drawingWatch} action="approved" />}
       columns={COLUMNS}
       facts={factsOf}

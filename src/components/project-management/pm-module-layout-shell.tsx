@@ -197,7 +197,7 @@ export const PM_SUBMODULES = {
       { id: "new", label: "New MC", shortLabel: "New", path: "new", icon: FilePlus2, action: "Add" },
       { id: "register", label: "MC register", shortLabel: "Register", path: "documents", icon: Factory, action: "View" },
     ],
-    workflow: { docId: MC_CLEARANCE_WORKFLOW_DOC_ID, defaults: DEFAULT_MC_CLEARANCE_STEPS },
+    workflow: { docId: MC_CLEARANCE_WORKFLOW_DOC_ID, defaults: DEFAULT_MC_CLEARANCE_STEPS, byChoice: true },
     settings: true,
   },
   inspections: {
@@ -210,7 +210,11 @@ export const PM_SUBMODULES = {
       { id: "new", label: "New call", shortLabel: "New", path: "new", icon: FilePlus2, action: "Request" },
       { id: "register", label: "Inspection register", shortLabel: "Register", path: "calls", icon: ClipboardCheck, action: "View" },
     ],
-    workflow: { docId: INSPECTION_RESULT_WORKFLOW_DOC_ID, defaults: DEFAULT_INSPECTION_RESULT_STEPS },
+    workflow: {
+      docId: INSPECTION_RESULT_WORKFLOW_DOC_ID,
+      defaults: DEFAULT_INSPECTION_RESULT_STEPS,
+      byChoice: true,
+    },
     related: [
       {
         id: "inspection-reports",
@@ -425,7 +429,7 @@ export function PmSubmoduleShell({ submodule: key, children }: { submodule: PmSu
   const scope = useContext(PmProjectScopeContext);
   const pathname = usePathname() ?? "";
   const { can, isLoading } = useAuthorization();
-  const stages = useStageLinks(config.workflow);
+  const stages = useStageLinks(config.workflow, pathname.startsWith(`${BASE}/${config.segment}/stage/`));
   // The open screen's own views and links (its `PmSidebar`), drawn here instead of on the page.
   const [rail, setRail] = useState<PmHostedRail | null>(null);
 

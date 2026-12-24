@@ -755,4 +755,75 @@ test('the people a certificate waits for are named, and the ones no longer liste
 
 test('an answer that did not come from the server is refused', () => {
   const answer = { metadata: { fromCache: false }, docs: [] };
-  assert.equal(fromS
+  assert.equal(fromServer(answer), answer);
+  assert.throws(() => fromServer({ metadata: { fromCache: true } }), /could not be reached/);
+});
+
+/* ── Certified quantities, once the run is over ─────────────────────────────────────────────── */
+
+const finishedItems = [
+  { boqSlNo: '1.1', scope1: 'Civil', scope2: 'Yard', unit: 'Cum', rate: 10, executedQty: 100, note: 'kept' },
+  null,
+  { boqSlNo: '1.2', scope1: 'Civil', scope2: 'Yard', unit: 'Cum', rate: 10, executedQty: 50, certifiedQty: 40 },
+  { boqSlNo: '', scope1: 'Civil', scope2: 'Yard', unit: 'Nos', rate: 10, executedQty: '7', 'Certified Qty': '5' },
+];
+
+test('a certified quantity stays within what was executed, and is not emptied', () => {
+  const [open, certified] = jmcLinesOf({ id: 'x', items: finishedItems });
+  assert.equal(jmcCertifiedProblem('', open), '');
+  assert.equal(jmcCertifiedProblem(' ', certified), 'Enter what was certified, or 0.');
+  assert.equal(jmcCertifiedProblem('0', certified), '');
+  assert.equal(jmcCertifiedProblem('ten', open), 'Enter a number.');
+  assert.equal(jmcCertifiedProblem('-1', open), 'A quantity cannot be below zero.');
+  assert.equal(jmcCertifiedProblem('100', open), '');
+  assert.equal(jmcCertifiedProblem('1,00.0', open), '');
+  assert.equal(jmcCertifiedProblem('100.5', open), 'Only 100 Cum was executed.');
+  // An old certificate can hold more than was executed: left alone, it does not stand in the way.
+  assert.equal(jmcCertifiedProblem('60', { ...certified, certifiedQty: 60 }), '');
+});
+
+test('only what changed is written, on the right item, and the history says what it was', () => {
+  const lines = jmcLinesOf({ id: 'x', items: finishedItems });
+  const changes = jmcCertifiedChanges(lines, ['90', '40', '6']);
+  assert.deepEqual(changes, [
+    { index: 0, from: null, to: 90 },
+    { index: 2, from: 5, to: 6 },
+  ]);
+  assert.deepEqual(jmcCertifiedChanges(lines, ['', '40', '5']), []);
+  const items = withJmcCertified(finishedItems, changes);
+  assert.deepEqual(items[0], { ...finishedItems[0], certifiedQty: 90 });
+  assert.equal(items[1], null);
+  assert.equal(items[2], finishedItems[2]);
+  assert.deepEqual(
+    jmcLinesOf({ id: 'x', items }).map(({ certifiedQty }) => certifiedQty),
+    [90, 40, 6],
+  );
+  assert.equal(finishedItems[0].certifiedQty, undefined);
+  assert.equal(
+    jmcCertifiedWords(lines, changes, ' Signed copy came late '),
+    '1.1: 90 Cum, not certified before; Item 3: 6 Nos, was 5. Reason: Signed copy came late',
+  );
+  assert.equal(sameJmcQuantities(lines, jmcLinesOf({ id: 'x', items: finishedItems })), true);
+  assert.equal(sameJmcQuantities(lines, jmcLinesOf({ id: 'x', items })), false);
+  assert.equal(sameJmcQuantities(lines, lines.slice(1)), false);
+});
+
+test('a JMC is stuck at a stage that is gone, or with nobody who can act', () => {
+  const people = [{ id: 'a', status: 'Active' }, { id: 'left', status: 'Inactive' }];
+  const [held, empty, leftOnly, removed, done] = jmcRecords(
+    [
+      { id: '1', status: 'In Progress', currentStepId: 'v', assignees: ['a'], items: [] },
+      { id: '2', status: 'In Progress', currentStepId: 'v', assignees: [], items: [] },
+      { id: '3', status: 'In Progress', currentStepId: 'v', assignees: ['left'], items: [] },
+      { id: '4', status: 'In Progress', currentStepId: 'old', stage: 'Old', assignees: ['a'], items: [] },
+      { id: '5', status: 'Completed', assignees: [], items: [] },
+    ],
+    steps,
+  );
+  assert.deepEqual(
+    [held, empty, leftOnly, removed, done].map((record) => isJmcStuck(record, people)),
+    [false, true, true, true, false],
+  );
+  assert.equal(isJmcAt(leftOnly, JMC_UNOWNED, steps, new Date(), people), true);
+  assert.equal(isJmcAt(leftOnly, JMC_UNOWNED, steps), false);
+});

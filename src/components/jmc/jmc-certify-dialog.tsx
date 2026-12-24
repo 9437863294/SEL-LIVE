@@ -236,10 +236,12 @@ export function JmcCertifyDialog({
                       </div>
                       <div className="text-sm sm:text-right">
                         <p className="text-xs text-muted-foreground">Executed</p>
-                        <p className="mt-2 tabular-nums">{qtyWithUnit(line.executedQty, line.unit)}</p>
+                        <p className="mt-1 flex h-10 items-center tabular-nums sm:justify-end">
+                          {qtyWithUnit(line.executedQty, line.unit)}
+                        </p>
                       </div>
                       <div className="min-w-0">
-                        <Label htmlFor={field} className="text-xs font-normal text-muted-foreground">
+                        <Label htmlFor={field} className="block text-xs font-normal leading-4 text-muted-foreground">
                           Certified{line.unit ? ` (${line.unit})` : ""}
                           <span className="sr-only"> of {line.boqSlNo || `item ${index + 1}`}</span>
                         </Label>

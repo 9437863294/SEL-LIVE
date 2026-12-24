@@ -41,6 +41,7 @@ import { actOnInspectionResult } from "@/lib/project-management-inspection-entri
 import { readCalls } from "@/lib/project-management-inspection-records";
 import { callFiles, punchText, type CallFile } from "@/lib/project-management-inspection-register";
 import {
+  INSPECTION_RESULT_APPROVAL_COLLECTION,
   canActOnInspectionApproval,
   inspectionApprovalsForStep,
   inspectionResultConcerns,
@@ -332,6 +333,10 @@ export default function InspectionResultStagePage() {
         numberOf={(request) => request.callNumber || (request.boqSlNo ? `Item ${request.boqSlNo}` : "")}
         recordIdOf={(request) => request.callId || request.id}
         effectsOf={effectsOf}
+        assigning={{
+          collection: INSPECTION_RESULT_APPROVAL_COLLECTION,
+          mayAssign: can("Edit Settings", INSPECTION_PERMISSION_RESOURCE),
+        }}
         columns={COLUMNS}
         facts={factsOf}
         warnings={inspectionResultConcerns}

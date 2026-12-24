@@ -17,7 +17,6 @@ import { GitMerge, ListChecks } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
   approvalResolvers,
-  assigneeNames,
   handover,
   stageActions,
   type StageAction,
@@ -40,6 +39,7 @@ import {
   pmAccent,
   type PmListColumn,
 } from "@/components/project-management/pm-shell";
+import { PINNED_COLUMN } from "@/components/project-management/register-tools";
 import { usePaging } from "@/components/project-management/use-paging";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { PageHeader } from "@/components/shared/page-header";
@@ -53,6 +53,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useRequestAssign } from "@/components/workflow/use-request-assign";
 import type { BackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
@@ -121,6 +122,7 @@ export function ApprovalStage<Request extends StageRequest>({
   numberOf,
   effectsOf,
   notice,
+  assigning,
   columns: ownColumns,
   details,
   facts,
@@ -170,6 +172,8 @@ export function ApprovalStage<Request extends StageRequest>({
   effectsOf: (isDocument: boolean) => StageEffects;
   /** Over the list: what the person should know about the page itself. */
   notice?: ReactNode;
+  /** Given to somebody else when nobody can act on it: the collection, and who may do that. */
+  assigning: { collection: string; mayAssign: boolean };
   /** Between the time left and the status. */
   columns: readonly PmListColumn<Request>[];
   /** Under the row, after who it waits for. Drawn twice: nothing in it may have state or an `id`. */
@@ -229,6 +233,21 @@ export function ApprovalStage<Request extends StageRequest>({
   });
   const paging = usePaging(shown, PAGE);
   const toFirstPage = () => paging.pager.onPage(1);
+  const assign = useRequestAssign<Request>({
+    ...assigning,
+    projectId: context.globalProjectId,
+    projectName,
+    activityModule: context.activityModule,
+    activityAction: `${words.logged} Assign`,
+    steps,
+    stageId,
+    describe: (request) => ({
+      record: numberOf(request) || request.description || "this request",
+      about: numberOf(request) ? request.description : undefined,
+      amount: request.totalAmount,
+    }),
+    onChanged: load.reload,
+  });
   const clearFilters = () => {
     setSearch("");
     setIsMineOnly(false);
@@ -358,7 +377,7 @@ export function ApprovalStage<Request extends StageRequest>({
       mobile: "title",
       cell: (request) => (
         <span
-          className="block truncate sm:max-w-[12rem] xl:max-w-[18rem] 2xl:max-w-[26rem]"
+          className="block truncate sm:max-w-[12rem] 2xl:max-w-[16rem] min-[1900px]:max-w-[22rem]"
           title={request.description || undefined}
         >
           {request.description || "—"}
@@ -387,14 +406,15 @@ export function ApprovalStage<Request extends StageRequest>({
     ...ownColumns,
     {
       header: "Status",
+      className: "min-[640px]:max-[1699px]:hidden",
       cell: (request) => <StatusBadge status={request.status} />,
     },
     {
       header: "Actions",
       align: "right",
+      className: PINNED_COLUMN,
       mobile: "footer",
       cell: (request) => {
-        const names = users.length ? assigneeNames(request.assignees, users) : "";
         const isOpen = expandedIds.has(request.id);
         return (
           <div
@@ -414,15 +434,8 @@ export function ApprovalStage<Request extends StageRequest>({
                   {action.name === "Needs Correction" ? "Send back" : action.name}
                 </Button>
               ))
-            ) : request.assignees.length ? (
-              <span
-                className="max-w-full truncate text-xs text-muted-foreground max-sm:w-full sm:max-w-[14rem]"
-                title={names || undefined}
-              >
-                {names ? `With ${names}` : "With somebody else"}
-              </span>
             ) : (
-              <span className="text-xs font-medium text-amber-800 max-sm:w-full">Nobody is set to act on it</span>
+              assign.waitingWith(request)
             )}
             <Button
               type="button"
@@ -662,6 +675,7 @@ export function ApprovalStage<Request extends StageRequest>({
       </PmContent>
 
       {asked && question ? <StageActionDialog key={asked.id} question={question} /> : null}
+      {assign.dialog}
     </PmShell>
   );
 }

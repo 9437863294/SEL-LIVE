@@ -1,4 +1,4 @@
-// Settings › Checks, "Indent approved before it is bought".
+// Settings › Checks, "Indent approved before its RFQ".
 
 import assert from 'node:assert/strict';
 import test from 'node:test';

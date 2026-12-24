@@ -128,3 +128,21 @@ test("a field that must be filled in says so by its own name, and only while it 
   // Nobody can fill in what is not on the form.
   assert.equal(missingFieldText({ ...setting, visible: false }, ""), "");
 });
+
+test("the survey form can be set up, and MVAC offers no switch for a field it does not have", () => {
+  assert.equal(PM_FORM_KEYS.includes("surveyRecord"), true);
+  assert.deepEqual(
+    PM_FORM_REGISTRY.surveyRecord.fields.map((field) => field.key),
+    ["quantity", "photos", "location", "remarks"],
+  );
+  // Without its quantity a survey is nothing; the rest is the company's choice, and optional until it is made.
+  const standard = readFieldControl(undefined).surveyRecord;
+  assert.deepEqual([standard.quantity.visible, standard.quantity.required], [true, true]);
+  for (const key of ["photos", "location", "remarks"]) assert.equal(standard[key].required, false);
+  const values = readFieldControl({
+    surveyRecord: { quantity: { visible: false, required: false }, photos: { visible: true, required: true } },
+  }).surveyRecord;
+  assert.deepEqual([values.quantity.visible, values.quantity.required], [true, true]);
+  assert.equal(values.photos.required, true);
+  assert.equal(fieldOf("mvacNew", "vendorId"), undefined);
+});

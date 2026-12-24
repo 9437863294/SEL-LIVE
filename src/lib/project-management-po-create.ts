@@ -20,6 +20,7 @@ import { logUserActivity } from "@/lib/activity-logger";
 import { db } from "@/lib/firebase";
 import { runTransaction } from "@/lib/firestore-safe-writes";
 import { MDL_COLLECTION } from "@/lib/mdl";
+import { checkIndentApproval } from "@/lib/project-management-indent-approval";
 import { INDENT_COLLECTION } from "@/lib/project-management-indent-workflow";
 import {
   awardRfqItems,
@@ -73,7 +74,7 @@ export class RfqItemsTakenError extends Error {
   }
 }
 
-/** Indents that were cancelled, turned down or deleted while the form was open. */
+/** Indents that were cancelled, turned down, deleted or sent back for correction while the form was open. */
 export class IndentsEndedError extends Error {
   readonly indentIds: string[];
 
@@ -98,8 +99,10 @@ const ordersOf = (globalProjectId: string) => collection(db, "projects", globalP
 export const newPurchaseOrderId = (globalProjectId: string): string => doc(ordersOf(globalProjectId)).id;
 
 /**
- * Throws when items are taken straight from an indent that no longer stands. An item that comes
- * through an RFQ is not asked about: whether it may be ordered is for the RFQ to say.
+ * Throws when items are taken straight from an indent that no longer stands, or is not approved. The
+ * form offers lines of approved indents only, whatever Settings › Checks says about RFQs, so this
+ * catches one that changed while the form was open. An item that comes through an RFQ is not asked
+ * about: whether it may be ordered is for the RFQ to say.
  */
 export async function requireOpenIndents(
   transaction: Transaction,
@@ -114,11 +117,23 @@ export async function requireOpenIndents(
   const indents = await Promise.all(
     [...numbers].map(async ([id, indentNumber]) => {
       const snapshot = await transaction.get(doc(db, "projects", globalProjectId, INDENT_COLLECTION, id));
-      return { id, indentNumber, status: snapshot.data()?.status as unknown, exists: snapshot.exists() };
+      const stored = snapshot.data();
+      return {
+        id,
+        indentNumber,
+        status: String(stored?.status ?? ""),
+        workflowEnrolled: stored?.workflowEnrolled === true,
+        exists: snapshot.exists(),
+      };
     }),
   );
   const ended = indents.filter((indent) => endedIndentsProblem([indent]));
   if (ended.length) throw new IndentsEndedError(endedIndentsProblem(ended), ended.map((indent) => indent.id));
+  const approval = checkIndentApproval("stop", indents);
+  if (approval.isStopped) {
+    const unapproved = indents.filter((indent) => checkIndentApproval("stop", [indent]).isStopped);
+    throw new IndentsEndedError(approval.message, unapproved.map((indent) => indent.id));
+  }
 }
 
 /** A drawing an order asks to have reviewed again, with what is written on it. */

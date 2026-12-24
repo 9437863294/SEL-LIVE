@@ -581,7 +581,7 @@ function JmcReview({
     !workflow.slice(stageIndex + 1).some(certifies) &&
     (!nextStep || workflow.some(certifies));
   const warning = isLastChance
-    ? ` ${uncertifiedText(record)}, and after this one can only be entered from the JMC log, with a reason.`
+    ? ` ${uncertifiedText(record)}; afterwards it can only be entered from the JMC log, with a reason.`
     : "";
 
   const choices = readStageActions(workflow[stageIndex]).map(({ name, requiresComment }): ReviewChoice => {
