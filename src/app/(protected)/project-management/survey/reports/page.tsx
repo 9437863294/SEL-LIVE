@@ -1,219 +1,352 @@
 "use client";
 
 /**
- * Survey Reports — coverage and where surveyed value is sitting in the approval pipeline.
- *
- * Deliberately a summary over the entry register rather than a report builder: the numbers that
- * matter here are how much of the BOQ has been certified, and how much value is still waiting on
- * review, since that is what gates variations and procurement downstream.
+ * Survey reports — how much of the BOQ is certified, and where the surveys taken in a period stand:
+ * by status, by stage, by result and by surveyor.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { BarChart3 } from "lucide-react";
-import { collection, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { BoqItem } from "@/lib/types";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
+import { FilterDates } from "@/components/indent/filter-dates";
+import { WorkbookExportButton } from "@/components/indent/workbook-export-button";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
+import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { InfoTip } from "@/components/shared/info-tip";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatusBadge } from "@/components/shared/status-badge";
 import {
-  SURVEY_GRADIENT,
   SurveyAccessDenied,
   SurveyLoadingState,
   SurveyPageShell,
   SurveyProjectNotFound,
 } from "@/components/survey/survey-page-shell";
+import { useSurveyBoq } from "@/components/survey/use-survey-boq";
+import { surveyTrail, useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
+import { useSurveyRegister } from "@/components/survey/use-survey-register";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { shortJmcAmount } from "@/lib/project-management-jmc-dashboard";
+import { classifySurveyDeviation } from "@/lib/project-management-survey";
 import {
-  SURVEY_ENTRY_COLLECTION,
+  NO_SURVEY_LOG_FILTER,
+  averageApprovalDays,
+  filterSurveyLog,
+  groupSurveyEntries,
+  openEntriesByItem,
+  readSurveyCoverage,
+  type SurveyGroupRow,
+} from "@/lib/project-management-survey-records";
+import {
+  SURVEY_CORRECTION_PLACE,
   SURVEY_ENTRY_STATUSES,
+  SURVEY_PERMISSION_RESOURCE,
   isTerminalSurveyStatus,
-  type SurveyEntry,
+  isWithSurveyor,
 } from "@/lib/project-management-survey-workflow";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
-
-const toNumber = (value: unknown) => {
-  const parsed = Number(String(value ?? "").replace(/,/g, "").trim());
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+import { formatQuantity, toNumber } from "@/lib/quantity-format";
+import type { ExcelSheet } from "@/lib/report-excel";
+import { cn } from "@/lib/utils";
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
 
+const count = (value: number) => <span className="tabular-nums">{formatQuantity(value)}</span>;
+
+/** Columns of a breakdown: what it is by, how many, and what they come to. */
+const breakdownColumns = (
+  by: string,
+  cell: (row: SurveyGroupRow) => ReactNode,
+  outcomes: boolean,
+): PmListColumn<SurveyGroupRow>[] => [
+  { header: by, mobile: "title", className: "max-w-[16rem]", cell },
+  { header: "Surveys", align: "right", cell: (row) => count(row.entries) },
+  ...(outcomes
+    ? ([
+        { header: "In review", align: "right", cell: (row) => count(row.inReview) },
+        { header: "Approved", align: "right", cell: (row) => count(row.approved) },
+        { header: "Rejected", align: "right", cell: (row) => count(row.rejected) },
+      ] satisfies PmListColumn<SurveyGroupRow>[])
+    : []),
+  {
+    header: "BOQ value",
+    align: "right",
+    cell: (row) => <span className="tabular-nums">{formatCurrency(row.value)}</span>,
+  },
+];
+
+const breakdownSheet = (name: string, by: string, rows: SurveyGroupRow[], outcomes: boolean): ExcelSheet => ({
+  name,
+  columns: [
+    { header: by, key: "name", width: 34 },
+    { header: "Surveys", key: "entries", width: 12 },
+    ...(outcomes
+      ? [
+          { header: "In review", key: "inReview", width: 12 },
+          { header: "Approved", key: "approved", width: 12 },
+          { header: "Rejected", key: "rejected", width: 12 },
+        ]
+      : []),
+    { header: "BOQ value", key: "value", width: 18, numFmt: "#,##0" },
+  ],
+  rows: rows.map((row) => ({ ...row })),
+});
+
+const nameCell = (row: SurveyGroupRow) => (
+  <span className="block truncate" title={row.name}>
+    {row.name}
+  </span>
+);
+
+const statusCell = (row: SurveyGroupRow) => <StatusBadge status={row.name} tone={pmStatusTone(row.name)} />;
+
+function Breakdown({
+  title,
+  tip,
+  rows,
+  columns,
+  empty,
+  isWide = false,
+}: {
+  title: string;
+  tip: string;
+  rows: SurveyGroupRow[];
+  columns: PmListColumn<SurveyGroupRow>[];
+  empty: string;
+  /** With the outcomes it needs a row of its own until the window has the room for two. */
+  isWide?: boolean;
+}) {
+  return (
+    <section className={cn("min-w-0 space-y-2", isWide && "xl:col-span-2 min-[1700px]:col-span-1")}>
+      <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+        {title}
+        <InfoTip label={`About ${title.toLowerCase()}`}>{tip}</InfoTip>
+      </h2>
+      <PmDataList dense rows={rows} columns={columns} empty={<PmEmptyState icon={BarChart3} title={empty} />} />
+    </section>
+  );
+}
+
 export default function SurveyReportsPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const { toast } = useToast();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { context, isResolving, notFound, projectName } = useProjectManagementSurveyContext(mappingId);
+  const { context, isResolving, notFound, failed, retry, projectName } =
+    useProjectManagementSurveyContext(mappingId);
 
-  const [boqItems, setBoqItems] = useState<BoqItem[]>([]);
-  const [entries, setEntries] = useState<SurveyEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const canViewReports = !isAuthLoading && can("View Reports", SURVEY_PERMISSION_RESOURCE);
+  const boq = useSurveyBoq(context.globalProjectId, canViewReports);
+  const register = useSurveyRegister(context.globalProjectId, canViewReports);
+  const { entries, steps, limits } = register;
 
-  const canViewReports = useMemo(() => {
-    if (isAuthLoading) return false;
-    try {
-      return can("View Reports", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [isAuthLoading, can, context.permissionResource]);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
 
-  const globalProjectId = context.globalProjectId;
+  // The BOQ's coverage is as it stands today; only the surveys are of the chosen period.
+  const coverage = useMemo(() => {
+    const open = openEntriesByItem(entries);
+    return readSurveyCoverage(boq.items.map((item) => ({ ...item, isInReview: open.has(item.id) })));
+  }, [boq.items, entries]);
 
-  const loadData = useCallback(async () => {
-    if (!globalProjectId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const [boqSnapshot, entrySnapshot] = await Promise.all([
-        getDocs(collection(db, "projects", globalProjectId, "boqItems")),
-        getDocs(collection(db, "projects", globalProjectId, SURVEY_ENTRY_COLLECTION)),
-      ]);
-      setBoqItems(boqSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as BoqItem)));
-      setEntries(entrySnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as SurveyEntry)));
-    } catch (error) {
-      console.error("Failed to load survey reports:", error);
-      toast({ title: "Unable to load survey reports", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [globalProjectId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || isResolving || !canViewReports) {
-      if (!isAuthLoading && !isResolving) setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canViewReports, isAuthLoading, isResolving, loadData]);
-
-  const summary = useMemo(() => {
-    const totalValue = boqItems.reduce(
-      (sum, item) => sum + toNumber(item["QTY"]) * toNumber(item["Budget Price"]),
-      0,
-    );
-    const certifiedValue = boqItems
-      .filter((item) => typeof item.surveyedQty === "number")
-      .reduce((sum, item) => sum + toNumber(item["QTY"]) * toNumber(item["Budget Price"]), 0);
-
-    const byStatus = SURVEY_ENTRY_STATUSES.map((status) => {
-      const matching = entries.filter((entry) => entry.status === status);
-      return {
-        status,
-        count: matching.length,
-        value: matching.reduce((sum, entry) => sum + entry.boqQty * entry.budgetPrice, 0),
-      };
+  const report = useMemo(() => {
+    const chosen = filterSurveyLog(entries, { ...NO_SURVEY_LOG_FILTER, from, to });
+    const open = chosen.filter((entry) => !isTerminalSurveyStatus(entry.status));
+    const blank = (name: string): SurveyGroupRow => ({
+      id: name,
+      name,
+      entries: 0,
+      inReview: 0,
+      approved: 0,
+      rejected: 0,
+      value: 0,
     });
-
-    const inReview = entries.filter((entry) => !isTerminalSurveyStatus(entry.status));
-
+    const inOrder = (names: readonly string[], groups: SurveyGroupRow[]) => [
+      ...names.map((name) => groups.find((row) => row.name === name) ?? blank(name)),
+      ...groups.filter((row) => !names.includes(row.name)),
+    ];
     return {
-      totalValue,
-      certifiedValue,
-      certifiedPct: totalValue ? Math.round((certifiedValue / totalValue) * 100) : 0,
-      byStatus,
-      inReviewCount: inReview.length,
-      inReviewValue: inReview.reduce((sum, entry) => sum + entry.boqQty * entry.budgetPrice, 0),
+      surveys: chosen.length,
+      openValue: open.reduce((sum, entry) => sum + toNumber(entry.boqQty) * toNumber(entry.budgetPrice), 0),
+      open: open.length,
+      averageDays: averageApprovalDays(chosen),
+      byStatus: inOrder(
+        SURVEY_ENTRY_STATUSES,
+        groupSurveyEntries(chosen, (entry) => entry.status),
+      ),
+      byStage: inOrder(
+        steps.map((step) => step.name),
+        groupSurveyEntries(open, (entry) =>
+          isWithSurveyor(entry) ? SURVEY_CORRECTION_PLACE : entry.currentStepName || "Stage not recorded",
+        ),
+      ),
+      byResult: groupSurveyEntries(
+        chosen,
+        (entry) =>
+          classifySurveyDeviation(
+            toNumber(entry.surveyedQty),
+            toNumber(entry.boqQty),
+            limits.tolerancePct,
+            limits.plausibilityPct,
+          ).classification,
+      ),
+      bySurveyor: groupSurveyEntries(chosen, (entry) => entry.surveyedByName || "Not recorded"),
     };
-  }, [boqItems, entries]);
+  }, [entries, steps, limits, from, to]);
 
-  if (isAuthLoading || isResolving || (isLoading && canViewReports)) {
+  if (isAuthLoading || isResolving || boq.isLoading || register.isLoading) {
     return <SurveyLoadingState />;
   }
 
   if (!canViewReports) {
-    return <SurveyAccessDenied description="You do not have permission to view Survey reports." />;
-  }
-
-  if (notFound) {
     return (
-      <SurveyProjectNotFound
-        description="Return to Project Management and choose a project before opening Survey."
-        href="/project-management"
-      />
+      <SurveyAccessDenied description="You do not have permission to view survey reports. Ask an administrator to give you access." />
     );
   }
+
+  if (!failed && notFound) {
+    return (
+      <SurveyProjectNotFound description="Choose a project to see its survey reports." href="/project-management" />
+    );
+  }
+
+  const loadErrors = [boq.error, register.entriesError, register.stepsError].filter(Boolean);
+  const nothing = from || to ? "No survey was recorded in these dates" : "Nothing has been surveyed yet";
 
   return (
     <SurveyPageShell>
       <PageHeader
-        title="Survey Reports"
-        description={projectName ? `Coverage and pipeline for ${projectName}.` : "Coverage and pipeline."}
+        title="Survey reports"
         icon={BarChart3}
+        breadcrumbs={surveyTrail({ context, projectName })}
         backHref={context.surveyHref()}
         backLabel="Back to Survey"
       />
 
+      {failed ? (
+        <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+      ) : null}
+      {loadErrors.length ? (
+        <PmLoadError
+          message={loadErrors.join(" ")}
+          onRetry={() => {
+            void boq.reload();
+            void register.reload();
+          }}
+          retrying={boq.isRefreshing || register.isRefreshing}
+        />
+      ) : null}
 
-      {/* Two up on a phone, with the third spanning beneath, and the cards' own padding
-          compacted so three figures do not cost a screenful. */}
-      <div className="grid grid-cols-2 gap-3 max-sm:[--card-pad:0.75rem] sm:grid-cols-3">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Certified coverage</CardDescription>
-            <CardTitle className="text-lg sm:text-2xl">{summary.certifiedPct}%</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-0 text-xs text-muted-foreground">
-            {formatCurrency(summary.certifiedValue)} of {formatCurrency(summary.totalValue)} BOQ value
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Awaiting review</CardDescription>
-            <CardTitle className="text-lg sm:text-2xl">{summary.inReviewCount}</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-0 text-xs text-muted-foreground">
-            {formatCurrency(summary.inReviewValue)} of BOQ value in the pipeline
-          </CardContent>
-        </Card>
-        <Card className="col-span-2 sm:col-span-1">
-          <CardHeader className="pb-2">
-            <CardDescription>Total entries</CardDescription>
-            <CardTitle className="text-lg sm:text-2xl">{entries.length}</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-0 text-xs text-muted-foreground">
-            Across {boqItems.length} BOQ {boqItems.length === 1 ? "item" : "items"}
-          </CardContent>
-        </Card>
-      </div>
+      {register.entriesKnown ? (
+        <>
+          {register.limitsError ? (
+            <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {register.limitsError}
+            </p>
+          ) : null}
 
-      <TableCard title="Entries by status" scroll="natural">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Entries</TableHead>
-                <TableHead className="text-right">BOQ value</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {summary.byStatus.map((row) => (
-                <TableRow key={row.status}>
-                  <TableCell>
-                    <StatusBadge status={row.status} />
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{row.count}</TableCell>
-                  <TableCell className="text-right tabular-nums">{formatCurrency(row.value)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-      </TableCard>
+          <FilterBar
+            activeCount={from || to ? 1 : 0}
+            onClear={() => {
+              setFrom("");
+              setTo("");
+            }}
+            summary={`${formatQuantity(report.surveys)} of ${formatQuantity(entries.length)} surveys`}
+            actions={
+              <WorkbookExportButton
+                size="default"
+                filename={`Survey reports ${projectName}`}
+                disabled={!report.surveys}
+                build={() => [
+                  breakdownSheet("By status", "Status", report.byStatus, false),
+                  breakdownSheet("By stage", "Waiting at", report.byStage, false),
+                  breakdownSheet("By result", "Result", report.byResult, true),
+                  breakdownSheet("By surveyor", "Measured by", report.bySurveyor, true),
+                ]}
+              />
+            }
+          >
+            <FilterDates what="Recorded on" from={from} to={to} onFrom={setFrom} onTo={setTo} />
+          </FilterBar>
+
+          <DprStatStrip label="Survey report figures" columns={4}>
+            {boq.itemsKnown ? (
+              <DprStat
+                label="BOQ value certified"
+                value={coverage.certifiedPct === null ? "—" : `${coverage.certifiedPct}%`}
+                detail={
+                  coverage.certifiedPct === null
+                    ? "No budget prices on the BOQ"
+                    : `${shortJmcAmount(coverage.certifiedValue)} of ${shortJmcAmount(coverage.totalValue)}`
+                }
+                accent="#059669"
+              />
+            ) : (
+              <DprStat label="BOQ value certified" value="—" detail="The BOQ could not be read" accent="#64748b" />
+            )}
+            {boq.itemsKnown ? (
+              <DprStat
+                label="Items certified"
+                value={formatQuantity(coverage.certifiedItems)}
+                detail={`of ${formatQuantity(coverage.items)} BOQ items`}
+                accent="#7c3aed"
+              />
+            ) : (
+              <DprStat label="Items certified" value="—" detail="The BOQ could not be read" accent="#64748b" />
+            )}
+            <DprStat
+              label="In review"
+              value={formatQuantity(report.open)}
+              detail={`${shortJmcAmount(report.openValue)} of BOQ value`}
+              accent="#d97706"
+            />
+            <DprStat
+              label="Time to certify"
+              value={
+                report.averageDays === null
+                  ? "—"
+                  : `${report.averageDays.toLocaleString("en-IN")} ${report.averageDays === 1 ? "day" : "days"}`
+              }
+              detail={report.averageDays === null ? "Nothing certified yet" : "on average, from recording"}
+              accent="#0284c7"
+            />
+          </DprStatStrip>
+
+          <div className="grid grid-cols-1 gap-x-4 gap-y-6 xl:grid-cols-2">
+            <Breakdown
+              title="By status"
+              tip="Surveys recorded in the dates chosen, by where they stand now. BOQ value is the BOQ quantity times the budget price of each."
+              rows={report.surveys ? report.byStatus : []}
+              columns={breakdownColumns("Status", (row) => <StatusBadge status={row.name} />, false)}
+              empty={nothing}
+            />
+            <Breakdown
+              title="Waiting by stage"
+              tip="The surveys still open, by the stage they wait at. One sent back for correction is with its surveyor."
+              rows={report.open || steps.length ? report.byStage : []}
+              columns={breakdownColumns("Waiting at", nameCell, false)}
+              empty="Nothing is waiting"
+            />
+            <Breakdown
+              title="By result"
+              isWide
+              tip="How the measured quantity compares with the BOQ quantity, by the deviation limits set in General settings."
+              rows={report.byResult}
+              columns={breakdownColumns("Result", statusCell, true)}
+              empty={nothing}
+            />
+            <Breakdown
+              title="By surveyor"
+              isWide
+              tip="Who measured, and what became of their surveys."
+              rows={report.bySurveyor}
+              columns={breakdownColumns("Measured by", nameCell, true)}
+              empty={nothing}
+            />
+          </div>
+        </>
+      ) : null}
     </SurveyPageShell>
   );
 }

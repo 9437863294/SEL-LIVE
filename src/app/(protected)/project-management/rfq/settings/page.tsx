@@ -1,80 +1,75 @@
 "use client";
 
-import { useMemo } from "react";
+/** RFQ settings: one card for each thing the module lets you set up. */
+
 import { useSearchParams } from "next/navigation";
 import { GitMerge, Settings2 } from "lucide-react";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useProjectManagementRfqContext } from "@/components/rfq/use-rfq-host-context";
+import { PmFormFieldsCard } from "@/components/project-management/pm-form-fields-card";
+import { PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmContent, PmShell } from "@/components/project-management/pm-shell";
 import {
-  RFQ_SETTINGS_GRADIENT,
   RfqAccessDenied,
-  RfqCardGridLoadingState,
   RfqNavCard,
   RfqNavCardGrid,
   RfqProjectNotFound,
 } from "@/components/rfq/rfq-page-shell";
-import {
-  PmContent,
-  PmShell,
-} from "@/components/project-management/pm-shell";
+import { useProjectManagementRfqContext } from "@/components/rfq/use-rfq-host-context";
 import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { RFQ_PERMISSION_RESOURCE } from "@/lib/project-management-rfq-workflow";
 
 export default function RfqSettingsPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound, projectName } = useProjectManagementRfqContext(mappingId);
-  const { can, isLoading: authLoading } = useAuthorization();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { context, isResolving, notFound, failed, retry, projectName } = useProjectManagementRfqContext(mappingId);
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const back = useBackNavigation(context.rfqHref(), { fallbackLabel: "Back to RFQ" });
 
-  const canViewPage = useMemo(() => {
-    if (authLoading) return false;
-    try {
-      return can("View Settings", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authLoading, can, context.permissionResource]);
-
-  if (authLoading || isResolving) {
-    return <RfqCardGridLoadingState tiles={3} />;
-  }
-
-  if (!canViewPage) {
-    return <RfqAccessDenied description="You do not have permission to access these settings." />;
-  }
-
-  if (notFound) {
+  if (!isAuthLoading && !can("View Settings", RFQ_PERMISSION_RESOURCE)) {
     return (
-      <RfqProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its RFQ settings."
-        href="/project-management"
-      />
+      <RfqAccessDenied description="You do not have permission to open the RFQ settings. Ask an administrator to give you access." />
     );
+  }
+  if (notFound && !failed) {
+    return <RfqProjectNotFound description="Choose a project to open its RFQ settings." href="/project-management" />;
   }
 
   return (
     <PmShell>
-      <PageHeader sticky
-        title="RFQ Settings"
+      <PageHeader
+        sticky
+        title="RFQ settings"
+        icon={Settings2}
         breadcrumbs={[
-          ...(projectName
-            ? [{ label: projectName, href: `/project-management?project=${encodeURIComponent(mappingId)}` }]
-            : []),
+          { label: projectName || "Project", href: `/project-management?project=${encodeURIComponent(mappingId)}` },
           { label: "RFQ", href: context.rfqHref() },
         ]}
-        backHref={context.rfqHref()}
-        backLabel="Back to RFQ"
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
       />
 
       <PmContent>
-        <RfqNavCardGrid>
-          <RfqNavCard
-            title="Award Workflow"
-            description="Set up the approval stages an award must pass before a PO is raised."
-            href={context.rfqHref("settings/workflow-configuration")}
-            icon={GitMerge}
-            gradient={RFQ_SETTINGS_GRADIENT}
-          />
-        </RfqNavCardGrid>
+        {failed ? (
+          <PmLoadError message="The project could not be read. Check the internet and try again." onRetry={retry} />
+        ) : (
+          <RfqNavCardGrid>
+            {isAuthLoading || isResolving ? (
+              <PmLinkCardSkeleton />
+            ) : (
+              <>
+                <RfqNavCard
+                  title="Approval workflow"
+                  description="Who approves at each stage, and how long they have"
+                  href={context.rfqHref("settings/workflow-configuration")}
+                  icon={GitMerge}
+                />
+                <PmFormFieldsCard form="rfqNew" projectId={mappingId} />
+              </>
+            )}
+          </RfqNavCardGrid>
+        )}
       </PmContent>
     </PmShell>
   );

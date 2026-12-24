@@ -1,93 +1,136 @@
 "use client";
 
 /**
- * A single survey workflow stage — the entries sitting on it and the actions the step allows.
+ * A survey stage — the surveys waiting at it, and the decision on each.
  *
- * Mirrors the JMC stage screen. Approving the last configured step is what finally writes the
- * surveyed quantity onto the BOQ item; every earlier approval just advances the entry. The write
- * itself is in project-management-survey-entries.ts so this screen never decides it.
+ * Approving at the last configured stage is what finally writes the measured quantity onto the BOQ
+ * item; every earlier approval just moves the survey on. The write itself is in
+ * project-management-survey-entries.ts, so this page never decides it.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Clock, GitMerge, Loader2 } from "lucide-react";
-import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { WorkflowStep } from "@/lib/types";
+import { GitMerge } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { logUserActivity } from "@/lib/activity-logger";
-import { getAssigneeForStep, calculateDeadline } from "@/lib/workflow-utils";
-import { actOnSurveyEntry } from "@/lib/project-management-survey-entries";
+import { FLEXIBLE_COLUMN, ROOMY_ONLY, WIDE_ONLY } from "@/components/jmc/record-table";
+import { StageDesk, type StageDeskRow } from "@/components/jmc/stage-desk";
+import { StageReviewDialog, type ReviewChoice } from "@/components/jmc/stage-review-dialog";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
+import type { PmListColumn } from "@/components/project-management/pm-shell";
+import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { SurveyAssign } from "@/components/survey/survey-assign";
 import {
-  DEFAULT_SURVEY_STEPS,
-  SURVEY_ACTIONS,
-  SURVEY_ENTRY_COLLECTION,
-  SURVEY_WORKFLOW_DOC_ID,
-  canActOnSurveyEntry,
-  entriesForStep,
-  type SurveyAction,
-  type SurveyEntry,
-} from "@/lib/project-management-survey-workflow";
+  SurveyEntryDialog,
+  SurveyEntryFacts,
+  SurveyEntryTrail,
+  deviationPctText,
+} from "@/components/survey/survey-entry-details";
 import {
-  DEFAULT_PLAUSIBILITY_LIMIT_PCT,
-  classifySurveyDeviation,
-  formatDeviationPct,
-  type SurveyDeviation,
-} from "@/lib/project-management-survey";
-import { DEFAULT_VARIATION_TOLERANCE_PCT } from "@/lib/project-management-variations";
-import { useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
-import {
-  SURVEY_GRADIENT,
   SurveyAccessDenied,
   SurveyLoadingState,
   SurveyPageShell,
   SurveyProjectNotFound,
 } from "@/components/survey/survey-page-shell";
-import {
-  PM_DIALOG,
-  PmDataList,
-  PmEmptyState,
-  type PmListColumn,
-} from "@/components/project-management/pm-shell";
+import { surveyTrail, useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
+import { useSurveyRegister } from "@/components/survey/use-survey-register";
 import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { useToast } from "@/hooks/use-toast";
+import { logUserActivity } from "@/lib/activity-logger";
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+  actionPast,
+  formatDay,
+  formatMoment,
+  ownLastAction,
+  readDate,
+  readDue,
+  readStageActions,
+} from "@/lib/project-management-jmc-desk";
+import { classifySurveyDeviation, type SurveyDeviation } from "@/lib/project-management-survey";
+import { actOnSurveyEntry } from "@/lib/project-management-survey-entries";
+import type { SurveyRecord } from "@/lib/project-management-survey-records";
+import {
+  SURVEY_ACTIONS,
+  SURVEY_PERMISSION_RESOURCE,
+  entriesForStep,
+  isTerminalSurveyStatus,
+  type SurveyAction,
+} from "@/lib/project-management-survey-workflow";
+import { formatQuantity, toNumber } from "@/lib/quantity-format";
 import { cn } from "@/lib/utils";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { calculateDeadline, getAssigneeForStep } from "@/lib/workflow-utils";
 
-/** An entry with its deviation, as the list renders it. */
-type StageListRow = SurveyDeviation & { id: string; entry: SurveyEntry };
+interface SurveyDeskRow extends StageDeskRow, SurveyDeviation {
+  entry: SurveyRecord;
+}
 
-const formatQuantity = (value: number) =>
-  new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(value);
+const formatCurrency = (value: number) =>
+  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
 
-const toDateSafe = (value: unknown): Date | null => {
-  if (!value) return null;
-  if (value instanceof Date) return value;
-  if (typeof value === "object" && value !== null && "toDate" in value) {
-    try {
-      return (value as { toDate: () => Date }).toDate();
-    } catch {
-      return null;
-    }
-  }
-  if (typeof value === "number") return new Date(value);
-  return null;
-};
+const COLUMNS: readonly PmListColumn<SurveyDeskRow>[] = [
+  {
+    header: "BOQ SL No",
+    className: "whitespace-nowrap",
+    mobile: "title",
+    cell: ({ entry }) => entry.boqSlNo || "—",
+  },
+  { header: "Status", cell: ({ entry }) => <StatusBadge status={entry.status} /> },
+  {
+    header: "Description",
+    className: FLEXIBLE_COLUMN,
+    mobile: "title",
+    cell: ({ entry }) => (
+      <span className="line-clamp-2" title={entry.description}>
+        {entry.description || "—"}
+      </span>
+    ),
+  },
+  { header: "Unit", cell: ({ entry }) => entry.unit || "—" },
+  {
+    header: "BOQ qty",
+    align: "right",
+    cell: ({ entry }) => <span className="tabular-nums">{formatQuantity(toNumber(entry.boqQty))}</span>,
+  },
+  {
+    header: "Measured",
+    align: "right",
+    cell: ({ entry }) => (
+      <span className="font-semibold tabular-nums">{formatQuantity(toNumber(entry.surveyedQty))}</span>
+    ),
+  },
+  {
+    header: "Deviation %",
+    align: "right",
+    cell: ({ entry, deviationPct }) => (
+      <span className="tabular-nums">{deviationPctText(toNumber(entry.boqQty), deviationPct)}</span>
+    ),
+  },
+  {
+    header: "Result",
+    cell: ({ classification }) => <StatusBadge status={classification} tone={pmStatusTone(classification)} />,
+  },
+  {
+    header: "Measured by",
+    className: cn(WIDE_ONLY, "max-w-[12rem]"),
+    cell: ({ entry }) => (
+      <span className="block truncate" title={entry.surveyedByName}>
+        {entry.surveyedByName || "Not recorded"}
+      </span>
+    ),
+  },
+  {
+    header: "Recorded on",
+    className: cn(ROOMY_ONLY, "whitespace-nowrap"),
+    cell: ({ raised }) => (
+      <span className="tabular-nums" title={raised ? formatMoment(raised) : undefined}>
+        {formatDay(raised)}
+      </span>
+    ),
+  },
+];
 
 export default function SurveyStagePage() {
   const params = useParams();
@@ -95,357 +138,263 @@ export default function SurveyStagePage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, users } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { context, isResolving, notFound, projectName } = useProjectManagementSurveyContext(mappingId);
+  const { context, isResolving, notFound, failed, retry, projectName } =
+    useProjectManagementSurveyContext(mappingId);
 
-  const [steps, setSteps] = useState<WorkflowStep[]>([]);
-  const [entries, setEntries] = useState<SurveyEntry[]>([]);
-  const [tolerancePct, setTolerancePct] = useState(DEFAULT_VARIATION_TOLERANCE_PCT);
-  const [plausibilityPct, setPlausibilityPct] = useState(DEFAULT_PLAUSIBILITY_LIMIT_PCT);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isActing, setIsActing] = useState(false);
-  const [pending, setPending] = useState<{ entry: SurveyEntry; action: SurveyAction } | null>(null);
-  const [comment, setComment] = useState("");
+  const canView = !isAuthLoading && can("View", SURVEY_PERMISSION_RESOURCE);
+  const canRecord = !isAuthLoading && can("Record", SURVEY_PERMISSION_RESOURCE);
+  const canAssign = !isAuthLoading && can("Edit Settings", SURVEY_PERMISSION_RESOURCE);
+  const register = useSurveyRegister(context.globalProjectId, canView);
+  const { entries, steps, limits } = register;
 
-  const canViewModule = useMemo(() => {
-    if (isAuthLoading) return false;
+  const [reviewing, setReviewing] = useState<SurveyRecord | null>(null);
+  const [opened, setOpened] = useState<SurveyRecord[] | null>(null);
+  const [assigning, setAssigning] = useState<SurveyRecord | null>(null);
+
+  const userId = user?.id ?? "";
+  const stageIndex = steps.findIndex((step) => String(step.id) === stageId);
+  const stage = stageIndex >= 0 ? steps[stageIndex] : null;
+
+  const { waiting, done } = useMemo(() => {
+    const now = new Date();
+    const toRow = (entry: SurveyRecord): SurveyDeskRow => ({
+      id: entry.id,
+      entry,
+      assignees: Array.isArray(entry.assignees) ? entry.assignees : [],
+      due: readDue(isTerminalSurveyStatus(entry.status) ? null : entry.deadline, now),
+      raised: readDate(entry.createdAt),
+      own: stage ? ownLastAction(entry.actionLogs, stage.name, userId) : null,
+      ...classifySurveyDeviation(
+        toNumber(entry.surveyedQty),
+        toNumber(entry.boqQty),
+        limits.tolerancePct,
+        limits.plausibilityPct,
+      ),
+    });
+    const here = (entriesForStep(entries, stageId, steps) as SurveyRecord[]).map(toRow);
+    const mine = new Set(here.filter((row) => row.assignees.includes(userId)).map((row) => row.id));
+    return {
+      waiting: here,
+      done: entries.map(toRow).filter((row) => row.own && !mine.has(row.id)),
+    };
+  }, [entries, steps, stage, stageId, userId, limits]);
+
+  const nextName = stage ? steps[stageIndex + 1]?.name : undefined;
+  const choices = useMemo<ReviewChoice[]>(() => {
+    const configured = readStageActions(stage, SURVEY_ACTIONS);
+    const firstName = steps[0]?.name ?? "the first stage";
+    const effects: Record<SurveyAction, string> = {
+      Approve: nextName
+        ? `Sends it on to ${nextName}.`
+        : "Certifies the measured quantity and writes it to the BOQ.",
+      Reject: "Closes this survey. The item can then be measured and sent again.",
+      "Needs Correction": `Sends it back to the person who measured it, to correct and send again. It leaves this page, and starts again at ${firstName}. Say in the comment what is wrong.`,
+    };
+    return SURVEY_ACTIONS.flatMap((name) => {
+      const action = configured.find((entry) => entry.name === name);
+      return action
+        ? [{ name, effect: effects[name], requiresComment: action.requiresComment, isStop: name === "Reject" }]
+        : [];
+    });
+  }, [stage, steps, nextName]);
+
+  const decide = async (entry: SurveyRecord, choice: ReviewChoice, comment: string) => {
+    if (!user) return;
+    const action = choice.name as SurveyAction;
+    let nobodyAt = "";
+    let result: { applied: boolean; status: string };
     try {
-      return can("View", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [isAuthLoading, can, context.permissionResource]);
-
-  const globalProjectId = context.globalProjectId;
-
-  const loadData = useCallback(async () => {
-    if (!globalProjectId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const [workflowSnapshot, entrySnapshot, settingsSnapshot] = await Promise.all([
-        getDoc(doc(db, "workflows", SURVEY_WORKFLOW_DOC_ID)),
-        getDocs(collection(db, "projects", globalProjectId, SURVEY_ENTRY_COLLECTION)),
-        getDoc(doc(db, "projectManagementSettings", "general")),
-      ]);
-
-      // The reviewer must see the same classification the surveyor did, so read the configured
-      // tolerance rather than classifying against a default.
-      const storedTolerance = settingsSnapshot.data()?.variationTolerancePct;
-      setTolerancePct(
-        typeof storedTolerance === "number" ? storedTolerance : DEFAULT_VARIATION_TOLERANCE_PCT,
-      );
-      const storedPlausibility = settingsSnapshot.data()?.plausibilityLimitPct;
-      setPlausibilityPct(
-        typeof storedPlausibility === "number" ? storedPlausibility : DEFAULT_PLAUSIBILITY_LIMIT_PCT,
-      );
-
-      const rawSteps = workflowSnapshot.exists()
-        ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-        : DEFAULT_SURVEY_STEPS;
-      setSteps(
-        (Array.isArray(rawSteps) ? rawSteps : [])
-          .filter((step) => step && step.name)
-          .map((step, index) => ({ ...step, id: String(step.id || index + 1) })),
-      );
-
-      setEntries(entrySnapshot.docs.map((entryDoc) => ({ id: entryDoc.id, ...entryDoc.data() } as SurveyEntry)));
-    } catch (error) {
-      console.error("Failed to load survey stage:", error);
-      toast({ title: "Unable to load this stage", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [globalProjectId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || isResolving || !canViewModule) {
-      if (!isAuthLoading && !isResolving) setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canViewModule, isAuthLoading, isResolving, loadData]);
-
-  const step = useMemo(
-    () => steps.find((candidate) => String(candidate.id) === stageId) ?? null,
-    [steps, stageId],
-  );
-
-  const stageEntries = useMemo(() => entriesForStep(entries, stageId, steps), [entries, stageId, steps]);
-
-  const allowedActions = useMemo<SurveyAction[]>(() => {
-    if (!step) return [];
-    const configured = (step.actions ?? []).map((action) =>
-      typeof action === "string" ? action : action.name,
-    );
-    // A step can only ever offer actions Survey understands, whatever the config says.
-    return SURVEY_ACTIONS.filter((action) => configured.includes(action));
-  }, [step]);
-
-  const handleAct = async () => {
-    if (!pending || !user || !globalProjectId) return;
-    setIsActing(true);
-    try {
-      const result = await actOnSurveyEntry({
-        projectId: globalProjectId,
-        entryId: pending.entry.id,
-        action: pending.action,
-        comment: comment.trim(),
+      result = await actOnSurveyEntry({
+        projectId: context.globalProjectId,
+        entryId: entry.id,
+        action,
+        comment,
         steps,
+        expectedStepIndex: stageIndex,
         actor: { id: user.id, name: user.name },
-        resolveAssignees: (nextStep) =>
-          getAssigneeForStep(nextStep, {
-            projectId: globalProjectId,
+        resolveAssignees: async (nextStep) => {
+          const assignees = await getAssigneeForStep(nextStep, {
+            projectId: context.globalProjectId,
             departmentId: "",
-            amount: pending.entry.surveyedQty * pending.entry.budgetPrice,
-          }),
+            amount: toNumber(entry.surveyedQty) * toNumber(entry.budgetPrice),
+          });
+          if (!assignees.length) nobodyAt = nextStep.name;
+          return assignees;
+        },
         resolveDeadline: async (nextStep) => {
           try {
             return await calculateDeadline(new Date(), nextStep.tat);
           } catch {
+            // Working hours are not set up: it goes on without a deadline.
             return null;
           }
         },
       });
-
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: context.activityModule,
-        action: `Survey ${pending.action}`,
-        details: {
-          project: projectName,
-          boqSlNo: pending.entry.boqSlNo,
-          stage: step?.name ?? "",
-          surveyedQty: pending.entry.surveyedQty,
-        },
-      });
-
-      toast({
-        title: `Survey ${result.status.toLowerCase()}`,
-        description: result.applied
-          ? "The surveyed quantity has been certified and written to the BOQ item."
-          : undefined,
-      });
-      setPending(null);
-      setComment("");
-      await loadData();
     } catch (error) {
-      console.error("Failed to action survey entry:", error);
-      toast({
-        title: "Action failed",
-        description: error instanceof Error ? error.message : "Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsActing(false);
+      // Somebody else may have dealt with it: the list behind the dialog has to show that.
+      void register.reload();
+      throw error;
     }
+
+    void logUserActivity({
+      userId: user.id,
+      userName: user.name,
+      userEmail: user.email,
+      module: context.activityModule,
+      action: `Survey ${action}`,
+      details: {
+        project: projectName,
+        boqSlNo: entry.boqSlNo ?? "",
+        stage: stage?.name ?? "",
+        surveyedQty: toNumber(entry.surveyedQty),
+      },
+    });
+    setReviewing(null);
+    toast({
+      title: `Survey of ${entry.boqSlNo || "the item"} ${actionPast(action)}`,
+      description: nobodyAt
+        ? `Nobody is chosen for ${nobodyAt} yet, so it will wait there. Ask an administrator to set the Survey workflow.`
+        : result.applied
+          ? "The measured quantity is now on the BOQ."
+          : action === "Needs Correction"
+            ? `It is now with ${entry.surveyedByName || "the surveyor"}, to correct and send again.`
+          : action === "Approve" && nextName
+            ? `It is now with ${nextName}.`
+            : undefined,
+      variant: nobodyAt ? "destructive" : undefined,
+    });
+    void register.reload();
   };
 
-  const columns: PmListColumn<StageListRow>[] = [
-    { header: "BOQ SL No", className: "whitespace-nowrap", mobile: "title", cell: ({ entry }) => entry.boqSlNo || "—" },
-    {
-      header: "Description",
-      className: "max-w-xs truncate",
-      mobile: "title",
-      cell: ({ entry }) => <span title={entry.description}>{entry.description}</span>,
-    },
-    { header: "BOQ Qty", align: "right", cell: ({ entry }) => formatQuantity(entry.boqQty) },
-    {
-      header: "Surveyed Qty",
-      align: "right",
-      cell: ({ entry }) => (
-        <span className="font-medium">
-          {formatQuantity(entry.surveyedQty)} {entry.unit}
-        </span>
-      ),
-    },
-    {
-      header: "Deviation",
-      align: "right",
-      cell: ({ deviation, deviationPct, classification }) => (
-        <>
-          <span className={deviation > 0 ? "text-amber-600" : deviation < 0 ? "text-blue-600" : ""}>
-            {deviation > 0 ? "+" : ""}
-            {formatQuantity(deviation)} ({formatDeviationPct(deviationPct)})
-          </span>
-          <div>
-            <StatusBadge status={classification} tone={pmStatusTone(classification)} className="mt-1" />
-          </div>
-        </>
-      ),
-    },
-    { header: "Surveyed By", cell: ({ entry }) => entry.surveyedByName || "—" },
-    {
-      header: "Status",
-      mobile: "aside",
-      cell: ({ entry }) => (
-        <StatusBadge status={entry.status} />
-      ),
-    },
-    {
-      header: "Due",
-      cell: ({ entry }) => {
-        const due = toDateSafe(entry.deadline);
-        return (
-          <div className="text-xs text-muted-foreground">
-            {due ? (
-              <span className="flex items-center gap-1">
-                <Clock className="h-3 w-3" />
-                {due.toLocaleDateString()}
-              </span>
-            ) : (
-              "—"
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      header: "Actions",
-      align: "right",
-      mobile: "footer",
-      cell: ({ entry }) => {
-        const mayAct = user ? canActOnSurveyEntry(entry, user.id) : false;
-        return mayAct ? (
-          <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto sm:gap-1">
-            {allowedActions.map((action) => (
-              <Button
-                key={action}
-                size="sm"
-                variant={action === "Approve" ? "default" : "outline"}
-                onClick={() => {
-                  setPending({ entry, action });
-                  setComment("");
-                }}
-              >
-                {action}
-              </Button>
-            ))}
-          </div>
-        ) : (
-          <span className="text-xs text-muted-foreground">Not assigned to you</span>
-        );
-      },
-    },
-  ];
-
-  if (isAuthLoading || isResolving || (isLoading && canViewModule)) {
+  if (isAuthLoading || isResolving || register.isLoading) {
     return <SurveyLoadingState />;
   }
 
-  if (!canViewModule) {
-    return <SurveyAccessDenied description="You do not have permission to access the Survey module." />;
-  }
-
-  if (notFound) {
+  if (!canView) {
     return (
-      <SurveyProjectNotFound
-        description="Return to Project Management and choose a project before opening Survey."
-        href="/project-management"
-      />
+      <SurveyAccessDenied description="You do not have permission to view surveys. Ask an administrator to give you access." />
     );
   }
 
-  if (!step) {
+  if (!failed && notFound) {
+    return <SurveyProjectNotFound description="Choose a project to see its surveys." href="/project-management" />;
+  }
+
+  const loadErrors = [register.entriesError, register.stepsError].filter(Boolean);
+  const loadError = failed ? (
+    <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+  ) : loadErrors.length ? (
+    <PmLoadError
+      message={loadErrors.join(" ")}
+      onRetry={() => void register.reload()}
+      retrying={register.isRefreshing}
+    />
+  ) : null;
+
+  const crumbs = surveyTrail({ context, projectName });
+  const bareHeader = (
+    <PageHeader
+      title="Survey stage"
+      icon={GitMerge}
+      breadcrumbs={crumbs}
+      backHref={context.surveyHref()}
+      backLabel="Back to Survey"
+    />
+  );
+
+  // Without the entries or the stages there is no saying what waits here.
+  if (failed || !register.entriesKnown || !register.stepsKnown) {
     return (
       <SurveyPageShell>
-        <PageHeader
-          title="Stage not found"
-          description="This stage is no longer part of the survey workflow."
+        {bareHeader}
+        {loadError}
+      </SurveyPageShell>
+    );
+  }
+
+  if (!stage) {
+    return (
+      <SurveyPageShell>
+        {bareHeader}
+        {loadError}
+        <PmStateCard
           icon={GitMerge}
-          backHref={context.surveyHref()}
-          backLabel="Back to Survey"
+          title="This stage is no longer in the workflow"
+          text="It was removed from the approval workflow. The Survey dashboard shows the stages there are now."
+          action={
+            <Button asChild variant="outline">
+              <Link href={context.surveyHref()}>Open Survey</Link>
+            </Button>
+          }
         />
-        <Card className="border-border/60">
-          <CardHeader>
-            <CardTitle>Stage removed</CardTitle>
-            <CardDescription>
-              It may have been deleted in Workflow Configuration. Open the Survey hub to see the
-              current stages.
-            </CardDescription>
-          </CardHeader>
-        </Card>
       </SurveyPageShell>
     );
   }
 
   return (
     <SurveyPageShell>
-      <PageHeader
-        title={step.name}
-        description={
-          step.description ||
-          (projectName ? `Survey entries awaiting ${step.name} for ${projectName}.` : `Survey entries awaiting ${step.name}.`)
+      <StageDesk<SurveyDeskRow>
+        back={{ href: context.surveyHref(), label: "Back to Survey" }}
+        crumbs={crumbs}
+        stage={stage}
+        stageIndex={stageIndex}
+        steps={steps.map((step) => step.name)}
+        raiseLabel="Record survey"
+        nouns={{ one: "survey", many: "surveys" }}
+        log={{ href: context.surveyHref("log"), label: "Survey register" }}
+        create={canRecord ? { href: context.surveyHref("record"), label: "Record a survey" } : undefined}
+        userId={userId}
+        people={users}
+        waiting={waiting}
+        done={done}
+        columns={COLUMNS}
+        searchText={({ entry }) =>
+          [entry.boqSlNo, entry.description, entry.surveyedByName, entry.status].map((value) => value ?? "").join(" ")
         }
-        icon={GitMerge}
-        backHref={context.surveyHref()}
-        backLabel="Back to Survey"
+        searchPlaceholder="Search item or surveyor"
+        figure={(mine) => ({
+          label: "BOQ value with you",
+          value: formatCurrency(
+            mine.reduce((sum, { entry }) => sum + toNumber(entry.boqQty) * toNumber(entry.budgetPrice), 0),
+          ),
+          detail: "at budget price",
+        })}
+        onReview={choices.length ? ({ entry }) => setReviewing(entry) : undefined}
+        onDetails={({ entry }) => setOpened([entry])}
+        onAssign={canAssign ? ({ entry }) => setAssigning(entry) : undefined}
+        notice={loadError}
       />
 
-
-      <PmDataList
-        rows={stageEntries.map((entry) => ({
-          id: entry.id,
-          entry,
-          ...classifySurveyDeviation(entry.surveyedQty, entry.boqQty, tolerancePct, plausibilityPct),
-        }))}
-        columns={columns}
-        empty={
-          <PmEmptyState
-            icon={GitMerge}
-            title="Nothing waiting at this stage"
-            description="Surveys submitted from Record Survey will appear here."
-          />
-        }
-      />
-
-      <Dialog open={Boolean(pending)} onOpenChange={(open) => !open && setPending(null)}>
-        <DialogContent className={PM_DIALOG.content}>
-          <DialogHeader className={PM_DIALOG.header}>
-            <DialogTitle>{pending?.action} survey</DialogTitle>
-            <DialogDescription>
-              {pending ? `${pending.entry.boqSlNo} — ${pending.entry.description}` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <div className={cn(PM_DIALOG.body, "py-2")}>
-            <p className="text-sm">
-              Surveyed quantity:{" "}
-              <span className="font-medium">
-                {pending ? formatQuantity(pending.entry.surveyedQty) : ""} {pending?.entry.unit}
-              </span>{" "}
-              against a BOQ quantity of {pending ? formatQuantity(pending.entry.boqQty) : ""}.
-            </p>
-            {pending?.action === "Approve" && step && steps[steps.length - 1]?.id === step.id && (
-              <p className="rounded-md bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                This is the final step — approving writes the surveyed quantity onto the BOQ item.
-              </p>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="survey-action-comment">Comment</Label>
-              <Textarea
-                id="survey-action-comment"
-                placeholder="Optional notes for the audit trail..."
-                value={comment}
-                onChange={(event) => setComment(event.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter className={PM_DIALOG.footer}>
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button onClick={handleAct} disabled={isActing}>
-              {isActing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-              Confirm {pending?.action}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {reviewing ? (
+        <StageReviewDialog
+          key={reviewing.id}
+          title={`Survey of ${reviewing.boqSlNo || "a BOQ item"}`}
+          description={reviewing.description}
+          choices={choices}
+          onConfirm={(choice, comment) => decide(reviewing, choice, comment)}
+          onClose={() => setReviewing(null)}
+        >
+          <SurveyEntryFacts entry={reviewing} limits={limits} />
+          <section>
+            <h3 className="mb-3 text-sm font-semibold">What has happened</h3>
+            <SurveyEntryTrail entry={reviewing} />
+          </section>
+        </StageReviewDialog>
+      ) : null}
+      <SurveyEntryDialog entries={opened} limits={limits} onClose={() => setOpened(null)} />
+      {assigning ? (
+        <SurveyAssign
+          key={assigning.id}
+          entry={assigning}
+          steps={steps}
+          context={context}
+          projectName={projectName}
+          onClose={() => setAssigning(null)}
+          onChanged={() => void register.reload()}
+        />
+      ) : null}
     </SurveyPageShell>
   );
 }

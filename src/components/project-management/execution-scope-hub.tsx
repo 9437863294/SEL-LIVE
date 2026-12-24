@@ -18,13 +18,15 @@
  * common denominator, and where a register is empty a figure reads "—", never 0%.
  */
 
+import { useContext } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { PageHeader } from "@/components/shared/page-header";
+import { PageHeader, PageHeaderRendererContext } from "@/components/shared/page-header";
+import { PmModuleDenied } from "@/components/project-management/pm-module-denied";
 import { EXECUTION_HUB_THEMES, type ExecutionHubScope } from "./execution-hub/hub-shared";
 import { useExecutionHubData } from "./execution-hub/use-execution-hub-data";
 import { HubHero } from "./execution-hub/hub-hero";
@@ -38,6 +40,7 @@ export function ExecutionScopeHub({ scope }: { scope: ExecutionHubScope }) {
   const mappingId = searchParams?.get("project") ?? "";
   const data = useExecutionHubData(scope, mappingId);
   const theme = EXECUTION_HUB_THEMES[scope];
+  const isThemed = useContext(PageHeaderRendererContext) !== null;
 
   if (data.isResolving) {
     return (
@@ -53,6 +56,8 @@ export function ExecutionScopeHub({ scope }: { scope: ExecutionHubScope }) {
   }
 
   if (!data.canView) {
+    // Erection keeps the card it had: it is outside the module's theme.
+    if (isThemed) return <PmModuleDenied title={theme.title} icon={theme.icon} />;
     return (
       <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
         <PageHeader title={theme.title} icon={theme.icon} />
@@ -107,30 +112,26 @@ export function ExecutionScopeHub({ scope }: { scope: ExecutionHubScope }) {
 
       <HubRegisterTiles data={data} />
 
-      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="min-w-0 space-y-5">
-          {data.towers ? (
-            <HubTowerLineCard line={data.towers} href={data.links.towerProgress} isLoading={data.isLoading} />
-          ) : null}
-          <HubProgressCurve
-            scope={scope}
-            points={data.curve.points}
-            hasData={data.curve.hasData}
-            isLoading={data.isLoading}
-            rangeKey={data.curve.rangeKey}
-            onRangeChange={data.curve.setRangeKey}
-          />
-        </div>
+      <HubRail
+        scope={scope}
+        isLoading={data.isLoading}
+        todaySnapshot={data.todaySnapshot}
+        attention={data.attention}
+        subcontractors={data.subcontractors}
+        subcontractorsHref={data.links.subcontractors}
+      />
 
-        <HubRail
-          scope={scope}
-          isLoading={data.isLoading}
-          todaySnapshot={data.todaySnapshot}
-          attention={data.attention}
-          subcontractors={data.subcontractors}
-          subcontractorsHref={data.links.subcontractors}
-        />
-      </div>
+      {data.towers ? (
+        <HubTowerLineCard line={data.towers} href={data.links.towerProgress} isLoading={data.isLoading} />
+      ) : null}
+      <HubProgressCurve
+        scope={scope}
+        points={data.curve.points}
+        hasData={data.curve.hasData}
+        isLoading={data.isLoading}
+        rangeKey={data.curve.rangeKey}
+        onRangeChange={data.curve.setRangeKey}
+      />
     </main>
   );
 }

@@ -134,11 +134,31 @@ export interface InspectionCallItem {
   /** Quantity that passed. Entered when the result is recorded; absent until then. */
   acceptedQty?: number;
   status: InspectionItemStatus;
+  /** The day this line was inspected. A call recorded in parts has one per part. */
+  inspectionDate?: string;
   punchItems?: PunchItem[];
   /** Serials of the accepted units, where the item is serial-tracked. */
   serials?: string[];
   reportDocumentId?: string;
   remarks?: string;
+  /**
+   * The approval this line's result waits in (`inspectionResultApprovals`). Emptied when the result
+   * is refused, so that the line can be recorded again; kept once it is approved.
+   */
+  approvalId?: string;
+  /** The rejected quantity this line offers again. Absent on a first offer. */
+  rework?: InspectionRework;
+}
+
+/** Whether the material rejected before was put right, or other material takes its place. */
+export const REWORK_KINDS = ["Reworked", "Replaced"] as const;
+export type ReworkKind = (typeof REWORK_KINDS)[number];
+
+/** The link from a line to the rejected line it offers again. */
+export interface InspectionRework {
+  itemId: string;
+  callNumber: string;
+  kind: ReworkKind;
 }
 
 /**
@@ -159,6 +179,8 @@ export interface InspectablePoLine {
   orderedQty: number;
   /** Approved MC quantity — the ceiling on what may ever be offered. */
   mcApprovedQty: number;
+  /** The order's rate, for approver rules that go by value. */
+  rate?: number;
 }
 
 /* ── The ledger ─────────────────────────────────────────────────────────────────────────────── */
@@ -204,6 +226,10 @@ const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 export const inspectionPoLineKey = (poId: string, poLineId: string): string =>
   `${poId}::${poLineId}`;
 
+/** Whether a line has its result. */
+export const isDecidedInspectionItem = (item: Pick<InspectionCallItem, "status">): boolean =>
+  ACCEPTED_ITEM_STATUSES.has(item.status) || item.status === "Failed";
+
 /** Rejected quantity on a decided item. Derived, never stored, so the two cannot drift. */
 export function rejectedQtyOf(item: Pick<InspectionCallItem, "offeredQty" | "acceptedQty" | "status">): number {
   if (item.status !== "Failed" && !ACCEPTED_ITEM_STATUSES.has(item.status)) return 0;
@@ -213,19 +239,19 @@ export function rejectedQtyOf(item: Pick<InspectionCallItem, "offeredQty" | "acc
 /**
  * How one inspection item counts, given its own status and its call's.
  *
- * A cancelled call voids its items whatever they say — otherwise a passed line on a cancelled
- * call would keep consuming cleared quantity nobody can use.
+ * The line is asked before its call: a result stands whatever became of the rest of the call. Only
+ * a line still waiting is voided when its call is cancelled.
  */
 function classifyInspectionItem(
   item: Pick<InspectionCallItem, "status">,
   call: Pick<InspectionCall, "status">,
 ): "decided" | "reserved" | "draft" | "void" {
-  if (VOID_CALL_STATUSES.has(call.status)) return "void";
   if (item.status === "Cancelled") return "void";
   // Passed, Passed with Punch Items and Failed are one case for the ledger: the accepted
   // quantity consumes cleared balance and the remainder returns for rework. A Failed item is
   // simply one where the accepted quantity is zero.
-  if (ACCEPTED_ITEM_STATUSES.has(item.status) || item.status === "Failed") return "decided";
+  if (isDecidedInspectionItem(item)) return "decided";
+  if (VOID_CALL_STATUSES.has(call.status)) return "void";
   if (call.status === "Draft") return "draft";
   if (RESERVING_CALL_STATUSES.has(call.status) && RESERVING_ITEM_STATUSES.has(item.status)) {
     return "reserved";
@@ -534,6 +560,25 @@ export function deriveInspectionCallStatus(
   if (decided.length === 0) return "Called";
   if (decided.length === live.length) return "Completed";
   return "Partially Inspected";
+}
+
+/**
+ * Calls as they read today, whatever an earlier version of the screens stored.
+ *
+ * One stored as cancelled that still holds lines with a result reads as "Completed": what was
+ * accepted on them counts, in the ledger and in the stored balance, and the rest of its lines are
+ * cancelled. Nothing is written, and a call that needs no correction comes back as the same object.
+ */
+export function settleInspectionCalls<Call extends Pick<InspectionCall, "id" | "status">>(
+  calls: readonly Call[],
+  items: readonly Pick<InspectionCallItem, "callId" | "status">[],
+): Call[] {
+  const inspected = new Set(items.filter(isDecidedInspectionItem).map((item) => item.callId));
+  return calls.map((call) =>
+    VOID_CALL_STATUSES.has(call.status) && inspected.has(call.id)
+      ? { ...call, status: "Completed" as const }
+      : call,
+  );
 }
 
 /* ── Concurrency guard ──────────────────────────────────────────────────────────────────────── */

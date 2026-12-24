@@ -11,124 +11,149 @@
  * actually being looked at. This matches the scaling note already recorded in
  * docs/project-management-readiness.md.
  *
- * This file is the container: permissions, the two Firestore reads and the back arrow. The screen
+ * This file is the container: permissions, the two Firestore reads and the page header. The screen
  * itself is `ProjectsRegisterView`, which takes all of it as props.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { ShieldAlert } from "lucide-react";
-import { collection, getDocs } from "firebase/firestore";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { FolderKanban, Link2, SlidersHorizontal } from "lucide-react";
+import { collection, getDocsFromServer } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import type { Project } from "@/lib/types";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
-import { useToast } from "@/hooks/use-toast";
 import { PM_PROJECT_COLLECTION, type PmProject } from "@/lib/project-management-projects";
-import {
-  ProjectsRegisterView,
-  type ProjectsRegisterGlobal,
-} from "@/components/project-management/projects-register-view";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { buildProjectRows, type ProjectRegisterGlobal } from "@/lib/project-management-projects-register";
+import { PageHeader } from "@/components/shared/page-header";
+import { PmAccessDenied, PmLoadError } from "@/components/project-management/pm-page-states";
+import { ProjectsRegisterView } from "@/components/project-management/projects-register-view";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const MODULE_NAME = "Project Management";
 
 export default function ProjectRegisterPage() {
   const { can, canReachPmProject, isLoading: isAuthLoading } = useAuthorization();
-  const { toast } = useToast();
   const back = useBackNavigation("/project-management", { fallbackLabel: "Back to Project Management" });
   const canView = can("View Module", MODULE_NAME);
   const canManage = can("View", `${MODULE_NAME}.Project Mappings`);
   const canOpenSettings = can("View", `${MODULE_NAME}.Settings`);
 
-  const [projects, setProjects] = useState<PmProject[]>([]);
-  const [globalProjects, setGlobalProjects] = useState<Map<string, ProjectsRegisterGlobal>>(new Map());
-  const [isLoading, setIsLoading] = useState(true);
+  /** Null until read once; a later read that fails leaves what was read before on screen. */
+  const [projects, setProjects] = useState<PmProject[] | null>(null);
+  const [globals, setGlobals] = useState<ReadonlyMap<string, ProjectRegisterGlobal> | null>(null);
+  const [failed, setFailed] = useState({ projects: false, globals: false });
+  const [isFetching, setIsFetching] = useState(true);
+  const [loads, setLoads] = useState(0);
 
-  // `isLoading` starts true and this runs once, so it only ever clears it.
-  const loadData = useCallback(async () => {
-    try {
-      const [pmSnapshot, globalSnapshot] = await Promise.all([
-        getDocs(collection(db, PM_PROJECT_COLLECTION)),
-        // The global project carries the client, contract value and location — this module reads
-        // them but never writes them (that master is shared by several other modules).
-        getDocs(collection(db, "projects")),
-      ]);
-      setProjects(
-        pmSnapshot.docs
-          .map((docSnapshot) => ({ id: docSnapshot.id, ...docSnapshot.data() }) as PmProject)
-          // Only the projects this person holds a Project Management right on.
-          .filter((project) => canReachPmProject(project.globalProjectId))
-          .sort((a, b) => a.projectName.localeCompare(b.projectName)),
-      );
-      setGlobalProjects(
-        new Map(
-          globalSnapshot.docs.map((docSnapshot) => [
-            docSnapshot.id,
-            { id: docSnapshot.id, ...docSnapshot.data() } as Project,
-          ]),
-        ),
-      );
-    } catch (error) {
-      console.error("Failed to load the project register:", error);
-      toast({ title: "Unable to load projects", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [canReachPmProject, toast]);
-
-  // Reading Firestore once is the "sync with an external system" case effects are for; the state is
-  // set after the reads resolve. Without access nothing is read, and the skeleton below only shows
-  // while a permitted read runs.
   useEffect(() => {
     if (isAuthLoading || !canView) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    let isStale = false;
+
+    const loadData = async () => {
+      setIsFetching(true);
+      // The global project carries the client, contract value and location — this module reads them
+      // but never writes them (that master is shared by several other modules). Read apart, so the
+      // register still opens when only the master cannot be read; and from the server, because
+      // offline the browser answers "no records" instead of failing.
+      const [pmResult, globalResult] = await Promise.allSettled([
+        getDocsFromServer(collection(db, PM_PROJECT_COLLECTION)),
+        getDocsFromServer(collection(db, "projects")),
+      ]);
+      if (isStale) return;
+      if (pmResult.status === "fulfilled") {
+        setProjects(
+          pmResult.value.docs
+            .map((docSnapshot) => ({ id: docSnapshot.id, ...docSnapshot.data() }) as PmProject)
+            // Only the projects this person holds a Project Management right on.
+            .filter((project) => canReachPmProject(project.globalProjectId)),
+        );
+      } else {
+        console.error("Failed to load the project register:", pmResult.reason);
+      }
+      if (globalResult.status === "fulfilled") {
+        setGlobals(
+          new Map(
+            globalResult.value.docs.map((docSnapshot) => [docSnapshot.id, docSnapshot.data() as ProjectRegisterGlobal]),
+          ),
+        );
+      } else {
+        console.error("Failed to load the global projects for the register:", globalResult.reason);
+      }
+      setFailed({ projects: pmResult.status === "rejected", globals: globalResult.status === "rejected" });
+      setIsFetching(false);
+    };
+
     void loadData();
-  }, [canView, isAuthLoading, loadData]);
+    return () => {
+      isStale = true;
+    };
+  }, [canReachPmProject, canView, isAuthLoading, loads]);
 
-  if (isAuthLoading || (isLoading && canView)) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
-        <Skeleton className="h-28 w-full rounded-3xl" />
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <Skeleton key={index} className="h-20 rounded-[18px]" />
-          ))}
-        </div>
-        <Skeleton className="h-96 w-full rounded-2xl" />
-      </main>
+  const rows = useMemo(() => buildProjectRows(projects ?? [], globals), [projects, globals]);
+
+  const page = (body: ReactNode) => (
+    <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
+      <PageHeader
+        title="Projects"
+        icon={FolderKanban}
+        breadcrumbs={[{ label: MODULE_NAME, href: "/project-management" }]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+        actions={
+          canOpenSettings || canManage ? (
+            <>
+              {canOpenSettings ? (
+                <Button variant="outline" asChild>
+                  <Link href="/project-management/settings">
+                    <SlidersHorizontal className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Settings
+                  </Link>
+                </Button>
+              ) : null}
+              {canManage ? (
+                <Button asChild>
+                  <Link href="/project-management/settings/projects">
+                    <Link2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Manage projects
+                  </Link>
+                </Button>
+              ) : null}
+            </>
+          ) : undefined
+        }
+      />
+      {body}
+    </main>
+  );
+
+  if (!isAuthLoading && !canView) return page(<PmAccessDenied what="view Project Management projects" />);
+
+  if (isAuthLoading || (projects === null && !failed.projects)) {
+    return page(
+      <div role="status" aria-label="Loading projects" className="space-y-4">
+        <Skeleton className="h-[6.75rem] rounded-2xl sm:h-14" />
+        <Skeleton className="h-10 rounded-md" />
+        <Skeleton className="h-96 rounded-lg" />
+      </div>,
     );
   }
 
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view this module.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  return (
-    <ProjectsRegisterView
-      projects={projects}
-      globalProjects={globalProjects}
-      canManage={canManage}
-      canOpenSettings={canOpenSettings}
-      back={back}
-    />
+  return page(
+    <>
+      {failed.projects || failed.globals ? (
+        <PmLoadError
+          message={
+            failed.projects
+              ? "The projects could not be loaded. Check your connection and try again."
+              : "Clients, contract values and locations could not be loaded. The rest of the list is complete."
+          }
+          retrying={isFetching}
+          onRetry={() => setLoads((count) => count + 1)}
+        />
+      ) : null}
+      {projects ? <ProjectsRegisterView rows={rows} canManage={canManage} /> : null}
+    </>,
   );
 }

@@ -1,48 +1,54 @@
 "use client";
 
+/** The drawings on the days they are planned to start and end, and the day each was approved. */
+
 import { useMemo } from "react";
-import { getMdlRollup, type MdlRow } from "@/lib/mdl";
+import { AlertTriangle, Check, Flag, Play } from "lucide-react";
+import type { DrawingItemRow } from "@/components/project-management/mdl-drawing-details";
 import WorkplanCalendar, { type WorkplanCalendarEvent } from "@/components/project-management/workplan-calendar";
+import { plannedUnits, unitLabel } from "@/lib/project-management-mdl-register";
+
+const COLOURS = {
+  start: "bg-sky-600",
+  end: "bg-amber-600",
+  overdue: "bg-rose-600",
+  approved: "bg-emerald-600",
+} as const;
 
 const LEGEND = [
-  { label: "Planned start", colorClass: "bg-blue-500" },
-  { label: "Planned due", colorClass: "bg-amber-500" },
-  { label: "Overdue", colorClass: "bg-red-500" },
-  { label: "Approved", colorClass: "bg-emerald-500" },
+  { label: "Planned start", colorClass: COLOURS.start, icon: Play },
+  { label: "Planned end", colorClass: COLOURS.end, icon: Flag },
+  { label: "Overdue", colorClass: COLOURS.overdue, icon: AlertTriangle },
+  { label: "Approved", colorClass: COLOURS.approved, icon: Check },
 ];
 
 export default function MdlWorkplanCalendar({
-  rows,
-  onSelectItem,
+  items,
+  onSelect,
 }: {
-  rows: MdlRow[];
-  onSelectItem: (boqItemId: string) => void;
+  items: DrawingItemRow[];
+  /** With the drawing's id: the item's for its own drawing, `item:sub` for a sub-drawing. */
+  onSelect: (unitId: string) => void;
 }) {
-  const events = useMemo<WorkplanCalendarEvent[]>(() => {
-    const list: WorkplanCalendarEvent[] = [];
-    for (const { item, drawing } of rows) {
-      if (!drawing) continue;
-      // Rolled up so an item with sub-drawings plots the full window its drawings occupy,
-      // not just the parent record's own dates.
-      const rollup = getMdlRollup(drawing);
-      const label = String(item.Description ?? "Untitled drawing");
-      if (rollup.plannedStartDate) {
-        list.push({ id: item.id, date: rollup.plannedStartDate, label, colorClass: "bg-blue-500" });
-      }
-      if (rollup.plannedEndDate) {
-        list.push({
-          id: item.id,
-          date: rollup.plannedEndDate,
-          label,
-          colorClass: rollup.overdue ? "bg-red-500" : "bg-amber-500",
-        });
-      }
-      if (rollup.approveDate) {
-        list.push({ id: item.id, date: rollup.approveDate, label, colorClass: "bg-emerald-500" });
-      }
-    }
-    return list;
-  }, [rows]);
+  const events = useMemo<WorkplanCalendarEvent[]>(
+    () =>
+      plannedUnits(items).flatMap((unit) => {
+        const entry = { id: unit.id, label: unitLabel(unit), detail: unit.sub ? unit.item : undefined };
+        return [
+          { ...entry, date: unit.plannedStartDate, colorClass: COLOURS.start },
+          { ...entry, date: unit.plannedEndDate, colorClass: unit.overdue ? COLOURS.overdue : COLOURS.end },
+          { ...entry, date: unit.approveDate, colorClass: COLOURS.approved },
+        ].filter(({ date }) => date);
+      }),
+    [items],
+  );
 
-  return <WorkplanCalendar events={events} onSelectEvent={onSelectItem} legend={LEGEND} />;
+  return (
+    <WorkplanCalendar
+      events={events}
+      onSelectEvent={onSelect}
+      legend={LEGEND}
+      emptyMessage="Set the planned start and end dates of the drawings and they appear here."
+    />
+  );
 }

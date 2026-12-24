@@ -5,30 +5,30 @@
  * checks the caller), the projects to choose from, and the save.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { collection, getDocs } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
-import { PM_PROJECT_COLLECTION } from "@/lib/project-management-projects";
-import type { PmAccessEntry } from "@/lib/project-management-access";
+import { useEffect, useMemo, useState } from "react";
+import { readPmProjectList, type PmProjectRow } from "@/components/project-management/pm-project-list";
+import { auth } from "@/lib/firebase";
+import { withDesignations } from "@/lib/people-directory-client";
+import { diffPmAccess, type PmAccessEntry } from "@/lib/project-management-access";
 import type { PmAccessRegister } from "@/lib/project-management-access-server";
+import { asSavedEntries, type AccessPerson } from "@/lib/project-management-settings-access";
 
 export const PM_ACCESS_BASE_PATH = "/project-management/settings/access";
 export const pmAccessPersonHref = (userId?: string) =>
   userId ? `${PM_ACCESS_BASE_PATH}/person?user=${encodeURIComponent(userId)}` : `${PM_ACCESS_BASE_PATH}/person`;
 
-/** A Project Management project, as the pickers offer it: the mapping's name, the global id. */
-export interface PmAccessProject {
-  /** `projects` doc id — what grants are keyed by. */
-  id: string;
-  name: string;
-  active: boolean;
-}
+export type PmAccessProject = PmProjectRow;
+
+export type AccessRegister = Omit<PmAccessRegister, "people"> & { people: AccessPerson[] };
+
+/** Saved, or why not. */
+export type AccessSaveResult = { saved: true } | { saved: false; message: string };
 
 const API = "/api/project-management/access";
 
-async function authorisedFetch(input: string, init: RequestInit = {}): Promise<Response> {
+async function authorisedFetch(init: RequestInit = {}): Promise<Response> {
   const token = await auth.currentUser?.getIdToken();
-  return fetch(input, {
+  return fetch(API, {
     ...init,
     headers: {
       ...(init.headers ?? {}),
@@ -38,67 +38,123 @@ async function authorisedFetch(input: string, init: RequestInit = {}): Promise<R
   });
 }
 
-const errorFrom = async (response: Response) => {
+/** A refusal in words that can be shown as they are. */
+class AccessRefusal extends Error {}
+
+/** The server says itself why it refused something; a fault, or a permission's key, says nothing to the reader. */
+const refusalFrom = async (response: Response, denied: string, failed: string) => {
   const body = (await response.json().catch(() => null)) as { error?: string } | null;
-  return body?.error || `The server answered ${response.status}.`;
+  const said = body?.error ?? "";
+  if (response.status >= 500 || !said) return new AccessRefusal(failed);
+  return new AccessRefusal(/permission on .+ is required/i.test(said) ? denied : said);
 };
 
+const LOAD_FAILED = "Who has access could not be loaded. Check your connection and try again.";
+const SAVE_FAILED = "The access could not be saved. Check your connection and try again.";
+
+async function readRegister(): Promise<AccessRegister> {
+  const response = await authorisedFetch();
+  if (!response.ok) {
+    throw await refusalFrom(response, "You do not have permission to see who has access.", LOAD_FAILED);
+  }
+  const register = (await response.json()) as AccessRegister;
+  // The logins know a name and an email; the code and the designation are HR's.
+  const named = await withDesignations(register.people);
+  return {
+    ...register,
+    people: register.people.map((person, index) => ({
+      ...person,
+      employeeNo: named[index].employeeNo,
+      designation: named[index].designation || person.designation,
+      department: named[index].department || person.department,
+    })),
+  };
+}
+
 export function usePmAccess(enabled: boolean) {
-  const [register, setRegister] = useState<PmAccessRegister | null>(null);
+  /** Null until it has been read. */
+  const [register, setRegister] = useState<AccessRegister | null>(null);
   const [projects, setProjects] = useState<PmAccessProject[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const reload = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const [response, mappings] = await Promise.all([
-        authorisedFetch(API),
-        getDocs(collection(db, PM_PROJECT_COLLECTION)),
-      ]);
-      if (!response.ok) throw new Error(await errorFrom(response));
-      setRegister((await response.json()) as PmAccessRegister);
-
-      // One row per company project: a project mapped twice is still one place to grant access.
-      const byId = new Map<string, PmAccessProject>();
-      for (const mapping of mappings.docs) {
-        const data = mapping.data();
-        const id = String(data.globalProjectId ?? "");
-        if (!id) continue;
-        const active = data.status === "Active";
-        const existing = byId.get(id);
-        if (!existing || (active && !existing.active)) {
-          byId.set(id, { id, name: String(data.projectName || data.globalProjectName || id), active });
-        }
-      }
-      setProjects([...byId.values()].sort((a, b) => a.name.localeCompare(b.name)));
-    } catch (loadError) {
-      console.error("Failed to load Project Management access:", loadError);
-      setError(loadError instanceof Error ? loadError.message : "Access could not be loaded.");
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  /** Why the last read failed. */
+  const [failure, setFailure] = useState("");
+  const [isFetching, setIsFetching] = useState(true);
+  const [loads, setLoads] = useState(0);
 
   useEffect(() => {
     if (!enabled) return;
-    // Reading the register once is the "sync with an external system" case effects are for.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void reload();
-  }, [enabled, reload]);
+    let isStale = false;
+    const load = async () => {
+      setIsFetching(true);
+      try {
+        const [nextRegister, nextProjects] = await Promise.all([readRegister(), readPmProjectList()]);
+        if (isStale) return;
+        setRegister(nextRegister);
+        setProjects(nextProjects);
+        setFailure("");
+      } catch (error) {
+        if (isStale) return;
+        console.error("Failed to load Project Management access:", error);
+        setFailure(error instanceof AccessRefusal ? error.message : LOAD_FAILED);
+      }
+      setIsFetching(false);
+    };
+    void load();
+    return () => {
+      isStale = true;
+    };
+  }, [enabled, loads]);
 
-  const save = useCallback(
-    async (userId: string, entries: PmAccessEntry[], reason: string) => {
-      const response = await authorisedFetch(API, {
+  /**
+   * Replaces one person's rights with `entries`. That replaces everything given here, so what the
+   * editor started from is sent along: the server refuses (409) when it is no longer what is stored,
+   * instead of undoing somebody else's change without a word.
+   */
+  const save = async (person: AccessPerson, entries: PmAccessEntry[], reason: string): Promise<AccessSaveResult> => {
+    try {
+      const response = await authorisedFetch({
         method: "POST",
-        body: JSON.stringify({ userId, entries, reason }),
+        body: JSON.stringify({ userId: person.userId, entries, reason, expected: person.entries }),
       });
-      if (!response.ok) throw new Error(await errorFrom(response));
-      return (await response.json()) as { added: number; removed: number };
-    },
-    [],
-  );
+      if (!response.ok) {
+        const refusal = await refusalFrom(response, "You do not have permission to change access.", SAVE_FAILED);
+        const now = response.status === 409 ? await readRegister().catch(() => null) : null;
+        if (!now) throw refusal;
+        // The editor compares what was chosen with this, so it now shows the other person's change.
+        setRegister(now);
+        const stored = now.people.find((each) => each.userId === person.userId)?.entries ?? [];
+        const left = diffPmAccess(stored, entries);
+        // What is stored may be this very change: a first try that went through, its answer lost.
+        if (!left.added.length && !left.removed.length) return { saved: true };
+        return {
+          saved: false,
+          message:
+            "Somebody else has just changed this person's access. The list now compares with what they saved: check it, then save again.",
+        };
+      }
+      const saved = asSavedEntries(entries);
+      setRegister(
+        (current) =>
+          current && {
+            ...current,
+            people: current.people.map((each) => (each.userId === person.userId ? { ...each, entries: saved } : each)),
+          },
+      );
+      return { saved: true };
+    } catch (error) {
+      console.error("Failed to save Project Management access:", error);
+      return { saved: false, message: error instanceof AccessRefusal ? error.message : SAVE_FAILED };
+    }
+  };
 
-  return { register, projects, error, isLoading: enabled && isLoading, reload, save };
+  const projectNames = useMemo(() => new Map(projects.map((project) => [project.id, project.name])), [projects]);
+
+  return {
+    register,
+    projects,
+    projectNames,
+    failure,
+    isFetching,
+    retry: () => setLoads((count) => count + 1),
+    save,
+  };
 }

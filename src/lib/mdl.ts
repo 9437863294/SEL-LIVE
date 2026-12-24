@@ -3,8 +3,18 @@ export const MDL_PERMISSION_RESOURCE = "Project Management.MDL";
 // Stored per project, one doc per BOQ item that has MDL = "Yes", keyed by boqItemId.
 export const MDL_COLLECTION = "mdlDrawings";
 
-export const MDL_REVISION_ROUNDS = ["R0", "R1", "R2", "R3"] as const;
+// Every record carries the first four rounds; the later ones are added to it one by one, when a
+// drawing is sent back that often.
+export const MDL_REVISION_ROUNDS = ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"] as const;
 export type MdlRevisionRound = (typeof MDL_REVISION_ROUNDS)[number];
+export const MDL_STANDARD_ROUNDS = 4;
+
+// A round's place in the order they are made. One this app does not offer goes after those it does,
+// by its number.
+export const mdlRoundPlace = (round: string): number => {
+  const place = MDL_REVISION_ROUNDS.indexOf(round as MdlRevisionRound);
+  return place >= 0 ? place : MDL_REVISION_ROUNDS.length + (Number(round.replace(/\D/g, "")) || 0);
+};
 
 export const MDL_REVISION_STATUSES = [
   "Pending",
@@ -32,7 +42,7 @@ export const isRevisionRejected = (revision?: MdlRevision): boolean =>
   revision?.status === "Rejected" || revision?.status === "Resubmission Required";
 
 // R0 is always open; each later round only unlocks once the round before it was rejected —
-// i.e. submissions cascade R0 -> R1 -> R2 -> R3 only as each prior drawing gets kicked back.
+// i.e. submissions cascade R0 -> R1 -> R2 and on only as each prior drawing gets kicked back.
 export function isRevisionUnlocked(revisions: MdlRevision[], round: MdlRevisionRound): boolean {
   const index = MDL_REVISION_ROUNDS.indexOf(round);
   if (index <= 0) return true;
@@ -60,6 +70,10 @@ export interface MdlVendorCollection {
   remark?: string;
   receivedBy?: string;
   receivedByName?: string;
+  // On a replacement: the last round that had gone to the client when it came in. It is the copy to
+  // review and submit until a later round is used. Absent on a first copy, and on replacements
+  // recorded before this was kept.
+  afterRound?: MdlRevisionRound;
 }
 
 // Recorded when a review sends the drawing back past us to the vendor: the client rejected it
@@ -175,8 +189,8 @@ export function earliestSubmissionDate(revisions: MdlRevision[]): string | undef
   return dates.reduce((earliest, current) => (current < earliest ? current : earliest));
 }
 
-export const emptyRevisions = (): MdlRevision[] =>
-  MDL_REVISION_ROUNDS.map((round) => ({ round, submissionDate: "", comments: "", commentsDate: "" }));
+export const emptyRevisions = (count: number = MDL_STANDARD_ROUNDS): MdlRevision[] =>
+  MDL_REVISION_ROUNDS.slice(0, count).map((round) => ({ round, submissionDate: "", comments: "", commentsDate: "" }));
 
 export const mdlOverallStatusStyles: Record<MdlOverallStatus, string> = {
   Pending: "bg-muted text-muted-foreground",
@@ -332,7 +346,8 @@ export function getMdlRollup(drawing?: MdlDrawing, today: Date = new Date()): Md
 //   Planned           the drawing is on the checklist; no purchase order placed for the item yet
 //   Awaiting Vendor   a PO is placed, so the vendor owes us this drawing — collect it on the
 //                     Drawing page
-//   Ready for Review  collected from the vendor, waiting for us to review and submit to client
+//   Ready for Review  collected from the vendor, waiting for us to review and submit to client;
+//                     the same again when a replacement comes in
 //   With Client       submitted to the client under at least one revision round
 //   Approved          the client cleared it (with or without comments)
 //   Rejected          the client kicked it back and it needs a fresh round
@@ -352,6 +367,20 @@ type MdlDrawingProgress = Pick<
   "status" | "revisions" | "collection" | "recollectionRequested"
 >;
 
+// Whether the copy held from the vendor is newer than anything the client has seen: it came in
+// after the last round was sent back, and waits to be reviewed and submitted in its turn. A
+// replacement says which round it came after; one recorded before that was kept goes by its dates.
+export function holdsVendorReplacement(
+  sub: Partial<Pick<MdlSubDrawing, "status" | "revisions" | "collection">>,
+): boolean {
+  const { collection } = sub;
+  const last = getLatestRevision(sub.revisions ?? []);
+  if (!collection?.receivedOn || !last || isMdlApproved(sub.status)) return false;
+  if (collection.afterRound) return mdlRoundPlace(last.round) <= mdlRoundPlace(collection.afterRound);
+  const wasSentBack = isRevisionRejected(last) || sub.status === "Rejected";
+  return wasSentBack && Boolean(last.submissionDate) && collection.receivedOn > (last.submissionDate ?? "");
+}
+
 export function computeMdlDrawingStage(
   sub: MdlDrawingProgress,
   hasPurchaseOrder: boolean,
@@ -365,6 +394,8 @@ export function computeMdlDrawingStage(
   // A live re-collection request outranks the rejection that caused it: the actionable state is
   // "the vendor owes us a replacement", not "the client said no".
   if (sub.recollectionRequested && hasPurchaseOrder) return "Re-collect from Vendor";
+  // The replacement is in, so the next step is ours again, whatever the client said of the last one.
+  if (!sub.recollectionRequested && holdsVendorReplacement(sub)) return "Ready for Review";
   if (sub.status === "Rejected") return "Rejected";
   if ((sub.revisions ?? []).some(hasRevisionData)) return "With Client";
   if (sub.collection?.receivedOn) return "Ready for Review";
@@ -421,7 +452,7 @@ export function getLatestRevisionAcrossItem(drawing?: MdlDrawing): MdlRevision |
     .filter((revision): revision is MdlRevision => revision != null);
   if (!candidates.length) return null;
   return candidates.reduce((furthest, current) =>
-    MDL_REVISION_ROUNDS.indexOf(current.round) > MDL_REVISION_ROUNDS.indexOf(furthest.round) ? current : furthest,
+    mdlRoundPlace(current.round) > mdlRoundPlace(furthest.round) ? current : furthest,
   );
 }
 

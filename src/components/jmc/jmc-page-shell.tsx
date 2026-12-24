@@ -19,28 +19,16 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { ShieldAlert, type LucideIcon } from "lucide-react";
+import { FolderOpen, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PmLinkCardGrid, PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
+import { PmStateCard } from "@/components/project-management/pm-page-states";
 import { cn } from "@/lib/utils";
 
 /** The rhythm every Project Management screen uses. */
 export const JMC_MAIN_CLASS = "min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6";
 const JMC_MAIN_FLAT_CLASS = "min-h-[calc(100dvh-4rem)] p-4 sm:p-6";
-
-/**
- * JMC's accent, held in one place so the eight screens read as one module. Settings screens use
- * the slate accent Project Management already gives every settings surface.
- */
-export const JMC_GRADIENT = "from-emerald-500 to-green-600";
-export const JMC_SETTINGS_GRADIENT = "from-slate-500 to-slate-700";
 
 /** The standard main wrapper, so callers never re-type the rhythm classes. */
 export function JmcPageShell({
@@ -70,11 +58,11 @@ export function JmcCardGridLoadingState({ tiles = 6 }: { tiles?: number }) {
   return (
     <main className={JMC_MAIN_CLASS}>
       <Skeleton className="h-9 w-64" />
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+      <PmLinkCardGrid>
         {Array.from({ length: tiles }).map((_, index) => (
-          <Skeleton key={index} className="h-16 rounded-xl" />
+          <PmLinkCardSkeleton key={index} />
         ))}
-      </div>
+      </PmLinkCardGrid>
     </main>
   );
 }
@@ -86,15 +74,7 @@ export function JmcAccessDenied({
 }) {
   return (
     <main className={JMC_MAIN_FLAT_CLASS}>
-      <Card>
-        <CardHeader>
-          <CardTitle>Access Denied</CardTitle>
-          <CardDescription>{description}</CardDescription>
-        </CardHeader>
-        <CardContent className="flex justify-center p-8">
-          <ShieldAlert className="h-16 w-16 text-destructive" />
-        </CardContent>
-      </Card>
+      <PmStateCard icon={ShieldAlert} tone="danger" title="Access denied" text={description} />
     </main>
   );
 }
@@ -103,7 +83,7 @@ export function JmcAccessDenied({
 export function JmcProjectNotFound({
   description = "Return to Project Management and choose a project before opening JMC.",
   href = "/project-management/civil",
-  label = "Select Project",
+  label = "Select project",
 }: {
   description?: string;
   href?: string;
@@ -111,86 +91,22 @@ export function JmcProjectNotFound({
 }) {
   return (
     <main className={JMC_MAIN_FLAT_CLASS}>
-      <Card>
-        <CardHeader>
-          <CardTitle>Select a project first</CardTitle>
-          <CardDescription>{description}</CardDescription>
-        </CardHeader>
-        <CardContent>
+      <PmStateCard
+        icon={FolderOpen}
+        title="Select a project first"
+        text={description}
+        action={
           <Button asChild>
             <Link href={href}>{label}</Link>
           </Button>
-        </CardContent>
-      </Card>
+        }
+      />
     </main>
   );
 }
 
 /**
- * A navigation tile, matching the Project Management settings/landing card: a gradient accent
- * strip, a small gradient icon chip, title and description on one line, and a lift on hover.
+ * A card that opens another page of the module: Project Management's own (`pm-link-card.tsx`), which
+ * its main settings hub draws too.
  */
-export function JmcNavCard({
-  title,
-  description,
-  href,
-  icon: Icon,
-  gradient = JMC_GRADIENT,
-  disabled,
-}: {
-  title: string;
-  description: string;
-  href: string;
-  icon: LucideIcon;
-  gradient?: string;
-  disabled?: boolean;
-}) {
-  const card = (
-    <Card
-      className={cn(
-        "h-full overflow-hidden border-border/60 transition-all duration-200",
-        disabled ? "cursor-not-allowed opacity-60" : "hover:-translate-y-0.5 hover:shadow-md",
-      )}
-      aria-disabled={disabled || undefined}
-    >
-      <div className={cn("h-1 w-full bg-gradient-to-r", gradient)} />
-      <CardContent className="flex items-center gap-2.5 p-3">
-        <div
-          className={cn(
-            "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br shadow-sm",
-            gradient,
-          )}
-        >
-          <Icon className="h-4 w-4 text-white" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold leading-tight">{title}</p>
-          <p className="truncate text-xs text-muted-foreground">{description}</p>
-        </div>
-      </CardContent>
-    </Card>
-  );
-
-  if (disabled) {
-    return (
-      <div className="h-full" title="You do not have permission for this" tabIndex={-1}>
-        {card}
-      </div>
-    );
-  }
-
-  return (
-    <Link href={href} className="group h-full no-underline">
-      {card}
-    </Link>
-  );
-}
-
-/** The grid the nav cards sit in — same breakpoints as the Project Management landing page. */
-export function JmcNavCardGrid({ children }: { children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-      {children}
-    </div>
-  );
-}
+export { PmLinkCard as JmcNavCard, PmLinkCardGrid as JmcNavCardGrid } from "@/components/project-management/pm-link-card";

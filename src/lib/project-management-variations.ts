@@ -7,10 +7,13 @@ import type { Timestamp } from "firebase/firestore";
  * so a single query can build one cross-project approval queue, matching how an approver would
  * actually want to work — not project-by-project.
  *
- * On approval, the covered quantity is added to the BOQ item's own `variationApprovedQty` field
+ * A request names the quantity the line needs *in all*. On approval, what that is above the BOQ
+ * quantity and everything approved before is added to the BOQ item's own `variationApprovedQty` field
  * (a plain number on the otherwise-dynamic BOQ item document — see `BoqItem` in `src/lib/types.ts`),
- * which `computeAvailableQty` below adds to the BOQ item's base quantity (surveyed, or stated BOQ
- * quantity if not yet surveyed) when computing how much is left to indent.
+ * so the line stands approved for the quantity asked for. `computeAvailableQty` below adds the field
+ * to the BOQ item's base quantity (surveyed, or stated BOQ quantity if not yet surveyed) when
+ * computing how much is left to indent; `approvedBeyondSurvey` first takes out what the survey
+ * already counts.
  */
 export const VARIATION_COLLECTION = "boqVariations";
 export const VARIATION_PERMISSION_RESOURCE = "Project Management.Variation Orders";
@@ -73,6 +76,20 @@ export function computeAvailableQty(
   consumedQty: number,
 ): number {
   return Math.max(0, baseQty * (1 + tolerancePct / 100) + approvedVariationQty - consumedQty);
+}
+
+/**
+ * The approved extra that still comes on top of a survey. A survey above the BOQ has counted its
+ * excess already, and the variation raised for that excess is for the same quantity: 100 in the BOQ,
+ * surveyed at 120 and approved to 120 is 120, not 140. A survey below the BOQ takes nothing off.
+ */
+export function approvedBeyondSurvey(
+  boqQty: number,
+  surveyedQty: number | null | undefined,
+  approvedVariationQty: number,
+): number {
+  if (surveyedQty == null) return approvedVariationQty;
+  return Math.max(0, approvedVariationQty - Math.max(0, surveyedQty - boqQty));
 }
 
 /**

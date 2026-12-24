@@ -74,6 +74,19 @@ export interface IndentLineRef {
   nonBoq?: boolean;
 }
 
+/**
+ * The lines of an indent document as they are stored, for whatever adds up quantities. An indent from
+ * before an indent could hold several lines names its one BOQ item on the document itself, which is
+ * then its line.
+ */
+export function storedIndentLines(indent: object): Record<string, unknown>[] {
+  const document = indent as Record<string, unknown>;
+  if (!Array.isArray(document.items)) return document.boqItemId ? [document] : [];
+  return (document.items as unknown[]).filter(
+    (line): line is Record<string, unknown> => typeof line === "object" && line !== null,
+  );
+}
+
 /** How RFQ and PO tell one indent line from another within its indent. */
 export const indentLineKey = (line: IndentLineRef): string => line.lineId || line.boqItemId || "";
 

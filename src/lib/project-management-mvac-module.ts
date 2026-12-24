@@ -76,12 +76,22 @@ export const PM_MVAC_DEFAULT_STEPS: WorkflowStep[] = [
   },
 ];
 
-/** A link to an MVAC screen, carrying the project on. Mirrors `jmcTabHref`. */
+/** A link to an MVAC screen, carrying the project on. Without one, the screen itself asks for a project. */
 export const mvacTabHref = (path: string, mappingId: string): string => {
-  if (!mappingId) return "#";
   const base = path ? `${PM_MVAC_BASE_PATH}/${path}` : PM_MVAC_BASE_PATH;
-  return `${base}?project=${encodeURIComponent(mappingId)}`;
+  return mappingId ? `${base}?project=${encodeURIComponent(mappingId)}` : base;
 };
+
+/** The register, opened on one certificate; `decide` opens the entry of what was accepted as well. */
+export const mvacDocumentHref = (
+  mappingId: string,
+  docId: string,
+  open: "focus" | "decide" = "focus",
+): string => `${mvacTabHref("documents", mappingId)}&${open}=${encodeURIComponent(docId)}`;
+
+/** One certificate for paper. */
+export const mvacPrintHref = (mappingId: string, docId: string): string =>
+  mvacTabHref(`documents/${encodeURIComponent(docId)}/print`, mappingId);
 
 /** A stage page's path, from its configured step id. */
 export const mvacStagePath = (stepId: string): string => `stage/${stepId}`;

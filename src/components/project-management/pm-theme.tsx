@@ -5,8 +5,10 @@
  *
  * Some screens drew the band themselves, each in its own colour, and the rest used the app's plain
  * page header, so moving through the module looked like changing applications. The module's layout
- * mounts this instead of each page choosing: it draws `PageHeader` as the band and gives every
- * `HeroBand` one colouring. New pages need nothing — use `PageHeader` as anywhere else.
+ * mounts this instead of each page choosing: it draws `PageHeader` as the band, gives every
+ * `HeroBand` one colouring, and marks the screens for the module's own layout rules
+ * (`[data-pm-theme]` in `styles/module-shell.css`). New pages need nothing — use `PageHeader` as
+ * anywhere else.
  *
  * Daily Progress and Erection (with Tower Progress) are left exactly as they are: the user asked for
  * no change there (2026-12-23). To bring one in, take its path out of `UNTHEMED_ROOTS`.
@@ -26,6 +28,7 @@ import {
   type HeroCrumb,
 } from "@/components/project-management/hero-band";
 import { PmProjectScopeContext } from "@/hooks/pm-project-scope-context";
+import { ReturnFocusContext } from "@/hooks/use-return-focus";
 import { cn } from "@/lib/utils";
 
 const UNTHEMED_ROOTS = ["/project-management/dpr", "/project-management/erection"];
@@ -96,18 +99,27 @@ function PmPageHeaderBand({
         badge={badge}
         meta={facts}
         actions={actions}
-        actionsClassName="page-header-actions pm-band-actions w-full print:hidden sm:ml-auto sm:w-auto sm:max-w-full sm:shrink sm:justify-end"
+        actionsClassName="pm-band-actions w-full print:hidden sm:ml-auto sm:w-auto sm:max-w-full sm:shrink sm:justify-end"
       />
     </header>
   );
 }
 
+const renderPageHeaderBand = (props: PageHeaderProps) => <PmPageHeaderBand {...props} />;
+
 export function PmThemeProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "";
   const themed = !UNTHEMED_ROOTS.some((root) => pathname === root || pathname.startsWith(`${root}/`));
   return (
-    <PageHeaderRendererContext.Provider value={themed ? PmPageHeaderBand : null}>
-      <HeroBandColourContext.Provider value={themed ? "violet" : null}>{children}</HeroBandColourContext.Provider>
+    <PageHeaderRendererContext.Provider value={themed ? renderPageHeaderBand : null}>
+      <HeroBandColourContext.Provider value={themed ? "violet" : null}>
+        <ReturnFocusContext.Provider value={themed}>
+          {/* The marker takes no part in the layout. */}
+          <div data-pm-theme={themed ? "" : undefined} className="contents">
+            {children}
+          </div>
+        </ReturnFocusContext.Provider>
+      </HeroBandColourContext.Provider>
     </PageHeaderRendererContext.Provider>
   );
 }

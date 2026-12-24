@@ -1,78 +1,68 @@
 "use client";
 
-import { useMemo } from "react";
+/**
+ * The Inspections settings: one card for each setting this module owns. The sidebar has a single
+ * Settings entry; the cards are not listed there as well.
+ */
+
 import { useSearchParams } from "next/navigation";
 import { GitMerge, Settings2 } from "lucide-react";
-import { useAuthorization } from "@/hooks/useAuthorization";
 import { useProjectManagementInspectionContext } from "@/components/inspection/use-inspection-host-context";
-import {
-  INSPECTION_SETTINGS_GRADIENT,
-  InspectionAccessDenied,
-  InspectionCardGridLoadingState,
-  InspectionNavCard,
-  InspectionNavCardGrid,
-  InspectionPageShell,
-  InspectionProjectNotFound,
-} from "@/components/inspection/inspection-page-shell";
+import { McNavCard, McNavCardGrid, McPageShell } from "@/components/mc/mc-page-shell";
+import { pageGate } from "@/components/mc/page-gate";
+import { PmFormFieldsCard } from "@/components/project-management/pm-form-fields-card";
+import { PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
 import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { INSPECTION_PERMISSION_RESOURCE } from "@/lib/supply-gates";
 
 export default function InspectionSettingsPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound, projectName } =
-    useProjectManagementInspectionContext(mappingId);
-  const { can, isLoading: authLoading } = useAuthorization();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const project = useProjectManagementInspectionContext(mappingId);
+  const { context, projectName } = project;
+  const back = useBackNavigation(context.inspectionHref(), { fallbackLabel: "Back to Inspections" });
 
-  const canViewPage = useMemo(() => {
-    if (authLoading) return false;
-    try {
-      return can("View Settings", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authLoading, can, context.permissionResource]);
+  const header = (
+    <PageHeader
+      title="Inspection settings"
+      icon={Settings2}
+      breadcrumbs={[{ label: projectName || "Project" }, { label: "Inspections", href: context.inspectionHref() }]}
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+    />
+  );
 
-  if (authLoading || isResolving) {
-    return <InspectionCardGridLoadingState tiles={3} />;
-  }
-
-  if (!canViewPage) {
-    return <InspectionAccessDenied description="You do not have permission to access these settings." />;
-  }
-
-  if (notFound) {
-    return (
-      <InspectionProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its inspection settings."
-        href="/project-management"
-      />
-    );
-  }
+  const gate = pageGate({
+    header,
+    isAuthLoading,
+    allowed: can("View Settings", INSPECTION_PERMISSION_RESOURCE),
+    permission: "open the inspection settings",
+    project,
+    purpose: "open its inspection settings",
+    skeleton: (
+      <McNavCardGrid>
+        <PmLinkCardSkeleton />
+        <PmLinkCardSkeleton />
+      </McNavCardGrid>
+    ),
+  });
+  if (gate) return gate;
 
   return (
-    <InspectionPageShell>
-      <PageHeader
-        title="Inspection Settings"
-        description={
-          projectName
-            ? `Configure how inspection results are approved on ${projectName}.`
-            : "Configure how inspection results are approved."
-        }
-        icon={Settings2}
-        backHref={context.inspectionHref()}
-        backLabel="Back to Inspections"
-      />
-
-
-      <InspectionNavCardGrid>
-        <InspectionNavCard
-          title="Result Workflow"
-          description="Set up the approval stages a passing result must pass before it is recorded."
+    <McPageShell>
+      {header}
+      <McNavCardGrid>
+        <McNavCard
+          title="Approval workflow"
+          description="Whether a result counts at once or goes through approval stages, and who approves at each stage"
           href={context.inspectionHref("settings/workflow-configuration")}
           icon={GitMerge}
-          gradient={INSPECTION_SETTINGS_GRADIENT}
         />
-      </InspectionNavCardGrid>
-    </InspectionPageShell>
+        <PmFormFieldsCard form="inspectionCallNew" projectId={mappingId} />
+      </McNavCardGrid>
+    </McPageShell>
   );
 }

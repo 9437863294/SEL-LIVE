@@ -1,63 +1,76 @@
 "use client";
 
 /**
- * The New / Edit Project wizard of Settings › Manage Projects, after the user's mock-up
- * (`sel-pm-projects-settings`): three steps — Project details, Scope & team, Review & activate —
- * with a gradient header, a step rail (done ✓ / current / upcoming), coloured field labels, inline
- * errors and a review grid.
+ * The New / Edit project wizard of Settings › Manage Projects: three steps — Project details,
+ * Scope & team, Review & activate.
  *
  * Presentational only: no Firestore, no auth. The page passes the data, the Field Control accessor
- * and `onSave`, which runs every rule again (duplicates, timeline, lifecycle transitions) before it
- * writes — the checks here are early warnings, not the gate.
+ * and `onSave`, which runs every rule again on a list it has just read before it writes. The checks
+ * here are the same ones (`project-management-project-form.ts`), shown beside the fields.
+ *
+ * The client and the contract value are the company project's own: the form shows what the one chosen
+ * holds, and a save writes back only what was changed here.
  *
  * Only Project Name and Global Project are needed, for any status, Active included (the user's rule,
  * 2026-11-16). Create works from step 1, so Scope & team and Review can be skipped; the review step
- * lists the details still blank as a reminder, not a block. A later step opens only once Project
- * details passes. Field Control can still make description or dates required.
+ * names the details still blank as a reminder, not a block. A later step opens only once Project
+ * details is right. Field Control can still make the client, the contract value, the description or
+ * the dates required.
  */
 
 import { useMemo, useState, type ReactNode } from "react";
-import {
-  Building2,
-  CalendarCheck,
-  CalendarDays,
-  Check,
-  FileText,
-  FlaskConical,
-  FolderKanban,
-  Globe,
-  HardHat,
-  Hash,
-  Loader2,
-  PenTool,
-  Tag,
-  Timer,
-  Truck,
-  UserRound,
-  type LucideIcon,
-} from "lucide-react";
-import { personOptionLabel } from "@/lib/people-directory";
+import { AlertTriangle, Check, Loader2, X } from "lucide-react";
+import { formatINRCompact } from "@/lib/bill-tracking/money";
+import { personSearchText, type PersonLike } from "@/lib/people-directory";
 import {
   PM_TEAM_ROLES,
   PROJECT_SCOPES,
   PROJECT_TYPES,
-  canActivateProject,
   missingOptionalDetails,
-  nextLifecycleStates,
   resolveLifecycle,
-  validatePmProject,
-  type PmProject,
   type PmProjectTeam,
   type ProjectLifecycleState,
   type ProjectScope,
   type ProjectType,
 } from "@/lib/project-management-projects";
-import type { Project } from "@/lib/types";
+import {
+  UNLINKED_CLIENT,
+  amountText,
+  companyDetails,
+  emptyMappingForm,
+  firstProjectProblem,
+  isProjectFormChanged,
+  lifecycleChoices,
+  mappingToForm,
+  onCompanyProject,
+  projectDays,
+  projectFormProblems,
+  projectWithSameCode,
+  readAmount,
+  type MappingForm,
+  type ProjectFormField,
+  type ProjectMapping,
+} from "@/lib/project-management-project-form";
+import { projectDate } from "@/lib/project-management-projects-register";
+import type { Client, Project } from "@/lib/types";
 import type { PMFieldSetting } from "@/components/project-management/use-field-control";
+import { InfoTip } from "@/components/shared/info-tip";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PM_DIALOG } from "@/components/project-management/pm-shell";
+import {
+  INVALID_CONTROL,
+  SettingsField,
+  SettingsFieldError,
+  SettingsPicker,
+  focusSettingsField,
+  personLine,
+  type SettingsPickerOption,
+} from "@/components/project-management/settings-form-kit";
+import { SettingsLeaveGuard, useGuardedClose } from "@/components/project-management/settings-unsaved";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -66,6 +79,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -73,721 +87,841 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-/* ── The record ─────────────────────────────────────────────────────────────────────────────── */
+/* ── What it is given ──────────────────────────────────────────────────────────────────────── */
 
-export type ProjectMapping = PmProject & { globalProjectName: string };
+export type MappingGlobalProject = Pick<
+  Project,
+  "id" | "projectName" | "projectSite" | "siteCode" | "clientId" | "clientName" | "contractValue"
+>;
 
-export type MappingForm = Omit<ProjectMapping, "id" | "globalProjectName" | "globalProjectSite">;
+export type MappingClient = Pick<Client, "id" | "name" | "gstin" | "status">;
 
-export type MappingGlobalProject = Pick<Project, "id" | "projectName" | "projectSite" | "siteCode">;
-
-export interface MappingStaffMember {
+export interface MappingStaffMember extends PersonLike {
   id: string;
   name: string;
-  role?: string;
-  designation?: string | null;
-  email?: string;
-  employeeId?: string;
+  /** Closed logins are not offered, but whoever is already on a project keeps their name there. */
+  isActive: boolean;
 }
 
-export const emptyMappingForm: MappingForm = {
-  projectName: "",
-  globalProjectId: "",
-  description: "",
-  startDate: "",
-  endDate: "",
-  status: "Active",
-  projectCode: "",
-  scopes: [],
-  projectManagerId: "",
-  projectManagerName: "",
-  siteInChargeId: "",
-  siteInChargeName: "",
-  team: {},
-  // New projects start Active: a name and a global project are all going live needs, and the rest
-  // can follow. Draft or Review on the last step holds a project back.
-  lifecycle: "Active",
-};
+/** Saved, or why not — with the field it is about, when it is about one. */
+export type ProjectSaveResult = { saved: true } | { saved: false; message: string; field?: ProjectFormField };
 
-export function mappingToForm(mapping: ProjectMapping): MappingForm {
-  return {
-    projectName: mapping.projectName,
-    globalProjectId: mapping.globalProjectId,
-    description: mapping.description ?? "",
-    startDate: mapping.startDate ?? "",
-    endDate: mapping.endDate ?? "",
-    status: mapping.status,
-    projectCode: mapping.projectCode ?? "",
-    projectType: mapping.projectType,
-    scopes: mapping.scopes ?? [],
-    projectManagerId: mapping.projectManagerId ?? "",
-    projectManagerName: mapping.projectManagerName ?? "",
-    siteInChargeId: mapping.siteInChargeId ?? "",
-    siteInChargeName: mapping.siteInChargeName ?? "",
-    team: mapping.team ?? {},
-    // Legacy mappings predate the lifecycle field — infer it rather than showing a blank.
-    lifecycle: resolveLifecycle(mapping),
-  };
-}
-
-/** "2026-11-14" → "14-11-2026". */
-export const formatMappingDate = (value?: string) => (value ? value.split("-").reverse().join("-") : "");
-
-/* ── Look ───────────────────────────────────────────────────────────────────────────────────── */
+/* ── Steps, statuses, scopes ───────────────────────────────────────────────────────────────── */
 
 /** Three steps, because the fields genuinely group into three decisions: what and where it is,
  * who runs it, and whether it is ready to go live. */
-const WIZARD_STEPS = ["Project details", "Scope & team", "Review & activate"] as const;
+const WIZARD_STEPS = [
+  { label: "Project details", short: "Details" },
+  { label: "Scope & team", short: "Team" },
+  { label: "Review & activate", short: "Review" },
+] as const;
+const LAST_STEP = WIZARD_STEPS.length - 1;
 
-/** Steps whose every field may stay blank; Create works without visiting them. */
-const OPTIONAL_STEPS: ReadonlySet<number> = new Set([1]);
-
-const HEADER_STYLE = {
-  backgroundImage:
-    "radial-gradient(300px 140px at 100% 0%, rgba(244, 114, 182, 0.5), transparent 70%), linear-gradient(120deg, #5b21b6, #7c3aed 55%, #0e7490)",
-} as const;
-
-/** The dialog's own ×, maximise and minimise sit on the gradient, so they turn white. */
-const WHITE_WINDOW_CONTROLS =
-  "[&_[data-slot=dialog-close]]:text-white [&_[data-slot=dialog-close]]:opacity-90 [&_[data-slot=dialog-close]]:data-[state=open]:bg-transparent [&_[data-slot=dialog-close]]:data-[state=open]:text-white [&_[data-slot=dialog-window-controls]]:text-white";
-
-const PRIMARY_GRADIENT = { backgroundImage: "linear-gradient(135deg, #a855f7, #7c3aed)" } as const;
-
-const SCOPE_LOOK: Record<ProjectScope, { icon: LucideIcon; colours: readonly [string, string]; line: string }> = {
-  Design: { icon: PenTool, colours: ["#c4b5fd", "#7c3aed"], line: "Design and engineering" },
-  Supply: { icon: Truck, colours: ["#fcd34d", "#d97706"], line: "Materials, orders and dispatch" },
-  Civil: { icon: Building2, colours: ["#7dd3fc", "#0284c7"], line: "Site works and progress" },
-  Testing: { icon: FlaskConical, colours: ["#6ee7b7", "#059669"], line: "Testing and commissioning" },
+const SCOPE_LINE: Record<ProjectScope, string> = {
+  Design: "Design and engineering",
+  Supply: "Materials, orders and dispatch",
+  Civil: "Site works and progress",
+  Testing: "Testing and commissioning",
 };
 
-function FieldLabel({
-  htmlFor,
-  icon: Icon,
-  colour,
-  text,
-  required = false,
-}: {
-  htmlFor?: string;
-  icon: LucideIcon;
-  colour: string;
-  text: ReactNode;
-  required?: boolean;
-}) {
-  return (
-    <div className="mb-1.5 flex h-5 items-center gap-1.5">
-      <span
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[7px] text-white"
-        style={{ backgroundColor: colour }}
-        aria-hidden="true"
-      >
-        <Icon className="h-[11px] w-[11px]" />
-      </span>
-      <Label htmlFor={htmlFor} className="text-xs font-extrabold text-muted-foreground">
-        {text}
-        {required ? <span className="text-rose-600"> *</span> : null}
-      </Label>
-    </div>
-  );
-}
+/** What each status means for the people who use the project. */
+const STATUS_LINE: Record<ProjectLifecycleState, string> = {
+  Draft: "Being set up. It cannot be opened yet.",
+  Review: "Waiting for a check before it goes live. It cannot be opened yet.",
+  Active: "Live. Everybody with access can open it.",
+  "On Hold": "Stopped for now. It cannot be opened until it is Active again.",
+  Completed: "The work is finished. It cannot be opened.",
+  Closed: "Finished and closed. Only On Hold can follow.",
+};
 
-function FieldError({ message }: { message?: string }) {
-  if (!message) return null;
-  return (
-    <p className="mt-1 text-[11.5px] font-bold text-rose-600" role="alert">
-      {message}
-    </p>
-  );
-}
+/** A Radix Select cannot hold an empty value. */
+const NO_TYPE = "none";
 
-const invalidClass = "border-destructive bg-rose-50 focus-visible:ring-destructive";
+const FIELD_IDS: Record<ProjectFormField, string> = {
+  projectName: "wizard-name",
+  globalProjectId: "wizard-global",
+  clientId: "wizard-client",
+  contractValue: "wizard-contract",
+  projectCode: "wizard-code",
+  startDate: "wizard-start",
+  endDate: "wizard-end",
+  description: "wizard-description",
+  lifecycle: "wizard-status",
+};
 
-/** Whole days from start to end, both counted. */
-function durationDays(start?: string, end?: string): number | null {
-  if (!start || !end || end < start) return null;
-  const from = Date.parse(`${start}T00:00:00Z`);
-  const to = Date.parse(`${end}T00:00:00Z`);
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
-  return Math.round((to - from) / 86_400_000) + 1;
-}
+/* ── The wizard ────────────────────────────────────────────────────────────────────────────── */
 
-/* ── The wizard ─────────────────────────────────────────────────────────────────────────────── */
-
-export function ProjectWizardDialog({
-  open,
-  editing,
-  mappings,
-  globalProjects,
-  staff,
-  field,
-  onClose,
-  onSave,
-}: {
-  open: boolean;
-  /** The mapping being edited; null for a new one. */
+export interface ProjectWizardProps {
+  /** The project being changed; null for a new one. */
   editing: ProjectMapping | null;
-  /** Every mapping, for the early "already in use" warnings. */
+  /** Every project of the module, for the "already in use" checks. */
   mappings: readonly ProjectMapping[];
-  globalProjects: readonly MappingGlobalProject[];
-  staff: readonly MappingStaffMember[];
+  /** Null when they could not be read. */
+  globalProjects: readonly MappingGlobalProject[] | null;
+  /** Null when they could not be read. */
+  clients: readonly MappingClient[] | null;
+  /** Null when they could not be read. */
+  staff: readonly MappingStaffMember[] | null;
+  /** What could not be read, with a way to try again; the form covers the page's own. */
+  loadError?: ReactNode;
   /** Field Control: label, visible and required per configurable field. */
   field: (key: string) => PMFieldSetting;
   onClose: () => void;
-  /** Runs every rule again and writes; resolves true when saved. */
-  onSave: (form: MappingForm, editing: ProjectMapping | null) => Promise<boolean>;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      {open ? (
-        <WizardBody
-          key={editing?.id ?? "new"}
-          editing={editing}
-          mappings={mappings}
-          globalProjects={globalProjects}
-          staff={staff}
-          field={field}
-          onClose={onClose}
-          onSave={onSave}
-        />
-      ) : null}
-    </Dialog>
-  );
+  onSave: (form: MappingForm, editing: ProjectMapping | null) => Promise<ProjectSaveResult>;
 }
 
-function WizardBody({
+export function ProjectWizardDialog({ open, ...props }: ProjectWizardProps & { open: boolean }) {
+  // Mounted only while open, so every opening starts from what is stored.
+  return open ? <ProjectWizard key={props.editing?.id ?? "new"} {...props} /> : null;
+}
+
+function ProjectWizard({
   editing,
   mappings,
   globalProjects,
+  clients,
   staff,
+  loadError,
   field,
   onClose,
   onSave,
-}: {
-  editing: ProjectMapping | null;
-  mappings: readonly ProjectMapping[];
-  globalProjects: readonly MappingGlobalProject[];
-  staff: readonly MappingStaffMember[];
-  field: (key: string) => PMFieldSetting;
-  onClose: () => void;
-  onSave: (form: MappingForm, editing: ProjectMapping | null) => Promise<boolean>;
-}) {
-  const [form, setForm] = useState<MappingForm>(() => (editing ? mappingToForm(editing) : emptyMappingForm));
+}: ProjectWizardProps) {
+  const [initial] = useState<MappingForm>(() => (editing ? mappingToForm(editing) : emptyMappingForm));
+  const [form, setForm] = useState<MappingForm>(initial);
   const [step, setStep] = useState(0);
-  const [attempted, setAttempted] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [hasTried, setHasTried] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [refusal, setRefusal] = useState("");
+
+  const globalById = useMemo(
+    () => new Map((globalProjects ?? []).map((project) => [project.id, project])),
+    [globalProjects],
+  );
+  /** The company project the form stands on; none until one is chosen, and none that could not be read. */
+  const company = globalById.get(form.globalProjectId);
+
+  const isDirty = isProjectFormChanged(form, initial, company);
+  const { requestClose, question } = useGuardedClose({ isDirty, isSaving, onClose });
 
   const set = <K extends keyof MappingForm>(key: K, value: MappingForm[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
 
-  const globalById = useMemo(() => new Map(globalProjects.map((project) => [project.id, project])), [globalProjects]);
-  const staffName = (id?: string) => staff.find((member) => member.id === id)?.name ?? "";
+  const problems = projectFormProblems({
+    form,
+    editing,
+    mappings,
+    knownGlobalIds: globalProjects ? new Set(globalById.keys()) : null,
+    company,
+    hasClients: clients !== null,
+    setting: field,
+  });
+  const { lifecycle: statusProblem, ...detailProblems } = problems;
 
-  /** Project details' own problems, by field — the bar for moving on. */
-  const detailErrors = useMemo(() => {
-    const errors = new Map<string, string>();
-    for (const error of validatePmProject(form)) errors.set(error.field, error.message);
-    const name = form.projectName.trim().toLowerCase();
-    if (name && mappings.some((mapping) => mapping.id !== editing?.id && mapping.projectName.trim().toLowerCase() === name)) {
-      errors.set("projectName", `A Project Management project named "${form.projectName.trim()}" already exists.`);
-    }
-    const mappedAs = mappings.find(
-      (mapping) => mapping.id !== editing?.id && form.globalProjectId && mapping.globalProjectId === form.globalProjectId,
-    );
-    if (mappedAs) errors.set("globalProjectId", `Already mapped as "${mappedAs.projectName}". Each global project is mapped once.`);
-    if (Boolean(form.startDate) !== Boolean(form.endDate) && !errors.has("endDate")) {
-      errors.set(form.startDate ? "endDate" : "startDate", "Give both the start and the end date, or neither.");
-    }
-    // Field Control may make the optional fields required.
-    for (const key of ["description", "startDate", "endDate"] as const) {
-      const setting = field(key);
-      if (setting.visible && setting.required && !String(form[key] ?? "").trim() && !errors.has(key)) {
-        errors.set(key, `${setting.label} is required.`);
-      }
-    }
-    return errors;
-  }, [form, mappings, editing?.id, field]);
-  const detailsPass = detailErrors.size === 0;
+  /** What is wrong with something typed is said at once; what is missing, after a try to go on. */
+  const problemWith = (key: ProjectFormField): string | undefined => {
+    const hasTyped =
+      key === "startDate" || key === "endDate"
+        ? Boolean(form.startDate && form.endDate)
+        : key === "projectName"
+          ? Boolean(form.projectName.trim())
+          : Boolean(form[key]);
+    return hasTried || hasTyped ? problems[key] : undefined;
+  };
 
-  // Blocking problems for the lifecycle the user is actually trying to save.
-  const blockingErrors = form.lifecycle === "Active" ? canActivateProject(form) : validatePmProject(form);
-  const canCreate = blockingErrors.length === 0 && detailsPass && !saving;
-  const stillBlank = missingOptionalDetails(form);
-
-  // A new project has no status to move from, so it may start at any intake status.
-  const lifecycleChoices: ProjectLifecycleState[] = editing
-    ? Array.from(new Set([resolveLifecycle(editing), ...nextLifecycleStates(resolveLifecycle(editing))]))
-    : ["Draft", "Review", "Active"];
+  const show = (key: ProjectFormField) => {
+    setStep(key === "lifecycle" ? LAST_STEP : 0);
+    focusSettingsField(FIELD_IDS[key]);
+  };
 
   const goTo = (next: number) => {
-    if (next > step && step === 0 && !detailsPass) {
-      setAttempted(true);
+    const first = next > 0 ? firstProjectProblem(detailProblems) : null;
+    if (first) {
+      setHasTried(true);
+      show(first.field);
       return;
     }
-    if (next > 0 && !detailsPass) {
-      setAttempted(true);
-      setStep(0);
-      return;
-    }
-    setStep(Math.max(0, Math.min(WIZARD_STEPS.length - 1, next)));
+    setStep(Math.max(0, Math.min(LAST_STEP, next)));
   };
 
   const save = async () => {
-    setAttempted(true);
-    if (!detailsPass) {
-      setStep(0);
+    setHasTried(true);
+    setRefusal("");
+    const first = firstProjectProblem(problems);
+    if (first) {
+      show(first.field);
       return;
     }
-    if (blockingErrors.length > 0) return;
-    setSaving(true);
-    try {
-      const saved = await onSave(form, editing);
-      if (saved) onClose();
-    } finally {
-      setSaving(false);
+    if (editing && !isDirty) {
+      onClose();
+      return;
     }
+    setIsSaving(true);
+    const result = await onSave(form, editing).catch(
+      (): ProjectSaveResult => ({ saved: false, message: "The project could not be saved. Please try again." }),
+    );
+    if (result.saved) {
+      onClose();
+      return;
+    }
+    setIsSaving(false);
+    setRefusal(result.message);
+    if (result.field) show(result.field);
   };
 
-  /** An error under a field: format and order problems at once, missing values after a try. */
-  const errorFor = (key: string) => {
-    const message = detailErrors.get(key);
-    if (!message) return undefined;
-    const immediate =
-      (key === "endDate" && form.startDate && form.endDate) ||
-      (key === "projectCode" && form.projectCode) ||
-      (key === "projectName" && form.projectName.trim()) ||
-      (key === "globalProjectId" && form.globalProjectId);
-    return attempted || immediate ? message : undefined;
+  /* People */
+  const peopleOptions = useMemo<SettingsPickerOption[]>(
+    () =>
+      (staff ?? [])
+        .filter((member) => member.isActive)
+        .map((member) => ({ value: member.id, label: personLine(member), search: personSearchText(member) })),
+    [staff],
+  );
+  const nameOf = (id: string | undefined): string => {
+    if (!id) return "";
+    const member = staff?.find((candidate) => candidate.id === id);
+    if (member) return member.isActive ? personLine(member) : `${personLine(member)} · no longer active`;
+    const name =
+      id === editing?.projectManagerId
+        ? editing.projectManagerName
+        : id === editing?.siteInChargeId
+          ? editing.siteInChargeName
+          : "";
+    // Without the list of people there is no telling whether the login is still open.
+    return staff ? `${name || "Unknown person"} · no longer active` : name || "Chosen";
   };
+  const peopleNote = staff ? undefined : "The people could not be loaded, so this cannot be changed now.";
+
+  const globalOptions: SettingsPickerOption[] = (globalProjects ?? []).map((project) => {
+    const mappedAs = mappings.find(
+      (mapping) => mapping.id !== editing?.id && mapping.globalProjectId === project.id,
+    );
+    return {
+      value: project.id,
+      label: `${project.projectName || "Unnamed project"}${project.siteCode ? ` (${project.siteCode})` : ""}`,
+      search: [project.projectSite, project.clientName].filter(Boolean).join(" "),
+      blocked: mappedAs ? `Already mapped as ${mappedAs.projectName || "another project"}` : undefined,
+    };
+  });
+  const storedGlobalName = form.globalProjectId === editing?.globalProjectId ? (editing?.globalProjectName ?? "") : "";
 
   const nameSetting = field("projectName");
   const globalSetting = field("globalProjectId");
+  const clientSetting = field("clientId");
+  const contractSetting = field("contractValue");
   const descriptionSetting = field("description");
   const startSetting = field("startDate");
   const endSetting = field("endDate");
-  const days = durationDays(form.startDate, form.endDate);
+  const days = projectDays(form.startDate, form.endDate);
+  const sameCode = projectWithSameCode(form, editing, mappings);
+
+  /* The client and the contract value, both kept on the company project */
+  const details = companyDetails(form, company);
+  const { amount } = readAmount(details.contractValue);
+  const client = clients?.find(({ id }) => id === details.clientId);
+  const clientOptions: SettingsPickerOption[] = (clients ?? []).map(({ id, name, gstin, status }) => ({
+    value: id,
+    label: name || "Unnamed client",
+    search: gstin,
+    blocked: status === "Inactive" && id !== company?.clientId ? "Inactive in Settings › Clients" : undefined,
+  }));
+  /** What a client that is not in the list is called: the company project keeps its name. */
+  const keptName = (form.clientId === undefined && company?.clientName?.trim()) || "Unknown client";
+  const unlistedClient = !clients
+    ? keptName
+    : `${keptName} ${details.clientId === UNLINKED_CLIENT ? "(not linked to a client)" : "(no longer exists)"}`;
+  const clientNote = !clients
+    ? "The clients could not be loaded, so this cannot be changed now."
+    : clients.length === 0
+      ? "There are no clients yet. They are added in Settings › Clients."
+      : client?.status === "Inactive"
+        ? "This client is Inactive in Settings › Clients."
+        : undefined;
+  const isPair = clientSetting.visible && contractSetting.visible;
+  const keptOnCompany = `${[clientSetting, contractSetting]
+    .filter(({ visible }) => visible)
+    .map(({ label }) => label)
+    .join(" and ")} ${isPair ? "are" : "is"} kept on the company project, so what is entered here also shows in Bill Tracking, Billing Recon and Tour & Travel.`;
+  /** Why neither can be given when the form stands on no company project. */
+  const noCompany = globalProjects ? "Needs a global project" : "Not loaded";
+
+  const stillBlank = [
+    ...(company && clientSetting.visible && !details.clientId ? [clientSetting.label] : []),
+    ...(company && contractSetting.visible && amount === null ? [contractSetting.label] : []),
+    ...missingOptionalDetails(form),
+  ];
+  const scopes = form.scopes ?? [];
+  const lifecycle = form.lifecycle ?? "Draft";
+  const isStopping = editing !== null && resolveLifecycle(editing) === "Active" && lifecycle !== "Active";
+  const isLast = step === LAST_STEP;
 
   return (
-    <DialogContent
-      size="lg"
-      className={cn("gap-0 p-0 sm:max-w-[40rem]", WHITE_WINDOW_CONTROLS)}
-      style={{ scrollbarGutter: "auto" }}
-    >
-      <DialogHeader className="keep-light shrink-0 px-5 pb-4 pr-12 pt-5 text-left text-white sm:px-6 sm:pr-28" style={HEADER_STYLE}>
-        <DialogTitle className="text-[19px] font-extrabold text-white">{editing ? "Edit Project" : "New Project"}</DialogTitle>
-        <DialogDescription className="font-semibold text-indigo-100">
-          {WIZARD_STEPS[step]} — step {step + 1} of {WIZARD_STEPS.length}
-        </DialogDescription>
-      </DialogHeader>
+    <Dialog open onOpenChange={(next) => (next ? undefined : requestClose())}>
+      <DialogContent className={cn(PM_DIALOG.contentTall, "sm:max-w-3xl")}>
+        <DialogHeader className={PM_DIALOG.header}>
+          <DialogTitle>{editing ? "Edit project" : "New project"}</DialogTitle>
+          <DialogDescription className={cn("truncate", !editing && "sr-only")} title={editing?.projectName}>
+            {editing ? editing.projectName : "Name the project and choose the global project it belongs to."}
+          </DialogDescription>
+        </DialogHeader>
 
-      {/* The step rail: done ✓, current, upcoming. A later step opens once Project details passes. */}
-      <div className="grid shrink-0 grid-cols-1 gap-2 px-5 pt-4 sm:grid-cols-3 sm:px-6" role="tablist" aria-label="Wizard steps">
-        {WIZARD_STEPS.map((label, index) => {
-          const done = index < step;
-          const current = index === step;
-          return (
-            <button
-              key={label}
-              type="button"
-              role="tab"
-              aria-selected={current}
-              onClick={() => goTo(index)}
-              className={cn(
-                "flex items-center gap-2 rounded-[13px] border px-2.5 py-2 text-left text-xs font-extrabold transition-colors",
-                current
-                  ? "border-violet-200 bg-violet-50 text-violet-900"
-                  : done
-                    ? "border-border text-emerald-700 hover:bg-muted/50"
-                    : "border-border text-muted-foreground hover:bg-muted/50",
-              )}
-            >
-              <span
-                className={cn(
-                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[11px] text-white",
-                  current ? "" : done ? "bg-emerald-500" : "bg-muted-foreground/40",
-                )}
-                style={current ? PRIMARY_GRADIENT : undefined}
-                aria-hidden="true"
-              >
-                {done ? <Check className="h-3.5 w-3.5" /> : index + 1}
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate">{label}</span>
-                {OPTIONAL_STEPS.has(index) ? (
-                  <span className="block truncate text-[10.5px] font-semibold text-muted-foreground">Optional — can skip</span>
-                ) : null}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      <DialogBody className="mx-0 px-5 py-4 sm:px-6">
-        {step === 0 ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {nameSetting.visible ? (
-              <div className="sm:col-span-2">
-                <FieldLabel htmlFor="wizard-name" icon={FolderKanban} colour="#7c3aed" text={nameSetting.label} required={nameSetting.required} />
-                <Input
-                  id="wizard-name"
-                  autoFocus
-                  placeholder="For example: Project Y"
-                  value={form.projectName}
-                  aria-invalid={Boolean(errorFor("projectName")) || undefined}
-                  className={cn(errorFor("projectName") && invalidClass)}
-                  onChange={(event) => set("projectName", event.target.value)}
-                />
-                <FieldError message={errorFor("projectName")} />
-              </div>
-            ) : null}
-            {globalSetting.visible ? (
-              <div className="sm:col-span-2">
-                <FieldLabel htmlFor="wizard-global" icon={Globe} colour="#0284c7" text={globalSetting.label} required={globalSetting.required} />
-                <Select value={form.globalProjectId} onValueChange={(value) => set("globalProjectId", value)}>
-                  <SelectTrigger
-                    id="wizard-global"
-                    aria-invalid={Boolean(errorFor("globalProjectId")) || undefined}
-                    className={cn("text-left", errorFor("globalProjectId") && invalidClass)}
+        <nav aria-label="Steps">
+          <ol className="grid grid-cols-3 gap-2">
+            {WIZARD_STEPS.map(({ label, short }, index) => {
+              const isCurrent = index === step;
+              const isDone = index < step;
+              return (
+                <li key={label} className="min-w-0">
+                  <button
+                    type="button"
+                    aria-current={isCurrent ? "step" : undefined}
+                    aria-label={`Step ${index + 1}: ${label}`}
+                    disabled={isSaving}
+                    onClick={() => goTo(index)}
+                    className={cn(
+                      "flex w-full min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isCurrent
+                        ? "border-violet-200 bg-violet-50 text-violet-900"
+                        : "border-border text-muted-foreground hover:bg-muted",
+                    )}
                   >
-                    <SelectValue placeholder="Select global project" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {globalProjects.map((project) => (
-                      <SelectItem key={project.id} value={project.id}>
-                        {project.projectName}
-                        {project.siteCode ? ` (${project.siteCode})` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <FieldError message={errorFor("globalProjectId")} />
-              </div>
-            ) : null}
-            {descriptionSetting.visible ? (
-              <div className="sm:col-span-2">
-                <FieldLabel
-                  htmlFor="wizard-description"
-                  icon={FileText}
-                  colour="#64748b"
-                  text={descriptionSetting.label}
-                  required={descriptionSetting.required}
-                />
-                <Input
-                  id="wizard-description"
-                  placeholder="Optional description"
-                  value={form.description ?? ""}
-                  aria-invalid={Boolean(errorFor("description")) || undefined}
-                  className={cn(errorFor("description") && invalidClass)}
-                  onChange={(event) => set("description", event.target.value)}
-                />
-                <FieldError message={errorFor("description")} />
-              </div>
-            ) : null}
-            {startSetting.visible ? (
-              <div>
-                <FieldLabel htmlFor="wizard-start" icon={CalendarDays} colour="#059669" text={startSetting.label} required={startSetting.required} />
-                <Input
-                  id="wizard-start"
-                  type="date"
-                  value={form.startDate ?? ""}
-                  max={form.endDate || undefined}
-                  aria-invalid={Boolean(errorFor("startDate")) || undefined}
-                  className={cn(errorFor("startDate") && invalidClass)}
-                  onChange={(event) => set("startDate", event.target.value)}
-                />
-                <FieldError message={errorFor("startDate")} />
-              </div>
-            ) : null}
-            {endSetting.visible ? (
-              <div>
-                <FieldLabel htmlFor="wizard-end" icon={CalendarCheck} colour="#e11d48" text={endSetting.label} required={endSetting.required} />
-                <Input
-                  id="wizard-end"
-                  type="date"
-                  value={form.endDate ?? ""}
-                  min={form.startDate || undefined}
-                  aria-invalid={Boolean(errorFor("endDate")) || undefined}
-                  className={cn(errorFor("endDate") && invalidClass)}
-                  onChange={(event) => set("endDate", event.target.value)}
-                />
-                <FieldError message={errorFor("endDate")} />
-              </div>
-            ) : null}
-            <div>
-              <FieldLabel htmlFor="wizard-code" icon={Hash} colour="#d97706" text="Project Code" />
-              <Input
-                id="wizard-code"
-                placeholder="SEL/PRJ/0031"
-                value={form.projectCode ?? ""}
-                aria-invalid={Boolean(errorFor("projectCode")) || undefined}
-                className={cn(errorFor("projectCode") && invalidClass)}
-                onChange={(event) => set("projectCode", event.target.value)}
-              />
-              <FieldError message={errorFor("projectCode")} />
-            </div>
-            <div>
-              <FieldLabel htmlFor="wizard-type" icon={Tag} colour="#db2777" text="Project Type" />
-              <Select value={form.projectType ?? ""} onValueChange={(value: ProjectType) => set("projectType", value)}>
-                <SelectTrigger id="wizard-type" className="text-left">
-                  <SelectValue placeholder="Select type" />
-                </SelectTrigger>
-                <SelectContent>
-                  {PROJECT_TYPES.map((type) => (
-                    <SelectItem key={type} value={type}>
-                      {type}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {days !== null ? (
-              <div className="flex sm:col-span-2">
-                <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-cyan-50 px-2.5 py-0.5 text-[11.5px] font-extrabold text-cyan-800">
-                  <Timer className="h-3.5 w-3.5" aria-hidden="true" />
-                  {days} day{days === 1 ? "" : "s"}
-                </span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {step === 1 ? (
-          <div className="space-y-5">
-            <div>
-              <p className="mb-1 text-xs font-extrabold text-muted-foreground">Scope</p>
-              <p className="mb-2 text-xs text-muted-foreground">
-                Which lanes this project actually runs. Determines which workflow a BOQ line follows and which
-                sections are worth showing.
-              </p>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {PROJECT_SCOPES.map((scope) => {
-                  const look = SCOPE_LOOK[scope];
-                  const checked = (form.scopes ?? []).includes(scope);
-                  return (
-                    <button
-                      key={scope}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      onClick={() =>
-                        set(
-                          "scopes",
-                          checked ? (form.scopes ?? []).filter((item) => item !== scope) : [...(form.scopes ?? []), scope],
-                        )
-                      }
-                      className="flex items-center gap-3 rounded-2xl border-[1.5px] p-3.5 text-left font-extrabold transition-colors hover:bg-muted/40"
-                      style={checked ? { borderColor: look.colours[1], backgroundColor: `${look.colours[1]}0f` } : undefined}
-                    >
-                      <span
-                        className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl text-white"
-                        style={{ backgroundImage: `linear-gradient(135deg, ${look.colours[0]}, ${look.colours[1]})` }}
-                        aria-hidden="true"
-                      >
-                        <look.icon className="h-[18px] w-[18px]" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block">{scope}</span>
-                        <small className="block truncate font-semibold text-muted-foreground">{look.line}</small>
-                      </span>
-                      <span
-                        className={cn(
-                          "flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[7px] border-2 text-white",
-                          checked ? "" : "border-border",
-                        )}
-                        style={checked ? { backgroundColor: look.colours[1], borderColor: look.colours[1] } : undefined}
-                        aria-hidden="true"
-                      >
-                        {checked ? <Check className="h-3.5 w-3.5" /> : null}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <FieldLabel htmlFor="wizard-manager" icon={UserRound} colour="#7c3aed" text="Project Manager" />
-                <Select value={form.projectManagerId ?? ""} onValueChange={(value) => set("projectManagerId", value)}>
-                  <SelectTrigger id="wizard-manager" className="text-left">
-                    <SelectValue placeholder="Select manager" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {staff.map((member) => (
-                      <SelectItem key={member.id} value={member.id}>
-                        {personOptionLabel(member)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <FieldLabel htmlFor="wizard-site" icon={HardHat} colour="#059669" text="Site In-Charge" />
-                <Select value={form.siteInChargeId ?? ""} onValueChange={(value) => set("siteInChargeId", value)}>
-                  <SelectTrigger id="wizard-site" className="text-left">
-                    <SelectValue placeholder="Select site in-charge" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {staff.map((member) => (
-                      <SelectItem key={member.id} value={member.id}>
-                        {personOptionLabel(member)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div>
-              <p className="mb-1 text-xs font-extrabold text-muted-foreground">Project Team</p>
-              <p className="mb-2 text-xs text-muted-foreground">
-                Referenced by user account, never copied — a rename or role change in User Management flows through
-                automatically.
-              </p>
-              <div className="space-y-2.5">
-                {PM_TEAM_ROLES.map((role) => (
-                  <div key={role.key} className="rounded-xl border p-2.5">
-                    <p className="mb-1.5 text-xs font-bold">{role.label}</p>
-                    <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-                      {staff.map((member) => {
-                        const members = form.team?.[role.key as keyof PmProjectTeam] ?? [];
-                        const selected = members.includes(member.id);
-                        return (
-                          <button
-                            key={member.id}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() =>
-                              set("team", {
-                                ...form.team,
-                                [role.key]: selected ? members.filter((item) => item !== member.id) : [...members, member.id],
-                              })
-                            }
-                            className={cn(
-                              "hr-inline-action rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors",
-                              selected
-                                ? "border-violet-200 bg-violet-50 text-violet-700"
-                                : "border-border text-muted-foreground hover:bg-muted",
-                            )}
-                          >
-                            {member.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {step === 2 ? (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <ReviewItem label="Project name" value={form.projectName.trim()} wide />
-              <ReviewItem label="Global project" value={globalById.get(form.globalProjectId)?.projectName} />
-              <ReviewItem label="Project code" value={form.projectCode?.trim()} />
-              <ReviewItem label="Start date" value={formatMappingDate(form.startDate)} />
-              <ReviewItem label="End date" value={formatMappingDate(form.endDate)} />
-              <ReviewItem label="Project type" value={form.projectType} />
-              <ReviewItem label="Scope" value={(form.scopes ?? []).join(", ")} />
-              <ReviewItem label="Project manager" value={staffName(form.projectManagerId)} />
-              <ReviewItem label="Site in-charge" value={staffName(form.siteInChargeId)} />
-              {form.description?.trim() ? <ReviewItem label="Description" value={form.description.trim()} wide /> : null}
-            </div>
-
-            <div>
-              <p className="mb-1.5 text-xs font-extrabold text-muted-foreground">Status</p>
-              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Status">
-                {lifecycleChoices.map((state) => {
-                  const selected = (form.lifecycle ?? "Draft") === state;
-                  return (
-                    <button
-                      key={state}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => set("lifecycle", state)}
+                    <span
                       className={cn(
-                        "rounded-full border px-3 py-1 text-xs font-extrabold transition-colors",
-                        selected ? "keep-light border-transparent text-white" : "border-border text-muted-foreground hover:bg-muted",
+                        "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold",
+                        isCurrent
+                          ? "bg-violet-700 text-white"
+                          : isDone
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-muted text-muted-foreground",
                       )}
-                      style={selected ? PRIMARY_GRADIENT : undefined}
+                      aria-hidden="true"
                     >
-                      {state}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-1.5 text-xs text-muted-foreground">
-                {editing
-                  ? "Only transitions valid from the current status are offered."
-                  : "A new project starts Active. Choose Draft or Review to hold it back."}
-              </p>
+                      {isDone ? <Check className="h-3.5 w-3.5" /> : index + 1}
+                    </span>
+                    <span className="truncate sm:hidden">{short}</span>
+                    <span className="hidden truncate sm:block">{label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
+
+        {/* Held still while it saves: what is being saved is what is on screen. */}
+        <div className={PM_DIALOG.bodyScroll} inert={isSaving}>
+          {refusal ? <PmLoadError message={refusal} /> : null}
+          {loadError}
+
+          {step === 0 ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <SettingsField
+                id={FIELD_IDS.projectName}
+                label={nameSetting.label}
+                required
+                error={problemWith("projectName")}
+                className="sm:col-span-2"
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    autoFocus={!editing}
+                    autoComplete="off"
+                    placeholder="For example: 765 kV Raipur Line"
+                    value={form.projectName}
+                    className={cn(problemWith("projectName") && INVALID_CONTROL)}
+                    onChange={(event) => set("projectName", event.target.value)}
+                  />
+                )}
+              </SettingsField>
+
+              <SettingsField
+                id={FIELD_IDS.globalProjectId}
+                label={globalSetting.label}
+                required
+                info="The company's own project record. The site comes from it, and every module that shares the project finds it by this."
+                error={problemWith("globalProjectId")}
+                note={
+                  globalProjects
+                    ? company?.projectSite || undefined
+                    : "The global projects could not be loaded, so this cannot be changed now."
+                }
+                className="sm:col-span-2"
+              >
+                {(control) => (
+                  <SettingsPicker
+                    control={control}
+                    value={form.globalProjectId}
+                    options={globalOptions}
+                    placeholder="Choose the global project"
+                    searchLabel="Search projects"
+                    valueLabel={storedGlobalName ? `${storedGlobalName}${globalProjects ? " (no longer exists)" : ""}` : ""}
+                    disabled={!globalProjects}
+                    invalid={Boolean(problemWith("globalProjectId"))}
+                    onChange={(value) => {
+                      const chosen = globalById.get(value);
+                      setForm((current) => ({
+                        ...onCompanyProject(current, value),
+                        // Most projects keep the company's name for them; it can still be changed.
+                        projectName: current.projectName.trim() || (editing ? current.projectName : (chosen?.projectName ?? "")),
+                      }));
+                    }}
+                  />
+                )}
+              </SettingsField>
+
+              {clientSetting.visible ? (
+                <SettingsField
+                  id={FIELD_IDS.clientId}
+                  label={clientSetting.label}
+                  required={clientSetting.required}
+                  info={keptOnCompany}
+                  error={problemWith("clientId")}
+                  note={clientNote}
+                  className={cn(!isPair && "sm:col-span-2")}
+                >
+                  {(control) => (
+                    <SettingsPicker
+                      control={control}
+                      value={details.clientId}
+                      options={clientOptions}
+                      placeholder={company ? "Choose the client" : noCompany}
+                      searchLabel="Search clients"
+                      clearLabel="No client"
+                      valueLabel={unlistedClient}
+                      disabled={!company || !clients}
+                      invalid={Boolean(problemWith("clientId"))}
+                      onChange={(value) => set("clientId", value)}
+                    />
+                  )}
+                </SettingsField>
+              ) : null}
+
+              {contractSetting.visible ? (
+                <SettingsField
+                  id={FIELD_IDS.contractValue}
+                  label={contractSetting.label}
+                  required={contractSetting.required}
+                  info={isPair ? undefined : keptOnCompany}
+                  error={problemWith("contractValue")}
+                  note={amount !== null && amount >= 1e5 ? formatINRCompact(amount) : undefined}
+                  className={cn(!isPair && "sm:col-span-2")}
+                >
+                  {(control) => (
+                    <div className="relative">
+                      <span
+                        className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground"
+                        aria-hidden="true"
+                      >
+                        ₹
+                      </span>
+                      <Input
+                        {...control}
+                        inputMode="decimal"
+                        autoComplete="off"
+                        disabled={!company}
+                        placeholder={company ? "For example: 12,50,00,000" : noCompany}
+                        value={details.contractValue}
+                        className={cn("pl-7 tabular-nums", problemWith("contractValue") && INVALID_CONTROL)}
+                        onChange={(event) => set("contractValue", event.target.value)}
+                        onBlur={() => {
+                          // Typed in one run of digits, a figure this long is hard to check: put the commas in.
+                          const typed = readAmount(details.contractValue);
+                          if (form.contractValue !== undefined && !typed.problem) set("contractValue", amountText(typed.amount));
+                        }}
+                      />
+                    </div>
+                  )}
+                </SettingsField>
+              ) : null}
+
+              <SettingsField
+                id={FIELD_IDS.projectCode}
+                label="Project Code"
+                error={problemWith("projectCode")}
+                note={sameCode ? `${sameCode.projectName || "Another project"} has this code too.` : undefined}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    autoComplete="off"
+                    placeholder="SEL/PRJ/0031"
+                    value={form.projectCode ?? ""}
+                    className={cn(problemWith("projectCode") && INVALID_CONTROL)}
+                    onChange={(event) => set("projectCode", event.target.value)}
+                  />
+                )}
+              </SettingsField>
+
+              <SettingsField id="wizard-type" label="Project Type">
+                {(control) => (
+                  <Select
+                    value={form.projectType ?? NO_TYPE}
+                    onValueChange={(value) => set("projectType", value === NO_TYPE ? undefined : (value as ProjectType))}
+                  >
+                    <SelectTrigger {...control} className="text-left">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_TYPE}>Not chosen</SelectItem>
+                      {PROJECT_TYPES.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </SettingsField>
+
+              {startSetting.visible ? (
+                <SettingsField
+                  id={FIELD_IDS.startDate}
+                  label={startSetting.label}
+                  required={startSetting.required}
+                  error={problemWith("startDate")}
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="date"
+                      max={form.endDate || undefined}
+                      value={form.startDate ?? ""}
+                      className={cn(problemWith("startDate") && INVALID_CONTROL)}
+                      onChange={(event) => set("startDate", event.target.value)}
+                    />
+                  )}
+                </SettingsField>
+              ) : null}
+
+              {endSetting.visible ? (
+                <SettingsField
+                  id={FIELD_IDS.endDate}
+                  label={endSetting.label}
+                  required={endSetting.required}
+                  error={problemWith("endDate")}
+                  note={days === null ? undefined : `${days.toLocaleString("en-IN")} day${days === 1 ? "" : "s"} from start to end`}
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="date"
+                      min={form.startDate || undefined}
+                      value={form.endDate ?? ""}
+                      className={cn(problemWith("endDate") && INVALID_CONTROL)}
+                      onChange={(event) => set("endDate", event.target.value)}
+                    />
+                  )}
+                </SettingsField>
+              ) : null}
+
+              {descriptionSetting.visible ? (
+                <SettingsField
+                  id={FIELD_IDS.description}
+                  label={descriptionSetting.label}
+                  required={descriptionSetting.required}
+                  error={problemWith("description")}
+                  className="sm:col-span-2"
+                >
+                  {(control) => (
+                    <Textarea
+                      {...control}
+                      rows={2}
+                      value={form.description ?? ""}
+                      className={cn("min-h-[64px]", problemWith("description") && INVALID_CONTROL)}
+                      onChange={(event) => set("description", event.target.value)}
+                    />
+                  )}
+                </SettingsField>
+              ) : null}
             </div>
+          ) : null}
 
-            {stillBlank.length ? (
-              <div className="rounded-[14px] border border-border bg-muted/40 px-3.5 py-3 text-xs">
-                <p className="mb-0.5 font-extrabold text-foreground">Optional details not filled in yet</p>
-                <p className="text-muted-foreground">
-                  {stillBlank.join(", ")}. You can add them any time with Edit.
+          {step === 1 ? (
+            <div className="space-y-5">
+              <fieldset className="min-w-0">
+                <legend className="mb-1.5 flex items-center gap-2 text-sm font-medium">
+                  Scope
+                  <InfoTip label="About the scope" className="hr-inline-action -m-2.5 h-9 w-9">
+                    The kinds of work this project really runs. It decides which way a BOQ line goes and which parts of
+                    the project are shown. With none ticked, everything is shown.
+                  </InfoTip>
+                </legend>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {PROJECT_SCOPES.map((scope) => {
+                    const isOn = scopes.includes(scope);
+                    return (
+                      <Label
+                        key={scope}
+                        className={cn(
+                          "flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-3 font-normal leading-snug transition-colors",
+                          isOn ? "border-violet-200 bg-violet-50 text-violet-950" : "border-border hover:bg-muted",
+                        )}
+                      >
+                        <Checkbox
+                          className="mt-0.5"
+                          checked={isOn}
+                          onCheckedChange={(checked) =>
+                            set(
+                              "scopes",
+                              checked === true ? [...scopes, scope] : scopes.filter((item) => item !== scope),
+                            )
+                          }
+                        />
+                        <span className="min-w-0">
+                          <span className="block font-semibold">{scope}</span>
+                          <span className="block text-xs text-muted-foreground">{SCOPE_LINE[scope]}</span>
+                        </span>
+                      </Label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <SettingsField id="wizard-manager" label="Project Manager" note={peopleNote}>
+                  {(control) => (
+                    <SettingsPicker
+                      control={control}
+                      value={form.projectManagerId ?? ""}
+                      options={peopleOptions}
+                      placeholder="Choose a person"
+                      searchLabel="Search people"
+                      clearLabel="Nobody yet"
+                      valueLabel={nameOf(form.projectManagerId)}
+                      disabled={!staff}
+                      onChange={(value) => set("projectManagerId", value)}
+                    />
+                  )}
+                </SettingsField>
+                <SettingsField id="wizard-site" label="Site In-Charge" note={peopleNote}>
+                  {(control) => (
+                    <SettingsPicker
+                      control={control}
+                      value={form.siteInChargeId ?? ""}
+                      options={peopleOptions}
+                      placeholder="Choose a person"
+                      searchLabel="Search people"
+                      clearLabel="Nobody yet"
+                      valueLabel={nameOf(form.siteInChargeId)}
+                      disabled={!staff}
+                      onChange={(value) => set("siteInChargeId", value)}
+                    />
+                  )}
+                </SettingsField>
+              </div>
+
+              <section aria-labelledby="wizard-team-title">
+                <h3 id="wizard-team-title" className="mb-2 flex items-center gap-2 text-sm font-medium">
+                  Project team
+                  <InfoTip label="About the project team" className="hr-inline-action -m-2.5 h-9 w-9">
+                    People are linked by their login, so a new name or designation shows here by itself. Being on the
+                    team gives nobody access: that is set in Settings › Access.
+                  </InfoTip>
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {PM_TEAM_ROLES.map((role) => (
+                    <TeamRole
+                      key={role.key}
+                      id={`wizard-team-${role.key}`}
+                      label={role.label}
+                      members={form.team?.[role.key] ?? []}
+                      options={peopleOptions}
+                      nameOf={nameOf}
+                      disabled={!staff}
+                      onChange={(members) => set("team", { ...form.team, [role.key]: members } as PmProjectTeam)}
+                    />
+                  ))}
+                </div>
+              </section>
+            </div>
+          ) : null}
+
+          {step === LAST_STEP ? (
+            <div className="space-y-5">
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-2xl border border-border/60 bg-card p-4 sm:grid-cols-2">
+                <ReviewItem label={nameSetting.label} value={form.projectName.trim()} />
+                <ReviewItem label={globalSetting.label} value={company?.projectName || storedGlobalName} />
+                {clientSetting.visible ? (
+                  <ReviewItem label={clientSetting.label} value={client?.name || (details.clientId ? unlistedClient : "")} />
+                ) : null}
+                {contractSetting.visible ? (
+                  <ReviewItem label={contractSetting.label} value={amount === null ? "" : `₹${amountText(amount)}`} />
+                ) : null}
+                <ReviewItem label="Project code" value={form.projectCode?.trim()} />
+                <ReviewItem label="Project type" value={form.projectType} />
+                {startSetting.visible ? <ReviewItem label={startSetting.label} value={projectDate(form.startDate ?? "")} /> : null}
+                {endSetting.visible ? <ReviewItem label={endSetting.label} value={projectDate(form.endDate ?? "")} /> : null}
+                <ReviewItem label="Scope" value={scopes.join(", ")} />
+                <ReviewItem label="Project manager" value={nameOf(form.projectManagerId)} />
+                <ReviewItem label="Site in-charge" value={nameOf(form.siteInChargeId)} />
+                {PM_TEAM_ROLES.filter((role) => form.team?.[role.key]?.length).map((role) => (
+                  <ReviewItem
+                    key={role.key}
+                    label={`${role.label} team`}
+                    value={(form.team?.[role.key] ?? []).map((id) => nameOf(id)).join(", ")}
+                  />
+                ))}
+                {descriptionSetting.visible ? (
+                  <ReviewItem label={descriptionSetting.label} value={form.description?.trim()} />
+                ) : null}
+              </dl>
+
+              {stillBlank.length ? (
+                <p className="text-xs text-muted-foreground">
+                  Still blank: {stillBlank.join(", ")}. {stillBlank.length === 1 ? "It" : "They"} can be filled in any time
+                  with Edit.
                 </p>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2.5 rounded-[14px] border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-bold text-emerald-800">
-                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-                Every project detail is filled in.
-              </div>
-            )}
-          </div>
-        ) : null}
-      </DialogBody>
+              ) : null}
 
-      <DialogFooter className="justify-between gap-2 border-t border-border/60 px-5 py-3 sm:items-center sm:space-x-0 sm:px-6">
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => goTo(step - 1)} disabled={step === 0 || saving}>
-            Back
-          </Button>
-          {step < WIZARD_STEPS.length - 1 ? (
-            <Button variant="outline" onClick={() => goTo(step + 1)} disabled={saving}>
-              Next
-            </Button>
+              <section aria-labelledby="wizard-status-title">
+                <h3 id="wizard-status-title" className="mb-2 text-sm font-medium">
+                  Status
+                </h3>
+                <RadioGroup
+                  id={FIELD_IDS.lifecycle}
+                  aria-labelledby="wizard-status-title"
+                  value={lifecycle}
+                  onValueChange={(value) => set("lifecycle", value as ProjectLifecycleState)}
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                >
+                  {lifecycleChoices(editing).map((state) => (
+                    <Label
+                      key={state}
+                      className={cn(
+                        "flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-3 font-normal leading-snug transition-colors",
+                        lifecycle === state
+                          ? "border-violet-200 bg-violet-50 text-violet-950"
+                          : "border-border hover:bg-muted",
+                      )}
+                    >
+                      <RadioGroupItem value={state} className="mt-0.5 shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block font-semibold">{state}</span>
+                        <span className="block text-xs text-muted-foreground">{STATUS_LINE[state]}</span>
+                      </span>
+                    </Label>
+                  ))}
+                </RadioGroup>
+                {statusProblem ? (
+                  <div className="mt-2">
+                    <SettingsFieldError>{statusProblem}</SettingsFieldError>
+                  </div>
+                ) : isStopping ? (
+                  <p role="status" className="mt-2 flex items-start gap-2 text-sm text-amber-800">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      Once this is saved nobody can open the project in Project Management until it is Active again. Its
+                      records are kept.
+                    </span>
+                  </p>
+                ) : null}
+              </section>
+            </div>
           ) : null}
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={onClose} disabled={saving}>
+
+        <DialogFooter className={PM_DIALOG.footer}>
+          <Button
+            type="button"
+            variant="outline"
+            className={cn(isLast && "sm:mr-auto")}
+            disabled={step === 0 || isSaving}
+            onClick={() => goTo(step - 1)}
+          >
+            Back
+          </Button>
+          {isLast ? null : (
+            <Button type="button" variant="outline" className="sm:!mr-auto" disabled={isSaving} onClick={() => goTo(step + 1)}>
+              Next
+            </Button>
+          )}
+          <Button type="button" variant="outline" disabled={isSaving} onClick={requestClose}>
             Cancel
           </Button>
-          <Button
-            onClick={() => void save()}
-            disabled={!canCreate}
-            className="keep-light text-white shadow-md"
-            style={PRIMARY_GRADIENT}
-            title={
-              blockingErrors.length
-                ? blockingErrors.map((error) => error.message).join(" ")
-                : !detailsPass
-                  ? "Complete the project details first."
-                  : undefined
-            }
-          >
-            {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}
-            {editing ? "Save changes" : "Create Project"}
+          <Button type="button" className={cn(isLast && "max-sm:col-span-2")} disabled={isSaving} onClick={() => void save()}>
+            {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+            {isSaving ? "Saving…" : editing ? "Save changes" : "Create project"}
           </Button>
-        </div>
-      </DialogFooter>
-    </DialogContent>
+        </DialogFooter>
+      </DialogContent>
+
+      {question}
+      {/* A minimised dialog leaves the page behind it usable, with this form still open. */}
+      <SettingsLeaveGuard when={isDirty} />
+    </Dialog>
   );
 }
 
-function ReviewItem({ label, value, wide = false }: { label: string; value?: string; wide?: boolean }) {
+/** One team of the project: who is on it, each with a way off, and a search to add somebody. */
+function TeamRole({
+  id,
+  label,
+  members,
+  options,
+  nameOf,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  members: readonly string[];
+  options: readonly SettingsPickerOption[];
+  nameOf: (id: string) => string;
+  disabled: boolean;
+  onChange: (members: string[]) => void;
+}) {
   return (
-    <div className={cn("min-w-0 rounded-[14px] border bg-muted/40 px-3 py-2.5", wide && "sm:col-span-2")}>
-      <small className="block text-[10.5px] font-extrabold uppercase tracking-wider text-muted-foreground">{label}</small>
-      <b className={cn("block truncate font-extrabold", !value && "text-muted-foreground/60")} title={value || undefined}>
-        {value || "—"}
-      </b>
+    <SettingsField id={id} label={label} className="rounded-xl border border-border/60 p-3">
+      {(control) => (
+        <>
+          {members.length ? (
+            <ul className="flex flex-wrap gap-1.5">
+              {members.map((member) => {
+                const name = nameOf(member);
+                return (
+                  <li
+                    key={member}
+                    className="inline-flex min-w-0 max-w-full items-center rounded-full bg-violet-50 pl-3 text-xs font-medium text-violet-900"
+                  >
+                    <span className="min-w-0 truncate" title={name}>
+                      {name}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Take ${name} off ${label}`}
+                      disabled={disabled}
+                      onClick={() => onChange(members.filter((other) => other !== member))}
+                      className="hr-inline-action flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-violet-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:h-7 sm:w-7"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          <SettingsPicker
+            control={control}
+            value=""
+            options={options.filter((option) => !members.includes(option.value))}
+            placeholder="Add a person"
+            searchLabel="Search people"
+            disabled={disabled}
+            onChange={(value) => (value ? onChange([...members, value]) : undefined)}
+          />
+        </>
+      )}
+    </SettingsField>
+  );
+}
+
+function ReviewItem({ label, value }: { label: string; value?: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className={cn("text-sm font-medium [overflow-wrap:anywhere]", !value && "text-muted-foreground")}>{value || "—"}</dd>
     </div>
   );
 }

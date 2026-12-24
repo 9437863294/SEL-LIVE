@@ -14,6 +14,7 @@ import {
   validateMcGrouping,
   validateMcItemQty,
   validateMcItems,
+  settleMcHeaders,
   validatePoQtyRevision,
 } from '../src/lib/project-management-mc-quantity.ts';
 import { ensurePoLineIds, newPoLineId, resolvePoLineId } from '../src/lib/purchase-orders.ts';
@@ -147,14 +148,34 @@ test('cancelling an mc releases the quantity it was holding', () => {
   assert.equal(ledger.availableQty, 100);
 });
 
-test('cancelling an mc voids even its already approved lines', () => {
+test('cancelling an mc keeps what was already cleared, and frees what was open', () => {
   const ledger = ledgerFor(
     makeLine(),
-    [makeItem({ currentMcQty: 70, status: 'Approved' })],
+    [
+      makeItem({ id: 'mci-1', currentMcQty: 70, status: 'Approved' }),
+      makeItem({ id: 'mci-2', currentMcQty: 20 }),
+    ],
     [makeHeader({ status: 'Cancelled' })],
   );
-  assert.equal(ledger.approvedQty, 0);
-  assert.equal(ledger.availableQty, 100);
+  assert.equal(ledger.approvedQty, 70);
+  assert.equal(ledger.reservedQty, 0);
+  assert.equal(ledger.availableQty, 30);
+});
+
+test('an mc stored as cancelled or rejected reads as approved while it holds cleared lines', () => {
+  const headers = ['Cancelled', 'Rejected', 'Cancelled', 'Submitted'].map((status, index) => ({ id: `m${index}`, status }));
+  const items = [
+    { mcId: 'm0', status: 'Approved' },
+    { mcId: 'm0', status: 'Cancelled' },
+    { mcId: 'm1', status: 'Approved' },
+    { mcId: 'm2', status: 'Cancelled' },
+    { mcId: 'm3', status: 'Approved' },
+  ];
+  const settled = settleMcHeaders(headers, items);
+  assert.deepEqual(settled.map((header) => header.status), ['Approved', 'Approved', 'Cancelled', 'Submitted']);
+  // The record itself is not touched, and one that needs no correction is the same object.
+  assert.equal(headers[0].status, 'Cancelled');
+  assert.equal(settled[2], headers[2]);
 });
 
 test('a rejected line releases its quantity while the rest of the mc stays live', () => {

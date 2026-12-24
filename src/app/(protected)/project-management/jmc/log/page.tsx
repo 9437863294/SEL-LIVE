@@ -1,509 +1,239 @@
-'use client';
+"use client";
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import {
-  Trash2,
-  File as FileIcon,
-} from 'lucide-react';
-import { JmcLogView, type JmcLogRow } from '@/components/jmc/jmc-log-view';
-import { useBackNavigation } from '@/hooks/use-back-navigation';
-import { jmcStageIndex, jmcTotals } from '@/lib/project-management-jmc-dashboard';
-import { Button } from '@/components/ui/button';
-import { db } from '@/lib/firebase';
-import { collection, getDocs, orderBy, query, deleteDoc, doc, getDoc, Timestamp } from 'firebase/firestore';
-import { useToast } from '@/hooks/use-toast';
-import { format } from 'date-fns';
-import type { JmcEntry, WorkflowStep, ActionLog, BoqItem, Bill, Project, Attachment } from '@/lib/types';
-import ViewJmcEntryDialog from '@/components/billing-recon/ViewJmcEntryDialog';
-import { useSearchParams } from 'next/navigation';
-import { useAuth } from '@/components/auth/AuthProvider';
-import { useAuthorization } from '@/hooks/useAuthorization';
-import { useProjectManagementJmcContext } from '@/components/jmc/use-jmc-host-context';
+/**
+ * JMC log — every certificate raised on this project. The list is `JmcLogView`; this page answers the
+ * permission questions, deletes a certificate after saying what else hangs on it, gives a stuck one to
+ * somebody, and opens the certified quantities of one that is through its stages.
+ */
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { doc, runTransaction } from "firebase/firestore";
+import { FilePlus, History } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { JmcAssign } from "@/components/jmc/jmc-assign";
+import { JmcCertifyDialog } from "@/components/jmc/jmc-certify-dialog";
+import { JmcLogView } from "@/components/jmc/jmc-log-view";
 import {
   JmcAccessDenied,
+  JmcLoadingState,
+  JmcPageShell,
   JmcProjectNotFound,
-} from '@/components/jmc/jmc-page-shell';
-import { jmcSlugify } from '@/lib/jmc-module';
-import { logUserActivity } from '@/lib/activity-logger';
+} from "@/components/jmc/jmc-page-shell";
+import { useJmcRegister } from "@/components/jmc/jmc-shell";
+import { useJmcCertifiers } from "@/components/jmc/use-jmc-certifiers";
+import { jmcTrail, useProjectManagementJmcContext } from "@/components/jmc/use-jmc-host-context";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { DeleteRecordDialog } from "@/components/project-management/register-tools";
+import { PageHeader } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { logUserActivity } from "@/lib/activity-logger";
+import { db } from "@/lib/firebase";
+import { jmcSlugify } from "@/lib/jmc-module";
+import { formatDay, readableFailure } from "@/lib/project-management-jmc-desk";
+import { readBillsFromJmc } from "@/lib/project-management-jmc-entries";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
-import ExcelJS from 'exceljs';
+  jmcMoney,
+  jmcPrintHref,
+  jmcRecords,
+  type JmcRecord,
+} from "@/lib/project-management-jmc-register";
 
-/* ---------- helpers ---------- */
-function toDateSafe(value: any): Date | null {
-  if (!value) return null;
-  if (value instanceof Date) return value;
-  if (value instanceof Timestamp) return value.toDate();
-  if (typeof value === 'number') return new Date(value);
-  if (typeof value === 'string') {
-    const d = new Date(value);
-    return isNaN(+d) ? null : d;
-  }
-  if (value?.seconds) return new Date(value.seconds * 1000);
-  return null;
+/** The subcontractors' bills made from the certificate somebody is about to delete. */
+interface BillCheck {
+  jmcId: string;
+  state: "reading" | "known" | "failed";
+  bills: string[];
 }
 
-function formatCurrency(amount: number) {
-  const n = Number.isFinite(amount) ? amount : 0;
-  try {
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency: 'INR',
-      maximumFractionDigits: 2,
-    }).format(n);
-  } catch {
-    return `₹${n.toFixed(2)}`;
+function billText({ state, bills }: BillCheck): string {
+  if (state === "reading") return "Checking whether a bill was made from it…";
+  if (state === "failed") {
+    return "It could not be checked whether a subcontractor's bill was made from it. Look before you delete it.";
   }
-}
-
-type CertifiedAttachment = {
-  name: string;
-  url: string;
-  size: number;
-  contentType?: string | null;
-  uploadedAt: string;
-};
-
-type EnrichedJmcEntry = JmcEntry & {
-  stageDates: Record<string, string>;
-  certifiedJmcAttachment?: Attachment;
-  totalAmount: number;
-  certifiedValue: number;
-  certifiedAttachments?: CertifiedAttachment[];
-};
-
-/* pick the latest approving action per step */
-const APPROVE_ACTIONS = new Set(['Approve', 'Complete', 'Verified']);
-
-/* remove any id field coming from Firestore doc data to avoid TS2783 (duplicate keys) */
-function stripId<T extends object>(obj: T & { id?: any }): Omit<T, 'id'> {
-  const { id: _ignored, ...rest } = obj as any;
-  return rest as Omit<T, 'id'>;
+  if (!bills.length) return "No subcontractor's bill was made from it.";
+  const named = bills.slice(0, 5).join(", ");
+  const more = bills.length > 5 ? ` and ${bills.length - 5} more` : "";
+  return `Made from it: ${bills.length === 1 ? "bill" : "bills"} ${named}${more}. ${bills.length === 1 ? "It stays, but its" : "They stay, but their"} JMC will be gone.`;
 }
 
 export default function JmcLogPage() {
-  const { toast } = useToast();
-  const { user } = useAuth();
   const searchParams = useSearchParams();
-  const mappingId = searchParams?.get('project') ?? '';
-  const { context, isResolving, notFound, projectName } =
+  const mappingId = searchParams?.get("project") ?? "";
+  // The dashboard's findings open the log on the JMCs they count.
+  const where = searchParams?.get("where") ?? "";
+  const { toast } = useToast();
+  const { user, users } = useAuth();
+  const { context, isResolving, notFound, failed, retry, projectName } =
     useProjectManagementJmcContext(mappingId);
-  const { can, isLoading: authIsLoading } = useAuthorization();
-  const back = useBackNavigation(context.jmcHref(), { fallbackLabel: 'Back to JMC' });
-  const [jmcEntries, setJmcEntries] = useState<EnrichedJmcEntry[]>([]);
-  const [workflowSteps, setWorkflowSteps] = useState<WorkflowStep[]>([]);
-  const [boqItems, setBoqItems] = useState<BoqItem[]>([]);
-  const [bills, setBills] = useState<Bill[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const register = useJmcRegister();
+  const { entries, steps, workflow, project } = register;
 
-  const [selectedEntry, setSelectedEntry] = useState<EnrichedJmcEntry | null>(null);
-  const [isViewOpen, setIsViewOpen] = useState(false);
+  const may = (action: string) => !isAuthLoading && can(action, context.permissionResource);
+  const canView = may("View Log");
+  const canDelete = may("Delete JMC");
+  const canAssign = may("Edit Settings");
+  const createHref = may("Create JMC Entry") && !notFound ? context.jmcHref("entry") : undefined;
 
-  const userId = (user as any)?.id ?? (user as any)?.uid ?? 'unknown';
-
-  /* ---------- permission checks ---------- */
-  const canViewLog = useMemo(() => {
-    if (authIsLoading) return false;
-    try {
-      return can('View Log', context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authIsLoading, can, context.permissionResource]);
-
-  const canCreateJmc = useMemo(() => {
-    if (authIsLoading) return false;
-    try {
-      return can('Create JMC Entry', context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authIsLoading, can, context.permissionResource]);
-
-  const canDeleteJmc = useMemo(() => {
-    if (authIsLoading) return false;
-    try {
-      return can('Delete JMC', context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authIsLoading, can, context.permissionResource]);
-
-  /* Label for the export file name and activity-log details — the project handle this screen used
-     to take from the URL slug. */
-  const projectHandle = jmcSlugify(projectName || mappingId);
-
-  /**
-   * The value arithmetic moved to `jmcTotals`, which the dashboard reads too — the two screens
-   * must never report different totals for the same certificates. It is the same rule this screen
-   * had inline, now with tests on it.
-   */
-  const computeTotals = jmcTotals;
-
-  const getStageDetails = (steps: WorkflowStep[], history: ActionLog[] = []) => {
-    const stageDates: Record<string, string> = {};
-
-    // Find the latest attachment from any approval action in the history
-    const latestApprovalWithAttachment = (history || [])
-      .filter((h) => APPROVE_ACTIONS.has(h.action) && h.attachment)
-      .sort(
-        (a, b) =>
-          toDateSafe(b.timestamp)!.getTime() -
-          toDateSafe(a.timestamp)!.getTime()
-      )[0];
-
-    const certifiedJmcAttachment = latestApprovalWithAttachment?.attachment;
-
-    for (const step of steps) {
-      const logsForStep = history.filter(
-        (h) => h.stepName === step.name && APPROVE_ACTIONS.has(h.action)
-      );
-      if (logsForStep.length > 0) {
-        const latestLog = logsForStep.sort(
-          (a, b) =>
-            toDateSafe(b.timestamp)!.getTime() -
-            toDateSafe(a.timestamp)!.getTime()
-        )[0];
-        const d = toDateSafe(latestLog.timestamp);
-        stageDates[step.name] = d ? format(d, 'dd-MM-yyyy') : '-';
-      } else {
-        stageDates[step.name] = '-';
-      }
-    }
-    return { stageDates, certifiedJmcAttachment };
-  };
-
-  const fetchAll = useCallback(async () => {
-    if (!context.globalProjectId) return;
-    setIsLoading(true);
-    try {
-      const projectsQuery = query(collection(db, 'projects'));
-      const projectsSnapshot = await getDocs(projectsQuery);
-      const projectsData = projectsSnapshot.docs.map(
-        (docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Project)
-      );
-      const projectData = context.resolveProject(projectsData) as Project | null;
-
-      if (!projectData) {
-        throw new Error('Project not found');
-      }
-      const projectId = projectData.id;
-
-      const workflowRef = doc(db, 'workflows', 'jmc-workflow');
-      const [workflowSnap, boqSnap, billsSnap, jmcSnap] = await Promise.all([
-        getDoc(workflowRef),
-        getDocs(query(collection(db, 'projects', projectId, 'boqItems'))),
-        getDocs(query(collection(db, 'projects', projectId, 'bills'))),
-        getDocs(
-          query(
-            collection(db, 'projects', projectId, 'jmcEntries'),
-            orderBy('createdAt', 'desc')
-          )
-        ),
-      ]);
-
-      const steps =
-        (workflowSnap.exists()
-          ? (workflowSnap.data().steps as WorkflowStep[])
-          : []) ?? [];
-      setWorkflowSteps(steps);
-
-      setBoqItems(
-        boqSnap.docs.map(
-          (d) => ({ id: d.id, ...(stripId(d.data() as any)) } as BoqItem)
-        )
-      );
-      setBills(
-        billsSnap.docs.map(
-          (d) => ({ id: d.id, ...(stripId(d.data() as any)) } as Bill)
-        )
-      );
-
-      const entries: EnrichedJmcEntry[] = jmcSnap.docs.map((d) => {
-        const raw = d.data() as JmcEntry & {
-          createdAt?: any;
-          id?: string;
-          certifiedAttachments?: CertifiedAttachment[];
-        };
-        const data = stripId(raw);
-        const { total, certified } = computeTotals((data as any).items);
-        const { stageDates, certifiedJmcAttachment } = getStageDetails(
-          steps,
-          (data as any).history as ActionLog[]
-        );
-
-        return {
-          id: d.id,
-          ...(data as any),
-          createdAt: (data as any).createdAt,
-          totalAmount: total,
-          certifiedValue: certified,
-          stageDates,
-          certifiedJmcAttachment,
-          certifiedAttachments: (data as any).certifiedAttachments || [],
-        };
-      });
-
-      setJmcEntries(entries);
-    } catch (err) {
-      console.error('Error fetching JMC entries: ', err);
-      toast({
-        title: 'Error',
-        description: 'Failed to fetch JMC entries for this project.',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [context, toast]);
-
-  useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
-
-  const handleViewDetails = (entry: EnrichedJmcEntry) => {
-    setSelectedEntry(entry);
-    setIsViewOpen(true);
-  };
-
-  const handleExportAll = async () => {
-    if (!jmcEntries.length) return;
-
-    const rows = jmcEntries.map((e) => {
-      const jmcDate =
-        toDateSafe((e as any).jmcDate) ?? toDateSafe((e as any).createdAt);
-      const row: Record<string, any> = {
-        'JMC No.': e.jmcNo,
-        'JMC Date': jmcDate ? format(jmcDate, 'dd MMM, yyyy') : '-',
-      };
-      for (const step of workflowSteps) {
-        row[step.name] = e.stageDates[step.name] || '-';
-      }
-      row['JMC Value'] = e.totalAmount;
-      row['Certified Value'] = e.certifiedValue;
-      row['Stage'] = e.stage;
-      row['Status'] = e.status;
-      return row;
-    });
-
-    try {
-      const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet('JMC Workflow Log');
-      const keys = Object.keys(rows[0] || {});
-      ws.columns = keys.map((k) => ({
-        header: k,
-        key: k,
-        width: Math.max(12, k.length, ...rows.map((r) => String(r[k] ?? '').length)),
-      }));
-      rows.forEach((row) => ws.addRow(row));
-      const buffer = await wb.xlsx.writeBuffer();
-      const blob = new Blob([buffer], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `jmc_workflow_log_${projectHandle}.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('Export failed:', err);
-      toast({ title: 'Export Failed', description: 'Could not generate the Excel file.', variant: 'destructive' });
-    }
-  };
-
-  const handleDelete = async (entry: EnrichedJmcEntry) => {
-    if (!context.globalProjectId) return;
-    if (!canDeleteJmc) {
-      toast({
-        title: 'Permission Denied',
-        description: 'You do not have permission to delete JMC entries.',
-        variant: 'destructive',
-      });
-      return;
-    }
-    try {
-      const projectsQuery = query(collection(db, 'projects'));
-      const projectsSnapshot = await getDocs(projectsQuery);
-      const projectsData = projectsSnapshot.docs.map(
-        (docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Project)
-      );
-      const projectData = context.resolveProject(projectsData) as Project | null;
-
-      if (!projectData) {
-        throw new Error('Project not found');
-      }
-
-      await deleteDoc(
-        doc(db, 'projects', projectData.id, 'jmcEntries', entry.id!)
-      );
-      await logUserActivity({
-        userId,
-        userName: (user as any)?.name ?? (user as any)?.displayName,
-        userEmail: (user as any)?.email,
-        module: context.activityModule,
-        action: 'Delete JMC Entry',
-        details: { project: projectHandle, jmcNo: entry.jmcNo, entryId: entry.id },
-      });
-      toast({ title: 'Deleted', description: `JMC ${entry.jmcNo} removed.` });
-      fetchAll();
-    } catch (err) {
-      console.error(err);
-      toast({
-        title: 'Error',
-        description: 'Failed to delete JMC entry.',
-        variant: 'destructive',
-      });
-    }
-  };
-
-  /* Hold the table's existing skeleton until auth, the project mapping and the data have settled. */
-  const showSkeleton = authIsLoading || isResolving || isLoading;
-
-  /* The configured stage names, in order — the tracker on every row is built from these. */
-  const stepNames = workflowSteps.map((step) => step.name);
-
-  /**
-   * The register as the log view reads it: identity, where it has got to, and what it is worth.
-   *
-   * `jmcStageIndex` is the dashboard's rule, not a second one — a step counts as done when the
-   * history holds an approving action naming it, and the certificate sits at the earliest step
-   * that has none. The stored `stage` field is kept only for its label.
-   */
-  const logRows: JmcLogRow[] = jmcEntries.map((entry) => {
-    const jmcDate = toDateSafe((entry as any).jmcDate) ?? toDateSafe(entry.createdAt);
-    return {
-      id: entry.id,
-      jmcNo: String(entry.jmcNo ?? ''),
-      dateLabel: jmcDate ? format(jmcDate, 'dd MMM, yyyy') : '-',
-      stageIndex: jmcStageIndex(entry as any, workflowSteps as any),
-      stageName: String((entry as any).stage ?? ''),
-      status: String((entry as any).status ?? ''),
-      value: entry.totalAmount,
-      certified: entry.certifiedValue,
-      stageDates: entry.stageDates ?? {},
-    };
+  const records = useMemo(() => jmcRecords(entries, steps), [entries, steps]);
+  const [doomed, setDoomed] = useState<JmcRecord | null>(null);
+  const [billCheck, setBillCheck] = useState<BillCheck | null>(null);
+  const [assigning, setAssigning] = useState<JmcRecord | null>(null);
+  const [certifying, setCertifying] = useState<JmcRecord | null>(null);
+  const certifiers = useJmcCertifiers({
+    workflow,
+    projectId: context.globalProjectId,
+    userId: user?.id ?? "",
+    people: users,
+    isNeeded: records.some(({ place }) => place.kind === "through"),
   });
 
-  /**
-   * A row's own buttons — the certified document, and deleting it.
-   *
-   * Passed into the view rather than built there: what may be deleted is this page's question,
-   * and the confirm dialog belongs with the handler that does the deleting.
-   */
-  const rowActions = (entry: EnrichedJmcEntry) => {
-    // Prefer the workflow attachment, falling back to the first uploaded certified document.
-    const docUrl =
-      entry.certifiedJmcAttachment?.url ||
-      (Array.isArray(entry.certifiedAttachments) && entry.certifiedAttachments[0]?.url);
-
-    return (
-      <>
-        {docUrl ? (
-          <Button variant="outline" size="sm" className="h-8" asChild>
-            <a href={docUrl} target="_blank" rel="noopener noreferrer">
-              <FileIcon className="mr-2 h-4 w-4" /> View Doc
-            </a>
-          </Button>
-        ) : (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 border-dashed text-muted-foreground"
-            disabled
-            title="No document attached to this JMC yet"
-          >
-            <FileIcon className="mr-2 h-4 w-4" /> No Doc
-          </Button>
-        )}
-
-        {canDeleteJmc && (
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-8 w-8 text-destructive"
-                aria-label={`Delete JMC ${entry.jmcNo ?? ''}`}
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  This will permanently delete JMC {entry.jmcNo}. This action cannot be undone.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={() => handleDelete(entry)}>Delete</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        )}
-      </>
+  const askToDelete = (record: JmcRecord) => {
+    setDoomed(record);
+    setBillCheck({ jmcId: record.id, state: "reading", bills: [] });
+    const answer = (state: BillCheck["state"], bills: string[]) =>
+      // Another JMC may have been asked about since.
+      setBillCheck((current) => (current?.jmcId === record.id ? { jmcId: record.id, state, bills } : current));
+    readBillsFromJmc(context.globalProjectId, record.id).then(
+      (bills) => answer("known", bills),
+      (error) => {
+        console.error("The bills made from a JMC could not be read:", error);
+        answer("failed", []);
+      },
     );
   };
 
-  if (!authIsLoading && !canViewLog) {
-    return <JmcAccessDenied description="You do not have permission to view the JMC log." />;
+  const remove = async (record: JmcRecord): Promise<string | null> => {
+    try {
+      const entryRef = doc(db, "projects", context.globalProjectId, "jmcEntries", record.id);
+      // In a transaction, so a lost connection is an answer now rather than a deletion later.
+      await runTransaction(db, async (transaction) => {
+        const current = await transaction.get(entryRef);
+        if (!current.exists()) throw new Error("Somebody else has already deleted this JMC. Reload the page.");
+        transaction.delete(entryRef);
+      });
+    } catch (error) {
+      console.error("The JMC could not be deleted:", error);
+      return readableFailure(error, "The JMC could not be deleted. Try again.");
+    }
+    void logUserActivity({
+      userId: user?.id ?? "unknown",
+      userName: user?.name,
+      userEmail: user?.email,
+      module: context.activityModule,
+      action: "Delete JMC Entry",
+      recordId: record.id,
+      recordRef: record.jmcNo,
+      details: { project: jmcSlugify(projectName || mappingId), jmcNo: record.jmcNo, entryId: record.id },
+    });
+    toast({ title: `JMC ${record.jmcNo} deleted` });
+    void register.reload();
+    return null;
+  };
+
+  if (isAuthLoading || isResolving || register.isLoading) return <JmcLoadingState />;
+
+  if (!canView) {
+    return (
+      <JmcAccessDenied description="You do not have permission to view the JMC log. Ask an administrator to give you access." />
+    );
   }
 
-  if (!isResolving && notFound) {
-    return (
-      <JmcProjectNotFound description="This JMC log could not be resolved to a project. Open it from a Project Management project so the right project is carried through." />
-    );
+  if (!failed && notFound) {
+    return <JmcProjectNotFound description="Choose a project to see its JMCs." href="/project-management" />;
   }
 
   return (
-    <>
-      <JmcLogView
-        back={back}
-        crumbs={[{ label: 'JMC Management', href: context.jmcHref() }]}
-        projectName={projectName}
-        description={
-          projectName
-            ? `Every JMC raised on ${projectName}, with its workflow stage dates and certified value`
-            : 'Every JMC raised on this project, with its workflow stage dates and certified value'
+    <JmcPageShell>
+      <PageHeader
+        title="JMC log"
+        icon={History}
+        breadcrumbs={jmcTrail({ context, projectName })}
+        backHref={context.jmcHref()}
+        backLabel="Back to JMC"
+        actions={
+          createHref ? (
+            <Button asChild>
+              <Link href={createHref}>
+                <FilePlus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Create JMC
+              </Link>
+            </Button>
+          ) : undefined
         }
-        steps={stepNames}
-        rows={logRows}
-        // Raising a certificate starts here, at the register it joins — the dashboard reports on
-        // the register rather than being the way in to it.
-        create={canCreateJmc ? { href: context.jmcHref('entry') } : undefined}
-        onExport={handleExportAll}
-        onOpen={(row) => {
-          const entry = jmcEntries.find((candidate) => candidate.id === row.id);
-          if (entry) handleViewDetails(entry);
-        }}
-        renderActions={(row) => {
-          const entry = jmcEntries.find((candidate) => candidate.id === row.id);
-          return entry ? rowActions(entry) : null;
-        }}
-        isLoading={showSkeleton}
       />
 
-      <ViewJmcEntryDialog
-        isOpen={isViewOpen}
-        onOpenChange={setIsViewOpen}
-        jmcEntry={selectedEntry}
-        printRegister="project"
-        boqItems={boqItems}
-        bills={bills}
-        isEditMode={false}
-        isLoading={false}
+      {failed ? (
+        <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+      ) : null}
+      {register.loadError ? (
+        <PmLoadError
+          message={register.loadError}
+          onRetry={() => void register.reload()}
+          retrying={register.isRefreshing}
+        />
+      ) : null}
+
+      {register.isReady ? (
+        <JmcLogView
+          key={where}
+          initialWhere={where}
+          records={records}
+          steps={steps}
+          people={users}
+          projectId={context.globalProjectId}
+          projectName={projectName}
+          printHref={(record) => jmcPrintHref(project?.projectName, record.id)}
+          createHref={createHref}
+          onDelete={canDelete ? askToDelete : undefined}
+          onAssign={canAssign ? setAssigning : undefined}
+          onCertify={certifiers.isOne ? setCertifying : undefined}
+          certifyNote={certifiers.note}
+        />
+      ) : null}
+
+      {assigning ? (
+        <JmcAssign
+          key={assigning.id}
+          record={assigning}
+          context={context}
+          projectName={projectName}
+          onClose={() => setAssigning(null)}
+        />
+      ) : null}
+      {certifying ? (
+        <JmcCertifyDialog
+          key={certifying.id}
+          record={certifying}
+          context={context}
+          projectName={projectName}
+          onClose={() => setCertifying(null)}
+        />
+      ) : null}
+
+      <DeleteRecordDialog
+        record={doomed}
+        title="Delete this JMC?"
+        describe={(record) => (
+          <>
+            <span className="block">
+              {record.jmcNo || "It has no number"}, dated {formatDay(record.date)}, JMC value {jmcMoney(record.value)}. It cannot
+              be brought back.
+              {record.certified > 0
+                ? ` The ${jmcMoney(record.certified)} certified on it stops counting, so those BOQ quantities can be measured again.`
+                : ""}
+            </span>
+            {billCheck ? <span className="mt-2 block">{billText(billCheck)}</span> : null}
+          </>
+        )}
+        confirmLabel="Delete"
+        onClose={() => setDoomed(null)}
+        onDelete={remove}
       />
-    </>
+    </JmcPageShell>
   );
 }

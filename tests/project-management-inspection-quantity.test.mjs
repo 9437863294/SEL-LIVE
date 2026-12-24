@@ -13,6 +13,7 @@ import {
   rebuildInspectionPoLineBalance,
   rejectedQtyOf,
   resultStatusFor,
+  settleInspectionCalls,
   validateInspectionItems,
   validateInspectionResult,
   validateOfferQty,
@@ -139,14 +140,34 @@ test('cancelling a call releases the quantity it was holding', () => {
   assert.equal(ledger.availableQty, 60);
 });
 
-test('cancelling a call voids even its already passed lines', () => {
+test('cancelling a call keeps what was accepted on it, and frees what was waiting', () => {
   const ledger = ledgerFor(
     makeLine(),
-    [makeItem({ offeredQty: 50, acceptedQty: 50, status: 'Passed' })],
+    [
+      makeItem({ id: 'ici-1', offeredQty: 30, acceptedQty: 25, status: 'Passed' }),
+      makeItem({ id: 'ici-2', offeredQty: 20 }),
+    ],
     [makeCall({ status: 'Cancelled' })],
   );
-  assert.equal(ledger.acceptedQty, 0);
-  assert.equal(ledger.availableQty, 60);
+  assert.equal(ledger.acceptedQty, 25);
+  assert.equal(ledger.rejectedQty, 5);
+  assert.equal(ledger.offeredPendingQty, 0);
+  assert.equal(ledger.availableQty, 35);
+});
+
+test('a call stored as cancelled reads as completed while it holds a line with a result', () => {
+  const calls = ['Cancelled', 'Cancelled', 'Cancelled', 'Called'].map((status, index) => ({ id: `c${index}`, status }));
+  const settled = settleInspectionCalls(calls, [
+    { callId: 'c0', status: 'Passed' },
+    { callId: 'c0', status: 'Cancelled' },
+    { callId: 'c1', status: 'Failed' },
+    { callId: 'c2', status: 'Cancelled' },
+    { callId: 'c3', status: 'Passed' },
+  ]);
+  assert.deepEqual(settled.map((call) => call.status), ['Completed', 'Completed', 'Cancelled', 'Called']);
+  // The record itself is not touched, and one that needs no correction is the same object.
+  assert.equal(calls[0].status, 'Cancelled');
+  assert.equal(settled[2], calls[2]);
 });
 
 test('an item whose call cannot be found is not counted rather than guessed at', () => {

@@ -1,30 +1,31 @@
 "use client";
 
 /**
- * Create / edit a client, from the user's mock-up (`sel-pm-projects-settings`): a gradient header,
- * fields with their units written in, an orange "Flow-Down Terms" section, and checks shown as you
- * type — GSTIN and PAN shapes (upper-cased as typed), PAN matching the GSTIN's characters 3–12,
- * percentages 0–100, days and months not negative, LD rate not above the LD cap, no second client
- * of the same name, and whatever Field Control makes required.
+ * New / Edit client: who they are, who to call, how they pay, and what their contract asks of the
+ * company. Something wrong is said beside its field once the field is left; what is missing, after
+ * a try to save.
  *
- * Props-only: the page writes the record (`onSave`) — this file has no Firestore or auth in it, so
- * it can be rendered with fabricated data.
+ * Props only: the page runs the same checks on a fresh list and writes (`onSave`), so this renders
+ * the same with made-up data in a browser probe.
  */
 
-import { useMemo, useState, type ReactNode } from "react";
-import { Loader2, ShieldCheck } from "lucide-react";
-import type { Client } from "@/lib/types";
-import { PM_FORM_REGISTRY } from "@/lib/project-management-field-registry";
-import type { PMFieldSetting } from "@/components/project-management/use-field-control";
+import { useState } from "react";
+import { Loader2 } from "lucide-react";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { InfoTip } from "@/components/shared/info-tip";
+import { SuffixInput } from "@/components/project-management/dpr/sub-item-dialog-parts";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PM_DIALOG } from "@/components/project-management/pm-shell";
 import {
-  SUB_ITEM_DIALOG_CLASS,
-  SUB_ITEM_DIALOG_STYLE,
-  SuffixInput,
-} from "@/components/project-management/dpr/sub-item-dialog-parts";
+  INVALID_CONTROL,
+  SettingsField,
+  focusSettingsField,
+} from "@/components/project-management/settings-form-kit";
+import { SettingsLeaveGuard, useGuardedClose } from "@/components/project-management/settings-unsaved";
+import type { PMFieldSetting } from "@/components/project-management/use-field-control";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -32,7 +33,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -40,381 +40,319 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  EMPTY_CLIENT_FORM,
+  clientFormNotes,
+  clientFormProblems,
+  clientToForm,
+  clientWithSameGstin,
+  firstClientProblem,
+  isClientFormChanged,
+  isNewGstin,
+  type ClientForm,
+  type ClientFormField,
+  type ClientRecord,
+  type ClientStatus,
+} from "@/lib/project-management-settings-clients";
+import { checkGstin, normaliseTaxId } from "@/lib/statutory";
 import { cn } from "@/lib/utils";
 
-export type ClientForm = {
-  name: string;
-  gstin: string;
-  pan: string;
-  address: string;
-  paymentTermsDays: string;
-  retentionPct: string;
-  defaultTdsPct: string;
-  warrantyMonths: string;
-  ldRatePct: string;
-  ldCapPct: string;
-  performanceSecurityPct: string;
-  inspectionRegime: string;
-  status: "Active" | "Inactive";
+/** Saved, or why not — with the field it is about, when it is about one. */
+export type ClientSaveResult = { saved: true } | { saved: false; message: string; field?: ClientFormField };
+
+/* ── The fields ────────────────────────────────────────────────────────────────────────────── */
+
+/** The fields that genuinely belong together. A section whose fields are all hidden is not drawn. */
+const SECTIONS: ReadonlyArray<{ title: string; info?: string; columns: string; fields: readonly ClientFormField[] }> = [
+  {
+    title: "Contact",
+    columns: "sm:grid-cols-3",
+    fields: ["contactName", "contactPhone", "contactEmail"],
+  },
+  {
+    title: "Payment",
+    columns: "sm:grid-cols-3",
+    fields: ["paymentTermsDays", "retentionPct", "defaultTdsPct"],
+  },
+  {
+    title: "Flow-down terms",
+    info: "What this client's contract asks of the company. For a project linked to this client, a purchase order starts from these terms and is checked against them.",
+    columns: "sm:grid-cols-3",
+    fields: ["warrantyMonths", "ldRatePct", "ldCapPct", "performanceSecurityPct", "inspectionRegime"],
+  },
+];
+
+const UNITS: Partial<Record<ClientFormField, string>> = {
+  paymentTermsDays: "days",
+  retentionPct: "%",
+  defaultTdsPct: "%",
+  warrantyMonths: "months",
+  ldRatePct: "%/week",
+  ldCapPct: "%",
+  performanceSecurityPct: "%",
 };
 
-export const emptyClientForm: ClientForm = {
-  name: "",
-  gstin: "",
-  pan: "",
-  address: "",
-  paymentTermsDays: "",
-  retentionPct: "",
-  defaultTdsPct: "",
-  warrantyMonths: "",
-  ldRatePct: "",
-  ldCapPct: "",
-  performanceSecurityPct: "",
-  inspectionRegime: "",
-  status: "Active",
+const PLACEHOLDERS: Partial<Record<ClientFormField, string>> = {
+  name: "For example: Power Grid Corporation of India",
+  gstin: "15 characters",
+  pan: "10 characters",
+  pinCode: "6 digits",
+  contactPhone: "10 digits",
+  contactEmail: "accounts@client.com",
+  inspectionRegime: "For example: at the works, 15 days' notice",
 };
 
-const numberText = (value: number | null | undefined) => (value != null ? String(value) : "");
+const FIELD_INFO: Partial<Record<ClientFormField, string>> = {
+  name: "The projects of this client take a new name too, so it shows wherever they do.",
+  paymentTermsDays:
+    "In Bill Tracking a bill to this client falls due this many days on, unless its project has credit days of its own.",
+  inspectionRegime: "What the client wants inspected before goods leave the works, by whom, and with how much notice.",
+};
 
-export function clientToForm(client: Client): ClientForm {
-  return {
-    name: client.name,
-    gstin: client.gstin ?? "",
-    pan: client.pan ?? "",
-    address: client.addresses?.[0] ?? "",
-    paymentTermsDays: numberText(client.paymentTermsDays),
-    retentionPct: numberText(client.retentionPct),
-    defaultTdsPct: numberText(client.defaultTdsPct),
-    warrantyMonths: numberText(client.warrantyMonths),
-    ldRatePct: numberText(client.ldRatePct),
-    ldCapPct: numberText(client.ldCapPct),
-    performanceSecurityPct: numberText(client.performanceSecurityPct),
-    inspectionRegime: client.inspectionRegime ?? "",
-    status: client.status,
-  };
-}
+const WIDE: ReadonlySet<ClientFormField> = new Set(["name", "address", "inspectionRegime"]);
 
-/** The stored fields a form becomes (timestamps are the page's). Blank numbers are null, never undefined. */
-export function clientFormToRecord(form: ClientForm) {
-  const num = (text: string) => (text.trim() ? Number(text.trim()) : null);
-  return {
-    name: form.name.trim(),
-    gstin: form.gstin.trim(),
-    pan: form.pan.trim(),
-    addresses: form.address.trim() ? [form.address.trim()] : [],
-    paymentTermsDays: num(form.paymentTermsDays),
-    retentionPct: num(form.retentionPct),
-    defaultTdsPct: num(form.defaultTdsPct),
-    warrantyMonths: num(form.warrantyMonths),
-    ldRatePct: num(form.ldRatePct),
-    ldCapPct: num(form.ldCapPct),
-    performanceSecurityPct: num(form.performanceSecurityPct),
-    inspectionRegime: form.inspectionRegime.trim(),
-    status: form.status,
-  };
-}
+const fieldId = (key: ClientFormField) => `client-${key}`;
 
-const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
-const PAN_PATTERN = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-const PERCENT_KEYS = ["retentionPct", "defaultTdsPct", "ldRatePct", "ldCapPct", "performanceSecurityPct"] as const;
-const COUNT_KEYS = ["paymentTermsDays", "warrantyMonths"] as const;
+/* ── The dialog ────────────────────────────────────────────────────────────────────────────── */
 
-type ClientFormErrors = Partial<Record<keyof ClientForm, string>>;
-
-/**
- * Every problem with a form, by field. `live` problems (shapes, ranges, a clash) show as typed;
- * `required` ones only once Save has been pressed.
- */
-export function checkClientForm(
-  form: ClientForm,
-  context: { otherNames: readonly string[]; fieldControl: (key: string) => PMFieldSetting },
-): { live: ClientFormErrors; required: ClientFormErrors } {
-  const live: ClientFormErrors = {};
-  const required: ClientFormErrors = {};
-  const name = form.name.trim();
-  if (!name) required.name = "Enter the client name.";
-  else if (context.otherNames.includes(name.toLowerCase())) live.name = `A client named "${name}" already exists.`;
-
-  const gstin = form.gstin.trim();
-  const pan = form.pan.trim();
-  if (gstin && !GSTIN_PATTERN.test(gstin)) live.gstin = "GSTIN should be 15 characters, e.g. 21ABCDE1234F1Z5.";
-  if (pan && !PAN_PATTERN.test(pan)) live.pan = "PAN should be 10 characters, e.g. ABCDE1234F.";
-  else if (pan && gstin && GSTIN_PATTERN.test(gstin) && gstin.slice(2, 12) !== pan) {
-    live.pan = "PAN doesn't match characters 3–12 of the GSTIN.";
-  }
-
-  for (const key of PERCENT_KEYS) {
-    const text = form[key].trim();
-    if (!text) continue;
-    const value = Number(text);
-    if (!Number.isFinite(value) || value < 0 || value > 100) live[key] = "Enter 0–100.";
-  }
-  for (const key of COUNT_KEYS) {
-    const text = form[key].trim();
-    if (!text) continue;
-    const value = Number(text);
-    if (!Number.isFinite(value) || value < 0) live[key] = "Enter a number, 0 or more.";
-  }
-  if (!live.ldRatePct && !live.ldCapPct && form.ldRatePct.trim() && form.ldCapPct.trim()) {
-    if (Number(form.ldRatePct) > Number(form.ldCapPct)) live.ldRatePct = "LD rate is above the LD cap.";
-  }
-
-  // Field Control's required fields — the same rule as validateFieldControlRequirements, kept per
-  // field so each message sits under its own box. Locked fields are the form's own (the name, above).
-  for (const def of PM_FORM_REGISTRY.clientMaster.fields) {
-    if (def.locked || !(def.key in form)) continue;
-    const setting = context.fieldControl(def.key);
-    if (!setting.visible || !setting.required) continue;
-    const key = def.key as keyof ClientForm;
-    if (!String(form[key] ?? "").trim()) required[key] = `${setting.label} is required.`;
-  }
-  return { live, required };
-}
-
-type TextKey = Exclude<keyof ClientForm, "status">;
-
-/**
- * A dialog whose header is a coloured band: the dialog's own window buttons and × sit on it in
- * white (the same override as GstTdsVerificationDialog's `BANNER_DIALOG_CLASS`).
- */
-const BANNER_DIALOG_CLASS =
-  "[&_[data-slot=dialog-close]]:text-white [&_[data-slot=dialog-close]]:opacity-90 [&_[data-slot=dialog-close]]:data-[state=open]:bg-transparent [&_[data-slot=dialog-close]]:data-[state=open]:text-white [&_[data-slot=dialog-window-controls]]:text-white";
-
-const HEADER_BAND = {
-  backgroundImage:
-    "radial-gradient(300px 140px at 100% 0%, rgba(244, 114, 182, 0.5), transparent 70%), linear-gradient(120deg, #312e81, #4f46e5 55%, #7c3aed)",
-} as const;
-
-export function ClientDialog({
-  open,
-  client,
-  otherNames,
-  fieldControl,
-  onClose,
-  onSave,
-}: {
-  open: boolean;
-  /** The client being edited, or null for a new one. */
-  client: Client | null;
-  /** Lower-cased names of every other client, for the duplicate check. */
-  otherNames: readonly string[];
-  fieldControl: (key: string) => PMFieldSetting;
+export interface ClientDialogProps {
+  /** The client being changed; null for a new one. */
+  editing: ClientRecord | null;
+  /** Every client, for the "already exists" checks. */
+  clients: readonly ClientRecord[];
+  /** Field Control: label, visible and required per field. */
+  setting: (key: string) => PMFieldSetting;
   onClose: () => void;
-  /** Writes the client; resolves true when it saved (the dialog then closes). */
-  onSave: (form: ClientForm) => Promise<boolean>;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      {open ? (
-        <ClientDialogBody
-          key={client?.id ?? "new"}
-          client={client}
-          otherNames={otherNames}
-          fieldControl={fieldControl}
-          onClose={onClose}
-          onSave={onSave}
-        />
-      ) : null}
-    </Dialog>
-  );
+  /** `sharesWith`: the id of the client this person agreed may have the same GSTIN. */
+  onSave: (form: ClientForm, editing: ClientRecord | null, sharesWith: string | null) => Promise<ClientSaveResult>;
 }
 
-function ClientDialogBody({
-  client,
-  otherNames,
-  fieldControl,
-  onClose,
-  onSave,
-}: {
-  client: Client | null;
-  otherNames: readonly string[];
-  fieldControl: (key: string) => PMFieldSetting;
-  onClose: () => void;
-  onSave: (form: ClientForm) => Promise<boolean>;
-}) {
-  const [form, setForm] = useState<ClientForm>(() => (client ? clientToForm(client) : emptyClientForm));
-  const [attempted, setAttempted] = useState(false);
+export function ClientDialog({ open, ...props }: ClientDialogProps & { open: boolean }) {
+  // Mounted only while open, so every opening starts from what is stored.
+  return open ? <ClientEditor key={props.editing?.id ?? "new"} {...props} /> : null;
+}
+
+function ClientEditor({ editing, clients, setting, onClose, onSave }: ClientDialogProps) {
+  const [initial] = useState<ClientForm>(() => (editing ? clientToForm(editing) : EMPTY_CLIENT_FORM));
+  const [form, setForm] = useState<ClientForm>(initial);
+  const [left, setLeft] = useState<ReadonlySet<ClientFormField>>(new Set());
+  const [hasTried, setHasTried] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [refusal, setRefusal] = useState("");
+  /** Another client with the GSTIN being saved: asked about, not refused. */
+  const [twin, setTwin] = useState<ClientRecord | null>(null);
+  const [isTwinOpen, setIsTwinOpen] = useState(false);
 
-  const check = useMemo(() => checkClientForm(form, { otherNames, fieldControl }), [form, otherNames, fieldControl]);
-  const shown: ClientFormErrors = attempted ? { ...check.required, ...check.live } : check.live;
-  const blocked = Object.keys(check.live).length > 0;
+  const isDirty = isClientFormChanged(form, initial);
+  const { requestClose, question } = useGuardedClose({ isDirty, isSaving, onClose });
 
-  const set = (key: TextKey, value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const problems = clientFormProblems({ form, editing, clients, setting });
+  const notes = clientFormNotes({ form, editing, clients, setting });
 
-  const save = async () => {
-    setAttempted(true);
-    if (Object.keys(check.live).length > 0 || Object.keys(check.required).length > 0) return;
-    setIsSaving(true);
-    try {
-      if (await onSave(form)) onClose();
-    } finally {
-      setIsSaving(false);
-    }
+  const problemWith = (key: ClientFormField): string | undefined => {
+    if (hasTried) return problems[key];
+    // A pair is wrong together, so either being left is enough.
+    const isLeft = left.has(key) || (key === "pan" && left.has("gstin")) || (key === "ldRatePct" && left.has("ldCapPct"));
+    return isLeft && form[key].trim() ? problems[key] : undefined;
   };
 
-  /** One field, as Field Control has it (hidden, required, renamed), with its message under it. */
-  const field = (key: keyof ClientForm, input: (invalid: boolean) => ReactNode, className?: string) => {
-    const setting = fieldControl(key);
-    if (!setting.visible) return null;
-    const error = shown[key];
+  const change = (key: ClientFormField, value: string) => {
+    // A complete GSTIN holds the PAN, so it need not be typed twice.
+    const pan = key === "gstin" && setting("pan").visible ? checkGstin(value).pan : undefined;
+    setForm((current) => ({ ...current, [key]: value, ...(pan && !current.pan.trim() ? { pan } : {}) }));
+  };
+
+  const leave = (key: ClientFormField) => {
+    setLeft((current) => (current.has(key) ? current : new Set(current).add(key)));
+    if (key === "gstin" || key === "pan") setForm((current) => ({ ...current, [key]: normaliseTaxId(current[key]) }));
+  };
+
+  const save = async (sharesWith: string | null) => {
+    setHasTried(true);
+    setRefusal("");
+    const first = firstClientProblem(problems);
+    if (first) {
+      focusSettingsField(fieldId(first.field));
+      return;
+    }
+    if (editing && !isDirty) {
+      onClose();
+      return;
+    }
+    const other = isNewGstin(form, editing) ? clientWithSameGstin(form, editing, clients) : undefined;
+    if (other && other.id !== sharesWith) {
+      setTwin(other);
+      setIsTwinOpen(true);
+      return;
+    }
+    setIsSaving(true);
+    const result = await onSave(form, editing, sharesWith).catch(
+      (): ClientSaveResult => ({ saved: false, message: "The client could not be saved. Please try again." }),
+    );
+    if (result.saved) {
+      onClose();
+      return;
+    }
+    setIsSaving(false);
+    setRefusal(result.message);
+    if (result.field) focusSettingsField(fieldId(result.field));
+  };
+
+  const field = (key: ClientFormField, className?: string) => {
+    const { visible, required, label } = setting(key);
+    if (!visible && key !== "name") return null;
+    const error = problemWith(key);
+    const unit = UNITS[key];
     return (
-      <div className={cn("min-w-0 space-y-1.5", className)}>
-        <Label htmlFor={`client-${key}`} className="text-xs font-extrabold text-muted-foreground">
-          {setting.label}
-          {setting.required ? <span className="text-destructive"> *</span> : null}
-        </Label>
-        {input(Boolean(error))}
-        {error ? (
-          <p id={`client-${key}-error`} className="text-[11.5px] font-bold text-destructive">
-            {error}
-          </p>
-        ) : null}
-      </div>
+      <SettingsField
+        key={key}
+        id={fieldId(key)}
+        label={label}
+        required={required || key === "name"}
+        info={key === "name" && !editing ? undefined : FIELD_INFO[key]}
+        error={error}
+        note={notes[key]}
+        className={cn(WIDE.has(key) && "sm:col-span-2", className)}
+      >
+        {(control) => {
+          const input = {
+            ...control,
+            value: form[key],
+            placeholder: PLACEHOLDERS[key],
+            autoComplete: "off",
+            onBlur: () => leave(key),
+          };
+          if (key === "address") {
+            return (
+              <Textarea
+                {...input}
+                rows={2}
+                className={cn("min-h-[4.5rem]", error && INVALID_CONTROL)}
+                onChange={(event) => change(key, event.target.value)}
+              />
+            );
+          }
+          if (unit) {
+            return (
+              <SuffixInput
+                {...input}
+                suffix={unit}
+                inputMode="decimal"
+                className={cn(error && INVALID_CONTROL)}
+                onChange={(event) => change(key, event.target.value)}
+              />
+            );
+          }
+          return (
+            <Input
+              {...input}
+              autoFocus={key === "name" && !editing}
+              type={key === "contactPhone" ? "tel" : key === "contactEmail" ? "email" : "text"}
+              inputMode={key === "pinCode" ? "numeric" : undefined}
+              className={cn(
+                (key === "gstin" || key === "pan") && "uppercase placeholder:normal-case",
+                error && INVALID_CONTROL,
+              )}
+              onChange={(event) => change(key, event.target.value)}
+            />
+          );
+        }}
+      </SettingsField>
     );
   };
-  const invalidClass = (invalid: boolean) => (invalid ? "border-rose-300 bg-rose-50" : undefined);
-  const text = (key: TextKey, placeholder?: string) =>
-    field(key, (invalid) => (
-      <Input
-        id={`client-${key}`}
-        value={form[key]}
-        placeholder={placeholder}
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? `client-${key}-error` : undefined}
-        className={invalidClass(invalid)}
-        onChange={(event) => set(key, event.target.value)}
-      />
-    ));
-  const code = (key: "gstin" | "pan", placeholder: string, maxLength: number) =>
-    field(key, (invalid) => (
-      <Input
-        id={`client-${key}`}
-        value={form[key]}
-        placeholder={placeholder}
-        maxLength={maxLength}
-        autoCapitalize="characters"
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? `client-${key}-error` : undefined}
-        className={cn("font-semibold uppercase tracking-wide", invalidClass(invalid))}
-        // Upper-cased and spaces dropped as typed, so a pasted "21 abcde…" still checks.
-        onChange={(event) => set(key, event.target.value.toUpperCase().replace(/\s/g, ""))}
-      />
-    ));
-  const amount = (key: TextKey, suffix: string) =>
-    field(key, (invalid) => (
-      <SuffixInput
-        id={`client-${key}`}
-        suffix={suffix}
-        inputMode="decimal"
-        value={form[key]}
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? `client-${key}-error` : undefined}
-        className={invalidClass(invalid)}
-        onChange={(event) => set(key, event.target.value)}
-      />
-    ));
 
   return (
-    <DialogContent
-      size="lg"
-      className={cn(SUB_ITEM_DIALOG_CLASS, BANNER_DIALOG_CLASS, "sm:max-w-[40rem]")}
-      style={SUB_ITEM_DIALOG_STYLE}
-    >
-      <DialogHeader className="keep-light shrink-0 px-5 pb-4 pt-5 text-left text-white sm:px-6" style={HEADER_BAND}>
-        <DialogTitle className="pr-6 text-[19px] font-extrabold sm:pr-24">
-          {client ? "Edit Client" : "Create Client"}
-        </DialogTitle>
-        <DialogDescription className="text-indigo-100">
-          Clients are the paying customer for one or more projects — contract terms like retention and payment
-          terms can default from here.
-        </DialogDescription>
-      </DialogHeader>
+    <Dialog open onOpenChange={(next) => (next ? undefined : requestClose())}>
+      <DialogContent className={cn(PM_DIALOG.contentTall, "sm:max-w-3xl")}>
+        <DialogHeader className={PM_DIALOG.header}>
+          <DialogTitle>{editing ? "Edit client" : "New client"}</DialogTitle>
+          <DialogDescription className={cn("truncate", !editing && "sr-only")} title={editing?.name}>
+            {editing ? editing.name : "Only the name is needed. The rest can be filled in later."}
+          </DialogDescription>
+        </DialogHeader>
 
-      <DialogBody className="mx-0 space-y-4 px-5 py-4 sm:px-6">
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          {field(
-            "name",
-            (invalid) => (
-              <Input
-                id="client-name"
-                autoFocus
-                value={form.name}
-                placeholder="e.g. Power Grid Corporation"
-                aria-invalid={invalid || undefined}
-                aria-describedby={invalid ? "client-name-error" : undefined}
-                className={invalidClass(invalid)}
-                onChange={(event) => set("name", event.target.value)}
-              />
-            ),
-            "sm:col-span-2",
-          )}
-          {code("gstin", "15-character GSTIN", 15)}
-          {code("pan", "10-character PAN", 10)}
-          <div className="sm:col-span-2">{text("address")}</div>
-        </div>
+        {/* Held still while it saves: what is being saved is what is on screen. */}
+        <div className={cn(PM_DIALOG.bodyScroll, "space-y-5")} inert={isSaving}>
+          {refusal ? <PmLoadError message={refusal} /> : null}
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-          {amount("paymentTermsDays", "days")}
-          {amount("retentionPct", "%")}
-          {amount("defaultTdsPct", "%")}
-        </div>
-
-        <div className="flex items-center gap-2.5 rounded-[14px] border border-orange-200 bg-gradient-to-r from-orange-50 to-transparent px-3.5 py-3">
-          <span
-            className="keep-light flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[10px] text-white"
-            style={{ backgroundImage: "linear-gradient(135deg, #fdba74, #ea580c)" }}
-            aria-hidden="true"
-          >
-            <ShieldCheck className="h-[15px] w-[15px]" />
-          </span>
-          <div className="min-w-0">
-            <b className="block text-[13px]">Flow-Down Terms</b>
-            <small className="block text-[11.5px] text-muted-foreground">
-              What this client&apos;s contract obligates SEL to — every purchase order is checked against these
-              before issue.
-            </small>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {field("name")}
+            {field("gstin")}
+            {field("pan")}
+            {field("address")}
+            {field("pinCode")}
+            <SettingsField
+              id="client-status"
+              label="Status"
+              info="An inactive client keeps its terms and its place in this list, but is not offered for a new receipt or a project."
+            >
+              {(control) => (
+                <Select
+                  value={form.status}
+                  onValueChange={(status) => setForm((current) => ({ ...current, status: status as ClientStatus }))}
+                >
+                  <SelectTrigger {...control} className="text-left">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Active">Active</SelectItem>
+                    <SelectItem value="Inactive">Inactive</SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
+            </SettingsField>
           </div>
+
+          {SECTIONS.map(({ title, info, columns, fields }) => {
+            const shown = fields.filter((key) => setting(key).visible);
+            if (shown.length === 0) return null;
+            return (
+              <section key={title} aria-label={title} className="space-y-3 border-t border-border/60 pt-4">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                  {title}
+                  {info ? (
+                    <InfoTip label={`About ${title.toLowerCase()}`} className="hr-inline-action -my-2.5 h-9 w-9">
+                      {info}
+                    </InfoTip>
+                  ) : null}
+                </h3>
+                <div className={cn("grid grid-cols-1 gap-4", columns)}>{shown.map((key) => field(key))}</div>
+              </section>
+            );
+          })}
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-          {amount("warrantyMonths", "months")}
-          {amount("ldRatePct", "%/wk")}
-          {amount("ldCapPct", "%")}
-        </div>
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          {amount("performanceSecurityPct", "%")}
-          {text("inspectionRegime", "e.g. Client inspection at works, 15-day notice")}
-        </div>
+        <DialogFooter className={PM_DIALOG.footer}>
+          <Button type="button" variant="outline" disabled={isSaving} onClick={requestClose}>
+            Cancel
+          </Button>
+          <Button type="button" disabled={isSaving} onClick={() => void save(null)}>
+            {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+            {isSaving ? "Saving…" : editing ? "Save changes" : "Create client"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="client-status" className="text-xs font-extrabold text-muted-foreground">
-            Status
-          </Label>
-          <Select
-            value={form.status}
-            onValueChange={(status: "Active" | "Inactive") => setForm((current) => ({ ...current, status }))}
-          >
-            <SelectTrigger id="client-status" className="text-left">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="Active">Active</SelectItem>
-              <SelectItem value="Inactive">Inactive</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </DialogBody>
-
-      <DialogFooter className="justify-end gap-2 border-t border-border/60 bg-muted/40 px-5 py-3 sm:items-center sm:space-x-0 sm:px-6">
-        <Button variant="outline" onClick={onClose} disabled={isSaving}>
-          Cancel
-        </Button>
-        <Button onClick={() => void save()} disabled={isSaving || blocked}>
-          {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          {client ? "Save changes" : "Create Client"}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
+      <ConfirmDialog
+        open={isTwinOpen}
+        onOpenChange={setIsTwinOpen}
+        title="Two clients with the same GSTIN?"
+        description={
+          <>
+            “{twin?.name || "Another client"}” already has {normaliseTaxId(form.gstin)}. Save this one as well only if it
+            is a separate office of the same company.
+          </>
+        }
+        confirmLabel="Save it as well"
+        cancelLabel="Go back"
+        onConfirm={() => {
+          void save(twin?.id ?? null);
+        }}
+      />
+      {question}
+      {/* A minimised dialog leaves the page behind it usable, with this form still open. */}
+      <SettingsLeaveGuard when={isDirty} />
+    </Dialog>
   );
 }

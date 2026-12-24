@@ -1,69 +1,81 @@
-'use client';
+"use client";
 
 /**
- * Project Management's JMC dashboard — the module's landing screen.
+ * Project Management's JMC dashboard, the module's landing screen.
  *
- * This file turns the shared register into the dashboard's figures and answers the permission
- * questions; the screen itself is `JmcDashboardView`. Navigation between the JMC screens is the
- * module sidebar's job (`layout.tsx`) and the log lists the certificates, so the dashboard is
- * figures and charts only — no stage link cards, no list of recent certificates (the user,
- * 2026-12-03: "jmc dashboard should show dashboard not just links and cards").
+ * This file answers the permission questions and turns the shared register into figures; the screen is
+ * `JmcDashboardView`. Moving between the JMC screens is the module sidebar's job.
  */
 
-import { useSearchParams } from 'next/navigation';
-import { useMemo } from 'react';
-import { useAuthorization } from '@/hooks/useAuthorization';
-import { useBackNavigation } from '@/hooks/use-back-navigation';
-import { useProjectManagementJmcContext } from '@/components/jmc/use-jmc-host-context';
-import { JmcProjectNotFound } from '@/components/jmc/jmc-page-shell';
-import { JmcDashboardView } from '@/components/jmc/jmc-hub-view';
-import { jmcTabHref, useJmcRegister } from '@/components/jmc/jmc-shell';
-import { analyseJmcRegister } from '@/lib/project-management-jmc-dashboard';
+import { useMemo } from "react";
+import { useSearchParams } from "next/navigation";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { JmcDashboardView } from "@/components/jmc/jmc-hub-view";
+import { JmcAccessDenied, JmcProjectNotFound } from "@/components/jmc/jmc-page-shell";
+import { jmcTabHref, useJmcRegister } from "@/components/jmc/jmc-shell";
+import { useProjectManagementJmcContext } from "@/components/jmc/use-jmc-host-context";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { analyseJmcRegister } from "@/lib/project-management-jmc-dashboard";
+import { isJmcLeftUncertified, jmcRecords } from "@/lib/project-management-jmc-register";
 
 export default function JmcDashboardPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get('project') ?? '';
-  const { context, isResolving, notFound } = useProjectManagementJmcContext(mappingId);
-  const back = useBackNavigation(context.parentHref, { fallbackLabel: 'Back' });
-  const { can, isLoading: authIsLoading } = useAuthorization();
-  const { projectName, steps, entries, reading, isLoading, loadError } = useJmcRegister();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { context, isResolving, notFound, failed, retry } = useProjectManagementJmcContext(mappingId);
+  const back = useBackNavigation(context.parentHref, { fallbackLabel: "Back to Civil" });
+  const { users } = useAuth();
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const register = useJmcRegister();
+  const { entries, steps } = register;
 
-  const canCreate = useMemo(() => {
-    if (authIsLoading) return false;
-    try {
-      return can('Create JMC Entry', context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authIsLoading, can, context.permissionResource]);
+  const may = (action: string) => !isAuthLoading && can(action, context.permissionResource);
 
-  /** The charts' readings, from the same register and arithmetic as the log. */
   const analytics = useMemo(
-    () => analyseJmcRegister({ entries, steps, now: new Date() }),
+    () => analyseJmcRegister({ entries, steps, now: new Date(), people: users }),
+    [entries, steps, users],
+  );
+  const uncertified = useMemo(
+    () => jmcRecords(entries, steps).filter(isJmcLeftUncertified).length,
     [entries, steps],
   );
 
-  if (!isResolving && notFound) {
+  const isWorkingItOut = isAuthLoading || isResolving;
+  if (!isWorkingItOut && !may("View")) {
     return (
-      <JmcProjectNotFound description="This JMC workspace could not be matched to a Project Management project. Pick a project from the Civil workspace and open JMC from there." />
+      <JmcAccessDenied description="You do not have permission to view JMC. Ask an administrator to give you access." />
     );
+  }
+  if (!isWorkingItOut && !failed && notFound) {
+    return <JmcProjectNotFound description="Choose a project to see its JMCs." href="/project-management" />;
   }
 
   return (
     <JmcDashboardView
       back={back}
-      crumbs={[{ label: 'Project Management', href: context.parentHref }]}
-      projectName={projectName}
-      description={
-        projectName
-          ? `Joint Measurement Certificates for ${projectName} — where each one stands, and what has been certified.`
-          : 'Joint Measurement Certificates — where each one stands, and what has been certified.'
+      create={may("Create JMC Entry") && !notFound ? { href: context.jmcHref("entry") } : undefined}
+      logHref={
+        may("View Log") ? (where) => `${jmcTabHref("log", mappingId)}&where=${encodeURIComponent(where)}` : undefined
       }
-      reading={reading}
+      months={register.reading.months}
       analytics={analytics}
-      create={canCreate && mappingId ? { href: jmcTabHref('entry', mappingId) } : undefined}
-      isLoading={isLoading || isResolving || authIsLoading}
-      loadError={loadError}
+      uncertified={uncertified}
+      isReady={register.isReady}
+      isLoading={isWorkingItOut || register.isLoading}
+      notice={
+        failed ? (
+          <PmLoadError
+            message="The project could not be read. Check your connection and try again."
+            onRetry={retry}
+          />
+        ) : register.loadError ? (
+          <PmLoadError
+            message={register.loadError}
+            onRetry={() => void register.reload()}
+            retrying={register.isRefreshing}
+          />
+        ) : null
+      }
     />
   );
 }

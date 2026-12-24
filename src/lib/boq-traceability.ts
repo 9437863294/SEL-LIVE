@@ -416,7 +416,7 @@ function draftBilling(input: BoqTraceInput): StageDraft {
   // No client-billing module exists yet. Reporting this as N/A (rather than a permanent block)
   // keeps progress honest instead of capping every fully-delivered item below 100%.
   if (input.billedQty == null) {
-    return { done: false, na: true, detail: "Client billing module not built yet" };
+    return { done: false, na: true, detail: "Client bills are kept in Billing Recon" };
   }
   const released = Boolean(input.mvac?.billingReleasedOn);
   if (!released && input.billedQty <= 0) {

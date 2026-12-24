@@ -1,505 +1,591 @@
 "use client";
 
 /**
- * Project Management › Settings › BOQ Column Settings, from the user's mock-up
- * (`sel-pm-projects-settings`, the `v-boq` screen): the purple band with Scan Imports and Save
- * Columns, an "Add Dynamic Column" card, and the column register as a table — order, stored key,
- * display label, validation type, and one switch per BOQ view.
+ * Settings › BOQ: the columns of every project's BOQ — what each is called, what it holds, which of
+ * the two lists show it, and in what order.
  *
- * Props only: the page (`settings/boq/page.tsx`) owns permissions and Firestore, and hands this
- * view the loaded columns and async callbacks — so the screen can be rendered with fabricated data.
- * Edits stay local until Save Columns, as before; the built-in columns can't be removed.
+ * What is changed here is kept apart from the saved columns, so the bar at the bottom can say how
+ * much is unsaved, and a save changes only that.
+ *
+ * Props only: the page (`settings/boq/page.tsx`) owns permissions and Firestore, so this renders the
+ * same with made-up data in a browser probe.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useState } from "react";
+import { ArrowDown, ArrowUp, Plus, RefreshCw, RotateCcw, SearchX, Trash2 } from "lucide-react";
+import { BoqColumnDialog } from "@/components/project-management/boq/boq-column-dialog";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmEmptyState } from "@/components/project-management/pm-shell";
 import {
-  ArrowDown,
-  ArrowUp,
-  ClipboardList,
-  Loader2,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Trash2,
-} from "lucide-react";
-import { useBackNavigation } from "@/hooks/use-back-navigation";
-import { useToast } from "@/hooks/use-toast";
-import {
-  DEFAULT_BOQ_COLUMNS,
-  type BoqColumnConfig,
-  type BoqColumnDataType,
-} from "@/lib/project-management-boq-columns";
-import {
-  HERO_PRIMARY_BUTTON,
-  HERO_SECONDARY_BUTTON,
-  HeroBand,
-} from "@/components/project-management/hero-band";
-import { DprReportCallout, DprReportCard } from "@/components/project-management/dpr/reports-parts";
+  INVALID_CONTROL,
+  SettingsFieldError,
+  focusSettingsField,
+} from "@/components/project-management/settings-form-kit";
+import { SettingsLeaveGuard, SettingsSaveBar } from "@/components/project-management/settings-unsaved";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { SectionHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  BOQ_COLUMN_KINDS,
+  BOQ_COLUMN_LISTS,
+  BOQ_COLUMN_VIEWS,
+  NO_BOQ_COLUMN_EDITS,
+  areBoqColumnsStandard,
+  boqColumnChanges,
+  boqColumnHeading,
+  boqColumnProblems,
+  describeBoqColumnChange,
+  editedBoqColumns,
+  isBoqColumnListed,
+  isBoqOrderChanged,
+  isStandardBoqColumn,
+  withBoqColumnAdded,
+  withBoqColumnMoved,
+  withBoqColumnRemoved,
+  withBoqColumnSetting,
+  withStandardBoqColumns,
+  type BoqColumnEdits,
+  type BoqColumnSetting,
+  type BoqColumnView,
+} from "@/lib/project-management-boq-column-settings";
+import type { BoqColumnConfig, BoqColumnDataType } from "@/lib/project-management-boq-columns";
 import { cn } from "@/lib/utils";
 
+/** Saved, or why not. */
+export type BoqColumnSaveResult = { saved: true } | { saved: false; message: string };
+
+/** The look through the imported BOQs for headings that are not in the list. */
+export type BoqColumnScan = "checking" | "done" | "incomplete";
+
 export interface BoqColumnSettingsViewProps {
-  /** The columns as loaded (saved settings merged with headers found in imports). */
-  initialColumns: BoqColumnConfig[];
+  /** The saved columns, then those only the imported BOQs have. */
+  saved: readonly BoqColumnConfig[];
+  /** The headings the imported BOQs have. */
+  imported: ReadonlySet<string>;
+  scan: BoqColumnScan;
   canEdit: boolean;
-  /** Writes the whole list; throws when the save fails. */
-  onSave: (columns: BoqColumnConfig[]) => Promise<void>;
-  /** Looks for headers in imported BOQ items and returns `columns` with any new ones added. */
-  onScanImports?: (columns: BoqColumnConfig[]) => Promise<BoqColumnConfig[]>;
+  onScan: () => void;
+  onSave: (edits: BoqColumnEdits) => Promise<BoqColumnSaveResult>;
 }
 
-const DATA_TYPES: Array<{ value: BoqColumnDataType; label: string }> = [
-  { value: "text", label: "Text" },
-  { value: "number", label: "Number" },
-  { value: "percentage", label: "Percentage (0–100)" },
-  { value: "date", label: "Date" },
-  { value: "yesno", label: "Yes/No" },
-];
+const UNSAVED_MARK = "shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800";
 
-const BUILT_IN_KEYS = new Set(DEFAULT_BOQ_COLUMNS.map((column) => column.key));
+/** One line per column from `lg` up. Below it the name leads, and its place comes last. */
+const ROW_GRID =
+  "grid grid-cols-2 items-center gap-x-2 gap-y-2 lg:grid-cols-[8rem_minmax(0,1fr)_minmax(0,1.2fr)_11rem_5rem_6.5rem_2.25rem] lg:gap-x-3";
 
-/** The two views' switches, each in its own colour when on. */
-const SWITCH_COSTING =
-  "data-[state=checked]:bg-gradient-to-br data-[state=checked]:from-amber-400 data-[state=checked]:to-amber-600";
-const SWITCH_OPERATIONAL =
-  "data-[state=checked]:bg-gradient-to-br data-[state=checked]:from-emerald-400 data-[state=checked]:to-emerald-600";
+const nameId = (key: string) => `boq-column-${encodeURIComponent(key)}`;
+const placeId = (key: string) => `boq-column-place-${encodeURIComponent(key)}`;
 
-const PURPLE = ["#d8b4fe", "#9333ea"] as const;
+const columnCount = (count: number) => `${count} ${count === 1 ? "column" : "columns"}`;
 
-/** Columns in their saved shape: `order` follows position. */
-const normalise = (columns: readonly BoqColumnConfig[]) => columns.map((column, order) => ({ ...column, order }));
-
-export function BoqColumnSettingsView({ initialColumns, canEdit, onSave, onScanImports }: BoqColumnSettingsViewProps) {
-  const { toast } = useToast();
-  const back = useBackNavigation("/project-management/settings", { fallbackLabel: "Settings" });
-
-  // A new load replaces the edits, as the page did when it reloaded.
-  const [source, setSource] = useState(initialColumns);
-  const [columns, setColumns] = useState<BoqColumnConfig[]>(initialColumns);
-  const [savedJson, setSavedJson] = useState(() => JSON.stringify(normalise(initialColumns)));
-  if (source !== initialColumns) {
-    setSource(initialColumns);
-    setColumns(initialColumns);
-    setSavedJson(JSON.stringify(normalise(initialColumns)));
-  }
-
-  const [newKey, setNewKey] = useState("");
-  const [newLabel, setNewLabel] = useState("");
-  const [newDataType, setNewDataType] = useState<BoqColumnDataType>("text");
+export function BoqColumnSettingsView({ saved, imported, scan, canEdit, onScan, onSave }: BoqColumnSettingsViewProps) {
+  const [edits, setEdits] = useState<BoqColumnEdits>(NO_BOQ_COLUMN_EDITS);
+  const [search, setSearch] = useState("");
+  const [view, setView] = useState<BoqColumnView>("all");
+  const [asking, setAsking] = useState<"add" | "remove" | "standard" | "save" | null>(null);
+  const [removing, setRemoving] = useState<BoqColumnConfig | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [isScanning, setIsScanning] = useState(false);
-  /** Remove takes two clicks: the first arms the button, the second removes. */
-  const [armedKey, setArmedKey] = useState<string | null>(null);
-  const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (armTimer.current) clearTimeout(armTimer.current);
+  const [failure, setFailure] = useState("");
+  /** Read out after a move, which is otherwise only seen. */
+  const [moved, setMoved] = useState("");
+
+  const columns = editedBoqColumns(saved, edits);
+  const changes = boqColumnChanges(saved, edits);
+  const isReordered = isBoqOrderChanged(saved, edits);
+  const isDirty = changes.length > 0 || isReordered;
+  const problems = boqColumnProblems(columns);
+  const unsaved = new Set(changes.map(({ key }) => key));
+  const savedByKey = new Map(saved.map((column) => [column.key, column]));
+
+  const isNarrowed = Boolean(search.trim()) || view !== "all";
+  const listed = columns.filter((column) => {
+    const before = savedByKey.get(column.key);
+    // By what is saved as well, or a row would vanish from under the switch that was just moved.
+    return [column, ...(before ? [before] : [])].some((each) => isBoqColumnListed(each, { search, view }));
+  });
+  const clearFilters = () => {
+    setSearch("");
+    setView("all");
+  };
+
+  const edit = useCallback((next: (current: BoqColumnEdits) => BoqColumnEdits) => {
+    setFailure("");
+    setEdits(next);
+  }, []);
+  const setColumn = useCallback(
+    (key: string, setting: Partial<BoqColumnSetting>) => edit((current) => withBoqColumnSetting(current, key, setting)),
+    [edit],
+  );
+  const moveColumn = useCallback(
+    (column: BoqColumnConfig, place: number) => {
+      edit((current) => withBoqColumnMoved(current, saved, column.key, place));
+      setMoved(`${column.label} moved to place ${place}`);
+    },
+    [edit, saved],
+  );
+  const askToRemove = useCallback((column: BoqColumnConfig) => {
+    setRemoving(column);
+    setAsking("remove");
   }, []);
 
-  const dirty = JSON.stringify(normalise(columns)) !== savedJson;
-  const costingCount = columns.filter((column) => column.showInCosting).length;
-  const operationalCount = columns.filter((column) => column.showInOperational).length;
-
-  const updateColumn = (key: string, changes: Partial<BoqColumnConfig>) =>
-    setColumns((current) => current.map((column) => (column.key === key ? { ...column, ...changes } : column)));
-
-  const moveColumn = (index: number, direction: -1 | 1) =>
-    setColumns((current) => {
-      const target = index + direction;
-      if (target < 0 || target >= current.length) return current;
-      const reordered = [...current];
-      [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-      return normalise(reordered);
-    });
-
-  const addColumn = () => {
-    const key = newKey.trim();
-    if (!key) return;
-    if (columns.some((column) => column.key.toLowerCase() === key.toLowerCase())) {
-      toast({
-        title: "Column already exists",
-        description: "Use the existing row to configure this column.",
-        variant: "destructive",
-      });
-      return;
-    }
-    setColumns((current) => [
-      ...current,
-      {
-        key,
-        label: newLabel.trim() || key,
-        dataType: newDataType,
-        showInCosting: false,
-        showInOperational: false,
-        order: current.length,
-      },
-    ]);
-    setNewKey("");
-    setNewLabel("");
-    setNewDataType("text");
-    toast({ title: `${key} added`, description: "Hidden in both views until you switch one on. Save Columns to keep it." });
+  const addColumn = (key: string, setting: BoqColumnSetting) => {
+    edit((current) => withBoqColumnAdded(current, key, setting));
+    setAsking(null);
+    clearFilters();
+    focusSettingsField(nameId(key));
   };
 
-  const removeColumn = (key: string) => {
-    if (armedKey !== key) {
-      setArmedKey(key);
-      if (armTimer.current) clearTimeout(armTimer.current);
-      armTimer.current = setTimeout(() => setArmedKey(null), 2500);
-      return;
-    }
-    setArmedKey(null);
-    setColumns((current) => normalise(current.filter((column) => column.key !== key)));
-  };
-
-  const scanImports = async () => {
-    if (!onScanImports) return;
-    setIsScanning(true);
-    try {
-      const next = await onScanImports(columns);
-      const added = next.length - columns.length;
-      setColumns(next);
-      toast({
-        title: added ? `${added} imported column${added === 1 ? "" : "s"} found` : "Columns are up to date",
-      });
-    } catch (error) {
-      console.error("Failed to discover BOQ columns:", error);
-      toast({ title: "Unable to scan imported columns", variant: "destructive" });
-    } finally {
-      setIsScanning(false);
+  const askToSave = () => {
+    const wrong = columns.find(({ key }) => problems.columns.has(key));
+    if (wrong) {
+      clearFilters();
+      focusSettingsField(nameId(wrong.key));
+    } else {
+      setAsking("save");
     }
   };
-
   const save = async () => {
-    if (!canEdit) return;
+    setFailure("");
     setIsSaving(true);
-    try {
-      const next = normalise(columns);
-      await onSave(next);
-      setSavedJson(JSON.stringify(next));
-      toast({ title: "BOQ column configuration saved" });
-    } catch (error) {
-      console.error("Failed to save BOQ column settings:", error);
-      toast({ title: "Unable to save BOQ columns", variant: "destructive" });
-    } finally {
-      setIsSaving(false);
-    }
+    const result = await onSave(edits).catch(
+      (): BoqColumnSaveResult => ({ saved: false, message: "The columns could not be saved. Please try again." }),
+    );
+    setIsSaving(false);
+    if (result.saved) setEdits(NO_BOQ_COLUMN_EDITS);
+    else setFailure(result.message);
   };
 
-  const discard = () => {
-    setColumns(JSON.parse(savedJson) as BoqColumnConfig[]);
-    setArmedKey(null);
+  const closeOn = (open: boolean) => {
+    if (!open) setAsking(null);
   };
-
-  const saveButton = (className: string) => (
-    <Button onClick={() => void save()} disabled={!canEdit || isSaving} className={className}>
-      {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-      Save Columns
-    </Button>
+  const problem = failure || problems.lists.join(" ");
+  const shownIn = BOQ_COLUMN_LISTS.map(
+    ({ name, list }) => `${columns.filter((column) => column[name]).length} in ${list}`,
   );
 
   return (
-    <div className="space-y-4">
-      <HeroBand
-        band="purple"
-        back={back}
-        icon={ClipboardList}
-        crumbs={[
-          { label: "Project Management", href: "/project-management" },
-          { label: "Settings", href: "/project-management/settings" },
-        ]}
-        title="BOQ Column Settings"
-        description="Configure labels, validation data types, order, and visibility for both BOQ views."
+    <>
+      {canEdit ? null : <p className="text-sm text-muted-foreground">You can see these columns but not change them.</p>}
+
+      <FilterBar
+        search={{ value: search, onChange: setSearch, placeholder: "Search columns" }}
+        activeCount={view === "all" ? 0 : 1}
+        onClear={clearFilters}
+        summary={
+          isNarrowed
+            ? `${listed.length} of ${columnCount(columns.length)}`
+            : `${columnCount(columns.length)}, ${shownIn.join(", ")}`
+        }
         actions={
           <>
-            {onScanImports ? (
-              <Button onClick={() => void scanImports()} disabled={isScanning} className={HERO_SECONDARY_BUTTON}>
-                {isScanning ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
-                Scan Imports
+            <Button type="button" variant="outline" disabled={scan === "checking"} onClick={onScan}>
+              <RefreshCw
+                className={cn("mr-2 h-4 w-4", scan === "checking" && "animate-spin")}
+                aria-hidden="true"
+              />
+              {scan === "checking" ? "Checking imports…" : "Check imports"}
+            </Button>
+            {canEdit ? (
+              <Button type="button" disabled={isSaving} onClick={() => setAsking("add")}>
+                <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Add a column
               </Button>
             ) : null}
-            {saveButton(HERO_PRIMARY_BUTTON)}
           </>
         }
-      />
+      >
+        <Select value={view} onValueChange={(value) => setView(value as BoqColumnView)}>
+          <SelectTrigger className="text-left sm:w-56" aria-label="Columns to list">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {BOQ_COLUMN_VIEWS.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </FilterBar>
 
-      {!canEdit ? (
-        <DprReportCallout tone="info" title="You can view these columns but not change them">
-          Ask for the Edit action on Project Management.Settings to add, reorder or switch columns.
-        </DprReportCallout>
+      {scan === "incomplete" ? (
+        <PmLoadError
+          message="The imported BOQs could not all be checked, so a column of theirs may be missing from this list."
+          onRetry={onScan}
+        />
       ) : null}
 
-      <DprReportCard
-        icon={Plus}
-        colours={PURPLE}
-        title="Add Dynamic Column"
-        subtitle="The column key must exactly match the Excel header or stored BOQ field."
+      <section
+        aria-label="Columns"
+        className="rounded-2xl border border-border/60 bg-card shadow-sm"
+        inert={isSaving}
       >
-        <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_220px_auto] lg:items-end">
-          <div className="space-y-1.5">
-            <div className="flex h-6 items-center">
-              <Label htmlFor="column-key">
-                Column key <span className="text-rose-600">*</span>
-              </Label>
-            </div>
-            <Input
-              id="column-key"
-              placeholder="For example: Drawing No"
-              value={newKey}
-              onChange={(event) => setNewKey(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") addColumn();
-              }}
-              disabled={!canEdit}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex h-6 items-center">
-              <Label htmlFor="column-label">Display label</Label>
-            </div>
-            <Input
-              id="column-label"
-              placeholder="Optional custom label"
-              value={newLabel}
-              onChange={(event) => setNewLabel(event.target.value)}
-              disabled={!canEdit}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex h-6 items-center">
-              <Label htmlFor="column-data-type">Validation data type</Label>
-            </div>
-            <Select
-              value={newDataType}
-              onValueChange={(dataType: BoqColumnDataType) => setNewDataType(dataType)}
-              disabled={!canEdit}
+        <div className="px-4 pt-4 sm:px-5">
+          <SectionHeader
+            title="Columns"
+            className="mb-0"
+            descriptionAs="info"
+            description={
+              <span className="block space-y-2">
+                <span className="block">
+                  Their order is the order in BOQ costing and Operational BOQ, and in the Excel files of both.
+                </span>
+                <span className="block">
+                  The kind of value is what an import and a changed BOQ line are checked for.
+                </span>
+                <span className="block">
+                  Headings an imported BOQ brought with it join the end of the list by themselves, in neither list until
+                  you switch them on.
+                </span>
+                <span className="block">
+                  A standard column, or one an imported BOQ has, can be switched off but not removed.
+                </span>
+              </span>
+            }
+          />
+        </div>
+        {listed.length ? (
+          <>
+            {/* Stays in sight: far down the list nothing else says which switch is for which list. */}
+            <div
+              className={cn(
+                ROW_GRID,
+                "sticky top-[var(--app-header-offset,4rem)] z-10 hidden border-b border-border/60 bg-card px-5 py-2 text-xs font-semibold text-muted-foreground lg:grid",
+              )}
+              aria-hidden="true"
             >
-              <SelectTrigger id="column-data-type" className="text-left">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {DATA_TYPES.map((type) => (
-                  <SelectItem key={type.value} value={type.value}>
-                    {type.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              <span>Place</span>
+              <span>Column</span>
+              <span>Name in the lists</span>
+              <span>Kind of value</span>
+              {BOQ_COLUMN_LISTS.map(({ name, list }) => (
+                <span key={name}>{list}</span>
+              ))}
+            </div>
+            <ul className="divide-y divide-border/60 px-4 sm:px-5">
+              {listed.map((column) => (
+                <ColumnRow
+                  key={column.key}
+                  column={column}
+                  name={edits.settings[column.key]?.label ?? column.label}
+                  total={columns.length}
+                  problem={canEdit ? problems.columns.get(column.key) : undefined}
+                  isUnsaved={unsaved.has(column.key)}
+                  isRemovable={
+                    canEdit && scan !== "checking" && !isStandardBoqColumn(column.key) && !imported.has(column.key)
+                  }
+                  canEdit={canEdit}
+                  isNarrowed={isNarrowed}
+                  onSet={setColumn}
+                  onMove={moveColumn}
+                  onRemove={askToRemove}
+                />
+              ))}
+            </ul>
+          </>
+        ) : (
+          <PmEmptyState
+            icon={SearchX}
+            title="No column matches"
+            action={
+              <Button type="button" variant="outline" onClick={clearFilters}>
+                Clear search and filter
+              </Button>
+            }
+          />
+        )}
+        {canEdit && !isNarrowed && !areBoqColumnsStandard(columns) ? (
+          <div className="flex justify-end border-t border-border/60 px-4 py-3 sm:px-5">
+            <Button type="button" variant="outline" onClick={() => setAsking("standard")}>
+              <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
+              Use the standard columns
+            </Button>
           </div>
-          <Button
-            onClick={addColumn}
-            disabled={!canEdit || !newKey.trim()}
-            className="keep-light rounded-xl font-extrabold text-white shadow-md"
-            style={{ backgroundImage: "linear-gradient(135deg, #a855f7, #7c3aed)" }}
-          >
-            <Plus className="mr-2 h-4 w-4" />
-            Add Column
-          </Button>
-        </div>
-      </DprReportCard>
+        ) : null}
+      </section>
+      <p className="sr-only" role="status">
+        {moved}
+      </p>
 
-      <DprReportCard
-        icon={ClipboardList}
-        colours={PURPLE}
-        title="BOQ Columns"
-        subtitle="Data types are applied during BOQ import validation. Imported headers stay hidden until enabled."
-        aside={
-          <span className="flex flex-wrap items-center gap-3.5 text-xs font-bold text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <i
-                className="h-2.5 w-2.5 rounded-[3px]"
-                style={{ backgroundImage: "linear-gradient(135deg, #fbbf24, #d97706)" }}
-                aria-hidden="true"
-              />
-              BOQ Costing <b className="tabular-nums text-foreground">{costingCount}</b>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i
-                className="h-2.5 w-2.5 rounded-[3px]"
-                style={{ backgroundImage: "linear-gradient(135deg, #34d399, #059669)" }}
-                aria-hidden="true"
-              />
-              Operational BOQ <b className="tabular-nums text-foreground">{operationalCount}</b>
-            </span>
-          </span>
-        }
-      >
-        <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[1080px] table-fixed">
-          <colgroup>
-            <col className="w-[124px]" />
-            <col className="w-[220px]" />
-            <col />
-            <col className="w-[210px]" />
-            <col className="w-[124px]" />
-            <col className="w-[140px]" />
-            <col className="w-[84px]" />
-          </colgroup>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="truncate">Order</TableHead>
-              <TableHead className="truncate">Stored key</TableHead>
-              <TableHead className="truncate">Display label</TableHead>
-              <TableHead className="truncate">Validation type</TableHead>
-              <TableHead className="truncate text-center">BOQ Costing</TableHead>
-              <TableHead className="truncate text-center">Operational BOQ</TableHead>
-              <TableHead className="truncate text-right">Remove</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {columns.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
-                  No columns yet. Add one above, or scan the imported BOQ headers.
-                </TableCell>
-              </TableRow>
+      {canEdit && isDirty ? (
+        <SettingsSaveBar
+          summary={
+            problem ? (
+              <SettingsFieldError>{problem}</SettingsFieldError>
+            ) : problems.columns.size ? (
+              "Correct the marked columns first"
+            ) : changes.length ? (
+              `${columnCount(changes.length)} changed${isReordered ? ", and the order" : ""}`
             ) : (
-              columns.map((column, index) => {
-                const builtIn = BUILT_IN_KEYS.has(column.key);
-                const armed = armedKey === column.key;
-                const renamed = column.label !== column.key;
-                return (
-                  <TableRow key={column.key}>
-                    <TableCell className="py-1.5">
-                      <span className="flex items-center gap-1">
-                        <b className="w-6 text-center text-xs tabular-nums text-muted-foreground">{index + 1}</b>
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-7 w-7 rounded-lg"
-                          onClick={() => moveColumn(index, -1)}
-                          disabled={!canEdit || index === 0}
-                          aria-label={`Move ${column.label} up`}
-                          title="Move up"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-7 w-7 rounded-lg"
-                          onClick={() => moveColumn(index, 1)}
-                          disabled={!canEdit || index === columns.length - 1}
-                          aria-label={`Move ${column.label} down`}
-                          title="Move down"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </Button>
-                      </span>
-                    </TableCell>
-                    <TableCell className="py-1.5" title={column.key}>
-                      <span className="inline-block max-w-full truncate rounded-md bg-violet-50 px-2 py-0.5 align-middle font-mono text-xs font-bold text-violet-700">
-                        {column.key}
-                      </span>
-                    </TableCell>
-                    <TableCell className="py-1.5">
-                      <Input
-                        aria-label={`Display label for ${column.key}`}
-                        className={cn("h-9 w-full min-w-0", renamed && "border-amber-200 bg-amber-50")}
-                        title={renamed ? `Shown as "${column.label}" — stored as "${column.key}"` : undefined}
-                        value={column.label}
-                        onChange={(event) => updateColumn(column.key, { label: event.target.value })}
-                        disabled={!canEdit}
-                      />
-                    </TableCell>
-                    <TableCell className="py-1.5">
-                      <Select
-                        value={column.dataType}
-                        onValueChange={(dataType: BoqColumnDataType) => updateColumn(column.key, { dataType })}
-                        disabled={!canEdit}
-                      >
-                        <SelectTrigger className="h-9 text-left" aria-label={`Validation type for ${column.label}`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {DATA_TYPES.map((type) => (
-                            <SelectItem key={type.value} value={type.value}>
-                              {type.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </TableCell>
-                    <TableCell className="py-1.5 text-center">
-                      <Switch
-                        checked={column.showInCosting}
-                        onCheckedChange={(showInCosting) => updateColumn(column.key, { showInCosting })}
-                        disabled={!canEdit}
-                        className={SWITCH_COSTING}
-                        aria-label={`Show ${column.label} in BOQ Costing`}
-                      />
-                    </TableCell>
-                    <TableCell className="py-1.5 text-center">
-                      <Switch
-                        checked={column.showInOperational}
-                        onCheckedChange={(showInOperational) => updateColumn(column.key, { showInOperational })}
-                        disabled={!canEdit}
-                        className={SWITCH_OPERATIONAL}
-                        aria-label={`Show ${column.label} in Operational BOQ`}
-                      />
-                    </TableCell>
-                    <TableCell className="py-1.5 text-right">
-                      <Button
-                        variant="outline"
-                        size="icon"
-                        className={cn(
-                          "h-8 w-8 rounded-[10px] text-rose-600",
-                          armed && "keep-light border-rose-600 bg-rose-600 text-white hover:bg-rose-700 hover:text-white",
-                        )}
-                        onClick={() => removeColumn(column.key)}
-                        disabled={!canEdit || builtIn}
-                        aria-label={armed ? `Click again to remove ${column.label}` : `Remove ${column.label}`}
-                        title={
-                          builtIn
-                            ? "A built-in column can't be removed — switch it off instead"
-                            : armed
-                              ? "Click again to remove"
-                              : "Remove"
-                        }
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                );
-              })
-            )}
-          </TableBody>
-        </Table>
-      </DprReportCard>
-
-      {canEdit && dirty ? (
-        // Save Columns is the page's only save and the list runs long: keep it in reach once
-        // something has changed.
-        <div
-          className="keep-light sticky bottom-4 z-10 flex flex-wrap items-center gap-2.5 rounded-2xl px-4 py-3 font-bold text-white shadow-lg"
-          style={{ backgroundColor: "#1e1b4b" }}
-        >
-          <span className="text-sm">Unsaved changes</span>
-          <span className="flex-1" />
-          <Button variant="outline" onClick={discard} disabled={isSaving} className={HERO_SECONDARY_BUTTON}>
-            <RotateCcw className="mr-2 h-4 w-4" />
-            Discard
-          </Button>
-          {saveButton(HERO_PRIMARY_BUTTON)}
-        </div>
+              "The order of the columns changed"
+            )
+          }
+          isSaving={isSaving}
+          isBlocked={problems.lists.length > 0}
+          onDiscard={() => {
+            setFailure("");
+            setEdits(NO_BOQ_COLUMN_EDITS);
+          }}
+          onSave={askToSave}
+        />
       ) : null}
-    </div>
+
+      {asking === "add" ? (
+        <BoqColumnDialog columns={columns} onAdd={addColumn} onClose={() => setAsking(null)} />
+      ) : null}
+      <ConfirmDialog
+        open={asking === "save"}
+        onOpenChange={closeOn}
+        title="Change the BOQ lists of every project?"
+        description="BOQ costing, Operational BOQ and the BOQ import work with these columns from now on. What the BOQs hold stays as it is."
+        confirmLabel="Save changes"
+        cancelLabel="Go back"
+        onConfirm={() => {
+          void save();
+        }}
+      >
+        <ul className="max-h-[45dvh] space-y-1 overflow-y-auto rounded-xl border border-border/60 bg-muted/40 p-3 text-sm">
+          {changes.map((change) => (
+            <li key={change.key} className="[overflow-wrap:anywhere]">
+              {change.before?.label ?? boqColumnHeading(change.key)}: <b>{describeBoqColumnChange(change)}</b>
+            </li>
+          ))}
+          {isReordered ? <li>The columns are in another order</li> : null}
+        </ul>
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={asking === "standard"}
+        onOpenChange={closeOn}
+        title="Use the standard columns?"
+        description="Every standard column gets its own name, kind, lists and place back. The other columns follow, as they are now. Nothing changes for anybody until you save."
+        confirmLabel="Use the standard columns"
+        onConfirm={() => edit((current) => withStandardBoqColumns(current, saved))}
+      />
+      <ConfirmDialog
+        open={asking === "remove"}
+        onOpenChange={closeOn}
+        title={`Remove “${removing?.label ?? ""}”?`}
+        description="It leaves both lists for every project once you save. What the BOQs hold under it is kept, and an import that has this heading brings the column back, switched off."
+        confirmLabel="Remove column"
+        destructive
+        onConfirm={() => {
+          if (removing) edit((current) => withBoqColumnRemoved(current, removing.key));
+        }}
+      />
+      <SettingsLeaveGuard when={canEdit && isDirty} />
+    </>
+  );
+}
+
+/** Memoised: a letter typed in one name should not redraw every row's picker and switches. */
+const ColumnRow = memo(function ColumnRow({
+  column,
+  name,
+  total,
+  problem,
+  isUnsaved,
+  isRemovable,
+  canEdit,
+  isNarrowed,
+  onSet,
+  onMove,
+  onRemove,
+}: {
+  /** As it would be saved now. */
+  column: BoqColumnConfig;
+  /** Its name as typed; a blank one means the column's own. */
+  name: string;
+  total: number;
+  problem: string | undefined;
+  isUnsaved: boolean;
+  isRemovable: boolean;
+  canEdit: boolean;
+  /** Only some of the columns are listed: the one above is not the one a place higher. */
+  isNarrowed: boolean;
+  onSet: (key: string, setting: Partial<BoqColumnSetting>) => void;
+  onMove: (column: BoqColumnConfig, place: number) => void;
+  onRemove: (column: BoqColumnConfig) => void;
+}) {
+  const { key, label, dataType } = column;
+  const id = nameId(key);
+  const place = column.order + 1;
+  const steps = [
+    { word: "up", to: place - 1, icon: ArrowUp },
+    { word: "down", to: place + 1, icon: ArrowDown },
+  ];
+
+  return (
+    <li className={cn(ROW_GRID, "relative py-3.5 lg:py-1.5")}>
+      <div className="col-span-2 flex items-center gap-1 max-lg:order-1 lg:col-span-1">
+        <span className="mr-1 text-sm lg:hidden" aria-hidden="true">
+          Place
+        </span>
+        <PlaceInput
+          id={placeId(key)}
+          name={label}
+          place={place}
+          total={total}
+          disabled={!canEdit}
+          onPlace={(next) => onMove(column, next)}
+        />
+        <span className="mx-1 text-sm tabular-nums text-muted-foreground lg:hidden" aria-hidden="true">
+          of {total}
+        </span>
+        {canEdit && !isNarrowed
+          ? steps.map(({ word, to, icon: Icon }) => (
+              <Button
+                key={word}
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-9 w-9"
+                aria-label={`Move ${label} ${word}`}
+                disabled={to < 1 || to > total}
+                onClick={() => onMove(column, to)}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            ))
+          : null}
+      </div>
+
+      <div
+        className={cn(
+          "col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 lg:col-span-1",
+          isRemovable && "max-lg:min-h-9 max-lg:pr-10",
+        )}
+      >
+        <Label
+          htmlFor={id}
+          className="min-w-0 py-0.5 font-medium leading-snug [overflow-wrap:anywhere] lg:truncate"
+          title={key}
+        >
+          {boqColumnHeading(key)}
+          <span className="sr-only">, name in the lists</span>
+        </Label>
+        {isUnsaved ? <span className={UNSAVED_MARK}>Not saved</span> : null}
+      </div>
+
+      <div className="col-span-2 min-w-0 space-y-1 lg:col-span-1">
+        <Input
+          id={id}
+          value={name}
+          placeholder={boqColumnHeading(key)}
+          maxLength={120}
+          autoComplete="off"
+          disabled={!canEdit}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? `${id}-problem` : undefined}
+          className={cn("min-w-0", problem && INVALID_CONTROL)}
+          onChange={(event) => onSet(key, { label: event.target.value })}
+        />
+        {problem ? <SettingsFieldError id={`${id}-problem`}>{problem}</SettingsFieldError> : null}
+      </div>
+
+      <div className="col-span-2 min-w-0 lg:col-span-1">
+        <Select
+          value={dataType}
+          disabled={!canEdit}
+          onValueChange={(value) => onSet(key, { dataType: value as BoqColumnDataType })}
+        >
+          <SelectTrigger className="text-left" aria-label={`Kind of value in ${label}`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {BOQ_COLUMN_KINDS.map((kind) => (
+              <SelectItem key={kind.value} value={kind.value}>
+                {kind.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {BOQ_COLUMN_LISTS.map((each) => (
+        <label
+          key={each.name}
+          className={cn("flex min-h-9 items-center gap-2 text-sm", canEdit && "cursor-pointer")}
+        >
+          <Switch
+            checked={column[each.name]}
+            disabled={!canEdit}
+            aria-label={`Show ${label} in ${each.list}`}
+            onCheckedChange={(isShown) => onSet(key, { [each.name]: isShown })}
+          />
+          <span className="lg:hidden" aria-hidden="true">
+            {each.list}
+          </span>
+        </label>
+      ))}
+
+      {isRemovable ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-9 w-9 text-rose-700 max-lg:absolute max-lg:right-0 max-lg:top-3"
+          aria-label={`Remove ${label}`}
+          onClick={() => onRemove(column)}
+        >
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      ) : null}
+    </li>
+  );
+});
+
+/** A column's place in the list. It moves on Enter, or when the box is left with another number in it. */
+function PlaceInput({
+  id,
+  name,
+  place,
+  total,
+  disabled,
+  onPlace,
+}: {
+  id: string;
+  name: string;
+  place: number;
+  total: number;
+  disabled: boolean;
+  onPlace: (place: number) => void;
+}) {
+  /** What is typed, until it is used; null while the box shows where the column is. */
+  const [text, setText] = useState<string | null>(null);
+
+  const settle = (isEntered: boolean) => {
+    if (text === null) return;
+    setText(null);
+    if (!/^\d+$/.test(text.trim())) return;
+    const next = Math.min(Math.max(Number(text), 1), total);
+    if (next === place) return;
+    onPlace(next);
+    // The row has left for its new place: follow it there. Not when the box was left for another one.
+    if (isEntered) focusSettingsField(id);
+  };
+
+  return (
+    <Input
+      id={id}
+      inputMode="numeric"
+      autoComplete="off"
+      className="w-12 px-1 text-center tabular-nums"
+      aria-label={`Place of ${name}, from 1 to ${total}`}
+      value={text ?? String(place)}
+      disabled={disabled}
+      onFocus={(event) => event.target.select()}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => settle(false)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") settle(true);
+        if (event.key === "Escape") setText(null);
+      }}
+    />
   );
 }

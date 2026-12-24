@@ -1,162 +1,70 @@
 "use client";
 
 /**
- * BOQ Item 360° — the single place that answers "what has happened to this line, and what is it
- * waiting on?"
- *
- * Every stage of the chain already records its own data, but until now nothing joined them: you had
- * to open eleven registers to reconstruct one BOQ line's history. This page assembles them.
- *
- * Loading is deliberately shaped around how the data is stored. The gate registers hold ONE doc per
- * BOQ item (doc id === boqItemId), so they are point reads. Indents, RFQs and POs keep their BOQ
- * reference inside an `items[]` array of maps, which Firestore cannot index — those three must be
- * scanned and filtered client-side. Reading the whole `boqItems` collection is avoided entirely.
+ * BOQ Item 360°: what has happened to this line, and what is it waiting on? Every stage keeps its
+ * own register; this page joins the eleven of them for one item (`boq-item-records.ts`).
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { AlertTriangle, ExternalLink, Route, ShieldAlert } from "lucide-react";
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { PO_COLLECTION, formatQuantity, type PurchaseOrder } from "@/lib/purchase-orders";
-import { RFQ_COLLECTION, type Rfq } from "@/lib/rfq";
-import { MDL_COLLECTION, type MdlDrawing } from "@/lib/mdl";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock, ExternalLink, FileText, Route, SearchX } from "lucide-react";
+import { collection, getDocsFromServer, query, where } from "firebase/firestore";
 import {
-  DI_COLLECTION,
-  GRN_COLLECTION,
-  INSPECTION_COLLECTION,
-  MC_COLLECTION,
-  MDCC_COLLECTION,
-  MVAC_COLLECTION,
-  formatGateDate,
-  isInspectionRequired,
-  type DiRecord,
-  type GrnRecord,
-  type InspectionRecord,
-  type ManufacturingClearance,
-  type MdccRecord,
-  type MvacRecord,
-} from "@/lib/supply-gates";
-import {
-  WORK_PACKAGE_COLLECTION,
-  type ProjectWorkPackage,
-} from "@/lib/project-management-work-packages";
-import {
-  JMC_ENTRY_COLLECTION,
-  SUBCONTRACTOR_BILL_COLLECTION,
-  WORK_ORDER_COLLECTION,
-  aggregateMeasurementsByBoqKey,
-  aggregateSubcontractorBillsByBoqItem,
-  aggregateWorkOrdersByBoqItem,
-  civilBoqKey,
-  civilBoqKeyOfBoqItem,
-  readBoqSlNo,
-  readLooseScope,
-  type MeasurementEntryLike,
-  type SubcontractorBillLike,
-  type WorkOrderLike,
-} from "@/lib/civil-execution";
-import {
-  buildBoqTimeline,
-  computeBoqProgressPct,
-  currentTraceStage,
-  type TraceLane,
-  type TraceStage,
-} from "@/lib/boq-traceability";
-import {
-  reconcileBoqQuantities,
-  type QuantityLedger,
-} from "@/lib/boq-quantity-control";
-import { DEFAULT_VARIATION_TOLERANCE_PCT } from "@/lib/project-management-variations";
-import {
-  DOCUMENT_COLLECTION,
-  type ProjectManagementDocument,
-} from "@/lib/project-management-documents";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
-import { Skeleton } from "@/components/ui/skeleton";
-import { indentReservesQuantity, type IndentLike } from "@/lib/project-management-indent-workflow";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { cn } from "@/lib/utils";
-import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
+  boqItemStory,
+  fetchBoqItemRecords,
+  type BoqItemCivilRecord,
+  type BoqItemRecords,
+} from "@/components/project-management/boq/boq-item-records";
+import { BoqRefusal } from "@/components/project-management/boq/boq-project";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import { PmExportButton } from "@/components/project-management/pm-export-button";
+import { PmAccessDenied, PmLoadError, PmSelectProject, PmStateCard } from "@/components/project-management/pm-page-states";
+import { PmDataList, PmEmptyState, PmSectionHead, type PmListColumn } from "@/components/project-management/pm-shell";
+import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { PINNED_COLUMN } from "@/components/project-management/register-tools";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
-import { TableCard } from "@/components/shared/table-card";
-
-type ProjectMapping = {
-  id: string;
-  projectName: string;
-  globalProjectId: string;
-  globalProjectName: string;
-};
-
-type BoqItemDoc = Record<string, unknown> & { id: string };
-
-const toNumber = (value: unknown) => {
-  const parsed = Number(String(value ?? "").replace(/,/g, "").trim());
-  return Number.isFinite(parsed) ? parsed : 0;
-};
-
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { formatINR, formatINRCompact } from "@/lib/bill-tracking/money";
+import type { QuantityLedger } from "@/lib/boq-quantity-control";
+import type { TraceStage } from "@/lib/boq-traceability";
+import { db } from "@/lib/firebase";
+import {
+  boqCellExport,
+  boqCheckLabel,
+  boqIsoDate,
+  boqSlNo,
+  formatBoqDate,
+  type BoqRegisterItem,
+} from "@/lib/project-management-boq-register";
+import { DOCUMENT_COLLECTION, type ProjectManagementDocument } from "@/lib/project-management-documents";
+import { formatQuantity, toNumber } from "@/lib/quantity-format";
+import { formatGateDate } from "@/lib/supply-gates";
+import { cn } from "@/lib/utils";
 
 const text = (value: unknown) => String(value ?? "").trim();
 
-/** BOQ items store dates inconsistently — the survey stamps a Firestore Timestamp (`surveyedAt`)
- * while most other fields are plain yyyy-mm-dd strings. Normalise to the string form the timeline
- * and formatGateDate() expect. */
-const toDateString = (value: unknown): string | undefined => {
-  if (!value) return undefined;
-  if (typeof value === "string") return value.slice(0, 10) || undefined;
-  const date =
-    value instanceof Date
-      ? value
-      : typeof (value as { toDate?: () => Date }).toDate === "function"
-        ? (value as { toDate: () => Date }).toDate()
-        : null;
-  if (!date || Number.isNaN(date.getTime())) return undefined;
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+/**
+ * A stage's own vocabulary: "active" is the stage in hand, not an active record, and "pending" is
+ * every one after it that is not done. Such a register may hold something already (a measurement
+ * before the survey), so it does not say "not started".
+ */
+const STAGE_STATUS: Record<TraceStage["status"], { label: string; tone: StatusTone }> = {
+  done: { label: "Done", tone: "success" },
+  active: { label: "In progress", tone: "info" },
+  blocked: { label: "Held up", tone: "danger" },
+  pending: { label: "Not done yet", tone: "neutral" },
+  na: { label: "Does not apply", tone: "neutral" },
 };
-
-// On a desktop the register sits flush inside its TableCard, so the list drops its own frame.
-const IN_CARD_LIST = "sm:rounded-none sm:border-0 sm:shadow-none";
-
-// A lifecycle stage's own vocabulary: "active" is the stage in hand (not an active record) and
-// "pending" is a stage not yet reached, so neither reads as the generic word would.
-const TRACE_STAGE_TONES: Record<TraceStage["status"], StatusTone> = {
-  done: "success",
-  active: "progress",
-  blocked: "danger",
-  pending: "neutral",
-  na: "neutral",
-};
-
-/** Civil and Erection are both delivered as work packages, so they share the civil lane. */
-const resolveLane = (boqItem: BoqItemDoc | null): TraceLane =>
-  ["civil", "erection"].includes(text(boqItem?.["Scope 2"]).toLowerCase()) ? "civil" : "supply";
 
 /**
- * Where each timeline stage lives, so a user can jump straight to it. MDCC, Dispatch Instructions,
- * GRN and MVAC have no index page — their registers are the `/documents` screens. The civil-lane
- * stages go to Civil or Erection by the line's scope (see `stageHref`).
+ * Where each stage lives, so somebody can go straight to it. MDCC, Dispatch Instructions, GRN and
+ * MVAC have no index page; their registers are the `/documents` screens.
  */
 const STAGE_ROUTES: Partial<Record<TraceStage["key"], string>> = {
   survey: "survey",
@@ -170,9 +78,6 @@ const STAGE_ROUTES: Partial<Record<TraceStage["key"], string>> = {
   di: "dispatch-instructions/documents",
   grn: "grn/documents",
   mvac: "mvac/documents",
-  workOrder: "civil",
-  workPackage: "civil",
-  jmc: "civil",
 };
 
 /** The permission each stage's register checks; a stage links only for someone who may open it. */
@@ -188,500 +93,458 @@ const STAGE_RESOURCES: Partial<Record<TraceStage["key"], string>> = {
   di: "Project Management.Dispatch Instructions",
   grn: "Project Management.GRN",
   mvac: "Project Management.MVAC",
-  workOrder: "Project Management.Civil",
-  workPackage: "Project Management.Civil",
-  jmc: "Project Management.Civil",
 };
 
-/** The stages delivered through Civil or Erection, whose route and permission follow the scope. */
-const SCOPE_STAGES = new Set<TraceStage["key"]>(["workOrder", "workPackage", "jmc"]);
+/** The stages delivered through Civil or Erection, whose page and permission follow the scope. */
+const SCOPE_STAGES: ReadonlySet<TraceStage["key"]> = new Set(["workOrder", "workPackage", "jmc"]);
 
-export default function BoqItem360Page() {
-  const { boqItemId } = useParams() as { boqItemId: string };
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { toast } = useToast();
-  const { can, isLoading: isAuthLoading } = useAuthorization();
-  const canView = can("View", "Project Management.BOQ");
+/* ── Loading ────────────────────────────────────────────────────────────────────────────────── */
 
-  const [mapping, setMapping] = useState<ProjectMapping | null>(null);
-  const [boqItem, setBoqItem] = useState<BoqItemDoc | null>(null);
-  const [indents, setIndents] = useState<Array<Record<string, unknown>>>([]);
-  const [rfqs, setRfqs] = useState<Rfq[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
-  const [mdl, setMdl] = useState<MdlDrawing | null>(null);
-  const [mc, setMc] = useState<ManufacturingClearance | null>(null);
-  const [inspection, setInspection] = useState<InspectionRecord | null>(null);
-  const [mdcc, setMdcc] = useState<MdccRecord | null>(null);
-  const [di, setDi] = useState<DiRecord | null>(null);
-  const [grn, setGrn] = useState<GrnRecord | null>(null);
-  const [mvac, setMvac] = useState<MvacRecord | null>(null);
-  const [workPackages, setWorkPackages] = useState<ProjectWorkPackage[]>([]);
-  const [workOrders, setWorkOrders] = useState<WorkOrderLike[]>([]);
-  const [measurementEntries, setMeasurementEntries] = useState<MeasurementEntryLike[]>([]);
-  const [subcontractorBills, setSubcontractorBills] = useState<SubcontractorBillLike[]>([]);
-  const [documents, setDocuments] = useState<ProjectManagementDocument[]>([]);
-  const [tolerancePct, setTolerancePct] = useState(DEFAULT_VARIATION_TOLERANCE_PCT);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const loadData = useCallback(async () => {
-    if (!mappingId || !boqItemId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const mappingSnapshot = await getDoc(doc(db, "projectManagementProjects", mappingId));
-      if (!mappingSnapshot.exists()) {
-        setMapping(null);
-        return;
-      }
-      const mappingData = { id: mappingSnapshot.id, ...mappingSnapshot.data() } as ProjectMapping;
-      setMapping(mappingData);
-      const projectId = mappingData.globalProjectId;
-      const gate = (name: string) => getDoc(doc(db, "projects", projectId, name, boqItemId));
-
-      const [
-        boqSnapshot,
-        mdlSnapshot,
-        mcSnapshot,
-        inspectionSnapshot,
-        mdccSnapshot,
-        diSnapshot,
-        grnSnapshot,
-        mvacSnapshot,
-        indentSnapshot,
-        rfqSnapshot,
-        poSnapshot,
-        workPackageSnapshot,
-        workOrderSnapshot,
-        jmcEntrySnapshot,
-        subBillSnapshot,
-        settingsSnapshot,
-        documentSnapshot,
-      ] = await Promise.all([
-        getDoc(doc(db, "projects", projectId, "boqItems", boqItemId)),
-        gate(MDL_COLLECTION),
-        gate(MC_COLLECTION),
-        gate(INSPECTION_COLLECTION),
-        gate(MDCC_COLLECTION),
-        gate(DI_COLLECTION),
-        gate(GRN_COLLECTION),
-        gate(MVAC_COLLECTION),
-        // These three keep boqItemId inside items[], which Firestore cannot index — scan required.
-        getDocs(collection(db, "projects", projectId, "indents")),
-        getDocs(collection(db, "projects", projectId, RFQ_COLLECTION)),
-        getDocs(collection(db, "projects", projectId, PO_COLLECTION)),
-        getDocs(collection(db, "projects", projectId, WORK_PACKAGE_COLLECTION)),
-        // Civil registers of the project (Subcontractors Management / Project Management's JMC
-        // screens). Work orders and bills key items by boqItemId; JMC measurements only by
-        // (scope1, scope2, BOQ SL No) — both scans are unavoidable for the same items[]-array
-        // reason as indents/RFQs/POs. Billing Recon's MVAC entries are not read: they are Billing
-        // Recon's client-billing register, not this project's execution record.
-        getDocs(collection(db, "projects", projectId, WORK_ORDER_COLLECTION)),
-        getDocs(collection(db, "projects", projectId, JMC_ENTRY_COLLECTION)),
-        getDocs(collection(db, "projects", projectId, SUBCONTRACTOR_BILL_COLLECTION)),
-        getDoc(doc(db, "projectManagementSettings", "general")),
-        getDocs(query(collection(db, DOCUMENT_COLLECTION), where("linkedId", "==", boqItemId))),
-      ]);
-
-      if (!boqSnapshot.exists()) {
-        setBoqItem(null);
-        return;
-      }
-      setBoqItem({ id: boqSnapshot.id, ...boqSnapshot.data() });
-      setMdl(mdlSnapshot.exists() ? ({ id: mdlSnapshot.id, ...mdlSnapshot.data() } as MdlDrawing) : null);
-      setMc(mcSnapshot.exists() ? ({ id: mcSnapshot.id, ...mcSnapshot.data() } as ManufacturingClearance) : null);
-      setInspection(inspectionSnapshot.exists() ? ({ id: inspectionSnapshot.id, ...inspectionSnapshot.data() } as InspectionRecord) : null);
-      setMdcc(mdccSnapshot.exists() ? ({ id: mdccSnapshot.id, ...mdccSnapshot.data() } as MdccRecord) : null);
-      setDi(diSnapshot.exists() ? ({ id: diSnapshot.id, ...diSnapshot.data() } as DiRecord) : null);
-      setGrn(grnSnapshot.exists() ? ({ id: grnSnapshot.id, ...grnSnapshot.data() } as GrnRecord) : null);
-      setMvac(mvacSnapshot.exists() ? ({ id: mvacSnapshot.id, ...mvacSnapshot.data() } as MvacRecord) : null);
-
-      setIndents(indentSnapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
-      setRfqs(rfqSnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as Rfq));
-      setPurchaseOrders(poSnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as PurchaseOrder));
-      setWorkPackages(
-        workPackageSnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as ProjectWorkPackage),
-      );
-      setWorkOrders(workOrderSnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkOrderLike));
-      setMeasurementEntries(
-        jmcEntrySnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as MeasurementEntryLike),
-      );
-      setSubcontractorBills(
-        subBillSnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as SubcontractorBillLike),
-      );
-      setDocuments(
-        documentSnapshot.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as ProjectManagementDocument)
-          .filter((document) => document.linkedType === "BOQ Item"),
-      );
-
-      const storedTolerance = settingsSnapshot.data()?.variationTolerancePct;
-      setTolerancePct(
-        typeof storedTolerance === "number" ? storedTolerance : DEFAULT_VARIATION_TOLERANCE_PCT,
-      );
-    } catch (error) {
-      console.error("Failed to load BOQ item lifecycle:", error);
-      toast({ title: "Unable to load this BOQ item", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [mappingId, boqItemId, toast]);
+function useItemRecords({ mappingId, boqItemId, enabled }: { mappingId: string; boqItemId: string; enabled: boolean }) {
+  const [records, setRecords] = useState<BoqItemRecords | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isRetrying, setIsRetrying] = useState(false);
+  /** Bumped to read again; the effect below does the reading. */
+  const [attempts, setAttempts] = useState(0);
 
   useEffect(() => {
-    if (isAuthLoading || !canView) {
-      setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canView, isAuthLoading, loadData]);
-
-  /* ---- derived: this item's slice of each multi-item register ---- */
-
-  const indentLines = useMemo(
-    () =>
-      indents
-        // Only approved indents reserve quantity; legacy ones are grandfathered. The double cast
-        // is because this page deliberately holds its registers as raw Firestore maps.
-        .filter((indent) => indentReservesQuantity(indent as unknown as IndentLike))
-        .flatMap((indent) =>
-          ((indent.items as Array<Record<string, unknown>> | undefined) ?? [])
-            .filter((line) => text(line.boqItemId) === boqItemId)
-            .map((line) => ({
-              indentNumber: text(indent.indentNumber),
-              indentDate: text(indent.indentDate),
-              status: text(indent.status),
-              requestedQty: toNumber(line.requestedQty),
-            })),
-        ),
-    [indents, boqItemId],
-  );
-
-  const rfqLines = useMemo(
-    () =>
-      rfqs
-        .filter((rfq) => rfq.status !== "Cancelled")
-        .flatMap((rfq) =>
-          (rfq.items ?? [])
-            .filter((line) => line.boqItemId === boqItemId)
-            .map((line) => ({
-              rfqNumber: rfq.rfqNumber,
-              rfqDate: rfq.rfqDate,
-              status: rfq.status,
-              qty: line.qty,
-              awardedVendorName: line.awardedVendorName,
-            })),
-        ),
-    [rfqs, boqItemId],
-  );
-
-  // Only committed POs count, matching buildPoPlacedItems() and the Survey page.
-  const poLines = useMemo(
-    () =>
-      purchaseOrders
-        .filter((po) => ["Issued", "Received"].includes(po.status))
-        .flatMap((po) =>
-          (po.items ?? [])
-            .filter((line) => line.boqItemId === boqItemId)
-            .map((line) => ({
-              poNumber: po.poNumber,
-              poDate: po.poDate,
-              status: po.status,
-              qty: line.qty,
-              vendorName: po.vendorName,
-            })),
-        ),
-    [purchaseOrders, boqItemId],
-  );
-
-  const lane = resolveLane(boqItem);
-  const scopeWorkPackages = useMemo(
-    () =>
-      lane === "civil"
-        ? workPackages.filter((workPackage) =>
-            text(boqItem?.["Scope 2"]).toLowerCase() === "erection"
-              ? workPackage.scope === "Erection"
-              : workPackage.scope === "Civil",
-          )
-        : [],
-    [lane, workPackages, boqItem],
-  );
-
-  /* ---- civil registers, reduced to this one item's slice ---- */
-  const workOrderAgg = useMemo(
-    () => (lane === "civil" ? aggregateWorkOrdersByBoqItem(workOrders).get(boqItemId) : undefined),
-    [lane, workOrders, boqItemId],
-  );
-  const measurementAgg = useMemo(
-    () =>
-      lane === "civil" && boqItem
-        ? aggregateMeasurementsByBoqKey(measurementEntries).get(civilBoqKeyOfBoqItem(boqItem))
-        : undefined,
-    [lane, measurementEntries, boqItem],
-  );
-  const subBillAgg = useMemo(
-    () =>
-      lane === "civil"
-        ? aggregateSubcontractorBillsByBoqItem(subcontractorBills).get(boqItemId)
-        : undefined,
-    [lane, subcontractorBills, boqItemId],
-  );
-
-  /** The individual civil records behind the aggregates — what a user would actually open. */
-  const civilRecords = useMemo(() => {
-    if (lane !== "civil" || !boqItem) return null;
-    const itemKey = civilBoqKeyOfBoqItem(boqItem);
-    const rowsOf = (parent: { items?: unknown }) =>
-      Array.isArray(parent.items) ? (parent.items as Array<Record<string, unknown>>) : [];
-    return {
-      workOrders: workOrders
-        .filter((workOrder) => rowsOf(workOrder).some((line) => text(line.boqItemId) === boqItemId))
-        .map((workOrder) => ({
-          reference: text(workOrder.workOrderNo),
-          date: text(workOrder.date),
-          party: text(workOrder.subcontractorName),
-          qty: rowsOf(workOrder)
-            .filter((line) => text(line.boqItemId) === boqItemId)
-            .reduce((total, line) => total + toNumber(line.orderQty), 0),
-          certifiedQty: undefined as number | undefined,
-          status: text(workOrder.status),
-          kind: "Work Order",
-        })),
-      measurements: measurementEntries
-        .filter((entry) =>
-          rowsOf(entry).some(
-            (line) =>
-              civilBoqKey(readLooseScope(line, 1), readLooseScope(line, 2), readBoqSlNo(line)) ===
-              itemKey,
-          ),
-        )
-        .map((entry) => {
-          const lines = rowsOf(entry).filter(
-            (line) =>
-              civilBoqKey(readLooseScope(line, 1), readLooseScope(line, 2), readBoqSlNo(line)) ===
-              itemKey,
-          );
-          return {
-            reference: text(entry.jmcNo),
-            date: text(entry.jmcDate),
-            party: "",
-            qty: lines.reduce((total, line) => total + toNumber(line.executedQty), 0),
-            certifiedQty: lines.reduce((total, line) => total + toNumber(line.certifiedQty), 0),
-            status: text(entry.status),
-            kind: "JMC",
-          };
-        }),
-      bills: subcontractorBills
-        .filter(
-          (bill) =>
-            bill.isRetentionBill !== true &&
-            rowsOf(bill).some((line) => text(line.boqItemId) === boqItemId),
-        )
-        .map((bill) => ({
-          reference: text(bill.billNo),
-          date: text(bill.billDate),
-          party: "",
-          qty: rowsOf(bill)
-            .filter((line) => text(line.boqItemId) === boqItemId)
-            .reduce((total, line) => total + toNumber(line.billedQty), 0),
-          certifiedQty: undefined as number | undefined,
-          status: text(bill.status),
-          kind: "Subcontractor Bill",
-        })),
+    if (!enabled || !mappingId || !boqItemId) return;
+    let stale = false;
+    fetchBoqItemRecords(mappingId, boqItemId)
+      .then((next) => {
+        if (stale) return;
+        setRecords(next);
+        setError(null);
+      })
+      .catch((failure: unknown) => {
+        if (!(failure instanceof BoqRefusal)) console.error("Failed to load the BOQ item:", failure);
+        if (stale) return;
+        setError(
+          failure instanceof BoqRefusal
+            ? failure.message
+            : "This item and its records could not be read. Check your connection, then try again.",
+        );
+      })
+      .finally(() => {
+        if (!stale) setIsRetrying(false);
+      });
+    return () => {
+      stale = true;
     };
-  }, [lane, boqItem, boqItemId, workOrders, measurementEntries, subcontractorBills]);
+  }, [attempts, boqItemId, enabled, mappingId]);
 
-  const boqQty = toNumber(boqItem?.QTY);
-  const surveyedQty = typeof boqItem?.surveyedQty === "number" ? boqItem.surveyedQty : undefined;
-  const budgetPrice = toNumber(boqItem?.["Budget Price"]);
+  const retry = useCallback(() => {
+    setIsRetrying(true);
+    setAttempts((count) => count + 1);
+  }, []);
+  return { records, error, retry, isRetrying };
+}
 
-  const stages = useMemo(
-    () =>
-      boqItem
-        ? buildBoqTimeline({
-            lane,
-            boqQty,
-            surveyedQty,
-            surveyDate: toDateString(boqItem.surveyedAt),
-            surveyedByName: text(boqItem.surveyedByName) || undefined,
-            mdlRequired: text(boqItem.MDL).toLowerCase() === "yes",
-            inspectionRequired: isInspectionRequired(boqItem["Inspection Required"]),
-            indentLines,
-            rfqLines,
-            poLines,
-            mdl: mdl ? { status: mdl.status, firstSubmittedOn: mdl.firstSubmittedOn } : undefined,
-            mc: mc ?? undefined,
-            inspection: inspection ?? undefined,
-            mdcc: mdcc ?? undefined,
-            di: di ?? undefined,
-            grn: grn ?? undefined,
-            mvac: mvac ?? undefined,
-            workPackages: scopeWorkPackages,
-            workOrder: workOrderAgg,
-            jmc: measurementAgg,
-          })
-        : [],
-    [boqItem, lane, boqQty, surveyedQty, indentLines, rfqLines, poLines, mdl, mc, inspection, mdcc, di, grn, mvac, scopeWorkPackages, workOrderAgg, measurementAgg],
+function ItemSkeleton() {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading the BOQ item">
+      <Skeleton className="h-28 w-full rounded-2xl" />
+      <Skeleton className="h-16 w-full rounded-2xl" />
+      <div className="space-y-2">
+        {Array.from({ length: 8 }, (_, index) => (
+          <Skeleton key={index} className="h-11 w-full" />
+        ))}
+      </div>
+    </div>
   );
+}
 
-  const ledger: QuantityLedger | null = useMemo(
-    () =>
-      boqItem
-        ? reconcileBoqQuantities({
-            lane,
-            boqQty,
-            surveyedQty,
-            indentedQty: indentLines.length
-              ? indentLines.reduce((total, line) => total + line.requestedQty, 0)
-              : undefined,
-            orderedQty: poLines.length
-              ? poLines.reduce((total, line) => total + line.qty, 0)
-              : undefined,
-            inspectedAcceptedQty: inspection?.qtyAccepted,
-            dispatchedQty: di?.dispatchQty,
-            receivedQty: grn?.receivedQty,
-            siteAcceptedQty: grn?.acceptedQty,
-            clientAcceptedQty: mvac?.qtyAccepted,
-            woOrderedQty: workOrderAgg?.orderedQty,
-            executedQty: measurementAgg?.executedQty,
-            jmcQty: measurementAgg?.certifiedQty,
-            subcontractorBilledQty: subBillAgg?.billedQty,
-            approvedVariationQty:
-              typeof boqItem.variationApprovedQty === "number" ? boqItem.variationApprovedQty : 0,
-            tolerancePct,
-          })
-        : null,
-    [boqItem, lane, boqQty, surveyedQty, indentLines, poLines, inspection, di, grn, mvac, workOrderAgg, measurementAgg, subBillAgg, tolerancePct],
+/* ── The item itself ────────────────────────────────────────────────────────────────────────── */
+
+const FACTS = [
+  "ERP SL NO",
+  "Scope 1",
+  "Scope 2",
+  "Category 1",
+  "Category 2",
+  "Category 3",
+  "Sub-Division",
+  "Site",
+  "Start Date",
+  "End Date",
+] as const;
+
+function ItemCard({ item }: { item: BoqRegisterItem }) {
+  const facts = FACTS.map((key) => {
+    const date = key.endsWith("Date") ? boqIsoDate(item[key]) : "";
+    return [key, date ? formatBoqDate(date) : text(item[key])] as const;
+  }).filter(([, value]) => value);
+
+  return (
+    <section
+      aria-label="The item"
+      className="min-w-0 space-y-3 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-5"
+    >
+      <p className="whitespace-pre-line break-words text-sm">
+        {text(item.Description) || "This item has no description."}
+      </p>
+      {facts.length ? (
+        <dl className="flex flex-wrap gap-x-6 gap-y-2">
+          {facts.map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-xs text-muted-foreground">{label}</dt>
+              <dd className="break-words text-sm font-medium">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+    </section>
   );
+}
 
-  const progressPct = computeBoqProgressPct(stages);
-  const current = currentTraceStage(stages);
+/** What it is waiting on: the question this page exists to answer. */
+function Standing({ current, href }: { current: TraceStage | null; href?: string }) {
+  if (!current) {
+    return (
+      <p className="flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        Every stage that applies to this item is done.
+      </p>
+    );
+  }
+  const isHeld = current.status === "blocked";
+  const isUnderWay = current.status === "active";
+  const Icon = isHeld ? AlertTriangle : isUnderWay ? Clock : ArrowRight;
+  const why = ((isHeld && current.blockedReason) || current.detail || "").replace(/\.+$/, "");
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border px-4 py-3 text-sm",
+        isHeld
+          ? "border-rose-200 bg-rose-50 text-rose-800"
+          : isUnderWay
+            ? "border-sky-200 bg-sky-50 text-sky-800"
+            : "border-amber-200 bg-amber-50 text-amber-800",
+      )}
+    >
+      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <p className="min-w-0 flex-1 basis-[12rem] break-words">
+        {isHeld ? "Held up at " : isUnderWay ? "In progress: " : "Next: "}
+        <strong>{current.label}</strong>
+        {why ? `. ${why}` : ""}.
+      </p>
+      {href ? (
+        <Button asChild variant="outline" size="sm" className="bg-card">
+          <Link href={href}>Open {current.label}</Link>
+        </Button>
+      ) : null}
+    </div>
+  );
+}
 
-  // Civil and Erection share the civil lane, so an Erection line's work packages live under Erection.
-  const isErectionScope = text(boqItem?.["Scope 2"]).toLowerCase() === "erection";
-  const scopeResource = isErectionScope ? "Project Management.Erection" : "Project Management.Civil";
-  const canViewScopeRecords = can("View", scopeResource);
-  const canViewDocuments = can("View", "Project Management.Documents");
+/* ── Quantities ─────────────────────────────────────────────────────────────────────────────── */
 
-  // A link only where the register behind it would open for this person.
-  const stageHref = (stage: TraceStage) => {
+function Quantities({ ledger, unit }: { ledger: QuantityLedger; unit: string }) {
+  // Only a quantity the checks object to is coloured: a survey may well differ from the BOQ.
+  const flagged = new Map(ledger.exceptions.map((exception) => [exception.rung, exception.severity]));
+  return (
+    <section className="min-w-0">
+      <PmSectionHead
+        title="Quantities"
+        info="What each stage has recorded, against the stage before it and against the approved scope: the surveyed quantity (the BOQ quantity until there is a survey), the tolerance in Settings and any approved variation."
+      />
+      <div className="space-y-3">
+        <div className="overflow-hidden rounded-lg border border-border/60 bg-card shadow-sm">
+          {/* Three columns fit a phone once the cell padding tightens and the stage may wrap. */}
+          <Table className="max-sm:[--table-cell-px:0.5rem] max-sm:[--table-cell-py:0.625rem]">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Stage</TableHead>
+                <TableHead className="text-right">Quantity{unit ? ` (${unit})` : ""}</TableHead>
+                <TableHead className="text-right">Against the one before</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {ledger.rungs.map((rung) => {
+                const severity = flagged.get(rung.key);
+                const change = rung.deltaFromPrevious;
+                return (
+                  <TableRow key={rung.key}>
+                    <TableCell className="sm:whitespace-nowrap">{rung.label}</TableCell>
+                    <TableCell
+                      className={cn(
+                        "text-right tabular-nums",
+                        severity === "critical" && "font-semibold text-rose-600",
+                        severity === "warning" && "font-semibold text-amber-700",
+                      )}
+                    >
+                      {rung.qty != null ? formatQuantity(rung.qty) : "—"}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {change == null ? "—" : change ? `${change > 0 ? "+" : ""}${formatQuantity(change)}` : "Same"}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+
+        {ledger.exceptions.length ? (
+          <ul className="space-y-2">
+            {ledger.exceptions.map((exception) => (
+              <li
+                key={`${exception.rung}-${exception.comparedTo}`}
+                className={cn(
+                  "flex items-start gap-2 rounded-2xl border px-4 py-3 text-sm",
+                  exception.severity === "critical"
+                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800",
+                )}
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">
+                  <strong>{boqCheckLabel(exception.severity)}:</strong> {exception.message}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            Every recorded quantity agrees with the stage before it and stays within the approved scope.
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ── Work orders, measurements and bills ────────────────────────────────────────────────────── */
+
+const civilRecordColumns = (unit: string): PmListColumn<BoqItemCivilRecord>[] => [
+  { header: "Reference", className: "whitespace-nowrap", mobile: "title", cell: (record) => record.reference || "No number" },
+  { header: "Type", className: "whitespace-nowrap", mobile: "title", cell: (record) => record.kind },
+  {
+    header: "Status",
+    mobile: "aside",
+    cell: (record) => (record.status ? <StatusBadge status={record.status} tone={pmStatusTone(record.status)} /> : "—"),
+  },
+  { header: "Date", className: "whitespace-nowrap", cell: (record) => formatGateDate(record.date) },
+  {
+    header: "Subcontractor",
+    className: "max-w-56",
+    cell: (record) =>
+      record.party ? (
+        <span className="line-clamp-2 break-words" title={record.party}>
+          {record.party}
+        </span>
+      ) : (
+        "—"
+      ),
+  },
+  {
+    header: unit ? `Quantity (${unit})` : "Quantity",
+    align: "right",
+    className: "whitespace-nowrap tabular-nums",
+    cell: (record) => formatQuantity(record.qty),
+  },
+  {
+    header: "Certified",
+    align: "right",
+    className: "whitespace-nowrap tabular-nums",
+    cell: (record) => (record.certifiedQty != null ? formatQuantity(record.certifiedQty) : "—"),
+  },
+];
+
+/* ── Documents ──────────────────────────────────────────────────────────────────────────────── */
+
+const DOCUMENT_COLUMNS: PmListColumn<ProjectManagementDocument>[] = [
+  {
+    header: "File",
+    className: "max-w-sm",
+    mobile: "title",
+    cell: (document) => (
+      <span className="line-clamp-2 break-words" title={document.fileName}>
+        {document.fileName}
+      </span>
+    ),
+  },
+  { header: "Category", className: "whitespace-nowrap", mobile: "aside", cell: (document) => document.category || "—" },
+  { header: "Uploaded by", cell: (document) => document.uploadedByName || "—" },
+  {
+    header: "Uploaded on",
+    className: "whitespace-nowrap",
+    cell: (document) => formatGateDate(boqIsoDate(document.uploadedAt)),
+  },
+  {
+    header: "Open",
+    align: "right",
+    className: "w-20",
+    mobile: "footer",
+    cell: (document) => (
+      <Button variant="ghost" size="sm" asChild className="max-sm:min-h-11 max-sm:flex-1">
+        <a href={document.fileUrl} target="_blank" rel="noreferrer" aria-label={`Open ${document.fileName}`}>
+          <ExternalLink className="h-4 w-4" aria-hidden="true" />
+          <span className="ml-2 sm:hidden">Open</span>
+        </a>
+      </Button>
+    ),
+  },
+];
+
+/** Read on its own: the files are the document vault's, and the rest of the page does not need them. */
+function ItemDocuments({ boqItemId }: { boqItemId: string }) {
+  const [documents, setDocuments] = useState<ProjectManagementDocument[] | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [attempts, setAttempts] = useState(0);
+
+  useEffect(() => {
+    let stale = false;
+    getDocsFromServer(query(collection(db, DOCUMENT_COLLECTION), where("linkedId", "==", boqItemId)))
+      .then((snapshot) => {
+        if (stale) return;
+        setDocuments(
+          snapshot.docs
+            .map((entry) => ({ ...entry.data(), id: entry.id }) as ProjectManagementDocument)
+            .filter((document) => document.linkedType === "BOQ Item"),
+        );
+        setHasFailed(false);
+      })
+      .catch((failure: unknown) => {
+        console.error("Failed to load the documents of the BOQ item:", failure);
+        if (!stale) setHasFailed(true);
+      })
+      .finally(() => {
+        if (!stale) setIsRetrying(false);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [attempts, boqItemId]);
+
+  return (
+    <section className="min-w-0">
+      <PmSectionHead title="Documents" info="The files linked to this item in the project’s documents." />
+      {hasFailed ? (
+        <PmLoadError
+          message="The documents of this item could not be read."
+          retrying={isRetrying}
+          onRetry={() => {
+            setIsRetrying(true);
+            setAttempts((count) => count + 1);
+          }}
+        />
+      ) : documents ? (
+        <PmDataList
+          rows={documents}
+          columns={DOCUMENT_COLUMNS}
+          dense
+          empty={<PmEmptyState icon={FileText} title="No documents linked to this item yet" />}
+        />
+      ) : (
+        <Skeleton className="h-24 w-full rounded-lg" />
+      )}
+    </section>
+  );
+}
+
+/* ── The page ───────────────────────────────────────────────────────────────────────────────── */
+
+type StageRow = TraceStage & { id: string };
+
+function ItemStory({
+  records,
+  item,
+  mappingId,
+  story,
+}: {
+  records: BoqItemRecords;
+  item: BoqRegisterItem;
+  mappingId: string;
+  story: ReturnType<typeof boqItemStory>;
+}) {
+  const { can } = useAuthorization();
+  const { isErection, boqQty, surveyedQty, stages, progressPct, current, ledger, civilRecords } = story;
+  const unit = text(item.Unit);
+  const budgetPrice = toNumber(item["Budget Price"]);
+  // At the BOQ quantity, as the BOQ list and Costing have it; the survey is said beside it.
+  const totalBudget = budgetPrice * boqQty;
+  const applicable = stages.filter((stage) => stage.status !== "na");
+  const scopeResource = isErection ? "Project Management.Erection" : "Project Management.Civil";
+
+  /** A link only where the register behind it would open for this person. */
+  const stageHref = (stage: TraceStage): string | undefined => {
+    if (stage.status === "na") return undefined;
     const isScopeStage = SCOPE_STAGES.has(stage.key);
-    // Erection's work packages moved off its hub onto their own page (2026-12-03).
-    const route = isScopeStage
-      ? isErectionScope
-        ? stage.key === "workPackage"
-          ? "erection/work-packages"
-          : "erection"
-        : "civil"
-      : STAGE_ROUTES[stage.key];
+    // Erection's work packages have a page of their own; Civil's are on its dashboard.
+    const scopeRoute = isErection ? (stage.key === "workPackage" ? "erection/work-packages" : "erection") : "civil";
+    const route = isScopeStage ? scopeRoute : STAGE_ROUTES[stage.key];
     const resource = isScopeStage ? scopeResource : STAGE_RESOURCES[stage.key];
     if (!route || !resource || !can("View", resource)) return undefined;
     return `/project-management/${route}?project=${encodeURIComponent(mappingId)}`;
   };
 
-  /* ---- render ---- */
-
-  if (isAuthLoading || (isLoading && canView)) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
-        <Skeleton className="h-9 w-80 max-w-full" />
-        <Skeleton className="h-32 w-full" />
-        <Skeleton className="h-96 w-full" />
-      </main>
-    );
-  }
-
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view this module.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  if (!mapping || !boqItem) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>BOQ item not found</CardTitle>
-            <CardDescription>
-              This BOQ item could not be loaded for the selected project.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button asChild variant="outline">
-              <Link href={`/project-management/boq/costing?project=${encodeURIComponent(mappingId)}`}>
-                Back to BOQ
-              </Link>
-            </Button>
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  const boqSlNo = text(boqItem["BOQ SL No"]) || text(boqItem["SL. No."]);
-  const unit = text(boqItem.Unit);
-
-  const lifecycleColumns: PmListColumn<TraceStage & { id: string }>[] = [
-    { header: "Stage", className: "whitespace-nowrap font-medium", mobile: "title", cell: (stage) => stage.label },
+  const detailOf = (stage: TraceStage) => (stage.status === "blocked" && stage.blockedReason) || stage.detail || "";
+  const stageColumns: PmListColumn<StageRow>[] = [
+    { header: "Stage", className: "min-w-32 font-medium", mobile: "title", cell: (stage) => stage.label },
     {
       header: "Status",
       mobile: "aside",
       cell: (stage) => (
-        <StatusBadge status={stage.status} tone={TRACE_STAGE_TONES[stage.status]}>
-          {stage.status === "na" ? "N/A" : stage.status}
-        </StatusBadge>
+        <StatusBadge tone={STAGE_STATUS[stage.status].tone}>{STAGE_STATUS[stage.status].label}</StatusBadge>
       ),
     },
+    { header: "Date", className: "whitespace-nowrap", cell: (stage) => formatGateDate(stage.date) },
     {
-      header: "Date",
-      className: "whitespace-nowrap",
-      cell: (stage) => (stage.date ? formatGateDate(stage.date) : "—"),
+      header: "Reference",
+      className: "max-w-44",
+      cell: (stage) =>
+        stage.reference ? (
+          <span className="block truncate" title={stage.reference}>
+            {stage.reference}
+          </span>
+        ) : (
+          "—"
+        ),
     },
-    { header: "Reference", className: "whitespace-nowrap", cell: (stage) => stage.reference || "—" },
     {
-      header: "Qty",
+      header: unit ? `Quantity (${unit})` : "Quantity",
       align: "right",
+      className: "whitespace-nowrap tabular-nums",
       cell: (stage) => (stage.qty != null ? formatQuantity(stage.qty) : "—"),
     },
     {
       header: "Detail",
-      className: "max-w-xs",
-      // A sentence, so on a phone it wraps under the stage name rather than truncating in the grid.
+      className: "min-w-44 max-w-sm",
+      // A sentence, so on a phone it wraps under the stage's name instead of being cut in the grid.
       mobile: "title",
       cell: (stage) => (
-        <>
-          {stage.status === "blocked" && stage.blockedReason ? (
-            <span className="font-medium text-red-600">{stage.blockedReason}</span>
-          ) : (
-            stage.detail || "—"
-          )}
-          {stage.actor ? <div className="mt-0.5">{stage.actor}</div> : null}
-        </>
+        <span className={cn("break-words", stage.status === "blocked" && "font-medium text-rose-600")}>
+          {detailOf(stage) || <span className="max-sm:hidden">—</span>}
+        </span>
       ),
+    },
+    {
+      header: "Who",
+      className: "min-w-32 max-w-48",
+      cell: (stage) =>
+        stage.actor ? (
+          <span className="line-clamp-2 break-words" title={stage.actor}>
+            {stage.actor}
+          </span>
+        ) : (
+          "—"
+        ),
     },
     {
       header: "Open",
       align: "right",
-      className: "w-24",
+      className: PINNED_COLUMN,
+      // On a phone the whole card opens the stage.
       mobile: "omit",
       cell: (stage) => {
         const href = stageHref(stage);
-        return href && stage.status !== "na" ? (
-          <Button variant="ghost" size="icon" asChild aria-label={`Open ${stage.label}`}>
-            <Link href={href}>
-              <ExternalLink className="h-4 w-4" />
+        return href ? (
+          <Button variant="ghost" size="icon" asChild className="h-8 w-8">
+            <Link href={href} aria-label={`Open ${stage.label}`} title={`Open ${stage.label}`}>
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
             </Link>
           </Button>
         ) : null;
@@ -689,263 +552,167 @@ export default function BoqItem360Page() {
     },
   ];
 
-  type CivilRecordRow = NonNullable<typeof civilRecords>["workOrders"][number] & { id: string };
-  const civilRecordColumns: PmListColumn<CivilRecordRow>[] = [
-    { header: "Type", mobile: "aside", cell: (record) => <Badge variant="outline">{record.kind}</Badge> },
-    { header: "Reference", className: "whitespace-nowrap", mobile: "title", cell: (record) => record.reference || "—" },
-    {
-      header: "Date",
-      className: "whitespace-nowrap",
-      cell: (record) => (record.date ? formatGateDate(record.date) : "—"),
-    },
-    { header: "Party", className: "max-w-40 truncate", cell: (record) => record.party || "—" },
-    { header: "Qty", align: "right", cell: (record) => formatQuantity(record.qty) },
-    {
-      header: "Certified",
-      align: "right",
-      cell: (record) => (record.certifiedQty != null ? formatQuantity(record.certifiedQty) : "—"),
-    },
-    { header: "Status", cell: (record) => record.status || "—" },
-  ];
+  return (
+    <div className="min-w-0 space-y-5">
+      <ItemCard item={item} />
+      <DprStatStrip label="Figures of this item" columns={6}>
+        <DprStat label="BOQ quantity" value={formatQuantity(boqQty)} detail={unit || "no unit"} accent="#7c3aed" />
+        <DprStat
+          label="Surveyed quantity"
+          value={surveyedQty != null ? formatQuantity(surveyedQty) : "—"}
+          detail={surveyedQty != null ? unit || "no unit" : "not surveyed yet"}
+          accent="#0891b2"
+        />
+        <DprStat
+          label="Can still be ordered"
+          value={formatQuantity(ledger.availableToOrder)}
+          detail={unit || "no unit"}
+          accent="#0284c7"
+        />
+        <DprStat
+          label="Budget price"
+          value={budgetPrice ? formatINR(budgetPrice) : "—"}
+          detail={unit ? `per ${unit}` : "per unit"}
+          accent="#64748b"
+        />
+        <DprStat
+          label="Total budget"
+          value={budgetPrice ? <span title={formatINR(totalBudget)}>{formatINRCompact(totalBudget)}</span> : "—"}
+          detail={
+            budgetPrice && surveyedQty != null && surveyedQty !== boqQty
+              ? `${formatINRCompact(budgetPrice * surveyedQty)} as surveyed`
+              : "at the BOQ quantity"
+          }
+          accent="#475569"
+        />
+        <DprStat
+          label="Stages done"
+          value={`${progressPct}%`}
+          detail={`${applicable.filter((stage) => stage.status === "done").length} of ${applicable.length}`}
+          accent="#059669"
+        />
+      </DprStatStrip>
 
-  const documentColumns: PmListColumn<ProjectManagementDocument>[] = [
-    {
-      header: "File",
-      className: "max-w-xs truncate",
-      mobile: "title",
-      cell: (document) => (
-        <span className="break-words" title={document.fileName}>
-          {document.fileName}
-        </span>
-      ),
-    },
-    { header: "Category", mobile: "aside", cell: (document) => <Badge variant="outline">{document.category}</Badge> },
-    {
-      header: "Uploaded by",
-      cell: (document) => document.uploadedByName || "—",
-    },
-    {
-      header: "Open",
-      align: "right",
-      className: "w-20",
-      mobile: "footer",
-      cell: (document) => (
-        <Button variant="ghost" size="icon" asChild aria-label="Open document" className="max-sm:h-11 max-sm:w-full">
-          <a href={document.fileUrl} target="_blank" rel="noreferrer">
-            <ExternalLink className="h-4 w-4" />
-            <span className="ml-2 sm:hidden">Open</span>
-          </a>
-        </Button>
-      ),
-    },
-  ];
+      <Standing current={current} href={current ? stageHref(current) : undefined} />
+
+      <section className="min-w-0">
+        <PmSectionHead
+          title="Lifecycle"
+          info="Every stage this item passes through, with the record and the date behind it. A stage that does not apply is not counted in the percentage."
+          actions={
+            can("Export", "Project Management.BOQ") ? (
+              <PmExportButton
+                filename={`boq-item-${boqSlNo(item) || item.id}-${records.project.name}`}
+                sheetName="Lifecycle"
+                build={() => ({
+                  columns: [
+                    { header: "Stage", key: "stage", width: 28 },
+                    { header: "Status", key: "status", width: 16 },
+                    { header: "Date", key: "date", width: 14, numFmt: "dd-mmm-yyyy" },
+                    { header: "Reference", key: "reference", width: 26 },
+                    { header: "Quantity", key: "quantity", width: 14 },
+                    { header: "Unit", key: "unit", width: 10 },
+                    { header: "Detail", key: "detail", width: 52 },
+                    { header: "Who", key: "who", width: 28 },
+                  ],
+                  rows: stages.map((stage) => {
+                    const iso = boqIsoDate(stage.date);
+                    return {
+                      stage: stage.label,
+                      status: STAGE_STATUS[stage.status].label,
+                      date: iso ? boqCellExport({ kind: "date", iso }) : null,
+                      reference: stage.reference ?? "",
+                      quantity: stage.qty ?? null,
+                      unit: stage.qty != null ? unit : "",
+                      detail: detailOf(stage),
+                      who: stage.actor ?? "",
+                    };
+                  }),
+                })}
+              />
+            ) : null
+          }
+        />
+        <PmDataList
+          rows={stages.map((stage) => ({ ...stage, id: stage.key }))}
+          columns={stageColumns}
+          dense
+          rowClassName={(stage) => (stage.status === "na" ? "opacity-60" : undefined)}
+          cardHref={(stage) => stageHref(stage) ?? ""}
+        />
+      </section>
+
+      <Quantities ledger={ledger} unit={unit} />
+
+      {civilRecords.length && can("View", scopeResource) ? (
+        <section className="min-w-0">
+          <PmSectionHead
+            title="Work orders, measurements and bills"
+            info="From this project’s Subcontractors Management and JMC registers. Cancelled and rejected ones are listed too, but not counted above."
+          />
+          <PmDataList rows={civilRecords} columns={civilRecordColumns(unit)} dense />
+        </section>
+      ) : null}
+
+      {can("View", "Project Management.Documents") ? <ItemDocuments boqItemId={item.id} /> : null}
+    </div>
+  );
+}
+
+function BoqItem({ mappingId, boqItemId }: { mappingId: string; boqItemId: string }) {
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const canView = can("View", "Project Management.BOQ");
+  const { records, error, retry, isRetrying } = useItemRecords({
+    mappingId,
+    boqItemId,
+    enabled: !isAuthLoading && canView,
+  });
+  const costingHref = `/project-management/boq/costing?project=${encodeURIComponent(mappingId)}`;
+  const back = useBackNavigation(costingHref, { fallbackLabel: "Back to BOQ costing" });
+  const item = records?.item;
+  const story = useMemo(() => (records?.item ? boqItemStory(records, records.item) : null), [records]);
+  const serial = item ? boqSlNo(item) || text(item["ERP SL NO"]) : "";
 
   return (
-    <main className="min-h-[calc(100dvh-4rem)] min-w-0 space-y-5 p-4 max-sm:[--card-pad:1rem] sm:p-6">
-      {/* The description is the item's only full statement on this page, so the title wraps it
-          rather than cutting it to one line. */}
+    <main className="min-h-[calc(100dvh-4rem)] min-w-0 space-y-4 p-4 sm:p-6">
       <PageHeader
-        title={`${boqSlNo ? `${boqSlNo} — ` : ""}${text(boqItem.Description) || "BOQ item"}`}
-        description={`Full lifecycle for ${mapping.projectName}`}
+        title={serial ? `BOQ item ${serial}` : "BOQ item"}
         icon={Route}
-        backHref={`/project-management/boq/costing?project=${encodeURIComponent(mappingId)}`}
-        backLabel="Back to BOQ"
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
       />
-
-      {/* Header facts */}
-      <Card>
-        <CardContent className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
-          {[
-            { label: "Unit", value: unit || "—" },
-            { label: "BOQ Qty", value: formatQuantity(boqQty) },
-            { label: "Surveyed Qty", value: surveyedQty != null ? formatQuantity(surveyedQty) : "—" },
-            { label: "Budget Price", value: budgetPrice ? formatCurrency(budgetPrice) : "—" },
-            {
-              label: "Total Budget",
-              value: budgetPrice ? formatCurrency(budgetPrice * (surveyedQty ?? boqQty)) : "—",
-            },
-            { label: "Scope", value: text(boqItem["Scope 2"]) || "—" },
-          ].map((fact) => (
-            <div key={fact.label} className="min-w-0">
-              <p className="text-xs text-muted-foreground">{fact.label}</p>
-              <p className="break-words font-semibold">{fact.value}</p>
-            </div>
-          ))}
-          <div className="col-span-2 sm:col-span-3 lg:col-span-6">
-            <div className="mb-1 flex items-center justify-between text-xs">
-              <span className="text-muted-foreground">
-                Lifecycle progress ({lane === "civil" ? "Civil" : "Supply"} lane)
-              </span>
-              <span className="font-medium">{progressPct}%</span>
-            </div>
-            <Progress value={progressPct} className="h-2" />
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* What it is waiting on — the question this page exists to answer */}
-      {current && (
-        <div
-          className={cn(
-            "flex items-start gap-2 rounded-lg border p-3 text-sm",
-            current.status === "blocked"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : "border-blue-200 bg-blue-50 text-blue-800",
-          )}
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            Currently at <strong>{current.label}</strong>
-            {current.status === "blocked" && current.blockedReason
-              ? ` — blocked: ${current.blockedReason}`
-              : current.detail
-                ? ` — ${current.detail}`
-                : ""}
-            .
-          </span>
-        </div>
+      {isAuthLoading ? (
+        <ItemSkeleton />
+      ) : !canView ? (
+        <PmAccessDenied what="view BOQ items" />
+      ) : !mappingId ? (
+        <PmSelectProject what="see its BOQ items" />
+      ) : error ? (
+        <PmLoadError message={error} onRetry={retry} retrying={isRetrying} />
+      ) : !records ? (
+        <ItemSkeleton />
+      ) : !item || !story ? (
+        <PmStateCard
+          icon={SearchX}
+          title="This item is no longer in the BOQ"
+          text="It may have been deleted, or the link belongs to another project."
+          action={
+            <Button asChild>
+              <Link href={costingHref}>Open BOQ costing</Link>
+            </Button>
+          }
+        />
+      ) : (
+        <ItemStory records={records} item={item} mappingId={mappingId} story={story} />
       )}
-
-      {/* Lifecycle timeline */}
-      <TableCard
-        title="Lifecycle"
-        description="Every stage this BOQ line passes through, with the record and date behind each one."
-        scroll="natural"
-      >
-        <div className="p-3 sm:p-0">
-          <PmDataList
-            rows={stages.map((stage) => ({ ...stage, id: stage.key }))}
-            columns={lifecycleColumns}
-            rowClassName={(stage) => cn(stage.status === "na" && "opacity-60")}
-            // On a phone the whole stage card opens the stage, in place of the Open column.
-            cardHref={(stage) => {
-              const href = stageHref(stage);
-              return href && stage.status !== "na" ? href : "";
-            }}
-            className={IN_CARD_LIST}
-          />
-        </div>
-      </TableCard>
-
-      {/* Quantity reconciliation */}
-      {ledger && (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle>Quantity reconciliation</CardTitle>
-            <CardDescription>
-              Each stage&apos;s recorded quantity, checked against the one above it and against
-              approved scope. {formatQuantity(ledger.availableToOrder)} {unit} still available to order.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {/* Three columns fit a phone once the cell padding tightens and the stage may wrap. */}
-            <Table className="max-sm:[--table-cell-px:0.5rem] max-sm:[--table-cell-py:0.625rem]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Stage</TableHead>
-                  <TableHead className="text-right">Qty</TableHead>
-                  <TableHead className="whitespace-nowrap text-right">vs previous</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {ledger.rungs.map((rung) => (
-                  <TableRow key={rung.key}>
-                    <TableCell className="sm:whitespace-nowrap">{rung.label}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {rung.qty != null ? formatQuantity(rung.qty) : "—"}
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right tabular-nums",
-                        // Over the stage above it — the flag this column exists to raise.
-                        rung.deltaFromPrevious != null && rung.deltaFromPrevious > 0 && "font-medium text-red-600",
-                      )}
-                    >
-                      {rung.deltaFromPrevious != null
-                        ? `${rung.deltaFromPrevious > 0 ? "+" : ""}${rung.deltaFromPrevious}`
-                        : "—"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-
-            {ledger.exceptions.length ? (
-              <div className="space-y-2">
-                {ledger.exceptions.map((exception, index) => (
-                  <div
-                    key={`${exception.rung}-${index}`}
-                    className={cn(
-                      "flex items-start gap-2 rounded-lg border p-3 text-sm",
-                      exception.severity === "critical"
-                        ? "border-red-200 bg-red-50 text-red-800"
-                        : "border-amber-200 bg-amber-50 text-amber-800",
-                    )}
-                  >
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>
-                      <StatusBadge
-                        status={exception.severity}
-                        tone={exception.severity === "critical" ? "danger" : "warning"}
-                        className="mr-2"
-                      />
-                      {exception.message}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
-                Every recorded quantity reconciles against the stage above it and stays within
-                approved scope.
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Civil commercial records — the work orders, measurements, and bills behind the lane */}
-      {civilRecords &&
-        canViewScopeRecords &&
-        (civilRecords.workOrders.length > 0 ||
-          civilRecords.measurements.length > 0 ||
-          civilRecords.bills.length > 0) && (
-          <TableCard
-            title="Subcontract & measurement records"
-            description="Work orders, JMC measurement entries, and subcontractor bills that reference this BOQ line — the project's own registers (Subcontractors Management and Project Management's JMC), joined here."
-          >
-            <div className="p-3 sm:p-0">
-              <PmDataList
-                rows={[
-                  ...civilRecords.workOrders,
-                  ...civilRecords.measurements,
-                  ...civilRecords.bills,
-                ].map((record, index) => ({ ...record, id: `${record.kind}-${record.reference}-${index}` }))}
-                columns={civilRecordColumns}
-                className={IN_CARD_LIST}
-              />
-            </div>
-          </TableCard>
-        )}
-
-      {/* Linked documents — the document vault's, so Documents › View. */}
-      {canViewDocuments ? (
-        <TableCard
-          title="Linked documents"
-          description="Evidence filed against this BOQ item in the document vault."
-          scroll="natural"
-        >
-          {documents.length ? (
-            <div className="p-3 sm:p-0">
-              <PmDataList rows={documents} columns={documentColumns} className={IN_CARD_LIST} />
-            </div>
-          ) : (
-            <p className="p-6 text-center text-sm text-muted-foreground">
-              No documents filed against this BOQ item yet.
-            </p>
-          )}
-        </TableCard>
-      ) : null}
     </main>
   );
+}
+
+export default function BoqItem360Page() {
+  const { boqItemId } = useParams() as { boqItemId: string };
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  // Another item starts again: never one item's stages under another's name.
+  return <BoqItem key={`${mappingId}/${boqItemId}`} mappingId={mappingId} boqItemId={boqItemId} />;
 }

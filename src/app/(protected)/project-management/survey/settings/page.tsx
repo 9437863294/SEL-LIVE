@@ -1,12 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { GitMerge, Settings2 } from "lucide-react";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
+import { surveyTrail, useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
 import {
-  SURVEY_SETTINGS_GRADIENT,
   SurveyAccessDenied,
   SurveyCardGridLoadingState,
   SurveyNavCard,
@@ -14,64 +12,56 @@ import {
   SurveyPageShell,
   SurveyProjectNotFound,
 } from "@/components/survey/survey-page-shell";
+import { PmFormFieldsCard } from "@/components/project-management/pm-form-fields-card";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
 import { PageHeader } from "@/components/shared/page-header";
+import { SURVEY_PERMISSION_RESOURCE } from "@/lib/project-management-survey-workflow";
 
 export default function SurveySettingsPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound, projectName } = useProjectManagementSurveyContext(mappingId);
+  const { context, isResolving, notFound, failed, retry, projectName } =
+    useProjectManagementSurveyContext(mappingId);
   const { can, isLoading: authLoading } = useAuthorization();
-
-  const canViewPage = useMemo(() => {
-    if (authLoading) return false;
-    try {
-      return can("View Settings", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authLoading, can, context.permissionResource]);
+  const canViewPage = !authLoading && can("View Settings", SURVEY_PERMISSION_RESOURCE);
 
   if (authLoading || isResolving) {
-    return <SurveyCardGridLoadingState tiles={3} />;
+    return <SurveyCardGridLoadingState tiles={1} />;
   }
 
   if (!canViewPage) {
-    return <SurveyAccessDenied description="You do not have permission to access these settings." />;
+    return <SurveyAccessDenied description="You do not have permission to open the Survey settings. Ask an administrator to give you access." />;
   }
 
-  if (notFound) {
+  if (!failed && notFound) {
     return (
-      <SurveyProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its Survey settings."
-        href="/project-management"
-      />
+      <SurveyProjectNotFound description="Choose a project to open its Survey settings." href="/project-management" />
     );
   }
 
   return (
     <SurveyPageShell>
       <PageHeader
-        title="Survey Settings"
-        description={
-          projectName
-            ? `Configure how surveyed quantities are reviewed for ${projectName}.`
-            : "Configure how surveyed quantities are reviewed on this project."
-        }
+        title="Survey settings"
         icon={Settings2}
+        breadcrumbs={surveyTrail({ context, projectName })}
         backHref={context.surveyHref()}
         backLabel="Back to Survey"
       />
 
-
-      <SurveyNavCardGrid>
-        <SurveyNavCard
-          title="Workflow Configuration"
-          description="Set up the approval stages a surveyed quantity must pass."
-          href={context.surveyHref("settings/workflow-configuration")}
-          icon={GitMerge}
-          gradient={SURVEY_SETTINGS_GRADIENT}
-        />
-      </SurveyNavCardGrid>
+      {failed ? (
+        <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+      ) : (
+        <SurveyNavCardGrid>
+          <SurveyNavCard
+            title="Approval workflow"
+            description="Who approves at each stage, and how long they have"
+            href={context.surveyHref("settings/workflow-configuration")}
+            icon={GitMerge}
+          />
+          <PmFormFieldsCard form="surveyRecord" projectId={mappingId} />
+        </SurveyNavCardGrid>
+      )}
     </SurveyPageShell>
   );
 }

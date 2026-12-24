@@ -30,6 +30,7 @@ import {
   Package,
   RadioTower,
   Settings,
+  ShieldCheck,
 } from "lucide-react";
 import {
   ModuleBottomNav,
@@ -77,7 +78,9 @@ const OWN_SHELL_ROOTS = [
   TOWER_PROGRESS_BASE_PATH,
   PM_JMC_BASE_PATH,
   ...["mvac", "indent", "rfq", "purchase-orders", "manufacturing-clearance", "inspections", "survey", "mdcc",
-    "dispatch-instructions", "grn", "boq", "civil", "erection"].map((segment) => `${BASE}/${segment}`),
+    "dispatch-instructions", "grn", "boq", "controls",
+    // Screens whose sidebar lists their own views (pm-views-shell.tsx).
+    "mdl", "drawing", "documents"].map((segment) => `${BASE}/${segment}`),
 ];
 
 const under = (pathname: string, roots: string[]) =>
@@ -101,6 +104,10 @@ function ProjectManagementBottomNavInner() {
   const canViewSupply = can("View", `${MODULE_NAME}.Supply`);
   const canViewCivil = can("View", `${MODULE_NAME}.Civil`);
   const canViewErection = can("View", `${MODULE_NAME}.Erection`);
+  const canViewControls =
+    can("View", `${MODULE_NAME}.Project Controls`) ||
+    can("View", `${MODULE_NAME}.Baselines`) ||
+    can("View", `${MODULE_NAME}.EVM`);
   const canViewDocuments = can("View", `${MODULE_NAME}.Documents`);
   const canViewReports = can("View", `${MODULE_NAME}.Reports`);
   const canViewSettings =
@@ -110,8 +117,8 @@ function ProjectManagementBottomNavInner() {
   const canViewTowerProgress = can("View", TOWER_PROGRESS_PERMISSION_RESOURCE);
 
   // Sub-modules with their own sidebar bring their own phone bar, which would otherwise stack on
-  // this one: Daily Progress, Tower Progress, JMC, MVAC, and the procurement sub-modules
-  // (pm-module-layout-shell.tsx).
+  // this one: Daily Progress, Tower Progress, JMC, MVAC, the procurement sub-modules
+  // (pm-module-layout-shell.tsx) and the screens with a sidebar of views (pm-views-shell.tsx).
   if (under(pathname, OWN_SHELL_ROOTS)) return null;
 
   // The hub is Access Denied without View Module, and so is everything it links to.
@@ -169,9 +176,18 @@ function ProjectManagementBottomNavInner() {
       group: "Project Data",
     },
     {
+      show: hasProject && canViewControls,
+      href: withProject(`${BASE}/controls`),
+      label: "Project Controls",
+      shortLabel: "Controls",
+      icon: ShieldCheck,
+      group: "Project Data",
+    },
+    {
       show: hasProject && canViewDocuments,
       href: withProject(`${BASE}/documents`),
       label: "Documents",
+      shortLabel: "Docs",
       icon: FolderOpen,
       group: "Project Data",
     },
@@ -207,6 +223,7 @@ function ProjectManagementBottomNavInner() {
       show: hasProject && canViewTowerProgress,
       href: towerProgressHref(mappingId),
       label: "Tower Progress",
+      shortLabel: "Towers",
       icon: RadioTower,
       group: "Delivery Scopes",
     },

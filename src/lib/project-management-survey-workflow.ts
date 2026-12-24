@@ -46,6 +46,23 @@ export function isTerminalSurveyStatus(status: SurveyEntryStatus): boolean {
   return status === "Approved" || status === "Rejected";
 }
 
+/** Where a survey sent back for correction is: at no stage, with the person who recorded it. */
+export const SURVEY_CORRECTION_PLACE = "With the surveyor";
+
+/**
+ * Sent back for correction. It is on no stage's page until it is sent again, whatever step its
+ * document names: one sent back before December 2026 still carries the first.
+ */
+export const isWithSurveyor = (entry: { status: SurveyEntryStatus }): boolean =>
+  entry.status === "Needs Correction";
+
+/** Whoever recorded it may correct it, and so may anybody with the right to record surveys. */
+export const canCorrectSurvey = (
+  entry: { status: SurveyEntryStatus; surveyedBy?: string },
+  userId: string,
+  canRecord: boolean,
+): boolean => isWithSurveyor(entry) && (canRecord || (Boolean(userId) && entry.surveyedBy === userId));
+
 export interface SurveyEntry {
   id: string;
   /** BOQ item this survey measures — `projects/{projectId}/boqItems/{boqItemId}`. */
@@ -64,7 +81,7 @@ export interface SurveyEntry {
   surveyedByName: string;
   createdAt?: unknown;
   status: SurveyEntryStatus;
-  /** Index into the workflow's `steps`. -1 once the entry reaches a terminal status. */
+  /** Index into the workflow's `steps`. -1 while it is with the surveyor, and once it is finished. */
   currentStepIndex: number;
   currentStepName: string;
   /** User ids who may act on the current step. */
@@ -142,11 +159,12 @@ export function nextSurveyState(
   }
 
   if (action === "Needs Correction") {
-    // Back to the surveyor. The entry stays open and re-enters at the first step once resubmitted.
+    // Back to the surveyor. The entry stays open and enters at the first step again once it is
+    // sent again (`initialSurveyState`).
     return {
       status: "Needs Correction",
-      currentStepIndex: 0,
-      currentStepName: steps[0]?.name ?? "",
+      currentStepIndex: -1,
+      currentStepName: SURVEY_CORRECTION_PLACE,
       applyToBoq: false,
     };
   }
@@ -164,7 +182,7 @@ export function nextSurveyState(
   };
 }
 
-/** The state a freshly recorded survey starts in. */
+/** The state a survey starts in: freshly recorded, or corrected and sent again. */
 export function initialSurveyState(steps: WorkflowStep[]): SurveyTransition {
   if (!steps.length) {
     return { status: "Approved", currentStepIndex: -1, currentStepName: "", applyToBoq: true };
@@ -183,7 +201,7 @@ export function initialSurveyState(steps: WorkflowStep[]): SurveyTransition {
  * through does not silently pull an entry out from under whoever was already working it.
  */
 export function canActOnSurveyEntry(entry: SurveyEntry, userId: string): boolean {
-  if (isTerminalSurveyStatus(entry.status)) return false;
+  if (isTerminalSurveyStatus(entry.status) || isWithSurveyor(entry)) return false;
   return entry.assignees.includes(userId);
 }
 
@@ -192,7 +210,8 @@ export function entriesForStep(entries: SurveyEntry[], stepId: string, steps: Wo
   const stepIndex = steps.findIndex((step) => String(step.id) === String(stepId));
   if (stepIndex < 0) return [];
   return entries.filter(
-    (entry) => !isTerminalSurveyStatus(entry.status) && entry.currentStepIndex === stepIndex,
+    (entry) =>
+      !isTerminalSurveyStatus(entry.status) && !isWithSurveyor(entry) && entry.currentStepIndex === stepIndex,
   );
 }
 

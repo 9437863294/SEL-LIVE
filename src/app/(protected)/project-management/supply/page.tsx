@@ -10,16 +10,17 @@
  *
  * Every number is real. The funnel is measured against **BOQ value**, not ordered value: the hub's
  * question is "how much of what we promised to buy have we bought and received", which the
- * order-book conversion in the Reports funnel cannot answer because it starts at the PO. Gates
- * with nothing recorded show "—" rather than 0%.
+ * order-book conversion in the Reports funnel cannot answer because it starts at the PO.
+ *
+ * A figure whose register could not be read shows "—" and says so, and the others stay: one register
+ * failing does not blank the page, and nothing that is not known is shown as zero.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
-  ArrowRight,
   BadgeCheck,
   BarChart3,
   CalendarClock,
@@ -34,12 +35,11 @@ import {
   Package,
   PackageCheck,
   PenTool,
-  ShieldAlert,
   ShoppingCart,
   Truck,
 } from "lucide-react";
-import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { formatINR, formatINRCompact } from "@/lib/bill-tracking/money";
+import { plural } from "@/lib/project-management-mc-register";
 import {
   buildSupplyDemand,
   buildSupplyExceptions,
@@ -47,14 +47,27 @@ import {
   buildSupplyHeadline,
   buildSupplyPipeline,
   buildSupplyVendorScores,
+  trustedSupplyExceptions,
   type SupplyChainLine,
-  type SupplyPipelineStage,
 } from "@/lib/project-management-supply-analytics";
-import { loadSupplyChainLines } from "@/lib/project-management-supply-lines";
+import {
+  unreadRegisterNames,
+  type SupplyFigure,
+  type SupplyRecord,
+} from "@/lib/project-management-supply-chain-lines";
+import { loadSupplyOverview } from "@/lib/project-management-supply-lines";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { PageHeader } from "@/components/shared/page-header";
+import { HERO_SECONDARY_BUTTON, HeroBand } from "@/components/project-management/hero-band";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import {
+  SupplyAsOf,
+  supplyGate,
+  useSupplyProject,
+  useSupplyRead,
+} from "@/components/project-management/supply-document-shared";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { cn } from "@/lib/utils";
@@ -62,26 +75,38 @@ import { cn } from "@/lib/utils";
 const MODULE_NAME = "Project Management";
 const PERMISSION_RESOURCE = `${MODULE_NAME}.Supply`;
 
-type ProjectMapping = {
-  id: string;
-  projectName: string;
-  globalProjectId: string;
+/** The hub shows demand as well as orders, so it reads the indents too. */
+const readFigures = ({ globalProjectId }: { globalProjectId: string }) =>
+  loadSupplyOverview(globalProjectId, { withIndents: true });
+
+const NO_LINES: SupplyChainLine[] = [];
+const NO_RECORDS: SupplyRecord[] = [];
+const NOTHING_UNREAD: ReadonlySet<SupplyFigure> = new Set();
+const COULD_NOT_BE_READ = "Could not be read";
+
+/** Short enough for a third of a phone's width; the full name is the tooltip. */
+const FLOW_LABELS: Record<SupplyFigure, string> = {
+  boq: "BOQ",
+  indent: "Indented",
+  ordered: "PO placed",
+  mc: "MC cleared",
+  inspection: "Inspected",
+  mdcc: "MDCC",
+  di: "Dispatched",
+  grn: "Received",
+  mvac: "MVAC",
 };
 
+/** The whole amount, or "₹1.49 Cr" from a crore on. */
 const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: value >= 10_000_000 ? 2 : 0,
-    notation: value >= 10_000_000 ? "compact" : "standard",
-  }).format(value);
+  Math.abs(value) >= 10_000_000 ? formatINRCompact(value) : formatINR(Math.round(value));
 
 const formatCount = (value: number) => new Intl.NumberFormat("en-IN").format(value);
 
 const formatPct = (value: number | null) => (value === null ? "—" : `${Math.round(value)}%`);
 
 /** Per-stage accent for the funnel, cooling from demand through to acceptance. */
-const stageAccent: Record<SupplyPipelineStage["key"], string> = {
+const stageAccent: Record<SupplyFigure, string> = {
   boq: "from-blue-300 to-blue-600",
   indent: "from-indigo-300 to-indigo-600",
   ordered: "from-violet-300 to-violet-600",
@@ -96,6 +121,10 @@ const stageAccent: Record<SupplyPipelineStage["key"], string> = {
 export default function SupplyPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
+  const back = useBackNavigation(
+    `/project-management?project=${encodeURIComponent(mappingId)}`,
+    { fallbackLabel: "Back to Project Management" },
+  );
   const { can, isLoading: isAuthLoading } = useAuthorization();
 
   // Every tile answers to its own screen's permission. They used to fall back on BOQ View (and PO
@@ -115,93 +144,39 @@ export default function SupplyPage() {
   const canViewGrn = can("View", `${MODULE_NAME}.GRN`);
   const canViewMvac = can("View", `${MODULE_NAME}.MVAC`);
 
-  const [mapping, setMapping] = useState<ProjectMapping | null>(null);
-  const [isResolving, setIsResolving] = useState(Boolean(mappingId));
-  const [lines, setLines] = useState<SupplyChainLine[]>([]);
-  const [boqItems, setBoqItems] = useState<Array<Record<string, unknown>>>([]);
-  const [indents, setIndents] = useState<Array<Record<string, unknown>>>([]);
-  const [isFetching, setIsFetching] = useState(true);
-  const [loadError, setLoadError] = useState("");
-
-  useEffect(() => {
-    if (!mappingId || isAuthLoading || !canView) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const snapshot = await getDoc(doc(db, "projectManagementProjects", mappingId));
-        if (cancelled) return;
-        const data = snapshot.data() as { projectName?: string; globalProjectId?: string } | undefined;
-        setMapping(
-          data
-            ? {
-                id: mappingId,
-                projectName: String(data.projectName ?? ""),
-                globalProjectId: String(data.globalProjectId ?? ""),
-              }
-            : null,
-        );
-      } catch (error) {
-        console.error("Failed to load project mapping:", error);
-        if (!cancelled) setMapping(null);
-      } finally {
-        if (!cancelled) setIsResolving(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [mappingId, isAuthLoading, canView]);
-
-  const globalProjectId = mapping?.globalProjectId ?? "";
-
-  const loadPipeline = useCallback(async () => {
-    if (!globalProjectId) return;
-    setIsFetching(true);
-    setLoadError("");
-    try {
-      const [built, boqSnapshot, indentSnapshot] = await Promise.all([
-        loadSupplyChainLines(globalProjectId),
-        getDocs(collection(db, "projects", globalProjectId, "boqItems")),
-        getDocs(collection(db, "projects", globalProjectId, "indents")),
-      ]);
-      setLines(built);
-      setBoqItems(boqSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })));
-      setIndents(indentSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })));
-    } catch (error) {
-      console.error("Failed to load the supply pipeline:", error);
-      setLoadError("The supply figures could not be loaded. Your registers are unchanged.");
-    } finally {
-      setIsFetching(false);
-    }
-  }, [globalProjectId]);
-
-  useEffect(() => {
-    if (!globalProjectId) return;
-    // The fetch sets its own loading flag as it starts; that is what this effect is for.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadPipeline();
-  }, [globalProjectId, loadPipeline]);
-
-  const isLoading = isFetching && Boolean(globalProjectId);
+  const project = useSupplyProject(mappingId);
+  const figures = useSupplyRead(project, !isAuthLoading && canView, readFigures);
+  const lines = figures.data?.lines ?? NO_LINES;
+  const boqItems = figures.data?.boqItems ?? NO_RECORDS;
+  const indents = figures.data?.indents ?? NO_RECORDS;
+  const unread = figures.data?.unread ?? NOTHING_UNREAD;
+  const isLoading = isAuthLoading || project.isResolving || figures.isLoading;
+  /** Nothing is known until the registers have been read, and then all but those that were not. */
+  const isKnown = (key: SupplyFigure) => Boolean(figures.data) && !unread.has(key);
 
   const demand = useMemo(() => buildSupplyDemand(boqItems, indents), [boqItems, indents]);
   const funnel = useMemo(() => buildSupplyFunnel(lines), [lines]);
   const pipeline = useMemo(() => buildSupplyPipeline({ demand, funnel }), [demand, funnel]);
   const headline = useMemo(() => buildSupplyHeadline(lines), [lines]);
-  const exceptions = useMemo(() => buildSupplyExceptions(lines), [lines]);
+  const exceptions = useMemo(
+    () => trustedSupplyExceptions(buildSupplyExceptions(lines), unread),
+    [lines, unread],
+  );
   const vendors = useMemo(() => buildSupplyVendorScores(lines), [lines]);
 
   const stageByKey = useMemo(
     () => new Map(pipeline.map((stage) => [stage.key, stage])),
     [pipeline],
   );
-  const stagePct = (key: SupplyPipelineStage["key"]) => stageByKey.get(key)?.pctOfBoq ?? null;
-  const stageChips = (key: SupplyPipelineStage["key"]) => {
-    const stage = stageByKey.get(key);
-    if (!stage || stage.lineCount === 0) return [];
-    return [`${formatCount(stage.lineCount)} lines`, formatCurrency(stage.value)];
-  };
+  const stagePct = (key: SupplyFigure) =>
+    isKnown(key) ? (stageByKey.get(key)?.pctOfBoq ?? null) : null;
+  /** What a screen's tile says about its stage: nothing while there is nothing to say. */
+  const chipsOf = (key: SupplyFigure, count: number, noun: string, value: number) =>
+    unread.has(key) ? [COULD_NOT_BE_READ] : count > 0 ? [plural(count, noun), formatCurrency(value)] : [];
+  const stageChips = (key: SupplyFigure) =>
+    chipsOf(key, stageByKey.get(key)?.lineCount ?? 0, "line", stageByKey.get(key)?.value ?? 0);
 
+  const orderCount = useMemo(() => new Set(lines.map((line) => line.poId)).size, [lines]);
   const overdueLineCount = useMemo(
     () => vendors.reduce((sum, vendor) => sum + vendor.overdueLineCount, 0),
     [vendors],
@@ -226,10 +201,7 @@ export default function SupplyPage() {
           description: "Scope 2 = Supply, with every gate quantity alongside.",
           icon: ClipboardList,
           gradient: "from-blue-400 to-sky-600",
-          chips:
-            demand.boqLineCount > 0
-              ? [`${formatCount(demand.boqLineCount)} items`, formatCurrency(demand.boqValue)]
-              : [],
+          chips: chipsOf("boq", demand.boqLineCount, "item", demand.boqValue),
         },
         {
           show: canViewSurvey,
@@ -266,13 +238,7 @@ export default function SupplyPage() {
           description: "Raise demand against BOQ items.",
           icon: ListChecks,
           gradient: "from-orange-300 to-orange-600",
-          chips:
-            demand.indentedLineCount > 0
-              ? [
-                  `${formatCount(demand.indentedLineCount)} lines`,
-                  formatCurrency(demand.indentedValue),
-                ]
-              : [],
+          chips: chipsOf("indent", demand.indentedLineCount, "line", demand.indentedValue),
         },
         {
           show: canViewRfq,
@@ -290,13 +256,7 @@ export default function SupplyPage() {
           description: "Commit quantity and rate to a vendor.",
           icon: ShoppingCart,
           gradient: "from-emerald-400 to-emerald-700",
-          chips:
-            headline.lineCount > 0
-              ? [
-                  `${formatCount(headline.vendorCount)} vendors`,
-                  formatCurrency(headline.orderedValue),
-                ]
-              : [],
+          chips: chipsOf("ordered", headline.vendorCount, "vendor", headline.orderedValue),
         },
         // Drawing sits after the order, not before it: the vendor submits against a signed PO and
         // manufacture waits on the approval, so it belongs to Procure rather than Plan & specify.
@@ -391,52 +351,70 @@ export default function SupplyPage() {
     .map((phase) => ({ ...phase, items: phase.items.filter((item) => item.show) }))
     .filter((phase) => phase.items.length > 0);
 
-  if (isAuthLoading || isResolving) {
+  const kpis: Array<{ label: string; needs: SupplyFigure; value: string; detail: string; hot?: boolean }> = [
+    {
+      label: "Supply value",
+      needs: "boq",
+      value: formatCurrency(demand.boqValue),
+      detail: plural(demand.boqLineCount, "BOQ item"),
+    },
+    {
+      label: "Accepted (MVAC)",
+      needs: "mvac",
+      value: formatPct(stagePct("mvac")),
+      detail: `${formatCurrency(headline.deliveredValue)} billable`,
+    },
+    {
+      label: "POs placed",
+      needs: "ordered",
+      value: formatCount(orderCount),
+      detail: `${plural(headline.lineCount, "line")}, ${plural(headline.vendorCount, "vendor")}`,
+    },
+    {
+      label: "Late lines",
+      // Late means nothing has been received, and only the GRNs can say that.
+      needs: "grn",
+      value: formatCount(overdueLineCount),
+      detail: "past PO completion date",
+      hot: overdueLineCount > 0,
+    },
+  ];
+
+  // No access, no project, or one that could not be opened. While that is being worked out the page
+  // already stands, with its figures still loading.
+  const gate = supplyGate({
+    isAuthLoading,
+    canView,
+    project,
+    permission: "view Supply",
+    purpose: "see its supply figures",
+    skeleton: null,
+  });
+  const header = {
+    back,
+    icon: Package,
+    crumbs: [
+      { label: "Project Management", href: "/project-management" },
+      { label: project.projectName || "Project", href: withProject("/project-management") },
+    ],
+    title: "Supply",
+    // The reports open on Purchase Orders › View, so nobody else is sent to them.
+    actions:
+      !gate && canViewPurchaseOrders ? (
+        <Button asChild className={HERO_SECONDARY_BUTTON}>
+          <Link href={withProject("/project-management/supply/reports")}>
+            <BarChart3 className="mr-2 h-4 w-4" aria-hidden="true" />
+            Reports
+          </Link>
+        </Button>
+      ) : undefined,
+  };
+
+  if (gate) {
     return (
       <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
-        <Skeleton className="h-64 w-full rounded-3xl" />
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 2xl:grid-cols-4">
-          {[1, 2, 3, 4].map((index) => (
-            <Skeleton key={index} className="h-72 rounded-2xl" />
-          ))}
-        </div>
-      </main>
-    );
-  }
-
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <PageHeader title="Supply" icon={Package} />
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view Supply.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  if (!mappingId || !mapping) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Select a project first</CardTitle>
-            <CardDescription>
-              Return to Project Management and choose a project before opening Supply.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button asChild>
-              <Link href="/project-management">Select Project</Link>
-            </Button>
-          </CardContent>
-        </Card>
+        <HeroBand {...header} />
+        {gate}
       </main>
     );
   }
@@ -444,101 +422,52 @@ export default function SupplyPage() {
   return (
     <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
       {/* ── Hero ─────────────────────────────────────────────────────────────────────────── */}
-      <section className="relative isolate overflow-hidden rounded-3xl border border-border/50 bg-card/60 shadow-sm">
-        <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-          <span className="absolute -left-[5%] -top-32 h-64 w-[32rem] rounded-full bg-sky-300/40 blur-3xl animate-blob-drift-a motion-reduce:animate-none" />
-          <span className="absolute left-[40%] -top-36 h-64 w-[35rem] rounded-full bg-indigo-300/40 blur-3xl animate-blob-drift-b motion-reduce:animate-none" />
-          <span className="absolute -right-[5%] -bottom-36 h-60 w-[30rem] rounded-full bg-teal-300/40 blur-3xl animate-blob-drift-c motion-reduce:animate-none" />
-        </div>
-
-        <div className="space-y-5 p-5 sm:p-6">
-          <div className="grid grid-cols-1 items-center gap-5 xl:grid-cols-[minmax(0,1fr)_auto]">
-            <div className="min-w-0">
-              <nav className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-wider text-muted-foreground">
-                <Link href="/project-management" className="hover:text-foreground">
-                  Projects
-                </Link>
-                <ChevronRight className="h-3 w-3" />
-                <Link href={withProject("/project-management")} className="hover:text-foreground">
-                  {mapping.projectName || "Project"}
-                </Link>
-                <ChevronRight className="h-3 w-3" />
-                <span className="text-foreground/70">Scope 2</span>
-              </nav>
-              <div className="mt-2.5 flex items-center gap-3.5">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-sky-700 text-white shadow-md sm:h-14 sm:w-14">
-                  <Package className="h-6 w-6" />
-                </span>
-                <div className="min-w-0">
-                  <h1 className="bg-gradient-to-r from-sky-700 via-indigo-600 to-violet-600 bg-clip-text text-2xl font-extrabold leading-tight tracking-tight text-transparent sm:text-3xl">
-                    Supply
-                  </h1>
-                </div>
-              </div>
-            </div>
-
+      <HeroBand {...header} inlineActions>
+        <div className="space-y-3 text-foreground">
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-              {[
-                {
-                  label: "Supply value",
-                  value: isLoading ? null : formatCurrency(demand.boqValue),
-                  detail: `${formatCount(demand.boqLineCount)} BOQ items`,
-                  hot: false,
-                },
-                {
-                  label: "Accepted (MVAC)",
-                  value: isLoading ? null : formatPct(stagePct("mvac")),
-                  detail: `${formatCurrency(headline.deliveredValue)} billable`,
-                  hot: false,
-                },
-                {
-                  label: "POs placed",
-                  value: isLoading ? null : formatCount(headline.lineCount),
-                  detail: `${formatCount(headline.vendorCount)} vendors`,
-                  hot: false,
-                },
-                {
-                  label: "Late lines",
-                  value: isLoading ? null : formatCount(overdueLineCount),
-                  detail: "past PO completion date",
-                  hot: overdueLineCount > 0,
-                },
-              ].map((kpi) => (
+              {kpis.map((kpi) => (
                 <div
                   key={kpi.label}
-                  className="min-w-[132px] rounded-2xl border border-border/50 bg-card/80 px-3.5 py-2.5 backdrop-blur-sm"
+                  className="min-w-0 rounded-2xl border border-border/50 bg-card px-3.5 py-2.5"
                 >
                   <p className="text-[11.5px] font-bold text-muted-foreground">{kpi.label}</p>
-                  {kpi.value === null ? (
-                    <Skeleton className="my-1 h-6 w-20" />
+                  {isLoading ? (
+                    <>
+                      <Skeleton className="my-1 h-[17px] w-20" />
+                      <Skeleton className="my-0.5 h-[13px] w-24" />
+                    </>
                   ) : (
-                    <p
-                      className={cn(
-                        "text-xl font-extrabold leading-tight tracking-tight",
-                        kpi.hot && "text-destructive",
-                      )}
-                    >
-                      {kpi.value}
-                    </p>
+                    <>
+                      <p
+                        className={cn(
+                          "text-xl font-extrabold leading-tight tracking-tight",
+                          kpi.hot && isKnown(kpi.needs) && "text-destructive",
+                        )}
+                      >
+                        {isKnown(kpi.needs) ? kpi.value : "—"}
+                      </p>
+                      <p className="text-[11.5px] font-medium text-muted-foreground">
+                        {isKnown(kpi.needs) ? kpi.detail : COULD_NOT_BE_READ}
+                      </p>
+                    </>
                   )}
-                  <p className="text-[11.5px] font-medium text-muted-foreground">{kpi.detail}</p>
                 </div>
               ))}
             </div>
-          </div>
 
           {/* ── Quantity flow ──────────────────────────────────────────────────────────── */}
-          <div className="rounded-2xl border border-border/50 bg-card/80 p-3.5 backdrop-blur-sm sm:p-4">
+          <div className="rounded-2xl border border-border/50 bg-card p-3.5 sm:p-4">
             <div className="mb-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <p className="text-xs font-extrabold text-muted-foreground">Quantity flow</p>
-              <p className="text-[11.5px] text-muted-foreground">
+              <p className="text-[11.5px] text-muted-foreground max-sm:order-last max-sm:basis-full">
                 · share of BOQ value that has passed each gate
               </p>
+              <SupplyAsOf at={figures.loadedAt} className="ml-auto text-[11.5px]" />
             </div>
             {isLoading ? (
               <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5 xl:grid-cols-9">
                 {Array.from({ length: 9 }).map((_, index) => (
-                  <Skeleton key={index} className="h-[70px] rounded-lg" />
+                  <Skeleton key={index} className="h-14 rounded-lg" />
                 ))}
               </div>
             ) : (
@@ -549,22 +478,26 @@ export default function SupplyPage() {
                       className="truncate text-[11px] font-bold text-muted-foreground"
                       title={stage.label}
                     >
-                      {stage.label}
+                      {FLOW_LABELS[stage.key]}
                     </p>
                     <div
-                      className="relative mt-1 h-9 overflow-hidden rounded-lg bg-muted"
-                      title={`${formatCurrency(stage.value)} · ${formatCount(stage.lineCount)} lines`}
+                      title={
+                        isKnown(stage.key)
+                          ? `${formatCurrency(stage.value)} · ${plural(stage.lineCount, "line")}`
+                          : COULD_NOT_BE_READ
+                      }
                     >
-                      <div
-                        className={cn(
-                          "absolute inset-x-0 bottom-0 rounded-lg bg-gradient-to-t",
-                          stageAccent[stage.key],
-                        )}
-                        style={{ height: `${Math.min(Math.max(stage.pctOfBoq ?? 0, 0), 100)}%` }}
-                      />
-                      <span className="absolute inset-0 grid place-items-center text-[11px] font-extrabold text-foreground">
-                        {formatPct(stage.pctOfBoq)}
-                      </span>
+                      <p className="text-sm font-extrabold tabular-nums text-foreground">
+                        {formatPct(stagePct(stage.key))}
+                      </p>
+                      <div className="mt-1 h-2 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={cn("h-full rounded-full bg-gradient-to-r", stageAccent[stage.key])}
+                          style={{
+                            width: `${Math.min(Math.max(stagePct(stage.key) ?? 0, 0), 100)}%`,
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -572,17 +505,34 @@ export default function SupplyPage() {
             )}
           </div>
         </div>
-      </section>
+      </HeroBand>
 
-      {loadError ? (
-        <Card className="border-destructive/40">
-          <CardContent className="p-4 text-sm text-destructive">{loadError}</CardContent>
-        </Card>
+      {figures.failed || unread.size > 0 ? (
+        <PmLoadError
+          message={
+            !figures.data
+              ? "The supply figures could not be loaded. The screens below still open."
+              : figures.failed
+                ? "The figures could not be updated, so what you see may be out of date."
+                : `${unreadRegisterNames(unread)} could not be read, so the figures that need them show “—”.`
+          }
+          onRetry={figures.reload}
+          retrying={figures.isRefreshing}
+        />
       ) : null}
 
-      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="space-y-5">
         {/* ── Phases ─────────────────────────────────────────────────────────────────────── */}
-        <div className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2 2xl:grid-cols-4">
+        <div className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          {isAuthLoading
+            ? [1, 2, 3, 4].map((index) => <Skeleton key={index} className="h-72 rounded-2xl" />)
+            : null}
+          {!isAuthLoading && phases.length === 0 ? (
+            <Card className="border-border/60 p-6 text-center text-sm text-muted-foreground sm:col-span-2 xl:col-span-4">
+              None of the supply screens is open to you yet. Ask an administrator for access to the ones you
+              need.
+            </Card>
+          ) : null}
           {phases.map((phase, phaseIndex) => (
             <Card key={phase.key} className="flex flex-col border-border/60 p-3">
               <header className="mb-2.5 flex items-center gap-2.5 border-b border-dashed border-border px-1 pb-2.5">
@@ -602,7 +552,8 @@ export default function SupplyPage() {
                   className="shrink-0 text-base font-extrabold tabular-nums"
                   title={phase.pctBasis}
                 >
-                  {isLoading ? "—" : formatPct(phase.pct)}
+                  {formatPct(phase.pct)}
+                  <span className="sr-only"> {phase.pctBasis}</span>
                 </span>
               </header>
               <div className="mx-1 mb-2.5 h-1.5 overflow-hidden rounded-full bg-muted">
@@ -625,7 +576,7 @@ export default function SupplyPage() {
                         item.gradient,
                       )}
                     >
-                      <item.icon className="h-[17px] w-[17px]" />
+                      <item.icon className="h-[17px] w-[17px]" aria-hidden="true" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="text-[13.5px] font-bold leading-tight">{item.title}</p>
@@ -645,7 +596,10 @@ export default function SupplyPage() {
                         </div>
                       ) : null}
                     </div>
-                    <ChevronRight className="mt-1.5 h-4 w-4 shrink-0 text-muted-foreground/50 transition group-hover:translate-x-0.5 group-hover:text-foreground" />
+                    <ChevronRight
+                      className="mt-1.5 h-4 w-4 shrink-0 text-muted-foreground/50 transition group-hover:translate-x-0.5 group-hover:text-foreground"
+                      aria-hidden="true"
+                    />
                   </Link>
                 ))}
               </div>
@@ -653,12 +607,12 @@ export default function SupplyPage() {
           ))}
         </div>
 
-        {/* ── Rail ───────────────────────────────────────────────────────────────────────── */}
-        <aside className="space-y-3.5 xl:sticky xl:top-20">
+        {/* ── What needs attention, and the vendors ── */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] gap-3.5">
           <Card className="overflow-hidden border-border/60">
             <CardHeader className="flex-row items-center justify-between space-y-0 p-4 pb-2">
               <CardTitle className="flex items-center gap-2 text-sm font-bold">
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden="true" />
                 Needs attention
                 {!isLoading && exceptions.length > 0 ? (
                   <StatusBadge status="count" tone="danger" className="px-2">
@@ -666,12 +620,16 @@ export default function SupplyPage() {
                   </StatusBadge>
                 ) : null}
               </CardTitle>
-              <Link
-                href={withProject("/project-management/supply/reports")}
-                className="text-xs font-bold text-primary no-underline"
-              >
-                All
-              </Link>
+              {/* The reports open on Purchase Orders › View, so nobody else is sent to them. */}
+              {canViewPurchaseOrders ? (
+                <Link
+                  href={`${withProject("/project-management/supply/reports")}&view=exceptions`}
+                  aria-label="All that needs attention"
+                  className="-my-2.5 -mr-2 rounded-md px-2 py-2.5 text-xs font-bold text-primary no-underline"
+                >
+                  All
+                </Link>
+              ) : null}
             </CardHeader>
             <CardContent className="p-4 pt-0">
               {isLoading ? (
@@ -682,7 +640,11 @@ export default function SupplyPage() {
                 </div>
               ) : exceptions.length === 0 ? (
                 <p className="py-3 text-xs text-muted-foreground">
-                  Nothing is flagged across the supply chain right now.
+                  {!isKnown("ordered")
+                    ? "This could not be checked."
+                    : unread.size > 0
+                      ? "Nothing is flagged in what could be read."
+                      : "Nothing is flagged across the supply chain right now."}
                 </p>
               ) : (
                 <ul className="divide-y divide-dashed divide-border">
@@ -692,10 +654,7 @@ export default function SupplyPage() {
                         <p className="text-[12.5px] font-semibold leading-snug">
                           {exception.title}
                         </p>
-                        <p
-                          className="truncate text-[11.5px] text-muted-foreground"
-                          title={exception.detail}
-                        >
+                        <p className="text-[11.5px] leading-snug text-muted-foreground">
                           {exception.detail}
                         </p>
                       </div>
@@ -708,7 +667,7 @@ export default function SupplyPage() {
                       >
                         {exception.value > 0
                           ? formatCurrency(exception.value)
-                          : formatCount(exception.lineCount)}
+                          : plural(exception.lineCount, "line")}
                       </StatusBadge>
                     </li>
                   ))}
@@ -720,12 +679,15 @@ export default function SupplyPage() {
           <Card className="overflow-hidden border-border/60">
             <CardHeader className="flex-row items-center justify-between space-y-0 p-4 pb-2">
               <CardTitle className="text-sm font-bold">Vendor delivery</CardTitle>
-              <Link
-                href={`${withProject("/project-management/supply/reports")}&view=vendors`}
-                className="text-xs font-bold text-primary no-underline"
-              >
-                Reports
-              </Link>
+              {canViewPurchaseOrders ? (
+                <Link
+                  href={`${withProject("/project-management/supply/reports")}&view=vendors`}
+                  aria-label="Vendor report"
+                  className="-my-2.5 -mr-2 rounded-md px-2 py-2.5 text-xs font-bold text-primary no-underline"
+                >
+                  Reports
+                </Link>
+              ) : null}
             </CardHeader>
             <CardContent className="p-4 pt-0">
               {isLoading ? (
@@ -736,7 +698,9 @@ export default function SupplyPage() {
                 </div>
               ) : vendors.length === 0 ? (
                 <p className="py-3 text-xs text-muted-foreground">
-                  No committed purchase orders on this project yet.
+                  {isKnown("ordered")
+                    ? "No purchase order has been placed on this project yet."
+                    : "The purchase orders could not be read."}
                 </p>
               ) : (
                 <ul className="space-y-2.5">
@@ -744,16 +708,19 @@ export default function SupplyPage() {
                     <li key={vendor.vendorId || vendor.vendorName}>
                       <div className="flex items-baseline justify-between gap-2">
                         <p className="truncate text-[12.5px] font-bold" title={vendor.vendorName}>
-                          {vendor.vendorName || "Unnamed vendor"}
+                          {vendor.vendorName}
                         </p>
-                        <span className="shrink-0 text-[12.5px] font-extrabold tabular-nums">
-                          {Math.round(vendor.deliveredPct)}%
+                        <span
+                          className="shrink-0 text-[12.5px] font-extrabold tabular-nums"
+                          title="of the ordered value, accepted by the client"
+                        >
+                          {formatPct(isKnown("mvac") ? vendor.deliveredPct : null)}
+                          <span className="sr-only"> of the ordered value, accepted by the client</span>
                         </span>
                       </div>
                       <p className="truncate text-[11.5px] text-muted-foreground">
-                        {formatCount(vendor.lineCount)} lines ·{" "}
-                        {formatCurrency(vendor.orderedValue)}
-                        {vendor.overdueLineCount > 0
+                        {plural(vendor.lineCount, "line")} · {formatCurrency(vendor.orderedValue)}
+                        {vendor.overdueLineCount > 0 && isKnown("grn")
                           ? ` · ${formatCount(vendor.overdueLineCount)} late`
                           : ""}
                       </p>
@@ -766,7 +733,7 @@ export default function SupplyPage() {
                               : "from-green-300 to-green-600",
                           )}
                           style={{
-                            width: `${Math.min(Math.max(vendor.deliveredPct, 0), 100)}%`,
+                            width: `${isKnown("mvac") ? Math.min(Math.max(vendor.deliveredPct, 0), 100) : 0}%`,
                           }}
                         />
                       </div>
@@ -777,22 +744,7 @@ export default function SupplyPage() {
             </CardContent>
           </Card>
 
-          <Link
-            href={withProject("/project-management/supply/reports")}
-            className="flex items-center gap-3 rounded-2xl border border-border/60 bg-card p-3.5 no-underline transition hover:bg-muted/40"
-          >
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-400 to-indigo-700 text-white shadow-sm">
-              <BarChart3 className="h-5 w-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-[13.5px] font-bold">Reports</p>
-              <p className="text-[11.5px] text-muted-foreground">
-                Pipeline, bottlenecks, cycle time and vendor performance
-              </p>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-          </Link>
-        </aside>
+        </div>
       </div>
     </main>
   );

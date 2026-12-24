@@ -3,24 +3,21 @@
  *
  * Clearing manufacturing is what lets a vendor start production: `canRequestInspection` in
  * supply-gates.ts only opens once MC reads "Cleared", and the traceability and dashboard views
- * treat it as the gate being passed. Until now a single person holding the Clear permission opened
- * that gate outright, with only an automatic check that the MDL drawing was approved first.
+ * treat it as the gate being passed.
  *
- * So the gate goes on Clear: the decision becomes a request, MC stays Pending, and the record is
- * only written as Cleared when the final stage approves.
+ * Two kinds of request are kept in `mcClearanceApprovals`:
  *
- * Rejecting is deliberately NOT routed. It is the conservative action — a rejection holds the gate
- * shut and lets nothing proceed — so requiring sign-off to say "no" would add friction without
- * adding control.
- *
- * Unlike the other modules this needs no `workflowEnrolled` marker: the meaning of an existing
- * "Cleared" record is unchanged, so anything already cleared stays cleared and only new clearance
- * decisions route. That makes it migration-free by construction.
+ * - One for a clearance document (`mcId`, which is also the request's own id), opened when it is
+ *   submitted while the workflow is set to "Decided through the approval stages". Its rules are in
+ *   `project-management-decision-stages.ts`, its writes in `project-management-mc-approval.ts`.
+ * - One for a single BOQ item, from before clearances had quantities. Nothing opens these any more;
+ *   the transitions below still see the ones there are through to their end.
  *
  * Pure (no Firebase, no React) so the transition rules stay unit-testable.
  */
 
 import type { ActionLog, WorkflowStep } from "@/lib/types";
+import { isRequestSettled, requestsAtStage } from "./project-management-decision-stages.ts";
 
 export const MC_PERMISSION_RESOURCE = "Project Management.Manufacturing Clearance";
 export const MC_ACTIVITY_MODULE = "Project Management";
@@ -36,17 +33,24 @@ export const MC_APPROVAL_STATUSES = [
   "Needs Correction",
   "Approved",
   "Rejected",
+  // Taken back with its clearance by whoever raised it.
+  "Withdrawn",
 ] as const;
 
 export type McApprovalStatus = (typeof MC_APPROVAL_STATUSES)[number];
 
-export function isTerminalMcApprovalStatus(status: McApprovalStatus): boolean {
-  return status === "Approved" || status === "Rejected";
-}
+export const isTerminalMcApprovalStatus = (status: McApprovalStatus): boolean => isRequestSettled(status);
 
 export interface McClearanceApproval {
   id: string;
-  /** The BOQ item whose gate this would open — also the MC record's document id. */
+  /** The clearance document it decides, and its number. Absent on a request for one BOQ item. */
+  mcId?: string;
+  mcNumber?: string;
+  /** How many order lines the clearance has. */
+  lineCount?: number;
+  /** Quantity at the order's rates: what approval by value goes by. */
+  totalAmount?: number;
+  /** The BOQ item whose gate this would open, for a request about one item; else empty. */
   boqItemId: string;
   boqSlNo: string;
   description: string;
@@ -61,6 +65,8 @@ export interface McClearanceApproval {
   createdAt?: unknown;
   status: McApprovalStatus;
   currentStepIndex: number;
+  /** The stage's own id, which finds it when stages are added or moved. Absent on older requests. */
+  currentStepId?: string;
   currentStepName: string;
   assignees: string[];
   deadline?: unknown;
@@ -188,14 +194,9 @@ export function canActOnMcApproval(
 
 /** Clearance requests sitting on a given step, for the stage screens. */
 export function mcApprovalsForStep<
-  T extends Pick<McClearanceApproval, "status" | "currentStepIndex">,
+  T extends Pick<McClearanceApproval, "status" | "currentStepIndex" | "currentStepId">,
 >(approvals: T[], stepId: string, steps: WorkflowStep[]): T[] {
-  const stepIndex = steps.findIndex((step) => String(step.id) === String(stepId));
-  if (stepIndex < 0) return [];
-  return approvals.filter(
-    (approval) =>
-      !isTerminalMcApprovalStatus(approval.status) && approval.currentStepIndex === stepIndex,
-  );
+  return requestsAtStage(approvals, stepId, steps);
 }
 
 /**
@@ -219,6 +220,7 @@ export const mcApprovalStatusStyles: Record<McApprovalStatus, string> = {
   "Needs Correction": "bg-orange-100 text-orange-800 border-orange-200",
   Approved: "bg-emerald-100 text-emerald-800 border-emerald-200",
   Rejected: "bg-red-100 text-red-800 border-red-200",
+  Withdrawn: "bg-slate-100 text-slate-700 border-slate-200",
 };
 
 /* ---------------- host context ---------------- */

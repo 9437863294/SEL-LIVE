@@ -1,96 +1,90 @@
 "use client";
 
 /**
- * Indent Workflow Configuration — the stages an indent has to pass before its quantities reserve
- * against the BOQ.
+ * Indent approval workflow: the stages an indent has to pass before its quantities reserve against
+ * the BOQ.
  *
- * The editor itself is shared with Survey (see WorkflowConfigurationEditor); this screen supplies
- * the guards, the header, and the copy describing what this particular workflow gates.
+ * The editor itself is shared (see WorkflowConfigurationEditor); this screen supplies the guards,
+ * the header, and the words for what this particular workflow decides.
  */
 
-import { useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { GitMerge } from "lucide-react";
+import { IndentAccessDenied, IndentProjectNotFound } from "@/components/indent/indent-page-shell";
+import { useProjectManagementIndentContext } from "@/components/indent/use-indent-host-context";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmContent, PmShell } from "@/components/project-management/pm-shell";
+import { PageHeader } from "@/components/shared/page-header";
+import { Skeleton } from "@/components/ui/skeleton";
+import { WorkflowConfigurationEditor } from "@/components/workflow/workflow-configuration-editor";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import {
   DEFAULT_INDENT_STEPS,
   INDENT_ACTIONS,
+  INDENT_PERMISSION_RESOURCE,
   INDENT_WORKFLOW_DOC_ID,
 } from "@/lib/project-management-indent-workflow";
-import { useProjectManagementIndentContext } from "@/components/indent/use-indent-host-context";
-import {
-  INDENT_SETTINGS_GRADIENT,
-  IndentAccessDenied,
-  IndentLoadingState,
-  IndentPageShell,
-  IndentProjectNotFound,
-} from "@/components/indent/indent-page-shell";
-import { WorkflowConfigurationEditor } from "@/components/workflow/workflow-configuration-editor";
-import { PageHeader } from "@/components/shared/page-header";
 
 export default function IndentWorkflowConfigurationPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
+  const mappingId = useSearchParams()?.get("project") ?? "";
   const { can, canAppWide, isLoading: isAuthLoading } = useAuthorization();
-  const { context, isResolving, notFound, projectName } = useProjectManagementIndentContext(mappingId);
+  const { context, isResolving, notFound, failed, retry, projectName } = useProjectManagementIndentContext(mappingId);
+  const back = useBackNavigation(context.indentHref("settings"), { fallbackLabel: "Back to Indent settings" });
 
-  const safeCan = useMemo(
-    () => (action: string) => {
-      if (isAuthLoading) return false;
-      try {
-        return can(action, context.permissionResource);
-      } catch {
-        return false;
-      }
-    },
-    [isAuthLoading, can, context.permissionResource],
-  );
-
-  const canViewPage = safeCan("View Settings");
   // One workflow serves every project, so changing it needs the right app-wide: a grant on one
   // project would otherwise change the run for all of them.
-  const canEditPage = !isAuthLoading && canAppWide("Edit Settings", context.permissionResource);
+  const canEdit = !isAuthLoading && canAppWide("Edit Settings", INDENT_PERMISSION_RESOURCE);
 
-  if (isAuthLoading || isResolving) {
-    return <IndentLoadingState />;
-  }
-
-  if (!canViewPage) {
-    return <IndentAccessDenied description="You do not have permission to view these settings." />;
-  }
-
-  if (notFound) {
+  if (!isAuthLoading && !can("View Settings", INDENT_PERMISSION_RESOURCE)) {
     return (
-      <IndentProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its Indent settings."
-        href="/project-management"
-      />
+      <IndentAccessDenied description="You do not have permission to see how indents are approved. Ask an administrator to give you access." />
     );
+  }
+  if (notFound && !failed) {
+    return <IndentProjectNotFound description="Choose a project to open its Indent settings." href="/project-management" />;
   }
 
   return (
-    <IndentPageShell>
+    <PmShell>
       <PageHeader
-        title="Indent Workflow"
-        description="Stages an indent passes before its quantities reserve against the BOQ."
+        sticky
+        title="Indent approval workflow"
         icon={GitMerge}
-        backHref={context.indentHref("settings")}
-        backLabel="Back to Indent Settings"
+        breadcrumbs={[
+          { label: "Indent", href: context.indentHref() },
+          { label: "Settings", href: context.indentHref("settings") },
+        ]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
       />
 
-
-      <WorkflowConfigurationEditor
-        workflowDocId={INDENT_WORKFLOW_DOC_ID}
-        defaultSteps={DEFAULT_INDENT_STEPS}
-        allowedActions={INDENT_ACTIONS}
-        canEdit={canEditPage}
-        activityModule={context.activityModule}
-        activityAction="Update Indent Workflow"
-        projectName={projectName}
-        subjectNoun="indent"
-        behaviourDescription="A draft indent enters the workflow when it is submitted from the register. Each Approve moves it on; approving the last stage reserves its quantities against the linked BOQ items. Reject closes it, and Needs Correction returns it to the raiser as an editable draft. With no stages configured, submitting approves immediately. Indents raised before this workflow existed keep their reservation and are not pulled into review."
-        emptyStateDescription="Submitting a draft approves it immediately. Add a stage to require review before an indent reserves BOQ quantity."
-      />
-    </IndentPageShell>
+      <PmContent className="space-y-4">
+        {failed ? (
+          <PmLoadError message="The project could not be read. Check the internet and try again." onRetry={retry} />
+        ) : isAuthLoading || isResolving ? (
+          <>
+            <Skeleton className="h-24 rounded-2xl" />
+            <Skeleton className="h-16 rounded-2xl" />
+            <Skeleton className="h-16 rounded-2xl" />
+          </>
+        ) : (
+          <WorkflowConfigurationEditor
+            workflowDocId={INDENT_WORKFLOW_DOC_ID}
+            defaultSteps={DEFAULT_INDENT_STEPS}
+            allowedActions={INDENT_ACTIONS}
+            canEdit={canEdit}
+            activityModule={context.activityModule}
+            activityAction="Update Indent Workflow"
+            projectName={projectName}
+            subjectNoun="indent"
+            valueName="the indent's total"
+            behaviourDescription="The stages are the same for every project. A submitted indent enters at the first one. Approve moves it on, and the last approval reserves its quantities on the BOQ. Reject closes it; Needs Correction returns it to whoever raised it, as a draft. An indent already in approval keeps its place in the order, not its stage: add, move or remove stages when nothing is waiting. Indents from before approvals existed keep their reservation."
+            emptyStateDescription="An indent is approved the moment it is submitted. Add a stage to have it checked before it reserves BOQ quantity."
+          />
+        )}
+      </PmContent>
+    </PmShell>
   );
 }

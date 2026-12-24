@@ -1,664 +1,129 @@
 "use client";
 
 /**
- * Raising a Manufacturing Clearance.
+ * A new manufacturing clearance or, with `?draft=`, a draft being finished or one its approval sent
+ * back.
  *
- * An MC authorises one vendor to begin production against quantity on one or more purchase order
- * lines. It is quantity-driven and many-to-many: an MC can cover several POs and several lines of
- * the same PO, and a line can be cleared by a succession of MCs until its cumulative approved
- * quantity reaches the ordered quantity.
- *
- * The screen is built around the balance rather than the item list, because the balance is the
- * thing that goes wrong. Every candidate line shows Ordered / Approved / Reserved / Available side
- * by side, so a buyer entering 150 against a 50 balance sees why it is refused without having to
- * open the PO. Lines with nothing left are listed as Fully Cleared and cannot be selected at all.
- *
- * The client-side check is a courtesy; the binding one runs inside a transaction on submit (see
- * project-management-mc-service.ts), because two people can pass a client check simultaneously.
+ * The form is `components/mc/clearance-form.tsx`. This page works out who may use it, reads the
+ * purchase order balances and says so when it cannot.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, Factory, Loader2, Save, Send } from "lucide-react";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { logUserActivity } from "@/lib/activity-logger";
-import { formatQuantity, toNumber } from "@/lib/purchase-orders";
-import { MC_PERMISSION_RESOURCE } from "@/lib/supply-gates";
-import {
-  poLineKey,
-  validateMcGrouping,
-  validateMcItemQty,
-  type PoLineLedger,
-} from "@/lib/project-management-mc-quantity";
-import {
-  createMcDocument,
-  effectiveQtyByLineKey,
-  loadMcWorkspace,
-  MC_BALANCE_CONFLICT,
-  type McDraftLine,
-  type McWorkspace,
-} from "@/lib/project-management-mc-service";
+import { useMemo } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { FilePlus2, FileStack } from "lucide-react";
+import { ClearanceForm } from "@/components/mc/clearance-form";
+import { McPageShell } from "@/components/mc/mc-page-shell";
+import { DocumentFormSkeleton, pageGate } from "@/components/mc/page-gate";
 import { useProjectManagementMcContext } from "@/components/mc/use-mc-host-context";
-import {
-  McAccessDenied,
-  McLoadingState,
-  McProjectNotFound,
-} from "@/components/mc/mc-page-shell";
-import {
-  PmContent,
-  PmDataList,
-  PmSectionHead,
-  PmShell,
-  PmTableFoot,
-  type PmListColumn,
-} from "@/components/project-management/pm-shell";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+import { useMcRegisterData } from "@/components/mc/use-mc-workspace";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
 import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { todayIso } from "@/lib/iso-date";
-
-
-/** One selectable row: the PO line, its ledger, and what the user has typed against it. */
-type CandidateRow = {
-  key: string;
-  ledger: PoLineLedger;
-  boqItemId?: string;
-  vendorId: string;
-  vendorName: string;
-};
+import { Button } from "@/components/ui/button";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { returnOf } from "@/lib/project-management-decision-stages";
+import { buildMcRegister } from "@/lib/project-management-mc-register";
+import { MC_PERMISSION_RESOURCE } from "@/lib/supply-gates";
 
 export default function NewManufacturingClearancePage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const router = useRouter();
-  const { toast } = useToast();
-  const { user } = useAuth();
+  const draftId = searchParams?.get("draft") ?? "";
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { context, isResolving, notFound, projectName } = useProjectManagementMcContext(mappingId);
+  const project = useProjectManagementMcContext(mappingId);
+  const { context, projectName } = project;
 
   const canView = can("View", MC_PERMISSION_RESOURCE);
-  // Raising is "Add"; "Clear" decides. Raising used to need Clear, since Add was never grantable.
-  const canCreate = can("Add", MC_PERMISSION_RESOURCE);
+  const load = useMcRegisterData(context, !isAuthLoading && canView, draftId);
+  const back = useBackNavigation(context.mcHref("documents"), {
+    fallbackLabel: "Back to the MC register",
+  });
 
-  const [workspace, setWorkspace] = useState<McWorkspace | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-
-  const [vendorId, setVendorId] = useState("");
-  const [mcDate, setMcDate] = useState(todayIso());
-  const [remarks, setRemarks] = useState("");
-  /** Typed quantity per PO line key. Absent means the line is not on this MC. */
-  const [qtyByKey, setQtyByKey] = useState<Record<string, string>>({});
-
-  const globalProjectId = context.globalProjectId;
-
-  const loadData = useCallback(async () => {
-    if (!globalProjectId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      setWorkspace(await loadMcWorkspace(globalProjectId));
-    } catch (error) {
-      console.error("Failed to load purchase order balances:", error);
-      toast({ title: "Unable to load purchase order balances", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [globalProjectId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || !canView) {
-      setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canView, isAuthLoading, loadData]);
-
-  /** Every clearable PO line, with its vendor attached. */
-  const allCandidates = useMemo<CandidateRow[]>(() => {
-    if (!workspace) return [];
-    const out: CandidateRow[] = [];
-    for (const line of workspace.poLines) {
-      const key = poLineKey(line.poId, line.poLineId);
-      const ledger = workspace.ledgers.get(key);
-      if (!ledger) continue;
-      const vendor = workspace.vendorByPoId.get(line.poId);
-      out.push({
-        key,
-        ledger,
-        boqItemId: line.boqItemId,
-        vendorId: vendor?.vendorId ?? "",
-        vendorName: vendor?.vendorName ?? "Unknown vendor",
-      });
-    }
-    return out;
-  }, [workspace]);
-
-  /**
-   * Vendors with at least one line still open. A vendor whose whole scope is cleared is dropped
-   * from the picker rather than offered and then found to be empty.
-   */
-  const vendorOptions = useMemo(() => {
-    const byId = new Map<string, { vendorId: string; vendorName: string; openLines: number }>();
-    for (const row of allCandidates) {
-      if (!row.vendorId) continue;
-      const entry =
-        byId.get(row.vendorId) ?? { vendorId: row.vendorId, vendorName: row.vendorName, openLines: 0 };
-      if (!row.ledger.fullyCleared) entry.openLines += 1;
-      byId.set(row.vendorId, entry);
-    }
-    return [...byId.values()]
-      .filter((entry) => entry.openLines > 0)
-      .sort((a, b) => a.vendorName.localeCompare(b.vendorName));
-  }, [allCandidates]);
-
-  const rows = useMemo(
+  const workspace = load.data;
+  const draft = useMemo(
     () =>
-      allCandidates
-        .filter((row) => row.vendorId === vendorId)
-        .sort(
-          (a, b) =>
-            a.ledger.poNumber.localeCompare(b.ledger.poNumber) ||
-            a.ledger.itemDescription.localeCompare(b.ledger.itemDescription),
-        ),
-    [allCandidates, vendorId],
+      workspace && draftId
+        ? (buildMcRegister(
+            workspace.headers.filter((header) => header.id === draftId),
+            workspace.items,
+          )[0] ?? null)
+        : null,
+    [workspace, draftId],
   );
 
-  /** The same rows with the `id` the responsive list keys its cards and table rows by. */
-  const listRows = useMemo(() => rows.map((row) => ({ ...row, id: row.key })), [rows]);
-
-  /** The lines actually going on the MC, with their typed quantity resolved. */
-  const draftLines = useMemo<Array<{ row: CandidateRow; qty: number; error?: string }>>(() => {
-    return rows
-      .filter((row) => qtyByKey[row.key] !== undefined && qtyByKey[row.key] !== "")
-      .map((row) => {
-        const qty = toNumber(qtyByKey[row.key]);
-        const check = validateMcItemQty(qty, row.ledger);
-        return { row, qty, error: check.ok ? undefined : check.message };
-      });
-  }, [rows, qtyByKey]);
-
-  const groupingErrors = useMemo(
-    () =>
-      validateMcGrouping(
-        draftLines.map(({ row }) => ({
-          poId: row.ledger.poId,
-          poNumber: row.ledger.poNumber,
-          vendorId: row.vendorId,
-          globalProjectId,
-        })),
-      ),
-    [draftLines, globalProjectId],
+  const header = (
+    <PageHeader
+      title={draftId ? "Finish a draft clearance" : "New clearance"}
+      icon={FilePlus2}
+      breadcrumbs={[
+        { label: projectName || "Project" },
+        { label: "Manufacturing Clearance", href: context.mcHref() },
+      ]}
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+    />
   );
+  const gate = pageGate({
+    header,
+    isAuthLoading,
+    allowed: canView,
+    permission: "view manufacturing clearances",
+    project,
+    purpose: "raise a clearance",
+    skeleton: <DocumentFormSkeleton />,
+  });
+  if (gate) return gate;
 
-  const lineErrors = draftLines.filter((line) => line.error);
-  const totalQty = draftLines.reduce((sum, line) => sum + line.qty, 0);
-  const distinctPoCount = new Set(draftLines.map(({ row }) => row.ledger.poId)).size;
-  const canSubmit =
-    draftLines.length > 0 && lineErrors.length === 0 && groupingErrors.length === 0 && !isSaving;
-
-  const setQty = (key: string, value: string) =>
-    setQtyByKey((current) => ({ ...current, [key]: value }));
-
-  const toggleLine = (row: CandidateRow, checked: boolean) =>
-    setQtyByKey((current) => {
-      const next = { ...current };
-      if (checked) {
-        // Defaulting to the whole available balance is the common case — a buyer clearing a line
-        // usually clears what is left of it.
-        next[row.key] = String(row.ledger.availableQty);
-      } else {
-        delete next[row.key];
-      }
-      return next;
-    });
-
-  const handleSave = async (submit: boolean) => {
-    if (!globalProjectId || !user) return;
-    const vendor = vendorOptions.find((entry) => entry.vendorId === vendorId);
-    if (!vendor) {
-      toast({ title: "Choose a vendor first", variant: "destructive" });
-      return;
-    }
-    if (!draftLines.length) {
-      toast({ title: "Add at least one purchase order line to clear", variant: "destructive" });
-      return;
-    }
-    if (lineErrors.length || groupingErrors.length) {
-      toast({
-        title: "Fix the highlighted quantities first",
-        description: lineErrors[0]?.error ?? groupingErrors[0]?.message,
-        variant: "destructive",
-      });
-      return;
-    }
-
-    setIsSaving(true);
-    try {
-      const lines: McDraftLine[] = draftLines.map(({ row, qty }) => ({
-        poId: row.ledger.poId,
-        poNumber: row.ledger.poNumber,
-        poLineId: row.ledger.poLineId,
-        boqItemId: row.boqItemId,
-        itemDescription: row.ledger.itemDescription,
-        unit: row.ledger.unit,
-        currentMcQty: qty,
-      }));
-
-      const { mcNumber } = await createMcDocument({
-        globalProjectId,
-        vendorId: vendor.vendorId,
-        vendorName: vendor.vendorName,
-        mcDate,
-        remarks,
-        lines,
-        effectiveQtyByLineKey: effectiveQtyByLineKey(workspace?.poLines ?? []),
-        submit,
-        actor: { id: user.id, name: user.name },
-      });
-
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: context.activityModule,
-        action: submit ? "Submit Manufacturing Clearance" : "Create Manufacturing Clearance",
-        details: {
-          project: projectName,
-          mcNumber,
-          vendor: vendor.vendorName,
-          lines: lines.length,
-          totalQty,
-          purchaseOrders: [...new Set(lines.map((line) => line.poNumber))],
-        },
-        recordRef: `${mcNumber} · ${vendor.vendorName}`,
-      });
-
-      toast({
-        title: submit ? `${mcNumber} submitted` : `${mcNumber} saved as draft`,
-        description: submit
-          ? `${formatQuantity(totalQty)} reserved across ${lines.length} purchase order line(s).`
-          : "Draft clearances hold no purchase order quantity until they are submitted.",
-      });
-      router.push(context.mcHref("documents"));
-    } catch (error) {
-      console.error("Failed to raise the manufacturing clearance:", error);
-      const message = error instanceof Error ? error.message : "Please try again.";
-      toast({
-        // The transaction refuses with the balance that was actually free at commit time, which is
-        // more useful than a generic failure — so it is surfaced verbatim.
-        title: message.includes(MC_BALANCE_CONFLICT)
-          ? "Purchase order balance changed"
-          : "Unable to raise the manufacturing clearance",
-        description: message.replace(`${MC_BALANCE_CONFLICT}: `, ""),
-        variant: "destructive",
-      });
-      // Someone else moved the balance, so the on-screen figures are now wrong.
-      if (message.includes(MC_BALANCE_CONFLICT)) void loadData();
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  if (isAuthLoading || isResolving) return <McLoadingState />;
-  if (!canView) {
-    return <McAccessDenied description="You do not have permission to view manufacturing clearance." />;
-  }
-  if (notFound) {
+  if (!workspace) {
     return (
-      <McProjectNotFound
-        description="Return to Project Management and choose a project before raising a clearance."
-        href="/project-management"
-      />
+      <McPageShell>
+        {header}
+        {load.error ? (
+          <PmLoadError message={`The purchase order balances could not be read. ${load.error}`} onRetry={load.reload} />
+        ) : (
+          <DocumentFormSkeleton />
+        )}
+      </McPageShell>
     );
   }
 
-  // Each PO line: a table row from `sm`, a card on a phone — the quantity input sits in the card's
-  // footer, full width, since typing it is the one thing a buyer does on this screen.
-  const lineColumns: PmListColumn<(typeof listRows)[number]>[] = [
-    {
-      header: "",
-      className: "w-10",
-      mobile: "aside",
-      cell: (row) => (
-        <Checkbox
-          checked={qtyByKey[row.key] !== undefined}
-          disabled={row.ledger.fullyCleared || !canCreate}
-          onCheckedChange={(checked) => toggleLine(row, checked === true)}
-          aria-label={`Clear ${row.ledger.itemDescription} on ${row.ledger.poNumber}`}
-          className="h-5 w-5 sm:h-4 sm:w-4"
+  if (draftId && draft?.status !== "Draft") {
+    return (
+      <McPageShell>
+        {header}
+        <PmStateCard
+          icon={FileStack}
+          title={draft ? `${draft.mcNumber} is no longer a draft` : "This draft is no longer there"}
+          text={
+            draft
+              ? "It has already been submitted, so it cannot be changed here. The register shows where it stands."
+              : "It may have been finished or deleted by somebody else. Look in the register, or raise a new clearance."
+          }
+          action={
+            <Button asChild>
+              <Link href={context.mcHref("documents")}>Open the register</Link>
+            </Button>
+          }
         />
-      ),
-    },
-    { header: "PO", className: "font-medium", mobile: "title", cell: (row) => row.ledger.poNumber },
-    {
-      header: "Item",
-      mobile: "title",
-      cell: (row) => (
-        <span className="block sm:max-w-[22rem] sm:truncate">{row.ledger.itemDescription}</span>
-      ),
-    },
-    { header: "Unit", cell: (row) => row.ledger.unit },
-    {
-      header: "Ordered",
-      align: "right",
-      cell: (row) => <span className="tabular-nums">{formatQuantity(row.ledger.orderedQty)}</span>,
-    },
-    {
-      header: "Cancelled",
-      align: "right",
-      cell: (row) => (
-        <span className="tabular-nums text-muted-foreground">
-          {row.ledger.cancelledQty ? formatQuantity(row.ledger.cancelledQty) : "—"}
-        </span>
-      ),
-    },
-    {
-      header: "Cleared",
-      align: "right",
-      cell: (row) => (
-        <span className="tabular-nums">
-          {row.ledger.approvedQty ? formatQuantity(row.ledger.approvedQty) : "—"}
-        </span>
-      ),
-    },
-    {
-      header: "Reserved",
-      align: "right",
-      cell: (row) => (
-        <span className="tabular-nums text-amber-700">
-          {row.ledger.reservedQty ? formatQuantity(row.ledger.reservedQty) : "—"}
-        </span>
-      ),
-    },
-    {
-      header: "Available",
-      align: "right",
-      cell: (row) => (
-        <span className="font-semibold tabular-nums">{formatQuantity(row.ledger.availableQty)}</span>
-      ),
-    },
-    {
-      header: "Line status",
-      mobile: "aside",
-      cell: ({ ledger }) => (
-        <>
-          <StatusBadge
-            status={ledger.status}
-            tone={
-              ledger.status === "Fully Cleared"
-                ? "success"
-                : ledger.status === "Partially Cleared"
-                  ? "warning"
-                  : "neutral"
-            }
-          />
-          {ledger.clearedPct > 0 && !ledger.fullyCleared && (
-            <span className="ml-1 text-xs text-muted-foreground tabular-nums">
-              {ledger.clearedPct}%
-            </span>
-          )}
-        </>
-      ),
-    },
-    {
-      header: "This MC",
-      align: "right",
-      className: "w-32",
-      mobile: "footer",
-      cell: (row) => {
-        const { ledger } = row;
-        const selected = qtyByKey[row.key] !== undefined;
-        const draft = draftLines.find((line) => line.row.key === row.key);
-        return (
-          <div className="w-full sm:w-auto">
-            {/* The card footer carries no column label of its own. */}
-            <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground sm:hidden">
-              This MC
-            </p>
-            {ledger.fullyCleared ? (
-              <span className="text-xs text-muted-foreground">No balance</span>
-            ) : (
-              <Input
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
-                className="h-10 w-full text-right tabular-nums sm:h-8 sm:w-28"
-                placeholder="0"
-                disabled={!selected || !canCreate}
-                value={qtyByKey[row.key] ?? ""}
-                onChange={(event) => setQty(row.key, event.target.value)}
-                aria-invalid={Boolean(draft?.error)}
-              />
-            )}
-            {draft?.error && (
-              <p className="mt-1 text-xs text-red-700 sm:max-w-[16rem] sm:text-right">
-                {draft.error}
-              </p>
-            )}
-            {ledger.draftQty > 0 && !draft && (
-              <p className="mt-1 text-xs text-muted-foreground sm:text-right">
-                {formatQuantity(ledger.draftQty)} on other drafts
-              </p>
-            )}
-          </div>
-        );
-      },
-    },
-  ];
+      </McPageShell>
+    );
+  }
 
   return (
-    <PmShell>
-      <PageHeader sticky
-        title="New Manufacturing Clearance"
-        breadcrumbs={[
-          { label: "Manufacturing Clearance", href: context.mcHref() },
-          { label: "New" },
-        ]}
-        backHref={context.mcHref("documents")}
-        backLabel="Back to MC documents"
-        actions={
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!canCreate || !draftLines.length || isSaving}
-              onClick={() => void handleSave(false)}
-              aria-label="Save draft"
-            >
-              <Save className="h-4 w-4 sm:mr-1.5" />
-              <span className="hidden sm:inline">Save draft</span>
-            </Button>
-            <Button size="sm" disabled={!canCreate || !canSubmit} onClick={() => void handleSave(true)}>
-              {isSaving ? (
-                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="mr-1.5 h-4 w-4" />
-              )}
-              Submit clearance
-            </Button>
-          </>
-        }
-      />
-
-      <PmContent>
-        {!canCreate && (
-          <Card className="mb-4 border-amber-300 bg-amber-50/60">
-            <CardContent className="flex items-start gap-2 py-3 text-sm text-amber-900">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                You can see purchase order balances but not raise a clearance. Ask for the Clear
-                permission on Manufacturing Clearance.
-              </span>
-            </CardContent>
-          </Card>
-        )}
-
-        <Card className="mb-4 border-border/60">
-          <CardContent className="grid grid-cols-1 gap-4 py-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)]">
-            <div className="space-y-1.5">
-              <Label htmlFor="mc-vendor">Vendor</Label>
-              <Select
-                value={vendorId}
-                onValueChange={(value) => {
-                  setVendorId(value);
-                  // Lines belong to the vendor they were picked under; keeping them across a
-                  // vendor change would build an MC that fails the grouping rule.
-                  setQtyByKey({});
-                }}
-              >
-                <SelectTrigger id="mc-vendor" className="h-9">
-                  <SelectValue
-                    placeholder={
-                      vendorOptions.length ? "Choose a vendor" : "No vendor has open PO quantity"
-                    }
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  {vendorOptions.map((vendor) => (
-                    <SelectItem key={vendor.vendorId} value={vendor.vendorId}>
-                      {vendor.vendorName} · {vendor.openLines} open line
-                      {vendor.openLines === 1 ? "" : "s"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                One clearance covers one vendor — that is who the document is issued to.
-              </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="mc-date">Clearance date</Label>
-              <Input
-                id="mc-date"
-                type="date"
-                className="h-9"
-                value={mcDate}
-                onChange={(event) => setMcDate(event.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="mc-remarks">Remarks</Label>
-              <Textarea
-                id="mc-remarks"
-                rows={2}
-                placeholder="Anything the vendor or the approver needs to know."
-                value={remarks}
-                onChange={(event) => setRemarks(event.target.value)}
-              />
-            </div>
-          </CardContent>
-        </Card>
-
-        <PmSectionHead
-          title="Purchase order lines"
-          stats={[
-            { label: "selected", value: String(draftLines.length) },
-            { label: "purchase orders", value: String(distinctPoCount) },
-            { label: "total quantity", value: formatQuantity(totalQty) },
-            ...(lineErrors.length
-              ? [{ label: "over balance", value: String(lineErrors.length), tone: "flag" as const }]
-              : []),
-          ]}
-        />
-
-        {groupingErrors.length > 0 && (
-          <Card className="mb-3 border-red-300 bg-red-50/60">
-            <CardContent className="py-3 text-sm text-red-800">
-              {groupingErrors.map((error) => (
-                <p key={error.message}>{error.message}</p>
-              ))}
-            </CardContent>
-          </Card>
-        )}
-
-        {isLoading ? (
-          <Card className="overflow-hidden border-border/60">
-            <CardContent className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Loading purchase order balances…
-            </CardContent>
-          </Card>
-        ) : !vendorId ? (
-          <Card className="overflow-hidden border-border/60">
-            <CardContent className="py-10 text-center text-sm text-muted-foreground">
-              <Factory className="mx-auto mb-2 h-8 w-8 opacity-40" />
-              Choose a vendor to see the purchase order lines you can clear.
-            </CardContent>
-          </Card>
-        ) : (
-          <PmDataList
-            rows={listRows}
-            columns={lineColumns}
-            rowClassName={(row) => {
-              const draft = draftLines.find((line) => line.row.key === row.key);
-              return draft?.error
-                ? "bg-red-50/60"
-                : row.ledger.fullyCleared
-                  ? "opacity-60"
-                  : undefined;
-            }}
-            empty={
-              <p className="px-6 py-10 text-center text-sm text-muted-foreground">
-                This vendor has no purchase order lines on an issued order.
-              </p>
-            }
-            foot={
-              <PmTableFoot
-                left={
-                  <>
-                    {rows.length} line{rows.length === 1 ? "" : "s"} ·{" "}
-                    {rows.filter((row) => row.ledger.fullyCleared).length} fully cleared
-                  </>
-                }
-                right={
-                  draftLines.length > 0 ? (
-                    <span className="font-medium text-foreground">
-                      Clearing {formatQuantity(totalQty)} across {draftLines.length} line
-                      {draftLines.length === 1 ? "" : "s"}
-                    </span>
-                  ) : (
-                    "Tick a line to clear it"
-                  )
-                }
-              />
-            }
-          />
-        )}
-
-        {/* A div, not a p: Badge renders a div, and a div inside a p is invalid HTML that the
-            browser silently reparents — which shows up as a hydration mismatch. */}
-        <div className="mt-3 flex flex-col items-start gap-1.5 text-xs text-muted-foreground sm:flex-row">
-          <Badge variant="outline" className="shrink-0 font-normal">
-            How the balance works
-          </Badge>
-          <span>
-            Available = Ordered − Cancelled − Cleared − Reserved. Submitting reserves the quantity so
-            a second clearance cannot claim it; rejecting or cancelling releases it. A draft holds
-            nothing until it is submitted.
-          </span>
-        </div>
-      </PmContent>
-    </PmShell>
+    <ClearanceForm
+      key={`${context.globalProjectId}/${draftId}`}
+      context={context}
+      projectName={projectName}
+      back={back}
+      workspace={workspace}
+      loadError={load.error ? `The balances could not be read again. ${load.error}` : null}
+      isReloading={load.isReloading}
+      onReload={load.reload}
+      draft={draft}
+      returned={returnOf(workspace.approvals?.requests.find((request) => request.id === draftId))}
+      canCreate={can("Add", MC_PERMISSION_RESOURCE)}
+    />
   );
 }

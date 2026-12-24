@@ -1,740 +1,685 @@
-'use client';
+"use client";
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Loader2, MoreHorizontal, Calendar as CalendarIcon } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { PM_DIALOG } from '@/components/project-management/pm-shell';
-import { cn } from '@/lib/utils';
-import { db } from '@/lib/firebase';
-import {
-  collection,
-  query,
-  where,
-  getDocs,
-  doc,
-  getDoc,
-  Timestamp,
-  runTransaction,
-  arrayUnion,
-} from 'firebase/firestore';
-import type {
-  JmcEntry,
-  WorkflowStep,
-  ActionLog,
-  BoqItem,
-  Bill,
-  ActionConfig,
-  Project,
-  JmcItem,
-} from '@/lib/types';
-import { useToast } from '@/hooks/use-toast';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { useAuth } from '@/components/auth/AuthProvider';
-import { useAuthorization } from '@/hooks/useAuthorization';
-import { jmcSlugify } from '@/lib/jmc-module';
-import { useProjectManagementJmcContext } from '@/components/jmc/use-jmc-host-context';
+/**
+ * A JMC workflow stage: the JMCs waiting at it, and the decision on each.
+ *
+ *   - **Approving does not certify.** It sends the JMC to the next stage's people, or ends its run at
+ *     the last one. What the client agreed to is entered with "Update Certified Qty", which opens a
+ *     form of its own and leaves the JMC here; the review says so when the last chance for it goes by.
+ *   - Ending the run at the last stage with items nobody certified asks first, and says what follows.
+ *   - Rejecting ends the run. Anything else is noted on the JMC, which stays with the same people.
+ *
+ * No permission is asked for beyond seeing the module: a JMC is here because the workflow sent it, and
+ * being chosen for a stage is the right to act at it.
+ */
+
+import { useId, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useParams, useSearchParams } from "next/navigation";
+import { format, subDays } from "date-fns";
+import { Timestamp, arrayUnion, doc } from "firebase/firestore";
+import { GitMerge } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { UpdateCertifiedQtyDialog } from "@/components/billing-recon/UpdateCertifiedQtyDialog";
+import ViewJmcEntryDialog from "@/components/billing-recon/ViewJmcEntryDialog";
+import { JmcAssign } from "@/components/jmc/jmc-assign";
+import { JmcCertificateDetails, JmcCertificateDialog } from "@/components/jmc/jmc-certificate-details";
 import {
   JmcAccessDenied,
   JmcLoadingState,
+  JmcPageShell,
   JmcProjectNotFound,
-} from '@/components/jmc/jmc-page-shell';
+} from "@/components/jmc/jmc-page-shell";
+import { useJmcRegister } from "@/components/jmc/jmc-shell";
+import { FLEXIBLE_COLUMN, NUMBER_COLUMN, PrintLink, WIDE_ONLY } from "@/components/jmc/record-table";
+import { StageDesk, type StageDeskRow } from "@/components/jmc/stage-desk";
+import { StageReviewDialog, type ReviewChoice } from "@/components/jmc/stage-review-dialog";
+import { useJmcEntryData } from "@/components/jmc/use-jmc-entry-data";
+import { jmcTrail, useProjectManagementJmcContext } from "@/components/jmc/use-jmc-host-context";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
+import type { PmListColumn } from "@/components/project-management/pm-shell";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useToast } from "@/hooks/use-toast";
+import { logUserActivity } from "@/lib/activity-logger";
+import { db } from "@/lib/firebase";
+import { runTransaction } from "@/lib/firestore-safe-writes";
+import { todayIso } from "@/lib/iso-date";
+import { jmcSlugify } from "@/lib/jmc-module";
+import { JMC_APPROVE_ACTIONS, formatJmcAmount, jmcPlace } from "@/lib/project-management-jmc-dashboard";
 import {
-  JmcStageView,
-  type JmcStageTab,
-  type JmcStageTask,
-} from '@/components/jmc/jmc-stage-view';
-import { jmcTotals } from '@/lib/project-management-jmc-dashboard';
-import { useBackNavigation } from '@/hooks/use-back-navigation';
-import ViewJmcEntryDialog from '@/components/billing-recon/ViewJmcEntryDialog';
+  actionPast,
+  formatDay,
+  ownLastAction,
+  readDue,
+  readStageActions,
+  readableFailure,
+} from "@/lib/project-management-jmc-desk";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { getAssigneeForStep, calculateDeadline } from '@/lib/workflow-utils';
-import { UpdateCertifiedQtyDialog } from '@/components/billing-recon/UpdateCertifiedQtyDialog';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-  DialogClose,
-} from '@/components/ui/dialog';
-import { Calendar } from '@/components/ui/calendar';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { format, subDays } from 'date-fns';
+  JMC_CERTIFY_ACTION as CERTIFY,
+  jmcMoney,
+  jmcPrintHref,
+  jmcRecords,
+  jmcScopeText,
+  type JmcRecord,
+} from "@/lib/project-management-jmc-register";
+import type { ActionLog, BoqItem, JmcEntry, JmcItem, WorkflowStep } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { calculateDeadline, getAssigneeForStep } from "@/lib/workflow-utils";
 
-/* -------- helpers -------- */
-function toDateSafe(value: any): Date | null {
-  if (!value) return null;
-  if (value instanceof Timestamp) return value.toDate();
-  if (value instanceof Date) return value;
-  if (typeof value === 'number') return new Date(value);
-  if (typeof value === 'string') {
-    const d = new Date(value);
-    return isNaN(d.getTime()) ? null : d;
-  }
-  if (value?.seconds) return new Date(value.seconds * 1000);
-  return null;
+interface JmcDeskRow extends StageDeskRow {
+  record: JmcRecord;
 }
 
-function humanDate(value: any) {
-  const d = toDateSafe(value);
-  if (!d) return '—';
-  return d.toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+/** "Verify", which older workflows offer, opens the items first; it is recorded as "Verified". */
+const VERIFIED = "Verified";
+const correctsItems = (action: string): boolean => action.toLowerCase().includes("verify");
+
+/** A form that an action opens in place of the review. */
+interface OpenForm {
+  kind: "certify" | "verify";
+  record: JmcRecord;
 }
 
-function pastTense(action: string) {
-  const map: Record<string, string> = {
-    Approve: 'approved',
-    Verify: 'verified',
-    Complete: 'completed',
-    Reject: 'rejected',
-    Revert: 'reverted',
-  };
-  return map[action] ?? `${action.toLowerCase()}ed`;
+interface Decision {
+  action: string;
+  comment: string;
+  /** The items as corrected on the way. */
+  items?: JmcItem[];
+  /** The day it was done, where the stage asks for it; otherwise it is done now. */
+  on?: Date;
 }
 
-/**
- * What a certificate is worth: its stored total if it has one, otherwise its lines added up.
- *
- * The line rule itself is `jmcTotals`, which the dashboard and the log also read, so a certificate
- * cannot be worth one figure on this desk and another in the register.
- */
-function computeTotalAmount(entry: JmcEntry | undefined): number {
-  if (!entry) return 0;
-  const explicit = (entry as any).totalAmount;
-  if (Number.isFinite(explicit)) return explicit as number;
-  return jmcTotals((entry.items ?? []) as any).total;
-}
+const uncertifiedOf = (record: JmcRecord): number =>
+  record.lines.filter((line) => line.certifiedQty === null).length;
 
-/**
- * The deadline as a person reads it. Returned only where the certificate has one — most completed
- * tasks do not, and "no deadline" is not the same as "on time".
- */
-function dueFrom(value: any, now: Date): JmcStageTask['due'] {
-  const deadline = toDateSafe(value);
-  if (!deadline) return null;
-  const days = Math.round(
-    (new Date(deadline.getFullYear(), deadline.getMonth(), deadline.getDate()).getTime() -
-      new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) /
-      86400000
-  );
-  if (days < 0) {
-    const late = Math.abs(days);
-    return { label: `${late} day${late === 1 ? '' : 's'} overdue`, overdue: true };
-  }
-  if (days === 0) return { label: 'Due today', overdue: false };
-  return { label: `Due in ${days} day${days === 1 ? '' : 's'}`, overdue: false };
-}
+const certifies = (step: WorkflowStep): boolean =>
+  readStageActions(step).some(({ name }) => name === CERTIFY);
 
-/** A certificate as the queue shows it. */
-function toStageTask(entry: JmcEntry, now: Date): JmcStageTask {
-  return {
-    id: entry.id!,
-    jmcNo: String(entry.jmcNo ?? ''),
-    dateLabel: humanDate(entry.jmcDate),
-    amount: computeTotalAmount(entry),
-    status: String(entry.status ?? ''),
-    due: dueFrom((entry as any).deadline, now),
-  };
-}
+/** "None of its 5 items has a certified quantity yet", or how many have none. */
+const uncertifiedText = (record: JmcRecord): string => {
+  const count = uncertifiedOf(record);
+  const items = record.lines.length;
+  if (items === 1) return "Its item has no certified quantity yet";
+  return count === items
+    ? `None of its ${items} items has a certified quantity yet`
+    : `${count} of its ${items} items ${count === 1 ? "has" : "have"} no certified quantity yet`;
+};
 
-/* -------- component -------- */
-export default function StagePage() {
-  // The stage is still a route segment; only the project handle moved to `?project=`.
-  const { stageId } = useParams() as { stageId: string };
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get('project') ?? '';
-  const { context, isResolving, notFound, projectName } =
-    useProjectManagementJmcContext(mappingId);
+const COLUMNS: readonly PmListColumn<JmcDeskRow>[] = [
+  {
+    header: "JMC No.",
+    className: NUMBER_COLUMN,
+    mobile: "title",
+    cell: ({ record }) => <span className="font-medium">{record.jmcNo || "—"}</span>,
+  },
+  { header: "Status", cell: ({ record }) => <StatusBadge status={record.status} /> },
+  {
+    header: "JMC date",
+    className: "whitespace-nowrap",
+    cell: ({ record }) => <span className="tabular-nums">{formatDay(record.date)}</span>,
+  },
+  {
+    header: "Scope",
+    className: FLEXIBLE_COLUMN,
+    cell: ({ record }) => {
+      const scopes = [...new Set(record.lines.map(jmcScopeText))].join("; ");
+      return (
+        <span className="block truncate" title={scopes}>
+          {scopes || "—"}
+        </span>
+      );
+    },
+  },
+  {
+    header: "Items",
+    align: "right",
+    className: WIDE_ONLY,
+    cell: ({ record }) => <span className="tabular-nums">{record.lines.length.toLocaleString("en-IN")}</span>,
+  },
+  {
+    header: "JMC value",
+    align: "right",
+    className: "whitespace-nowrap",
+    cell: ({ record }) => <span className="font-semibold tabular-nums">{jmcMoney(record.value)}</span>,
+  },
+  {
+    header: "Certified value",
+    align: "right",
+    className: "whitespace-nowrap",
+    cell: ({ record }) =>
+      record.lines.length && uncertifiedOf(record) === record.lines.length ? (
+        "Not yet"
+      ) : (
+        <span className="tabular-nums">{jmcMoney(record.certified)}</span>
+      ),
+  },
+  {
+    header: "Raised by",
+    className: cn(WIDE_ONLY, "max-w-[12rem]"),
+    cell: ({ record }) => (
+      <span className="block truncate" title={record.raisedBy}>
+        {record.raisedBy || "—"}
+      </span>
+    ),
+  },
+];
 
-  const { user } = useAuth();
-  const userId = (user as any)?.id ?? (user as any)?.uid ?? '';
-  const userName = (user as any)?.name ?? (user as any)?.displayName ?? 'User';
-
-  const { can, isLoading: authIsLoading } = useAuthorization();
-
-  const canView = useMemo(() => {
-    if (authIsLoading) return false;
-    try {
-      return can('View', context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authIsLoading, can, context.permissionResource]);
-
-  // The empty state offers "Create JMC", so it has to know whether this person may.
-  const canCreate = useMemo(() => {
-    if (authIsLoading) return false;
-    try {
-      return can('Create JMC Entry', context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authIsLoading, can, context.permissionResource]);
-
+export default function JmcStagePage() {
+  const stageId = String(useParams()?.stageId ?? "");
+  const mappingId = useSearchParams()?.get("project") ?? "";
   const { toast } = useToast();
-  const router = useRouter();
-  const back = useBackNavigation(context.jmcHref(), { fallbackLabel: 'Back to JMC' });
+  const { user, users } = useAuth();
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { context, isResolving, notFound, failed, retry, projectName } =
+    useProjectManagementJmcContext(mappingId);
+  const canView = !isAuthLoading && can("View", context.permissionResource);
+  const canCreate = !isAuthLoading && can("Create JMC Entry", context.permissionResource);
+  const canAssign = !isAuthLoading && can("Edit Settings", context.permissionResource);
+  const back = useBackNavigation(context.jmcHref(), { fallbackLabel: "Back to JMC" });
 
-  const [tasks, setTasks] = useState<JmcEntry[]>([]);
-  const [stage, setStage] = useState<WorkflowStep | null>(null);
-  const [workflow, setWorkflow] = useState<WorkflowStep[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isActionLoading, setIsActionLoading] = useState<string | null>(null);
-  const [selectedJmc, setSelectedJmc] = useState<JmcEntry | null>(null);
-  const [isViewOpen, setIsViewOpen] = useState(false);
-  const [isUpdateQtyOpen, setIsUpdateQtyOpen] = useState(false);
-  const [isVerifyOpen, setIsVerifyOpen] = useState(false);
-  const [boqItems, setBoqItems] = useState<BoqItem[]>([]);
-  const [bills, setBills] = useState<Bill[]>([]);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  // Billing Recon's slug for the resolved project. Only the shared UpdateCertifiedQtyDialog needs
-  // it — that component (also used by MVAC) still identifies its project by slug, so it is derived
-  // from the resolved project rather than read from the route.
-  const [projectSlug, setProjectSlug] = useState('');
+  const register = useJmcRegister();
+  const { workflow, steps, entries, project } = register;
+  const [reviewing, setReviewing] = useState<JmcRecord | null>(null);
+  const [form, setForm] = useState<OpenForm | null>(null);
+  const [isSavingForm, setIsSavingForm] = useState(false);
+  const [openedId, setOpenedId] = useState("");
+  const [assigning, setAssigning] = useState<JmcRecord | null>(null);
+  /** The JMC about to end its run with items nobody certified, while that is being asked. */
+  const [ending, setEnding] = useState<JmcRecord | null>(null);
+  const answerRef = useRef<(goesOn: boolean) => void>(() => undefined);
+  // The BOQ quantities are shown beside the items somebody is correcting, so it is read only for that.
+  const { data: boq } = useJmcEntryData(form?.kind === "verify" ? context.globalProjectId : "");
 
-  const [isCompleteDialogOpen, setIsCompleteDialogOpen] = useState(false);
-  const [completionDate, setCompletionDate] = useState<Date | undefined>(new Date());
+  const userId = user?.id ?? "";
+  const stageIndex = workflow.findIndex((step) => String(step.id) === stageId);
+  const stage = stageIndex >= 0 ? workflow[stageIndex] : null;
 
-  const fetchTasks = useCallback(async () => {
-    if (!userId || !stageId || !context.globalProjectId) return;
-
-    setIsLoading(true);
-    try {
-      // 1) workflow + stage
-      const workflowRef = doc(db, 'workflows', 'jmc-workflow');
-      const workflowSnap = await getDoc(workflowRef);
-      if (!workflowSnap.exists()) {
-        toast({
-          title: 'Error',
-          description: 'Workflow not found.',
-          variant: 'destructive',
-        });
-        router.back();
-        return;
-      }
-      const steps = (workflowSnap.data().steps || []) as WorkflowStep[];
-      setWorkflow(steps);
-      const currentStage = steps.find((s) => s.id === stageId);
-      if (!currentStage) {
-        toast({
-          title: 'Error',
-          description: 'Workflow stage not found.',
-          variant: 'destructive',
-        });
-        router.back();
-        return;
-      }
-      setStage(currentStage);
-
-      // 2) project for this route (cache id)
-      const projectsQueryRef = query(collection(db, 'projects'));
-      const projectsSnapshot = await getDocs(projectsQueryRef);
-      const projectsData = projectsSnapshot.docs.map(
-        (d) => ({ id: d.id, ...d.data() } as Project)
-      );
-      const projectData = context.resolveProject(projectsData) as Project | null;
-
-      if (!projectData) throw new Error('Project not found');
-      const pid = projectData.id;
-      setProjectId(pid);
-      setProjectSlug(jmcSlugify((projectData as any).projectName || ''));
-
-      // 3) stage tasks + BOQ + bills (for cached project id)
-      const [stageTasksSnap, boqSnap, billsSnap] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, 'projects', pid, 'jmcEntries'),
-            where('currentStepId', '==', stageId)
-          )
-        ),
-        getDocs(query(collection(db, 'projects', pid, 'boqItems'))),
-        getDocs(query(collection(db, 'projects', pid, 'bills'))),
-      ]);
-
-      setTasks(
-        stageTasksSnap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as any) } as JmcEntry)
-        )
-      );
-      setBoqItems(
-        boqSnap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as any) } as BoqItem)
-        )
-      );
-      setBills(
-        billsSnap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as any) } as Bill)
-        )
-      );
-    } catch (error: any) {
-      toast({
-        title: 'Error',
-        description: error.message,
-        variant: 'destructive',
-      });
-      router.back();
-    } finally {
-      setIsLoading(false);
-    }
-  }, [context, stageId, toast, router, userId]);
-
-  useEffect(() => {
-    fetchTasks();
-  }, [fetchTasks]);
-
-  const { pendingTasks, completedTasks } = useMemo(() => {
-    if (!userId || !stage)
-      return { pendingTasks: [] as JmcEntry[], completedTasks: [] as JmcEntry[] };
-
-    const myPending = tasks.filter(
-      (t) =>
-        (t.assignees ?? []).includes(userId) &&
-        t.status !== 'Completed' &&
-        t.status !== 'Rejected'
+  const records = useMemo(() => jmcRecords(entries, steps), [entries, steps]);
+  const { waiting, done } = useMemo(() => {
+    const now = new Date();
+    const rows = records.map(
+      (record): JmcDeskRow => ({
+        id: record.id,
+        record,
+        assignees: record.entry.assignees ?? [],
+        due: readDue(record.deadline, now),
+        raised: record.raisedAt ?? record.date,
+        own: stage ? ownLastAction(record.entry.history, stage.name, userId) : null,
+      }),
     );
+    const here = rows.filter(({ record: { place } }) => place.kind === "stage" && place.index === stageIndex);
+    const mine = new Set(here.filter((row) => row.assignees.map(String).includes(userId)).map((row) => row.id));
+    return { waiting: here, done: rows.filter((row) => row.own && !mine.has(row.id)) };
+  }, [records, stage, stageIndex, userId]);
 
-    const myCompleted = tasks.filter(
-      (t) =>
-        !myPending.some((pt) => pt.id === t.id) &&
-        (t.history ?? []).some(
-          (h) => h.stepName === stage.name && h.userId === userId
-        )
-    );
-
-    return { pendingTasks: myPending, completedTasks: myCompleted };
-  }, [tasks, userId, stage]);
-
-  // Dialog visibility
-  const handleDialogOpenChange = (open: boolean) => {
-    if (!open) {
-      setIsViewOpen(false);
-      setIsVerifyOpen(false);
-      setIsUpdateQtyOpen(false);
-      setSelectedJmc(null);
-    }
+  /** Whether to go on: at once, or after asking when this ends its run with items nobody certified. */
+  const mayGoOn = (record: JmcRecord, action: string): Promise<boolean> => {
+    const isEnd = JMC_APPROVE_ACTIONS.includes(action) && stageIndex === workflow.length - 1;
+    if (!isEnd || !uncertifiedOf(record)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      answerRef.current = resolve;
+      setEnding(record);
+    });
+  };
+  const answerEnding = (goesOn: boolean) => {
+    setEnding(null);
+    answerRef.current(goesOn);
   };
 
-  const handleUpdateQtyClick = (entry: JmcEntry) => {
-    setSelectedJmc(entry);
-    setIsUpdateQtyOpen(true);
-  };
-
-  const handleViewDetails = (entry: JmcEntry) => {
-    setSelectedJmc(entry);
-    setIsViewOpen(true);
-  };
-
-  const handleVerifyClick = (entry: JmcEntry) => {
-    setSelectedJmc(entry);
-    setIsVerifyOpen(true);
-  };
-
-  const openCompleteDialog = (task: JmcEntry) => {
-    setSelectedJmc(task);
-    setCompletionDate(new Date());
-    setIsCompleteDialogOpen(true);
-  };
-
-  /* ---------- handleAction with overloads ---------- */
-
-  // Overload for ViewJmcEntryDialog.onVerify
-  async function handleAction(
-    taskId: string,
-    action: string,
-    comment: string,
-    updatedItems: JmcItem[]
-  ): Promise<void>;
-
-  // General overload (internal usage, including completion date)
-  async function handleAction(
-    taskId: string,
-    action: string | ActionConfig,
-    comment?: string,
-    extra?: JmcItem[] | Date
-  ): Promise<void>;
-
-  async function handleAction(
-    taskId: string,
-    action: string | ActionConfig,
-    comment: string = '',
-    extra?: JmcItem[] | Date
-  ): Promise<void> {
-    if (
-      !workflow ||
-      !userId ||
-      !userName ||
-      !stage ||
-      !context.globalProjectId ||
-      !projectId
-    )
-      return;
-
-    const actionName = typeof action === 'string' ? action : action.name;
-    setIsActionLoading(taskId);
-
-    // interpret extra
-    const updatedItems = Array.isArray(extra) ? (extra as JmcItem[]) : undefined;
-    const completionDateOverride =
-      extra instanceof Date ? (extra as Date) : undefined;
-
+  /** Records a decision and sends the JMC where it leads; throws with the reason when it cannot. */
+  const decide = async (record: JmcRecord, { action, comment, items, on }: Decision) => {
+    if (!user || !stage) return;
+    const isAdvance = JMC_APPROVE_ACTIONS.includes(action);
+    const sendTo = isAdvance ? (workflow[stageIndex + 1] as WorkflowStep | undefined) : undefined;
     try {
-      const taskRef = doc(db, 'projects', projectId, 'jmcEntries', taskId);
-
-      await runTransaction(db, async (transaction) => {
-        const preSnap = await transaction.get(taskRef);
-        if (!preSnap.exists()) throw new Error('Task document not found!');
-        const preData = preSnap.data() as JmcEntry;
-
-        let nextStep: WorkflowStep | undefined;
-        let newStatus: JmcEntry['status'] = preData.status;
-        let newStage = preData.stage;
-        let newCurrentStepId: string | null = preData.currentStepId || null;
-        let newAssignees: string[] = preData.assignees || [];
-        let newDeadline: Timestamp | null = preData.deadline ?? null;
-
-        const isCompletionAction = [
-          'Approve',
-          'Complete',
-          'Verified',
-          'Verify',
-        ].includes(actionName);
-
-        if (isCompletionAction) {
-          const idx = workflow.findIndex((s) => s.id === stage.id);
-          nextStep = workflow[idx + 1];
-
-          if (nextStep) {
-            const serializableData = {
-              ...preData,
-              createdAt:
-                toDateSafe(preData.createdAt)?.toISOString() ??
-                new Date().toISOString(),
-              deadline:
-                toDateSafe(preData.deadline)?.toISOString() ?? null,
-              jmcDate:
-                toDateSafe(preData.jmcDate)?.toISOString() ??
-                new Date().toISOString(),
-              history: (preData.history || []).map((h) => ({
-                ...h,
-                timestamp:
-                  toDateSafe(h.timestamp)?.toISOString() ??
-                  new Date().toISOString(),
-              })),
-            };
-            const computedAssignees = await getAssigneeForStep(
-              nextStep,
-              serializableData as any
-            );
-            if (!computedAssignees || computedAssignees.length === 0) {
-              throw new Error(
-                `Could not find assignee for step: ${nextStep.name}`
-              );
-            }
-            const deadlineDate = await calculateDeadline(
-              new Date(),
-              nextStep.tat
-            );
-            newAssignees = computedAssignees;
-            newDeadline = Timestamp.fromDate(deadlineDate);
-            newStage = nextStep.name;
-            newStatus = 'In Progress';
-            newCurrentStepId = nextStep.id;
-          } else {
-            // End of workflow
-            newStage = 'Completed';
-            newStatus = 'Completed';
-            newCurrentStepId = null;
-            newAssignees = [];
-            newDeadline = null;
-          }
-        } else if (actionName === 'Reject') {
-          newStage = 'Rejected';
-          newStatus = 'Rejected';
-          newCurrentStepId = null;
-          newAssignees = [];
-          newDeadline = null;
-        } else {
-          newAssignees = preData.assignees || [];
-          newDeadline = preData.deadline ?? null;
+      /* Both read other documents, which a transaction may not do once it has begun to write. */
+      let assignees: string[] = [];
+      let deadline: Timestamp | null = null;
+      if (sendTo) {
+        const { projectId } = record.entry as { projectId?: unknown };
+        assignees = await getAssigneeForStep(sendTo, {
+          projectId: String(projectId || context.globalProjectId),
+        });
+        if (!assignees.length) {
+          throw new Error(
+            `No one is assigned to ${sendTo.name}. Set its people in Settings, under Approval workflow.`,
+          );
         }
+        deadline = Timestamp.fromDate(await calculateDeadline(new Date(), sendTo.tat));
+      }
 
-        const newActionLog: ActionLog = {
-          action: actionName,
+      const entryRef = doc(db, "projects", context.globalProjectId, "jmcEntries", record.id);
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(entryRef);
+        if (!snapshot.exists()) throw new Error("This JMC is no longer there.");
+        const stored = snapshot.data();
+        const place = jmcPlace({ ...stored, id: record.id }, steps);
+        if (place.kind !== "stage" || place.index !== stageIndex) {
+          throw new Error(
+            "Somebody has already dealt with this JMC, so it is no longer at this stage. Close this and look at the list again.",
+          );
+        }
+        const log: ActionLog = {
+          action,
           comment,
-          userId,
-          userName,
-          timestamp: completionDateOverride
-            ? Timestamp.fromDate(completionDateOverride)
-            : Timestamp.now(),
+          userId: user.id,
+          userName: user.name,
+          timestamp: on ? Timestamp.fromDate(on) : Timestamp.now(),
           stepName: stage.name,
         };
-
-        const updateData: any = {
-          status: newStatus,
-          stage: newStage,
-          currentStepId: newCurrentStepId,
-          assignees: newAssignees,
-          deadline: newDeadline,
-          history: arrayUnion(newActionLog),
-          version: (preData as any).version
-            ? (preData as any).version + 1
-            : 1,
+        const change: Record<string, unknown> = {
+          history: arrayUnion(log),
+          version: (Number(stored.version) || 0) + 1,
         };
-
-        // if verify dialog passed updatedItems, persist them
-        if (updatedItems) {
-          updateData.items = updatedItems;
+        if (items) change.items = items;
+        if (sendTo) {
+          Object.assign(change, {
+            status: "In Progress",
+            stage: sendTo.name,
+            currentStepId: sendTo.id,
+            assignees,
+            deadline,
+          });
+        } else if (isAdvance || action === "Reject") {
+          const verdict = isAdvance ? "Completed" : "Rejected";
+          Object.assign(change, {
+            status: verdict,
+            stage: verdict,
+            currentStepId: null,
+            assignees: [],
+            deadline: null,
+          });
         }
-
-        transaction.update(taskRef, updateData);
+        transaction.update(entryRef, change);
       });
-
-      toast({
-        title: 'Success',
-        description: `Task has been ${pastTense(actionName)}.`,
-      });
-      await fetchTasks();
-    } catch (error: any) {
-      toast({
-        title: 'Error',
-        description: error?.message || 'Failed to perform action.',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsActionLoading(null);
-      setIsVerifyOpen(false);
-      setIsCompleteDialogOpen(false);
+    } catch (error) {
+      // Somebody else may have dealt with it: the list behind the dialog has to show that.
+      void register.reload();
+      throw error;
     }
-  }
 
-  /* The configured run, and where this stage sits in it. */
-  const stepNames = useMemo(() => workflow.map((step) => step.name), [workflow]);
-  const stageIndex = useMemo(
-    () => workflow.findIndex((step) => step.id === stageId),
-    [workflow, stageId]
-  );
-
-  /* The two queues as the view reads them. One `now` for the whole render, so two rows cannot
-     word the same deadline differently. */
-  const stageRows = useMemo(() => {
-    const now = new Date();
-    return {
-      pending: pendingTasks.map((entry) => toStageTask(entry, now)),
-      completed: completedTasks.map((entry) => toStageTask(entry, now)),
-    };
-  }, [pendingTasks, completedTasks]);
-
-  /* The view carries the certificate's figures, not the record; the handlers need the record. */
-  const entriesById = useMemo(
-    () => new Map(tasks.filter((entry) => entry.id).map((entry) => [entry.id!, entry])),
-    [tasks]
-  );
-
-  /**
-   * A task's own buttons.
-   *
-   * Passed into the view rather than built there: which actions a step offers is configured on
-   * the workflow, and taking one runs a transaction that belongs with this page.
-   */
-  const renderActions = (task: JmcStageTask, tab: JmcStageTab) => {
-    const entry = entriesById.get(task.id);
-    if (!entry) return null;
-
-    const currentStep = workflow?.find((s) => s.id === entry.currentStepId);
-    const actions = Array.isArray(currentStep?.actions)
-      ? (currentStep!.actions as (string | ActionConfig)[])
-      : [];
-
-    return (
-      <>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8"
-          onClick={() => handleViewDetails(entry)}
-        >
-          Details
-        </Button>
-
-        {isActionLoading === entry.id ? (
-          <Loader2 className="h-4 w-4 animate-spin" aria-label="Working" />
-        ) : tab === 'pending' && actions.length > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="sm"
-                className="h-8"
-                aria-label={`Actions for JMC ${entry.jmcNo ?? ''}`}
-              >
-                Actions
-                <MoreHorizontal className="ml-1.5 h-4 w-4" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {actions.map((action) => {
-                const actionName = typeof action === 'string' ? action : action.name;
-                const isVerify = actionName.toLowerCase().includes('verify');
-                const isUpdateQty = actionName === 'Update Certified Qty';
-                const isComplete = actionName === 'Complete';
-
-                return (
-                  <DropdownMenuItem
-                    key={actionName}
-                    onSelect={(e) => {
-                      e.preventDefault();
-                      if (isVerify) {
-                        handleVerifyClick(entry);
-                      } else if (isUpdateQty) {
-                        handleUpdateQtyClick(entry);
-                      } else if (isComplete) {
-                        openCompleteDialog(entry);
-                      } else {
-                        handleAction(entry.id!, action);
-                      }
-                    }}
-                  >
-                    {actionName}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </>
-    );
+    logAction(record, action);
+    const uncertified = uncertifiedOf(record);
+    toast({
+      title: `${record.jmcNo || "JMC"} ${actionPast(action)}`,
+      description: sendTo
+        ? `It is now with ${sendTo.name}.`
+        : isAdvance
+          ? uncertified
+            ? `It is through every stage, with no certified quantity on ${uncertified} of its ${record.lines.length} items.`
+            : "It is through every stage."
+          : undefined,
+    });
+    void register.reload();
   };
 
-  if (isResolving || authIsLoading) {
-    return <JmcLoadingState />;
-  }
+  const logAction = (record: JmcRecord, action: string) =>
+    void logUserActivity({
+      userId: user?.id ?? "unknown",
+      userName: user?.name,
+      userEmail: user?.email,
+      module: context.activityModule,
+      action: `JMC ${action}`,
+      details: {
+        project: jmcSlugify(projectName || mappingId),
+        jmcNo: record.jmcNo,
+        stage: stage?.name ?? "",
+        entryId: record.id,
+      },
+      recordId: record.id,
+      recordRef: record.jmcNo,
+    });
 
-  // Access Denied is checked before the project guard, matching the other seven JMC screens: a
-  // user without the right should be told that, not shown which project failed to resolve.
+  /** "Save & Verify" on the items: they go with the decision, or stay on the screen with what is wrong. */
+  const saveCorrected = async (record: JmcRecord, comment: string, items: JmcItem[]) => {
+    if (isSavingForm) return;
+    // A box that was emptied holds "" where the certificate keeps a number.
+    if (items.some(({ executedQty }) => !String(executedQty ?? "").trim() || !(Number(executedQty) >= 0))) {
+      toast({
+        title: "An executed quantity is missing",
+        description: "Enter what was measured of every item, or 0.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (!(await mayGoOn(record, VERIFIED))) return;
+    setIsSavingForm(true);
+    try {
+      await decide(record, { action: VERIFIED, comment, items });
+      setForm(null);
+    } catch (error) {
+      console.error("The corrected JMC could not be saved:", error);
+      toast({
+        title: "It was not saved",
+        description: `${readableFailure(error, "Check your connection, then try again.")} What you changed is still here.`,
+        variant: "destructive",
+      });
+    } finally {
+      setIsSavingForm(false);
+    }
+  };
+
+  if (isAuthLoading || isResolving || register.isLoading) return <JmcLoadingState />;
+
   if (!canView) {
     return (
-      <JmcAccessDenied description="You do not have permission to view JMC stage tasks." />
+      <JmcAccessDenied description="You do not have permission to view JMC stages. Ask an administrator to give you access." />
     );
   }
 
-  if (notFound) {
+  if (!failed && notFound) {
     return (
-      <JmcProjectNotFound description="This JMC stage could not be resolved to a project. Open it from a project in Project Management." />
+      <JmcProjectNotFound description="Choose a project to see the JMCs waiting at its stages." href="/project-management" />
     );
   }
+
+  const loadError = failed ? (
+    <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+  ) : register.loadError ? (
+    <PmLoadError
+      message={register.loadError}
+      onRetry={() => void register.reload()}
+      retrying={register.isRefreshing}
+    />
+  ) : null;
+
+  const crumbs = jmcTrail({ context, projectName });
+
+  if (failed || !register.isReady || !stage) {
+    return (
+      <JmcPageShell>
+        <PageHeader
+          title={stage?.name || "JMC stage"}
+          icon={GitMerge}
+          breadcrumbs={crumbs}
+          backHref={back.href}
+          backLabel={back.label}
+        />
+        {loadError}
+        {!failed && register.isReady ? (
+          <PmStateCard
+            icon={GitMerge}
+            title="This stage is no longer in the workflow"
+            text="It was removed from the approval workflow. The JMC dashboard shows the stages there are now."
+            action={
+              <Button asChild variant="outline">
+                <Link href={context.jmcHref()}>Open JMC</Link>
+              </Button>
+            }
+          />
+        ) : null}
+      </JmcPageShell>
+    );
+  }
+
+  const printHref = (record: JmcRecord) => jmcPrintHref(project?.projectName, record.id);
+  const opened = records.find((record) => record.id === openedId);
 
   return (
-    <>
-      <JmcStageView
-        back={back}
-        crumbs={[
-          { label: 'JMC Management', href: context.jmcHref() },
-          ...(stageIndex >= 0 ? [{ label: `Stage ${stageIndex + 1}` }] : []),
-        ]}
-        stageName={stage?.name || 'JMC Stage'}
+    <JmcPageShell>
+      <StageDesk<JmcDeskRow>
+        back={{ href: back.href, label: back.label }}
+        crumbs={crumbs}
+        stage={stage}
         stageIndex={stageIndex}
-        steps={stepNames}
-        projectName={projectName}
-        description={
-          projectName
-            ? `Workflow stage tasks assigned to you for ${projectName}`
-            : 'Workflow stage tasks assigned to you'
-        }
-        pending={stageRows.pending}
-        completed={stageRows.completed}
-        logHref={context.jmcHref('log')}
-        createHref={canCreate ? context.jmcHref('entry') : undefined}
-        onOpen={(task) => {
-          const entry = entriesById.get(task.id);
-          if (entry) handleViewDetails(entry);
+        steps={steps.map((step) => step.name)}
+        raiseLabel="Create JMC"
+        nouns={{ one: "JMC", many: "JMCs" }}
+        log={{ href: context.jmcHref("log"), label: "JMC log" }}
+        create={canCreate ? { href: context.jmcHref("entry"), label: "Create a JMC" } : undefined}
+        userId={userId}
+        people={users}
+        waiting={waiting}
+        done={done}
+        columns={COLUMNS}
+        searchText={({ record }) => record.searchText}
+        searchPlaceholder="Search JMC No. or item"
+        figure={(mine) => ({
+          label: "JMC value with you",
+          value: formatJmcAmount(mine.reduce((sum, { record }) => sum + record.value, 0)),
+          detail: mine.length
+            ? `${formatJmcAmount(mine.reduce((sum, { record }) => sum + record.certified, 0))} of it certified`
+            : undefined,
+        })}
+        onReview={readStageActions(stage).length ? ({ record }) => setReviewing(record) : undefined}
+        onDetails={({ record }) => setOpenedId(record.id)}
+        onAssign={canAssign ? ({ record }) => setAssigning(record) : undefined}
+        rowExtra={({ record }) => {
+          const href = printHref(record);
+          return href ? <PrintLink href={href} label={`Print JMC ${record.jmcNo}`} /> : null;
         }}
-        renderActions={renderActions}
-        isLoading={isLoading}
+        notice={loadError}
       />
 
-      {/* Complete dialog with custom date */}
-      <Dialog open={isCompleteDialogOpen} onOpenChange={setIsCompleteDialogOpen}>
-        <DialogContent className={cn(PM_DIALOG.content, 'sm:max-w-md w-full')}>
-          <DialogHeader className={PM_DIALOG.header}>
-            <DialogTitle>Confirm Completion</DialogTitle>
-            <DialogDescription>
-              Please select the date this task was completed.
-            </DialogDescription>
-          </DialogHeader>
-          <div className={cn(PM_DIALOG.body, 'py-4')}>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button variant="outline" className="w-full justify-start font-normal">
-                  <CalendarIcon className="mr-2 h-4 w-4" />
-                  {completionDate ? format(completionDate, 'PPP') : 'Select date'}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent>
-                <Calendar
-                  mode="single"
-                  selected={completionDate}
-                  onSelect={setCompletionDate}
-                  disabled={{
-                    after: new Date(),
-                    before: subDays(new Date(), 7),
-                  }}
-                  initialFocus
-                />
-              </PopoverContent>
-            </Popover>
-          </div>
-          <DialogFooter className={PM_DIALOG.footer}>
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button
-              onClick={() =>
-                selectedJmc &&
-                handleAction(
-                  selectedJmc.id,
-                  'Complete',
-                  'Task marked as complete.',
-                  completionDate
-                )
-              }
-              disabled={!completionDate}
-            >
-              Confirm
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <ViewJmcEntryDialog
-        isOpen={isViewOpen || isVerifyOpen}
-        onOpenChange={handleDialogOpenChange}
-        jmcEntry={selectedJmc}
-        printRegister="project"
-        boqItems={boqItems}
-        bills={bills}
-        isEditMode={isVerifyOpen}
-        onVerify={handleAction}
-        isLoading={selectedJmc ? isActionLoading === selectedJmc.id : false}
-      />
-
-      {selectedJmc && (
-        <UpdateCertifiedQtyDialog
-          isOpen={isUpdateQtyOpen}
-          onOpenChange={setIsUpdateQtyOpen}
-          jmcEntry={selectedJmc}
-          projectSlug={projectSlug}
-          onSaveSuccess={fetchTasks}
+      {reviewing ? (
+        <JmcReview
+          key={reviewing.id}
+          record={reviewing}
+          workflow={workflow}
+          stageIndex={stageIndex}
+          people={users}
+          projectId={context.globalProjectId}
+          onDecide={async (decision) => {
+            if (!(await mayGoOn(reviewing, decision.action))) return;
+            await decide(reviewing, decision);
+            setReviewing(null);
+          }}
+          onOpenForm={(kind) => {
+            if (kind === "certify" && !project?.projectName) {
+              // That form finds the project by its name.
+              throw new Error("This project has no name in the project list, so the quantities could not be saved.");
+            }
+            setReviewing(null);
+            setForm({ kind, record: reviewing });
+          }}
+          onClose={() => setReviewing(null)}
         />
-      )}
-    </>
+      ) : null}
+
+      {form?.kind === "verify" ? (
+        <ViewJmcEntryDialog
+          isOpen
+          onOpenChange={(open) => (open || isSavingForm ? undefined : setForm(null))}
+          jmcEntry={form.record.entry as unknown as JmcEntry}
+          printRegister="project"
+          boqItems={(boq?.boqItems ?? []) as unknown as BoqItem[]}
+          isEditMode
+          onVerify={(_id, _action, comment, items) => saveCorrected(form.record, comment, items)}
+          isLoading={isSavingForm}
+        />
+      ) : null}
+      {form?.kind === "certify" ? (
+        <UpdateCertifiedQtyDialog
+          isOpen
+          onOpenChange={(open) => (open ? undefined : setForm(null))}
+          jmcEntry={form.record.entry as unknown as JmcEntry}
+          projectSlug={jmcSlugify(project?.projectName ?? "")}
+          onSaveSuccess={() => {
+            logAction(form.record, CERTIFY);
+            void register.reload();
+          }}
+        />
+      ) : null}
+
+      {opened ? (
+        <JmcCertificateDialog
+          record={opened}
+          steps={steps}
+          people={users}
+          projectId={context.globalProjectId}
+          printHref={printHref(opened)}
+          onClose={() => setOpenedId("")}
+        />
+      ) : null}
+      {assigning ? (
+        <JmcAssign
+          key={assigning.id}
+          record={assigning}
+          context={context}
+          projectName={projectName}
+          onClose={() => setAssigning(null)}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={ending !== null}
+        onOpenChange={(open) => (open ? undefined : answerEnding(false))}
+        title="Complete it without certified quantities?"
+        description={
+          ending
+            ? `${uncertifiedText(ending)}. What has none counts as nothing certified: it adds nothing to the certified value or to Civil progress, and it does not use up the BOQ. ${
+                workflow.some(certifies)
+                  ? "It can still be entered afterwards from the JMC log, with a reason."
+                  : "No stage offers “Update Certified Qty”, so nobody can enter it afterwards until one does."
+              }`
+            : ""
+        }
+        confirmLabel="Complete it"
+        cancelLabel="Go back"
+        onConfirm={() => answerEnding(true)}
+      />
+    </JmcPageShell>
+  );
+}
+
+/** One JMC with everything on it, and what may be done about it here. */
+function JmcReview({
+  record,
+  workflow,
+  stageIndex,
+  people,
+  projectId,
+  onDecide,
+  onOpenForm,
+  onClose,
+}: {
+  record: JmcRecord;
+  workflow: readonly WorkflowStep[];
+  stageIndex: number;
+  people: ReadonlyArray<{ id: string; name?: string; email?: string }>;
+  projectId: string;
+  onDecide: (decision: Decision) => Promise<void>;
+  onOpenForm: (kind: OpenForm["kind"]) => void;
+  onClose: () => void;
+}) {
+  const dayId = useId();
+  const today = todayIso();
+  const earliest = format(subDays(new Date(), 7), "yyyy-MM-dd");
+  const [completedOn, setCompletedOn] = useState(today);
+
+  const nextStep = workflow[stageIndex + 1] as WorkflowStep | undefined;
+  // Said only when no stage enters them after this; a later one may be the one that does.
+  const isLastChance =
+    uncertifiedOf(record) > 0 &&
+    !workflow.slice(stageIndex + 1).some(certifies) &&
+    (!nextStep || workflow.some(certifies));
+  const warning = isLastChance
+    ? ` ${uncertifiedText(record)}, and after this one can only be entered from the JMC log, with a reason.`
+    : "";
+
+  const choices = readStageActions(workflow[stageIndex]).map(({ name, requiresComment }): ReviewChoice => {
+    if (name === CERTIFY) {
+      return {
+        name,
+        opensForm: true,
+        effect:
+          "Opens the items to enter how much of each the client certified, and to add the signed JMC. It stays at this stage.",
+      };
+    }
+    if (correctsItems(name)) {
+      return {
+        name,
+        opensForm: true,
+        effect: `Opens the items so an executed quantity can be corrected, then ${
+          nextStep ? `sends it on to ${nextStep.name}` : "ends its run"
+        }.${warning}`,
+      };
+    }
+    if (JMC_APPROVE_ACTIONS.includes(name)) {
+      return {
+        name,
+        requiresComment,
+        effect: `${nextStep ? `Sends it on to ${nextStep.name}.` : "Ends its run: this is the last stage."}${warning}`,
+      };
+    }
+    if (name === "Reject") {
+      return {
+        name,
+        requiresComment,
+        isStop: true,
+        effect:
+          record.certified > 0
+            ? `Takes it off every desk for good. The ${jmcMoney(record.certified)} certified on it no longer counts, and the work has to be measured again on a new JMC.`
+            : "Takes it off every desk for good. The work has to be measured again on a new JMC.",
+      };
+    }
+    return {
+      name,
+      requiresComment,
+      effect: "Notes what has to be put right and leaves it here, with the same people.",
+    };
+  });
+
+  return (
+    <StageReviewDialog
+      title={record.jmcNo || "JMC without a number"}
+      choices={choices}
+      renderFields={(choice, isBusy) =>
+        choice.name === "Complete" ? (
+          <div className="space-y-1.5">
+            <Label htmlFor={dayId}>
+              Completed on
+              <span className="text-rose-600" aria-hidden="true">
+                {" "}
+                *
+              </span>
+            </Label>
+            <Input
+              id={dayId}
+              type="date"
+              min={earliest}
+              max={today}
+              value={completedOn}
+              disabled={isBusy}
+              required
+              onChange={(event) => setCompletedOn(event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">Today, or up to 7 days back.</p>
+          </div>
+        ) : null
+      }
+      fieldProblem={({ name }) =>
+        name !== "Complete"
+          ? ""
+          : !completedOn
+            ? "Choose the day it was completed."
+            : completedOn < earliest || completedOn > today
+              ? "The day it was completed can be today, or up to 7 days back."
+              : ""
+      }
+      isFilled={completedOn !== today}
+      onConfirm={async (choice, comment) => {
+        if (choice.opensForm) {
+          onOpenForm(choice.name === CERTIFY ? "certify" : "verify");
+          return;
+        }
+        const isComplete = choice.name === "Complete";
+        await onDecide({
+          action: choice.name,
+          comment: comment || (isComplete ? "Task marked as complete." : ""),
+          on: isComplete && completedOn !== today ? new Date(`${completedOn}T00:00:00`) : undefined,
+        });
+      }}
+      onClose={onClose}
+    >
+      <JmcCertificateDetails record={record} steps={workflow} people={people} projectId={projectId} />
+    </StageReviewDialog>
   );
 }

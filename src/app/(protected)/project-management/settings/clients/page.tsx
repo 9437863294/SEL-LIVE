@@ -1,225 +1,283 @@
 "use client";
 
 /**
- * Settings › Clients — the container: permissions, Field Control, and the Firestore reads and
- * writes. Everything on screen is `ClientsView` (props-only, so it can be rendered with fabricated
- * data).
+ * Settings › Clients — the container: permissions, Field Control, the Firestore reads and writes,
+ * and every rule once more before a write (all in `project-management-settings-clients.ts`). The
+ * screen itself is `ClientsView`, which only renders and calls back.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { ShieldAlert } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Building2, Plus } from "lucide-react";
 import {
-  addDoc,
   collection,
   deleteDoc,
   doc,
-  getDocs,
+  getDocsFromServer,
   limit,
   query,
   serverTimestamp,
-  updateDoc,
   where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import type { Client } from "@/lib/types";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
+import { addDoc, writeBatch } from "@/lib/firestore-safe-writes";
 import { logUserActivity } from "@/lib/activity-logger";
-import { useFieldControl, validateFieldControlRequirements } from "@/components/project-management/use-field-control";
-import { clientFormToRecord, type ClientForm } from "@/components/project-management/client-dialog";
-import { ClientsView } from "@/components/project-management/clients-view";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
+import { diffRecords } from "@/lib/audit/audit-diff";
+import { useAuth } from "@/components/auth/AuthProvider";
+import type { ClientSaveResult } from "@/components/project-management/client-dialog";
+import { ClientsView, type ClientTarget } from "@/components/project-management/clients-view";
+import { PmAccessDenied, PmLoadError } from "@/components/project-management/pm-page-states";
+import { useFieldControl } from "@/components/project-management/use-field-control";
 import { PageHeader } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useToast } from "@/hooks/use-toast";
+import {
+  clientChanges,
+  clientForLog,
+  clientFormProblems,
+  clientWithSameGstin,
+  firstClientProblem,
+  isNewGstin,
+  newClientRecord,
+  type ClientForm,
+  type ClientRecord,
+} from "@/lib/project-management-settings-clients";
 
 const COLLECTION_NAME = "clients";
 const PERMISSION_RESOURCE = "Project Management.Clients";
+/** Firestore takes 500 writes in one go; this leaves room for the client's own. */
+const PROJECTS_PER_SAVE = 400;
 
-async function fetchClients(): Promise<Client[]> {
-  const snapshot = await getDocs(collection(db, COLLECTION_NAME));
-  return snapshot.docs
-    .map((clientDoc) => ({ id: clientDoc.id, ...clientDoc.data() }) as Client)
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
+/** Every client, as the server has it now. */
+const readClients = async (): Promise<ClientRecord[]> => {
+  const snapshot = await getDocsFromServer(collection(db, COLLECTION_NAME));
+  return snapshot.docs.map((clientDoc) => ({ ...clientDoc.data(), id: clientDoc.id }) as ClientRecord);
+};
+
+/** The company projects linked to a client. Each keeps a copy of its name, which other modules show. */
+const projectsOf = (clientId: string) => query(collection(db, "projects"), where("clientId", "==", clientId));
 
 export default function ClientMasterPage() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const { user } = useAuth();
   const { toast } = useToast();
-  const { field: fieldControl } = useFieldControl("clientMaster");
+  const back = useBackNavigation("/project-management/settings", { fallbackLabel: "Back to Settings" });
+  const { field: setting } = useFieldControl("clientMaster");
+
+  /** Null until read once; a later read that fails leaves what was read before. */
+  const [clients, setClients] = useState<ClientRecord[] | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
+  const [isFetching, setIsFetching] = useState(true);
+  const [loads, setLoads] = useState(0);
+  const [target, setTarget] = useState<ClientTarget>(null);
 
   const canView = can("View", PERMISSION_RESOURCE);
   const canAdd = can("Add", PERMISSION_RESOURCE);
   const canEdit = can("Edit", PERMISSION_RESOURCE);
   const canDelete = can("Delete", PERMISSION_RESOURCE);
 
-  const [clients, setClients] = useState<Client[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-
-  /**
-   * Reads every client, by name. `isLoading` starts true for the first read; a reload after a save
-   * keeps the cards on screen until the fresh list replaces them, rather than flashing the skeleton.
-   */
-  const loadData = useCallback(async () => {
-    try {
-      setClients(await fetchClients());
-    } catch (error) {
-      console.error("Failed to load clients:", error);
-      toast({ title: "Unable to load clients", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [toast]);
-
-  // Without View the page shows Access Denied and never reads, so "loading" only matters with it.
   useEffect(() => {
     if (isAuthLoading || !canView) return;
+    let isStale = false;
     const load = async () => {
+      setIsFetching(true);
       try {
-        setClients(await fetchClients());
+        const read = await readClients();
+        if (isStale) return;
+        setClients(read);
+        setHasFailed(false);
       } catch (error) {
-        console.error("Failed to load clients:", error);
-        toast({ title: "Unable to load clients", variant: "destructive" });
-      } finally {
-        setIsLoading(false);
+        if (isStale) return;
+        console.error("Failed to load the clients:", error);
+        setHasFailed(true);
       }
+      setIsFetching(false);
     };
     void load();
-  }, [canView, isAuthLoading, toast]);
+    return () => {
+      isStale = true;
+    };
+  }, [canView, isAuthLoading, loads]);
 
-  const handleSave = async ({ id, form }: { id: string | null; form: ClientForm }): Promise<boolean> => {
-    // The dialog checks all of this as it is typed; these stay as the last word before a write.
-    const name = form.name.trim();
-    if (!name) {
-      toast({ title: "Client name is required", variant: "destructive" });
-      return false;
-    }
-    if (id ? !canEdit : !canAdd) return false;
-    const missingLabel = validateFieldControlRequirements("clientMaster", { ...form }, fieldControl);
-    if (missingLabel) {
-      toast({ title: `${missingLabel} is required`, variant: "destructive" });
-      return false;
-    }
-    const duplicateName = clients.some(
-      (client) => client.id !== id && client.name.trim().toLowerCase() === name.toLowerCase(),
-    );
-    if (duplicateName) {
-      toast({
-        title: "Name already in use",
-        description: `A client named "${name}" already exists.`,
-        variant: "destructive",
-      });
-      return false;
-    }
-
-    try {
-      const payload = { ...clientFormToRecord(form), updatedAt: serverTimestamp() };
-      if (id) {
-        await updateDoc(doc(db, COLLECTION_NAME, id), payload);
-      } else {
-        await addDoc(collection(db, COLLECTION_NAME), { ...payload, createdAt: serverTimestamp() });
-      }
-      if (user) {
-        void logUserActivity({
-          userId: user.id,
-          userName: user.name,
-          userEmail: user.email,
-          module: "Project Management",
-          action: id ? "Update Client" : "Create Client",
-          details: { clientName: name },
-        });
-      }
-      toast({ title: id ? "Client updated" : "Client created" });
-      await loadData();
-      return true;
-    } catch (error) {
-      console.error("Failed to save client:", error);
-      toast({ title: "Unable to save client", variant: "destructive" });
-      return false;
-    }
+  const log = (action: string, recordId: string, clientName: string, details: Record<string, unknown> = {}) => {
+    if (!user) return;
+    void logUserActivity({
+      userId: user.id,
+      userName: user.name,
+      userEmail: user.email,
+      module: "Project Management",
+      action,
+      recordId,
+      recordRef: clientName,
+      details: { clientName, ...details },
+    });
   };
 
-  const handleDelete = async (client: Client): Promise<boolean> => {
-    if (!canDelete) return false;
+  /** Every rule, then the write. What was typed stays in the form unless this says it was saved. */
+  const handleSave = async (
+    form: ClientForm,
+    editing: ClientRecord | null,
+    sharesWith: string | null,
+  ): Promise<ClientSaveResult> => {
+    if (editing ? !canEdit : !canAdd) {
+      return { saved: false, message: `You do not have permission to ${editing ? "change" : "add"} clients.` };
+    }
+    const name = form.name.trim();
+    let renamed: string[] = [];
+
     try {
-      // A client referenced by any project shouldn't quietly become unreachable — block instead.
-      const projectsSnapshot = await getDocs(
-        query(collection(db, "projects"), where("clientId", "==", client.id), limit(1)),
-      );
-      if (!projectsSnapshot.empty) {
-        toast({
-          title: "Can't delete this client",
-          description: `At least one project is still linked to "${client.name}". Unlink or reassign it first.`,
-          variant: "destructive",
+      // Read again: somebody else may have added the same client since the page opened.
+      const current = await readClients();
+      setClients(current);
+      const stored = editing ? current.find((client) => client.id === editing.id) : null;
+      if (stored === undefined) {
+        return { saved: false, message: "This client has been deleted by somebody else, so it cannot be saved." };
+      }
+      const problem = firstClientProblem(clientFormProblems({ form, editing, clients: current, setting }));
+      if (problem) return { saved: false, ...problem };
+      const twin = isNewGstin(form, editing) ? clientWithSameGstin(form, editing, current) : undefined;
+      if (twin && twin.id !== sharesWith) {
+        return {
+          saved: false,
+          field: "gstin",
+          message: `“${twin.name}” has just been saved with this GSTIN. Check that it is not the same client, then save again.`,
+        };
+      }
+
+      // An id for a contact the client did not have; nothing is written to get one.
+      const contactId = doc(collection(db, COLLECTION_NAME)).id;
+      if (editing && stored) {
+        const changes = clientChanges({ form, opened: editing, current: stored, contactId });
+        const linked = "name" in changes ? (await getDocsFromServer(projectsOf(editing.id))).docs : [];
+        const outdated = linked.filter((project) => project.data().clientName !== name);
+        let batch = writeBatch(db);
+        batch.update(doc(db, COLLECTION_NAME, editing.id), { ...changes, updatedAt: serverTimestamp() });
+        for (const [index, project] of outdated.entries()) {
+          if (index > 0 && index % PROJECTS_PER_SAVE === 0) {
+            await batch.commit();
+            batch = writeBatch(db);
+          }
+          batch.update(project.ref, { clientName: name });
+        }
+        await batch.commit();
+        renamed = outdated.map((project) => String(project.data().projectName || "Unnamed project"));
+        log("Update Client", editing.id, name, {
+          changes: diffRecords(clientForLog({ ...stored }), clientForLog(changes)),
+          ...(renamed.length ? { projects: renamed } : {}),
         });
-        return false;
+      } else {
+        const added = await addDoc(collection(db, COLLECTION_NAME), {
+          ...newClientRecord(form, contactId),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        log("Create Client", added.id, name);
+      }
+    } catch (error) {
+      console.error("Failed to save the client:", error);
+      return {
+        saved: false,
+        message: "The client could not be saved. Nothing you typed is lost: check your connection and try again.",
+      };
+    }
+
+    const count = renamed.length;
+    toast({
+      title: editing ? "Client saved" : "Client created",
+      description: count
+        ? `${name}, also renamed on ${count.toLocaleString("en-IN")} ${count === 1 ? "project" : "projects"}`
+        : name,
+    });
+    // The write is done; the list catches up behind it, and says so itself if it cannot.
+    setLoads((count) => count + 1);
+    return { saved: true };
+  };
+
+  /** Resolves to why it was not deleted, or null once it is. */
+  const handleDelete = async (client: ClientRecord): Promise<string | null> => {
+    if (!canDelete) return "You do not have permission to delete clients.";
+    try {
+      // A client a project is linked to must not quietly become unreachable.
+      const linked = await getDocsFromServer(query(projectsOf(client.id), limit(4)));
+      if (!linked.empty) {
+        const names = linked.docs.slice(0, 3).map((project) => String(project.data().projectName || "an unnamed project"));
+        const more = linked.size > 3 ? " and more" : "";
+        return `This client is still linked to ${names.join(", ")}${more}, so it cannot be deleted. Set it to Inactive instead.`;
       }
       await deleteDoc(doc(db, COLLECTION_NAME, client.id));
-      if (user) {
-        void logUserActivity({
-          userId: user.id,
-          userName: user.name,
-          userEmail: user.email,
-          module: "Project Management",
-          action: "Delete Client",
-          details: { clientName: client.name },
-        });
-      }
-      toast({ title: "Client deleted" });
-      await loadData();
-      return true;
     } catch (error) {
-      console.error("Failed to delete client:", error);
-      toast({ title: "Unable to delete client", variant: "destructive" });
-      return false;
+      console.error("Failed to delete the client:", error);
+      return "The client could not be deleted. Check your connection and try again.";
     }
+    log("Delete Client", client.id, client.name);
+    setClients((current) => current?.filter((other) => other.id !== client.id) ?? null);
+    toast({ title: "Client deleted", description: client.name });
+    return null;
   };
 
-  if (isAuthLoading) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Skeleton className="mb-6 h-28 w-full rounded-3xl" />
-        <Skeleton className="h-80 w-full" />
-      </main>
-    );
-  }
+  // Without the clients there is no telling whether a name is already taken.
+  const canCreateNow = canAdd && clients !== null;
 
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <PageHeader title="Clients" />
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view clients.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  return (
-    <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-      <ClientsView
-        clients={clients}
-        isLoading={isLoading}
-        canAdd={canAdd}
-        canEdit={canEdit}
-        canDelete={canDelete}
-        fieldControl={fieldControl}
-        onSave={handleSave}
-        onDelete={handleDelete}
+  const page = (body: ReactNode) => (
+    <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
+      <PageHeader
+        title="Clients"
+        icon={Building2}
+        breadcrumbs={[
+          { label: "Project Management", href: "/project-management" },
+          { label: "Settings", href: "/project-management/settings" },
+        ]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+        actions={
+          canView && canAdd && !isAuthLoading ? (
+            <Button type="button" disabled={!canCreateNow} onClick={() => setTarget({ editing: null })}>
+              <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+              New client
+            </Button>
+          ) : undefined
+        }
       />
+      {body}
     </main>
+  );
+
+  if (!isAuthLoading && !canView) return page(<PmAccessDenied what="view clients" />);
+
+  if (isAuthLoading || (clients === null && !hasFailed)) {
+    return page(
+      <div role="status" aria-label="Loading clients" className="space-y-4">
+        <Skeleton className="h-10 rounded-md" />
+        <Skeleton className="h-96 rounded-lg" />
+      </div>,
+    );
+  }
+
+  return page(
+    <>
+      {hasFailed ? (
+        <PmLoadError
+          message="The clients could not be loaded. Check your connection and try again."
+          retrying={isFetching}
+          onRetry={() => setLoads((count) => count + 1)}
+        />
+      ) : null}
+      {clients ? (
+        <ClientsView
+          clients={clients}
+          setting={setting}
+          canAdd={canCreateNow}
+          canEdit={canEdit}
+          canDelete={canDelete}
+          target={target}
+          onTargetChange={setTarget}
+          onSave={handleSave}
+          onDelete={handleDelete}
+        />
+      ) : null}
+    </>,
   );
 }

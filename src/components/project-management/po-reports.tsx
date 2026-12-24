@@ -1,7 +1,13 @@
 "use client";
 
-import { useMemo } from "react";
-import { AlertTriangle, CalendarClock, IndianRupee, ShoppingCart, TrendingDown, TrendingUp } from "lucide-react";
+/**
+ * The register's Reports view: what has been ordered by status and by month, how the orders stand
+ * against the BOQ's budget prices, and what is late. The figures come from
+ * `project-management-po-reports.ts`, which also builds the Excel file.
+ */
+
+import { useMemo, useState, type ReactNode } from "react";
+import { CheckCircle2 } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -15,211 +21,168 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { chartChrome } from "@/components/ui/chart";
-import StatCard from "@/components/project-management/stat-card";
-import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
+import { WorkbookExportButton } from "@/components/indent/workbook-export-button";
+import { PoOrderLink } from "@/components/po/po-order-link";
+import { PO_LIST_CARD, PO_LIST_IN_CARD } from "@/components/po/po-section";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import { PmDataList, PmSectionHead, type PmListColumn } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { InfoTip } from "@/components/shared/info-tip";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { TableCard } from "@/components/shared/table-card";
-import { cn } from "@/lib/utils";
+import { chartChrome } from "@/components/ui/chart";
+import { formatIsoDate, todayIso } from "@/lib/iso-date";
 import {
-  PO_STATUSES,
-  formatCurrency,
-  isPoOverdue,
-  toNumber,
-  type POStatus,
-  type PurchaseOrder,
-} from "@/lib/purchase-orders";
-import { formatIsoDate } from "@/lib/iso-date";
+  formatMoney,
+  poDue,
+  shortMoney,
+  type PoBoqItemLite,
+} from "@/lib/project-management-po-register";
+import {
+  activePurchaseOrders,
+  overduePurchaseOrders,
+  poBudgetByScope,
+  poBudgetByVendor,
+  poBudgetLines,
+  poBudgetTotals,
+  poLineCount,
+  poReportSheets,
+  poValueByMonth,
+  poValueByStatus,
+  type PoBudgetLine,
+} from "@/lib/project-management-po-reports";
+import { toNumber, type POStatus, type PurchaseOrder } from "@/lib/purchase-orders";
+import { cn } from "@/lib/utils";
 
-export type PoBoqItemLite = {
-  id: string;
-  "ERP SL NO"?: string | number;
-  "BOQ SL No"?: string | number;
-  Description?: string;
-  Unit?: string;
-  QTY?: string | number;
-  "Unit Rate"?: string | number;
-  "Total Amount"?: string | number;
-  "Scope 1"?: string;
-  "Scope 2"?: string;
-  "Budget Price"?: string | number;
-};
-
-const STATUS_COLORS: Record<POStatus, string> = {
+const STATUS_COLOURS: Record<POStatus, string> = {
   Draft: "#94a3b8",
-  Issued: "#3b82f6",
-  Received: "#10b981",
-  Cancelled: "#ef4444",
+  Issued: "#0284c7",
+  Received: "#059669",
+  Cancelled: "#e11d48",
 };
+const BUDGET_COLOUR = "#94a3b8";
+const ORDERED_COLOUR = "#7c3aed";
 
+/** How many vendors the chart shows, and how many lines each short list does. */
+const TOP_VENDORS = 8;
+const TOP_LINES = 5;
 
-/**
- * A report Card whose body is a list: framed on a desktop, only its heading on a phone — the list
- * brings its own cards there, and a card inside a card is just a thicker border.
- */
-const LIST_CARD_CLASS = "max-sm:border-0 max-sm:bg-transparent max-sm:shadow-none";
-/** The Card frames the list on a desktop, so the list drops its own. */
-const LIST_IN_CARD_CLASS = "sm:rounded-none sm:border-0 sm:shadow-none";
+const count = (value: number) => value.toLocaleString("en-IN");
+const shorten = (text: string, length: number) =>
+  text.length > length ? `${text.slice(0, length - 1).trimEnd()}…` : text;
+const tooltipMoney = (value: unknown) => formatMoney(value);
 
-type VarianceLine = {
-  id: string;
-  po: PurchaseOrder;
-  description: string;
-  variance: number;
-};
+function ReportCard({ title, info, children }: { title: string; info?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-5">
+      <div className="mb-3 flex items-center gap-1.5">
+        <h3 className="text-[15px] font-semibold leading-snug tracking-tight">{title}</h3>
+        {info ? <InfoTip label={`About ${title}`}>{info}</InfoTip> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function NothingYet({ children }: { children: string }) {
+  return <p className="flex min-h-32 items-center justify-center px-4 text-center text-sm text-muted-foreground">{children}</p>;
+}
+
+type OrderHref = (poId: string) => string;
+
+const varianceColumns = (kind: "saving" | "overrun", orderHref: OrderHref): PmListColumn<PoBudgetLine>[] => [
+  {
+    header: "Item",
+    className: "max-w-[13rem] truncate min-[1440px]:max-w-[16rem]",
+    mobile: "title",
+    cell: (line) => <span title={line.description}>{line.description}</span>,
+  },
+  {
+    header: "PO Number",
+    className: "whitespace-nowrap",
+    cell: (line) => <PoOrderLink href={orderHref(line.po.id)}>{line.po.poNumber || "No number"}</PoOrderLink>,
+  },
+  {
+    header: kind === "saving" ? "Saving" : "Overrun",
+    align: "right",
+    className: "whitespace-nowrap tabular-nums",
+    mobile: "aside",
+    // Carries its own colour: a phone card's aside does not get the column's classes.
+    cell: (line) => (
+      <span className={cn("font-medium max-sm:text-sm", kind === "saving" ? "text-emerald-700" : "text-rose-700")}>
+        {formatMoney(Math.abs(line.variance))}
+      </span>
+    ),
+  },
+];
 
 export default function PoReports({
   purchaseOrders,
   boqItemsById,
+  projectName,
+  orderHref,
   onSelectPo,
 }: {
-  purchaseOrders: PurchaseOrder[];
-  boqItemsById: Map<string, PoBoqItemLite>;
+  purchaseOrders: readonly PurchaseOrder[];
+  boqItemsById: ReadonlyMap<string, PoBoqItemLite>;
+  projectName: string;
+  orderHref: OrderHref;
   onSelectPo: (poId: string) => void;
 }) {
-  const activeOrders = useMemo(() => purchaseOrders.filter((po) => po.status !== "Cancelled"), [purchaseOrders]);
+  const [today] = useState(todayIso);
 
-  // Flatten every PO item that has a matching BOQ budget price, for item-level variance analysis.
-  const matchedLines = useMemo(() => {
-    const lines: {
-      po: PurchaseOrder;
-      description: string;
-      scope: string;
-      qty: number;
-      budgetAmount: number;
-      purchaseAmount: number;
-      variance: number;
-    }[] = [];
-    for (const po of activeOrders) {
-      for (const item of po.items ?? []) {
-        if (!item.boqItemId) continue;
-        const boqItem = boqItemsById.get(item.boqItemId);
-        if (!boqItem) continue;
-        const budgetUnitPrice = toNumber(boqItem["Budget Price"]);
-        if (!budgetUnitPrice) continue;
-        const qty = toNumber(item.qty);
-        const budgetAmount = budgetUnitPrice * qty;
-        const purchaseAmount = toNumber(item.amount);
-        lines.push({
-          po,
-          description: item.description || boqItem.Description || "—",
-          scope: String(boqItem["Scope 1"] ?? "").trim() || "Ungrouped",
-          qty,
-          budgetAmount,
-          purchaseAmount,
-          variance: budgetAmount - purchaseAmount,
-        });
-      }
-    }
-    return lines;
-  }, [activeOrders, boqItemsById]);
+  const active = useMemo(() => activePurchaseOrders(purchaseOrders), [purchaseOrders]);
+  const lines = useMemo(() => poBudgetLines(purchaseOrders, boqItemsById), [purchaseOrders, boqItemsById]);
+  const totals = useMemo(() => poBudgetTotals(lines), [lines]);
+  const byStatus = useMemo(() => poValueByStatus(purchaseOrders), [purchaseOrders]);
+  const byMonth = useMemo(() => poValueByMonth(purchaseOrders), [purchaseOrders]);
+  const byVendor = useMemo(() => poBudgetByVendor(lines), [lines]);
+  const byScope = useMemo(() => poBudgetByScope(lines), [lines]);
+  const overdue = useMemo(() => overduePurchaseOrders(purchaseOrders, today), [purchaseOrders, today]);
 
-  const totalPurchaseValue = useMemo(() => activeOrders.reduce((sum, po) => sum + toNumber(po.totalAmount), 0), [activeOrders]);
-  const totalBudgetValue = useMemo(() => matchedLines.reduce((sum, line) => sum + line.budgetAmount, 0), [matchedLines]);
-  const matchedPurchaseValue = useMemo(() => matchedLines.reduce((sum, line) => sum + line.purchaseAmount, 0), [matchedLines]);
-  const totalVariance = totalBudgetValue - matchedPurchaseValue;
-  const variancePercent = totalBudgetValue ? Math.round((totalVariance / totalBudgetValue) * 1000) / 10 : 0;
-
-  const overdueOrders = useMemo(
-    () => activeOrders.filter((po) => isPoOverdue(po)).sort((a, b) => (a.endDate ?? "").localeCompare(b.endDate ?? "")),
-    [activeOrders],
+  const savings = useMemo(
+    () => lines.filter((line) => line.variance > 0).sort((a, b) => b.variance - a.variance).slice(0, TOP_LINES),
+    [lines],
+  );
+  const overruns = useMemo(
+    () => lines.filter((line) => line.variance < 0).sort((a, b) => a.variance - b.variance).slice(0, TOP_LINES),
+    [lines],
   );
 
-  const statusData = useMemo(
-    () =>
-      PO_STATUSES.map((status) => ({
-        name: status,
-        value: purchaseOrders.filter((po) => po.status === status).reduce((sum, po) => sum + toNumber(po.totalAmount), 0),
-      })).filter((entry) => entry.value > 0),
-    [purchaseOrders],
-  );
-
-  const monthlyTrend = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const po of activeOrders) {
-      if (!po.poDate) continue;
-      const key = po.poDate.slice(0, 7);
-      map.set(key, (map.get(key) ?? 0) + toNumber(po.totalAmount));
-    }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, amount]) => {
-        const date = new Date(`${key}-01T00:00:00`);
-        return { name: Number.isNaN(date.getTime()) ? key : date.toLocaleDateString("en-IN", { month: "short", year: "2-digit" }), amount };
-      });
-  }, [activeOrders]);
-
-  const vendorComparison = useMemo(() => {
-    const map = new Map<string, { budget: number; purchase: number }>();
-    for (const line of matchedLines) {
-      const entry = map.get(line.po.vendorName) ?? { budget: 0, purchase: 0 };
-      entry.budget += line.budgetAmount;
-      entry.purchase += line.purchaseAmount;
-      map.set(line.po.vendorName, entry);
-    }
-    return Array.from(map.entries())
-      .map(([vendor, { budget, purchase }]) => ({ vendor, budget, purchase }))
-      .sort((a, b) => b.purchase - a.purchase)
-      .slice(0, 8);
-  }, [matchedLines]);
-
-  const scopeComparison = useMemo(() => {
-    const map = new Map<string, { budget: number; purchase: number }>();
-    for (const line of matchedLines) {
-      const entry = map.get(line.scope) ?? { budget: 0, purchase: 0 };
-      entry.budget += line.budgetAmount;
-      entry.purchase += line.purchaseAmount;
-      map.set(line.scope, entry);
-    }
-    return Array.from(map.entries()).map(([scope, { budget, purchase }]) => ({
-      scope,
-      budget,
-      purchase,
-      percentUsed: budget ? Math.round((purchase / budget) * 100) : 0,
-    }));
-  }, [matchedLines]);
-
-  const topSavings = useMemo(
-    () => [...matchedLines].filter((l) => l.variance > 0).sort((a, b) => b.variance - a.variance).slice(0, 5),
-    [matchedLines],
-  );
-  const topOverruns = useMemo(
-    () => [...matchedLines].filter((l) => l.variance < 0).sort((a, b) => a.variance - b.variance).slice(0, 5),
-    [matchedLines],
-  );
-
-  const toVarianceRows = (lines: typeof matchedLines): VarianceLine[] =>
-    lines.map((line, index) => ({ id: String(index), po: line.po, description: line.description, variance: line.variance }));
-
-  // Savings and overruns are the same list with a different last column. The amount carries its
-  // own colour because a phone card's aside does not get the column's classes.
-  const varianceColumns = (kind: "savings" | "overrun"): PmListColumn<VarianceLine>[] => [
-    { header: "Item", className: "max-w-[180px] truncate", mobile: "title", cell: (line) => line.description },
-    { header: "PO", className: "whitespace-nowrap", cell: (line) => line.po.poNumber },
-    kind === "savings"
-      ? {
-          header: "Savings",
-          className: "whitespace-nowrap",
-          mobile: "aside",
-          cell: (line) => <span className="font-medium text-emerald-600">{formatCurrency(line.variance)}</span>,
-        }
-      : {
-          header: "Overrun",
-          className: "whitespace-nowrap",
-          mobile: "aside",
-          cell: (line) => <span className="font-medium text-red-600">{formatCurrency(Math.abs(line.variance))}</span>,
-        },
-  ];
+  const orderedValue = active.reduce((sum, po) => sum + toNumber(po.totalAmount), 0);
+  const cancelledCount = purchaseOrders.length - active.length;
+  const lineCount = poLineCount(purchaseOrders);
+  const topVendors = byVendor.slice(0, TOP_VENDORS);
+  const isOver = totals.variance < 0;
 
   const overdueColumns: PmListColumn<PurchaseOrder>[] = [
-    { header: "PO Number", className: "font-medium", mobile: "title", cell: (po) => po.poNumber },
-    { header: "Vendor", mobile: "title", cell: (po) => po.vendorName },
     {
-      header: "End Date",
+      header: "PO Number",
       className: "whitespace-nowrap",
-      cell: (po) => <span className="text-red-600">{formatIsoDate(po.endDate)}</span>,
+      mobile: "title",
+      cell: (po) => <PoOrderLink href={orderHref(po.id)}>{po.poNumber || "No number"}</PoOrderLink>,
+    },
+    {
+      header: "Vendor",
+      className: "max-w-[16rem] truncate",
+      mobile: "title",
+      cell: (po) => <span title={po.vendorName}>{po.vendorName}</span>,
+    },
+    { header: "End Date", className: "whitespace-nowrap", cell: (po) => formatIsoDate(po.endDate) },
+    {
+      header: "Late by",
+      align: "right",
+      className: "whitespace-nowrap",
+      cell: (po) => {
+        const { days } = poDue(po, today);
+        return <span className="font-medium tabular-nums text-rose-700">{days === 1 ? "1 day" : `${count(days)} days`}</span>;
+      },
+    },
+    {
+      header: "Order Value",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (po) => formatMoney(po.totalAmount),
     },
     {
       header: "Status",
@@ -228,180 +191,273 @@ export default function PoReports({
     },
   ];
 
+  if (!purchaseOrders.length) {
+    return (
+      <ReportCard title="Reports">
+        <NothingYet>The reports fill in once the first purchase order is raised.</NothingYet>
+      </ReportCard>
+    );
+  }
+
   return (
-    <div className="space-y-5 max-sm:[--card-pad:1rem]">
-      {/* Five tiles: two a row on a phone, three on a tablet or a narrow desktop, all five from
-          `xl` — five a row at `sm` squeezed each rupee figure out of its tile. On a phone
-          StatCard is compacted from here (tighter padding, no icon chip, a smaller figure) so an
-          amount fits half a row. */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 [&>*]:min-w-0 max-sm:[&_.h-10]:hidden max-sm:[&_.p-4]:p-3 max-sm:[&_.text-2xl]:text-lg">
-        <StatCard label="Total PO Value" value={formatCurrency(totalPurchaseValue)} icon={ShoppingCart} tone="bg-slate-100 text-slate-700" />
-        <StatCard label="Budget Value (matched)" value={formatCurrency(totalBudgetValue)} icon={IndianRupee} tone="bg-blue-100 text-blue-700" />
-        <StatCard
-          label={totalVariance >= 0 ? "Net Savings" : "Net Overrun"}
-          value={`${formatCurrency(Math.abs(totalVariance))} (${Math.abs(variancePercent)}%)`}
-          icon={totalVariance >= 0 ? TrendingDown : TrendingUp}
-          tone={totalVariance >= 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}
+    <div className="space-y-4">
+      <PmSectionHead
+        title="Purchase order reports"
+        info="Cancelled orders are left out of every figure here except the split by status. A line is compared with the budget when its BOQ item has a budget price."
+        actions={
+          <WorkbookExportButton
+            filename={`Purchase order reports ${projectName} ${today}`}
+            build={() => poReportSheets(purchaseOrders, lines, today)}
+          />
+        }
+      />
+
+      <DprStatStrip label="Purchase orders at a glance" columns={6}>
+        <DprStat
+          label="Orders"
+          value={count(active.length)}
+          detail={cancelledCount ? `${count(cancelledCount)} more cancelled` : "None cancelled"}
+          accent="#475569"
         />
-        <StatCard label="Total Purchase Orders" value={purchaseOrders.length} icon={ShoppingCart} tone="bg-indigo-100 text-indigo-700" />
-        <StatCard label="Overdue" value={overdueOrders.length} icon={CalendarClock} tone="bg-orange-100 text-orange-700" />
+        <DprStat
+          label="Order value"
+          value={<span title={formatMoney(orderedValue)}>{shortMoney(orderedValue)}</span>}
+          detail="Draft, issued and received"
+          accent="#0891b2"
+        />
+        <DprStat
+          label="Lines with a budget"
+          value={count(lines.length)}
+          detail={`Of ${count(lineCount)} ordered`}
+          accent="#7c3aed"
+        />
+        <DprStat
+          label="Budget for them"
+          value={<span title={formatMoney(totals.budget)}>{shortMoney(totals.budget)}</span>}
+          detail={`${shortMoney(totals.purchase)} ordered`}
+          accent="#94a3b8"
+        />
+        <DprStat
+          label={isOver ? "Over budget" : "Under budget"}
+          value={<span title={formatMoney(Math.abs(totals.variance))}>{shortMoney(Math.abs(totals.variance))}</span>}
+          detail={lines.length ? `${Math.abs(totals.variancePercent)}% of the budget` : "Nothing to compare yet"}
+          accent={isOver ? "#e11d48" : "#059669"}
+          valueClassName={!lines.length || !totals.variance ? undefined : isOver ? "text-rose-700" : "text-emerald-700"}
+        />
+        <DprStat
+          label="Overdue"
+          value={count(overdue.length)}
+          detail="Past the end date, not received"
+          accent="#e11d48"
+          valueClassName={overdue.length ? "text-rose-700" : undefined}
+        />
+      </DprStatStrip>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <ReportCard title="Value by status">
+          {byStatus.length ? (
+            <div
+              className="h-64"
+              role="img"
+              aria-label={`Order value by status: ${byStatus.map((entry) => `${entry.name} ${formatMoney(entry.value)}`).join(", ")}`}
+            >
+              <ResponsiveContainer>
+                <PieChart>
+                  <Pie
+                    data={byStatus}
+                    dataKey="value"
+                    nameKey="name"
+                    innerRadius={48}
+                    outerRadius={82}
+                    stroke={chartChrome.surface}
+                    strokeWidth={2}
+                    isAnimationActive={false}
+                  >
+                    {byStatus.map((entry) => (
+                      <Cell key={entry.name} fill={STATUS_COLOURS[entry.name]} />
+                    ))}
+                  </Pie>
+                  <Tooltip {...chartChrome.tooltip} formatter={tooltipMoney} />
+                  <Legend
+                    formatter={(name: string) => {
+                      const entry = byStatus.find((status) => status.name === name);
+                      return (
+                        <span className="text-xs text-foreground">
+                          {name} {entry ? shortMoney(entry.value) : ""}
+                        </span>
+                      );
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <NothingYet>No order has a value yet.</NothingYet>
+          )}
+        </ReportCard>
+
+        <ReportCard title="Value ordered each month" info="By PO date. The last three years at most.">
+          {byMonth.length ? (
+            <div
+              className="h-64"
+              role="img"
+              aria-label={`Value ordered each month: ${byMonth.map((month) => `${month.label} ${formatMoney(month.amount)}`).join(", ")}`}
+            >
+              <ResponsiveContainer>
+                <BarChart data={byMonth} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+                  <CartesianGrid stroke={chartChrome.grid} strokeDasharray="3 3" vertical={false} />
+                  <XAxis stroke={chartChrome.axis} dataKey="label" tick={{ fontSize: 11 }} minTickGap={12} />
+                  <YAxis stroke={chartChrome.axis} width={64} tickFormatter={shortMoney} tick={{ fontSize: 11 }} />
+                  <Tooltip {...chartChrome.tooltip} cursor={chartChrome.cursor} formatter={tooltipMoney} />
+                  <Bar
+                    dataKey="amount"
+                    name="Ordered"
+                    fill={ORDERED_COLOUR}
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={48}
+                    isAnimationActive={false}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <NothingYet>No order has a PO date yet.</NothingYet>
+          )}
+        </ReportCard>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">PO value by status</CardTitle>
-          </CardHeader>
-          <CardContent className="h-64">
-            {statusData.length ? (
+        <ReportCard
+          title="Budget and ordered, by vendor"
+          info={`Only lines whose BOQ item has a budget price.${byVendor.length > TOP_VENDORS ? ` The ${TOP_VENDORS} vendors with the most ordered are shown; the Excel file has all ${byVendor.length}.` : ""}`}
+        >
+          {topVendors.length ? (
+            <div
+              style={{ height: 72 + topVendors.length * 46 }}
+              role="img"
+              aria-label={`Budget and ordered value by vendor: ${topVendors.map((vendor) => `${vendor.label}, budget ${formatMoney(vendor.budget)}, ordered ${formatMoney(vendor.purchase)}`).join("; ")}`}
+            >
               <ResponsiveContainer>
-                <PieChart>
-                  <Pie stroke={chartChrome.surface} data={statusData} dataKey="value" nameKey="name" outerRadius={85} label>
-                    {statusData.map((entry) => (
-                      <Cell key={entry.name} fill={STATUS_COLORS[entry.name as POStatus] ?? "#94a3b8"} />
-                    ))}
-                  </Pie>
-                  <Tooltip {...chartChrome.tooltip} formatter={(value) => formatCurrency(Number(value))} />
-                  <Legend />
-                </PieChart>
-              </ResponsiveContainer>
-            ) : (
-              <p className="flex h-full items-center justify-center text-sm text-muted-foreground">No data yet</p>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Monthly spend trend</CardTitle>
-            <CardDescription>Total PO value raised per month</CardDescription>
-          </CardHeader>
-          <CardContent className="h-56 sm:h-64">
-            {monthlyTrend.length ? (
-              <ResponsiveContainer>
-                <BarChart data={monthlyTrend}>
-                  <CartesianGrid stroke={chartChrome.grid} strokeDasharray="3 3" />
-                  <XAxis stroke={chartChrome.axis} dataKey="name" tick={{ fontSize: 11 }} />
-                  <YAxis stroke={chartChrome.axis} tickFormatter={(value) => `${Math.round(Number(value) / 1000)}k`} tick={{ fontSize: 11 }} />
-                  <Tooltip {...chartChrome.tooltip} formatter={(value) => formatCurrency(Number(value))} />
-                  <Bar dataKey="amount" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                <BarChart data={topVendors} layout="vertical" margin={{ top: 0, right: 12, left: 0, bottom: 0 }} barGap={2}>
+                  <CartesianGrid stroke={chartChrome.grid} strokeDasharray="3 3" horizontal={false} />
+                  <XAxis type="number" stroke={chartChrome.axis} tickFormatter={shortMoney} tick={{ fontSize: 11 }} minTickGap={16} />
+                  <YAxis
+                    type="category"
+                    dataKey="label"
+                    stroke={chartChrome.axis}
+                    width={116}
+                    interval={0}
+                    tickFormatter={(name: string) => shorten(name, 17)}
+                    tick={{ fontSize: 11 }}
+                  />
+                  <Tooltip {...chartChrome.tooltip} cursor={chartChrome.cursor} formatter={tooltipMoney} />
+                  <Legend formatter={(name: string) => <span className="text-xs text-foreground">{name}</span>} />
+                  <Bar dataKey="budget" name="Budget" fill={BUDGET_COLOUR} radius={[0, 5, 5, 0]} maxBarSize={16} isAnimationActive={false} />
+                  <Bar dataKey="purchase" name="Ordered" fill={ORDERED_COLOUR} radius={[0, 5, 5, 0]} maxBarSize={16} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
-            ) : (
-              <p className="flex h-full items-center justify-center text-sm text-muted-foreground">No data yet</p>
-            )}
-          </CardContent>
-        </Card>
+            </div>
+          ) : (
+            <NothingYet>No ordered item has a budget price in the BOQ yet.</NothingYet>
+          )}
+        </ReportCard>
+
+        <ReportCard title="Budget used, by scope" info="Ordered value against the budget of the same lines. Above 100% means the orders cost more than their budget.">
+          {byScope.length ? (
+            <ul className="space-y-3">
+              {byScope.map((scope) => (
+                <li key={scope.key}>
+                  {/* Wraps on a phone: the figures drop under the name rather than crushing it. */}
+                  <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                    <span className="min-w-0 break-words font-medium">{scope.label}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {formatMoney(scope.purchase)} of {formatMoney(scope.budget)}
+                      <b className={cn("ml-2 font-semibold", scope.percentUsed > 100 ? "text-rose-700" : "text-foreground")}>
+                        {scope.percentUsed}%{scope.percentUsed > 100 ? " (over)" : ""}
+                      </b>
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div
+                      className={cn("h-full rounded-full", scope.percentUsed > 100 ? "bg-rose-500" : "bg-emerald-500")}
+                      style={{ width: `${Math.min(Math.max(scope.percentUsed, 0), 100)}%` }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <NothingYet>No ordered item has a budget price in the BOQ yet.</NothingYet>
+          )}
+        </ReportCard>
       </div>
-
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">Budget vs Purchase price by vendor</CardTitle>
-          <CardDescription>Top vendors by purchase value, limited to items matched against a BOQ budget price</CardDescription>
-        </CardHeader>
-        <CardContent className="h-60 sm:h-72">
-          {vendorComparison.length ? (
-            <ResponsiveContainer>
-              <BarChart data={vendorComparison}>
-                <CartesianGrid stroke={chartChrome.grid} strokeDasharray="3 3" />
-                <XAxis stroke={chartChrome.axis} dataKey="vendor" tick={{ fontSize: 11 }} />
-                <YAxis stroke={chartChrome.axis} tickFormatter={(value) => `${Math.round(Number(value) / 1000)}k`} tick={{ fontSize: 11 }} />
-                <Tooltip {...chartChrome.tooltip} formatter={(value) => formatCurrency(Number(value))} />
-                <Legend />
-                <Bar dataKey="budget" name="Budget Price" fill="#94a3b8" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="purchase" name="Purchase Price" fill="#6366f1" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            <p className="flex h-full items-center justify-center text-sm text-muted-foreground">No matched budget data yet</p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">Scope-wise budget utilisation</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {scopeComparison.length ? (
-            scopeComparison.map(({ scope, budget, purchase, percentUsed }) => (
-              <div key={scope}>
-                {/* Wraps on a phone: the figures drop under the scope name rather than crushing it. */}
-                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
-                  <span className="min-w-0 break-words font-medium">{scope}</span>
-                  <span className="tabular-nums text-muted-foreground">
-                    {formatCurrency(purchase)} / {formatCurrency(budget)} · {percentUsed}%
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className={cn("h-full rounded-full", percentUsed > 100 ? "bg-red-500" : "bg-emerald-500")}
-                    style={{ width: `${Math.min(percentUsed, 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))
-          ) : (
-            <p className="text-sm text-muted-foreground">No matched budget data yet.</p>
-          )}
-        </CardContent>
-      </Card>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <TableCard
-          title="Top savings"
-          description="Line items purchased below their BOQ budget price"
+          title="Largest savings"
+          description="Lines ordered for less than their budget price."
+          descriptionAs="info"
           scroll="natural"
-          className={topSavings.length ? LIST_CARD_CLASS : undefined}
+          className={savings.length ? PO_LIST_CARD : undefined}
         >
-          {topSavings.length ? (
+          {savings.length ? (
             <PmDataList
-              rows={toVarianceRows(topSavings)}
-              columns={varianceColumns("savings")}
+              rows={savings}
+              columns={varianceColumns("saving", orderHref)}
+              dense
               onRowClick={(line) => onSelectPo(line.po.id)}
-              className={LIST_IN_CARD_CLASS}
+              cardHref={(line) => orderHref(line.po.id)}
+              className={PO_LIST_IN_CARD}
             />
           ) : (
-            <p className="p-4 text-sm text-muted-foreground">No savings recorded yet.</p>
+            <NothingYet>No line has been ordered below its budget price.</NothingYet>
           )}
         </TableCard>
 
         <TableCard
-          title="Top overruns"
-          description="Line items purchased above their BOQ budget price"
+          title="Largest overruns"
+          description="Lines ordered for more than their budget price."
+          descriptionAs="info"
           scroll="natural"
-          className={topOverruns.length ? LIST_CARD_CLASS : undefined}
+          className={overruns.length ? PO_LIST_CARD : undefined}
         >
-          {topOverruns.length ? (
+          {overruns.length ? (
             <PmDataList
-              rows={toVarianceRows(topOverruns)}
-              columns={varianceColumns("overrun")}
+              rows={overruns}
+              columns={varianceColumns("overrun", orderHref)}
+              dense
               onRowClick={(line) => onSelectPo(line.po.id)}
-              className={LIST_IN_CARD_CLASS}
+              cardHref={(line) => orderHref(line.po.id)}
+              className={PO_LIST_IN_CARD}
             />
           ) : (
-            <p className="p-4 text-sm text-muted-foreground">No overruns recorded yet.</p>
+            <NothingYet>No line has been ordered above its budget price.</NothingYet>
           )}
         </TableCard>
       </div>
 
       <TableCard
-        title="Overdue purchase orders"
-        description="Planned end date has passed without being received"
-        count={overdueOrders.length}
+        title="Overdue orders"
+        description="The planned end date has passed and the order is not marked received."
+        descriptionAs="info"
+        count={overdue.length || undefined}
+        noun="order"
         scroll="natural"
-        className={overdueOrders.length ? LIST_CARD_CLASS : undefined}
+        className={overdue.length ? PO_LIST_CARD : undefined}
       >
-        {overdueOrders.length ? (
+        {overdue.length ? (
           <PmDataList
-            rows={overdueOrders}
+            rows={overdue}
             columns={overdueColumns}
+            dense
             onRowClick={(po) => onSelectPo(po.id)}
-            className={LIST_IN_CARD_CLASS}
+            cardHref={(po) => orderHref(po.id)}
+            className={PO_LIST_IN_CARD}
           />
         ) : (
-          <p className="p-4 text-sm text-muted-foreground flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-muted-foreground" /> Nothing overdue.
+          <p className="flex items-center gap-2 p-4 text-sm text-muted-foreground sm:px-5">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+            Nothing is overdue.
           </p>
         )}
       </TableCard>

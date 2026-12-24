@@ -19,7 +19,7 @@
  */
 
 import Link from 'next/link';
-import { createContext, useContext, type ComponentType, type MouseEventHandler, type ReactNode } from 'react';
+import { createContext, useContext, type MouseEventHandler, type ReactNode } from 'react';
 import { ArrowLeft, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -131,14 +131,15 @@ export interface PageHeaderProps {
 /**
  * A module's own drawing of the page header, set by its layout. Project Management draws every page
  * title on its gradient band this way (`project-management/pm-theme.tsx`), without its pages knowing.
- * `null` — everywhere else — is the standard header below.
+ * `null` — everywhere else — is the standard header below. A function returning an element, not a
+ * component, so what React mounts is always a component declared at the top of a file.
  */
-export const PageHeaderRendererContext = createContext<ComponentType<PageHeaderProps> | null>(null);
+export const PageHeaderRendererContext = createContext<((props: PageHeaderProps) => ReactNode) | null>(null);
 
 /** The top of every page. See the file comment for the layout rules. */
 export function PageHeader(props: PageHeaderProps) {
-  const Renderer = useContext(PageHeaderRendererContext);
-  return Renderer ? <Renderer {...props} /> : <StandardPageHeader {...props} />;
+  const renderHeader = useContext(PageHeaderRendererContext);
+  return renderHeader ? renderHeader(props) : <StandardPageHeader {...props} />;
 }
 
 function StandardPageHeader({

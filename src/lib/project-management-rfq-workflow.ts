@@ -15,6 +15,7 @@
  */
 
 import type { ActionLog, WorkflowStep } from "@/lib/types";
+import type { PoQuotedTerms } from "./project-management-po-commercial.ts";
 
 export const RFQ_PERMISSION_RESOURCE = "Project Management.RFQ";
 export const RFQ_ACTIVITY_MODULE = "Project Management";
@@ -65,6 +66,9 @@ export interface RfqAwardApproval {
   /** Lowest comparable landed cost among the other quotes, snapshotted so a reviewer can see
    * whether the recommended vendor was actually the cheapest without re-opening the RFQ. */
   lowestLandedCost?: number;
+  /** What the order takes from the vendor's quote besides the rates, as it stood when the award was
+   * asked for. Missing on a request from before this was kept; empty when the quote gave nothing. */
+  quoteTerms?: PoQuotedTerms;
   requestedBy: string;
   requestedByName: string;
   createdAt?: unknown;

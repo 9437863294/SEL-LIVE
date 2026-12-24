@@ -236,7 +236,7 @@ const tileLayout = (count: number): { grid: string; first: string } => {
 };
 
 const TILE_CLASS =
-  "group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-border/60 bg-card p-4 no-underline transition hover:-translate-y-0.5 hover:shadow-lg";
+  "hub-tile group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-border/60 bg-card p-4 no-underline transition hover:-translate-y-0.5 hover:shadow-lg";
 
 export function HubRegisterTiles({ data }: HubRegisterTilesProps) {
   const tiles = buildHubTiles(data);
@@ -276,7 +276,7 @@ export function HubRegisterTiles({ data }: HubRegisterTilesProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="hub-tile-stats grid grid-cols-3 gap-1.5">
             {tile.stats.map((stat) => (
               <div key={stat.label} className="min-w-0 rounded-xl bg-muted/60 px-2.5 py-1.5">
                 <p className="truncate text-[10px] font-bold uppercase tracking-wide text-muted-foreground">

@@ -109,7 +109,11 @@ export const toDrawingItems = (rows: MdlRow[], projectCode: string): DrawingItem
 
 /* ── the register as a workbook ──────────────────────────────────────────── */
 
-const excelDate = (value: string | null | undefined): Date | null => (value ? new Date(`${value}T00:00:00Z`) : null);
+/** `null` for a blank, and for something stored that is not a date: Excel cannot open a sheet with one. */
+const excelDate = (value: string | null | undefined): Date | null => {
+  const date = value ? new Date(`${value}T00:00:00Z`) : null;
+  return date && !Number.isNaN(date.getTime()) ? date : null;
+};
 
 export interface PmRegisterEntry {
   row: MdlRow;

@@ -10,8 +10,9 @@
  * Every figure comes from the control tower (see use-control-tower-summary.ts), which reads the
  * same registers the Reports tower does — there are no placeholder numbers on this screen, and a
  * scope with nothing recorded shows "—" rather than a zero that would read as "no progress made".
- * The tower is a wide read, so the structure renders from the mapping alone and the figures land
- * when they arrive.
+ * When a register cannot be read, the figures it feeds say so and the rest still show
+ * (`buildTowerReport` decides which). The tower is a wide read, so the structure renders from the
+ * mapping alone and the figures land when they arrive.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -45,7 +46,7 @@ import {
   ShoppingCart,
   Truck,
   Settings,
-  ShieldAlert,
+  ShieldCheck,
   TrendingUp,
   type LucideIcon,
 } from "lucide-react";
@@ -63,14 +64,22 @@ import {
   type ProjectScopeKey,
   type ProjectScopeStage,
 } from "@/lib/project-management-dashboard";
+import {
+  buildTowerReport,
+  towerRegisterNames,
+  towerValueText,
+  type TowerFigure,
+  type TowerFigureSection,
+  type TowerRegister,
+} from "@/lib/project-management-reports-tower";
 import { useControlTowerSummary } from "@/components/project-management/use-control-tower-summary";
 import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
 import { DPR_SITE_BASE_PATH, DPR_SITE_PERMISSION_RESOURCE } from "@/lib/project-management-dpr-site";
 import { directAccessScreens, wayInScreens } from "@/lib/project-management-direct-access";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -83,6 +92,8 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/shared/page-header";
+import { HeroBand } from "@/components/project-management/hero-band";
+import { PmAccessDenied, PmLoadError } from "@/components/project-management/pm-page-states";
 import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { cn } from "@/lib/utils";
@@ -110,6 +121,7 @@ const DIRECT_ACCESS_ICONS: Record<string, LucideIcon> = {
   erection: HardHat,
   dpr: Activity,
   "site-progress": Activity,
+  controls: ShieldCheck,
   documents: FolderOpen,
   reports: FileBarChart2,
   settings: Settings,
@@ -143,14 +155,6 @@ const formatDate = (value?: string) => {
     ? value
     : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
-
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: value >= 10_000_000 ? 2 : 0,
-    notation: value >= 10_000_000 ? "compact" : "standard",
-  }).format(value);
 
 const formatCount = (value: number) => new Intl.NumberFormat("en-IN").format(value);
 
@@ -219,25 +223,39 @@ const targetPath: Record<ProjectAttentionTarget, string> = {
   jmc: "jmc/log",
 };
 
+/** The registers "Coming up" takes its dates from. */
+const UPCOMING_REGISTERS: readonly TowerRegister[] = ["purchaseOrders", "mdlDrawings", "workPackages", "boqItems"];
+
+/** How many alerts show before the rest are asked for. */
+const ATTENTION_SHOWN = 6;
+
+const isRead = (figure: TowerFigure | undefined): figure is TowerFigure => Boolean(figure) && !figure?.missing.length;
+
+/** A figure in the space of a card: "₹1.49 Cr", "Not loaded", "—". */
+const shortValue = (figure: TowerFigure | undefined) => (figure ? towerValueText(figure, { short: true }) : "—");
+
 /** A circular gauge for the overall figure. Plain SVG — one number does not need a chart library. */
 function ProgressRing({ value }: { value: number | null }) {
   const radius = 26;
   const circumference = 2 * Math.PI * radius;
   const filled = value === null ? 0 : (Math.min(Math.max(value, 0), 100) / 100) * circumference;
   return (
-    <svg viewBox="0 0 64 64" className="h-[72px] w-[72px] shrink-0" role="img" aria-label={value === null ? "No progress recorded" : `${value}% complete`}>
+    <svg viewBox="0 0 64 64" className="h-[72px] w-[72px] shrink-0" role="img" aria-label={value === null ? "No figure" : `${value}% complete`}>
       <circle cx="32" cy="32" r={radius} fill="none" stroke="hsl(var(--muted))" strokeWidth="6" />
-      <circle
-        cx="32"
-        cy="32"
-        r={radius}
-        fill="none"
-        stroke="url(#pm-ring)"
-        strokeWidth="6"
-        strokeLinecap="round"
-        strokeDasharray={`${filled} ${circumference}`}
-        transform="rotate(-90 32 32)"
-      />
+      {/* Left out at nothing: the round ends of an empty arc still draw a dot. */}
+      {filled > 0 ? (
+        <circle
+          cx="32"
+          cy="32"
+          r={radius}
+          fill="none"
+          stroke="url(#pm-ring)"
+          strokeWidth="6"
+          strokeLinecap="round"
+          strokeDasharray={`${filled} ${circumference}`}
+          transform="rotate(-90 32 32)"
+        />
+      ) : null}
       <defs>
         <linearGradient id="pm-ring" x1="0" x2="1">
           <stop offset="0" stopColor="#14b8a6" />
@@ -264,6 +282,7 @@ function KpiCard({
   fillPct,
   gradient,
   isLoading,
+  className,
 }: {
   label: string;
   value: string;
@@ -271,9 +290,10 @@ function KpiCard({
   fillPct: number | null;
   gradient: string;
   isLoading: boolean;
+  className?: string;
 }) {
   return (
-    <div className="rounded-2xl border border-border/50 bg-card/80 p-3 backdrop-blur-sm sm:p-4">
+    <div className={cn("min-w-0 rounded-2xl border border-border/50 bg-card p-3 sm:p-4", className)}>
       <p className="text-[11.5px] font-bold uppercase tracking-wide text-muted-foreground">{label}</p>
       {isLoading ? (
         <Skeleton className="mt-1 h-7 w-24" />
@@ -297,6 +317,9 @@ export default function ProjectManagementPage() {
   const { can, canReachPmProject, isLoading: isAuthLoading } = useAuthorization();
   const [projects, setProjects] = useState<ProjectMapping[]>([]);
   const [isFetchingProjects, setIsFetchingProjects] = useState(true);
+  const [hasProjectsFailed, setHasProjectsFailed] = useState(false);
+  const [projectLoads, setProjectLoads] = useState(0);
+  const [isShowingAllAttention, setIsShowingAllAttention] = useState(false);
 
   // Every tile, figure and link answers to its own permission. These used to fall back on BOQ View
   // (and DPR on Civil/Erection), which made BOQ View a master key to the whole module and lit up
@@ -310,6 +333,10 @@ export default function ProjectManagementPage() {
   const canViewDpr = can("View", DPR_PERMISSION_RESOURCE);
   // Site staff with only Site progress still reach Daily Progress: their daily entry.
   const canViewSiteProgress = can("View", DPR_SITE_PERMISSION_RESOURCE);
+  const canViewControls =
+    can("View", `${MODULE_NAME}.Project Controls`) ||
+    can("View", `${MODULE_NAME}.Baselines`) ||
+    can("View", `${MODULE_NAME}.EVM`);
   const canViewDocuments = can("View", `${MODULE_NAME}.Documents`);
   const canViewReports = can("View", `${MODULE_NAME}.Reports`);
   const canViewPurchaseOrders = can("View", `${MODULE_NAME}.Purchase Orders`);
@@ -366,6 +393,7 @@ export default function ProjectManagementPage() {
     // loading" is derived from those below rather than written back through setState here.
     if (isAuthLoading || !canOpenLanding) return;
 
+    let stale = false;
     const loadProjects = async () => {
       setIsFetchingProjects(true);
       try {
@@ -375,17 +403,23 @@ export default function ProjectManagementPage() {
           // Only the projects this person holds a Project Management right on.
           .filter((project) => project.status === "Active" && canReachPmProject(project.globalProjectId))
           .sort((a, b) => a.projectName.localeCompare(b.projectName));
+        if (stale) return;
         setProjects(activeProjects);
+        setHasProjectsFailed(false);
       } catch (error) {
         console.error("Failed to load Project Management projects:", error);
-        setProjects([]);
+        // What was loaded before stays; the failure is said on the page, not shown as "no projects".
+        if (!stale) setHasProjectsFailed(true);
       } finally {
-        setIsFetchingProjects(false);
+        if (!stale) setIsFetchingProjects(false);
       }
     };
 
     void loadProjects();
-  }, [canOpenLanding, canReachPmProject, isAuthLoading]);
+    return () => {
+      stale = true;
+    };
+  }, [canOpenLanding, canReachPmProject, isAuthLoading, projectLoads]);
 
   // Only loading when a load is actually going to happen.
   const isLoadingProjects = isFetchingProjects && canOpenLanding;
@@ -395,10 +429,25 @@ export default function ProjectManagementPage() {
     [projects, selectedProjectId],
   );
 
-  const { summary, isLoading: isLoadingSummary } = useControlTowerSummary(
-    selectedProject,
-    canViewModule,
-  );
+  const {
+    partial,
+    failed,
+    isLoading: isLoadingSummary,
+    error: summaryError,
+    reload: reloadSummary,
+  } = useControlTowerSummary(selectedProject, canViewModule);
+  // With whatever could be read: a figure whose register failed has no value and says so.
+  const report = useMemo(() => (partial ? buildTowerReport(partial, failed) : null), [partial, failed]);
+  const figure = (section: TowerFigureSection, key: string) =>
+    report?.figures[section].find((entry) => entry.key === key);
+  const overall = figure("schedule", "overall");
+  const boqValue = figure("cost", "boqValue");
+  const committed = figure("cost", "committed");
+  const committedPct = figure("cost", "committedPct");
+  const balance = figure("cost", "balance");
+  const isOverBudget = Boolean(partial?.cost.overBudget) && isRead(balance);
+  /** What a card says in place of a detail: still coming, or not coming. */
+  const pendingDetail = isLoadingSummary ? "Loading" : "Could not be loaded";
 
   const handleProjectChange = (projectId: string) => {
     router.replace(`/project-management?project=${encodeURIComponent(projectId)}`);
@@ -410,6 +459,13 @@ export default function ProjectManagementPage() {
   const scheduleDays = daysRemaining(selectedProject?.endDate);
   const lifecycle = selectedProject ? resolveLifecycle(selectedProject) : null;
 
+  /** The chips under the project's name on the band. */
+  const projectFacts = [
+    { label: "Code", value: selectedProject?.projectCode },
+    { label: "Site", value: selectedProject?.globalProjectSite },
+    { label: "PM", value: selectedProject?.projectManagerName },
+  ].filter((fact) => Boolean(fact.value));
+
   const elapsedPct = elapsedSharePct(selectedProject?.startDate, selectedProject?.endDate);
 
   const dataCards = [
@@ -420,13 +476,14 @@ export default function ProjectManagementPage() {
       description: "Costing and operational BOQs, with every gate quantity alongside.",
       icon: ClipboardList,
       gradient: "from-emerald-500 to-green-600",
-      stats: summary
-        ? [
-            { label: "items", value: formatCount(summary.boq.itemCount) },
-            { label: "budget", value: formatCurrency(summary.boq.budgetValue) },
-            { label: "surveyed", value: `${Math.round(summary.boq.surveyCoveragePct)}%` },
-          ]
-        : [],
+      stats:
+        partial && isRead(boqValue)
+          ? [
+              { label: "items", value: formatCount(partial.boq.itemCount) },
+              { label: "BOQ value", value: shortValue(boqValue) },
+              { label: "surveyed", value: `${Math.round(partial.boq.surveyCoveragePct)}%` },
+            ]
+          : [],
     },
     {
       show: canViewDpr || canViewSiteProgress,
@@ -435,6 +492,15 @@ export default function ProjectManagementPage() {
       description: "Projected against actual work, day by day, on Civil and Erection BOQ lines.",
       icon: Activity,
       gradient: "from-amber-500 to-orange-600",
+      stats: [],
+    },
+    {
+      show: canViewControls,
+      href: withProject("/project-management/controls"),
+      title: "Project Controls",
+      description: "Risks, issues, NCR, safety, milestones, baseline and earned value.",
+      icon: ShieldCheck,
+      gradient: "from-violet-500 to-purple-700",
       stats: [],
     },
     {
@@ -453,12 +519,12 @@ export default function ProjectManagementPage() {
       description: "Commercial, engineering, procurement and site-control indicators.",
       icon: FileBarChart2,
       gradient: "from-indigo-500 to-blue-700",
-      stats: summary
-        ? [
-            { label: "committed", value: formatCurrency(summary.cost.committedValue) },
-            { label: "of budget", value: `${summary.cost.committedPct}%` },
-          ]
-        : [],
+      stats: [
+        ...(isRead(committed) ? [{ label: "committed", value: shortValue(committed) }] : []),
+        ...(isRead(committedPct) && committedPct.value !== null
+          ? [{ label: "of BOQ value", value: shortValue(committedPct) }]
+          : []),
+      ],
     },
   ].filter((card) => card.show);
 
@@ -470,10 +536,52 @@ export default function ProjectManagementPage() {
     civil: canViewCivil,
     erection: canViewErection,
   };
-  const visibleScopes = summary?.scopes.filter((scope) => scopeAllowed[scope.key]) ?? [];
+  const hasScopes = Object.values(scopeAllowed).some(Boolean);
+  const visibleScopes = (partial?.scopes ?? [])
+    // Numbered before any is left out: Civil is step 3 also for somebody who sees nothing else.
+    .map((scope, index) => ({ ...scope, step: index + 1 }))
+    .filter((scope) => scopeAllowed[scope.key])
+    .map((scope) => {
+      const reading = report?.scopes.find((entry) => entry.scope === scope.key);
+      /** Said in place of the scope's figures when a register behind them could not be read. */
+      return { ...scope, problem: reading?.missing.length ? reading.note : "" };
+    });
   // A row about purchase orders is news only to someone who may open them.
-  const attentionItems = summary?.attention.filter((item) => targetAllowed[item.target]) ?? [];
-  const upcomingItems = summary?.upcoming.filter((item) => targetAllowed[item.target]) ?? [];
+  const attentionItems = report?.attention.filter((item) => targetAllowed[item.target]) ?? [];
+  const upcomingItems = partial?.upcoming.filter((item) => targetAllowed[item.target]) ?? [];
+  const shownAttention = isShowingAllAttention ? attentionItems : attentionItems.slice(0, ATTENTION_SHOWN);
+  /** What the two lists could not look at, so a short list is never taken for a clean one. */
+  const notChecked = {
+    attention: towerRegisterNames(report?.unreadFor.attention ?? []),
+    upcoming: towerRegisterNames(UPCOMING_REGISTERS.filter((name) => failed.includes(name))),
+  };
+  /** Beside one or no other card, Schedule closes the phone's two-column row. */
+  const isScheduleWide = canViewBoq === canViewPurchaseOrders;
+
+  /** Said under the title on both versions of the page, so a failed load never reads as "none". */
+  const projectNotices = (
+    <>
+      {hasProjectsFailed ? (
+        <PmLoadError
+          message="The projects could not be loaded. Check your connection."
+          retrying={isLoadingProjects}
+          onRetry={() => setProjectLoads((count) => count + 1)}
+        />
+      ) : null}
+      {selectedProjectId && !selectedProject && !isLoadingProjects && !hasProjectsFailed ? (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            The project in this link is not active, or you do not have access to it. Choose another one
+            above.
+          </span>
+        </div>
+      ) : null}
+    </>
+  );
 
   /** The way in to the screens this person may use; rendered on both versions of the page. */
   const renderWayIn = (screensToOffer: typeof directScreens, subtitle: string) =>
@@ -544,15 +652,7 @@ export default function ProjectManagementPage() {
     return (
       <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
         <PageHeader title={MODULE_NAME} icon={FolderKanban} />
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to access this module.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
+        <PmAccessDenied what="open Project Management" />
       </main>
     );
   }
@@ -594,6 +694,7 @@ export default function ProjectManagementPage() {
           ) : null}
         </div>
 
+        {projectNotices}
         {renderWayIn(wayIn, "Yours to use in this module")}
       </main>
     );
@@ -602,95 +703,64 @@ export default function ProjectManagementPage() {
   return (
     <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
       {/* ── Hero ─────────────────────────────────────────────────────────────────────────── */}
-      <section className="relative isolate overflow-hidden rounded-3xl border border-border/50 bg-card/60 shadow-sm">
-        {/* Colour fields, not decoration for its own sake: they make the hub read as the module's
-            front door rather than as one more register. Motion respects the OS setting. */}
-        <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-          <span className="absolute -left-[5%] -top-32 h-64 w-[32rem] rounded-full bg-teal-300/40 blur-3xl animate-blob-drift-a motion-reduce:animate-none" />
-          <span className="absolute left-[40%] -top-36 h-64 w-[35rem] rounded-full bg-indigo-300/40 blur-3xl animate-blob-drift-b motion-reduce:animate-none" />
-          <span className="absolute -right-[5%] -bottom-36 h-60 w-[30rem] rounded-full bg-pink-300/40 blur-3xl animate-blob-drift-c motion-reduce:animate-none" />
-        </div>
-
-        <div className="grid grid-cols-1 items-center gap-6 p-5 sm:p-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)]">
-          <div className="min-w-0">
-            <nav className="flex items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-wider text-muted-foreground">
-              <Link href="/" className="hover:text-foreground">
-                Modules
-              </Link>
-              <ChevronRight className="h-3 w-3" />
-              <span className="text-foreground/70">{MODULE_NAME}</span>
-            </nav>
-
-            <div className="mt-2.5 flex items-center gap-3.5">
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-400 to-purple-600 text-white shadow-md sm:h-14 sm:w-14">
-                <FolderKanban className="h-6 w-6" />
-              </span>
-              <div className="min-w-0">
-                <h1 className="truncate bg-gradient-to-r from-teal-600 via-indigo-600 to-pink-600 bg-clip-text text-2xl font-extrabold leading-tight tracking-tight text-transparent sm:text-3xl">
-                  {selectedProject ? selectedProject.projectName : MODULE_NAME}
-                </h1>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {lifecycle ? <StatusBadge status={lifecycle} dot /> : null}
-                  {selectedProject?.projectCode ? (
-                    <span className="rounded-full border border-border/50 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                      Code <b className="text-foreground">{selectedProject.projectCode}</b>
-                    </span>
-                  ) : null}
-                  {selectedProject?.globalProjectSite ? (
-                    <span className="rounded-full border border-border/50 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                      Site <b className="text-foreground">{selectedProject.globalProjectSite}</b>
-                    </span>
-                  ) : null}
-                  {selectedProject?.projectManagerName ? (
-                    <span className="rounded-full border border-border/50 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                      PM <b className="text-foreground">{selectedProject.projectManagerName}</b>
-                    </span>
-                  ) : null}
+      <HeroBand
+        icon={FolderKanban}
+        crumbs={[{ label: "Modules", href: "/" }, { label: MODULE_NAME }]}
+        title={selectedProject ? selectedProject.projectName : MODULE_NAME}
+        badge={lifecycle ? <StatusBadge status={lifecycle} dot /> : undefined}
+        meta={
+          projectFacts.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {projectFacts.map((fact) => (
+                <span
+                  key={fact.label}
+                  className="rounded-full border border-white/25 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-violet-100 sm:px-2.5 sm:text-xs"
+                >
+                  {fact.label} <b className="text-white">{fact.value}</b>
+                </span>
+              ))}
+            </div>
+          ) : undefined
+        }
+        actionsClassName="pm-band-actions w-full sm:w-80 sm:shrink"
+        actions={
+          isLoadingProjects ? (
+            <Skeleton className="h-11 w-full rounded-xl bg-white/20" />
+          ) : (
+            <Select value={selectedProjectId} onValueChange={handleProjectChange}>
+              <SelectTrigger aria-label="Project" className="h-11 w-full min-w-0 text-left">
+                <div className="flex min-w-0 items-center gap-2">
+                  <FolderOpen className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 truncate">
+                    <SelectValue placeholder="Select a project to open it" />
+                  </span>
                 </div>
-              </div>
-            </div>
-
-            <div className="mt-4 max-w-md">
-              {isLoadingProjects ? (
-                <Skeleton className="h-10 w-full rounded-xl" />
-              ) : (
-                <Select value={selectedProjectId} onValueChange={handleProjectChange}>
-                  <SelectTrigger className="h-11 rounded-xl border-border/50 bg-background/80 text-left">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <SelectValue placeholder="Select a project to open it" />
-                    </div>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projects.map((project) => (
-                      <SelectItem key={project.id} value={project.id}>
-                        {project.projectName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              {!selectedProject && projects.length > 0 ? (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Choose a project to see its progress, scopes and open items.
-                </p>
-              ) : null}
-            </div>
-          </div>
-
+              </SelectTrigger>
+              <SelectContent>
+                {projects.map((project) => (
+                  <SelectItem key={project.id} value={project.id}>
+                    {project.projectName}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )
+        }
+      >
+        <div className="text-foreground">
           {/* KPIs — blank until a project is chosen, rather than showing zeroes for nothing. */}
           {selectedProject ? (
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className="col-span-2 flex items-center gap-3 rounded-2xl border border-border/50 bg-card/80 p-3 backdrop-blur-sm sm:p-4 lg:col-span-1">
+              <div className="col-span-2 flex items-center gap-3 rounded-2xl border border-border/50 bg-card p-3 sm:p-4 lg:col-span-1">
                 {isLoadingSummary ? (
                   <Skeleton className="h-[72px] w-[72px] shrink-0 rounded-full" />
                 ) : (
-                  <ProgressRing value={summary?.overallProgressPct ?? null} />
+                  <ProgressRing value={overall?.value ?? null} />
                 )}
                 <div className="min-w-0">
                   <p className="text-sm font-bold leading-tight">Overall progress</p>
                   <p className="text-[11.5px] leading-snug text-muted-foreground">
-                    Mean of the scopes that have something recorded
+                    {overall?.missing.length ? overall.note : "Mean of the scopes that have something recorded"}
                   </p>
                 </div>
               </div>
@@ -699,9 +769,9 @@ export default function ProjectManagementPage() {
               {canViewBoq ? (
                 <KpiCard
                   label="BOQ value"
-                  value={summary ? formatCurrency(summary.boq.budgetValue) : "—"}
-                  detail={summary ? `${formatCount(summary.boq.itemCount)} line items` : "Loading"}
-                  fillPct={100}
+                  value={shortValue(boqValue)}
+                  detail={boqValue?.note ?? pendingDetail}
+                  fillPct={isRead(boqValue) && boqValue.value ? 100 : 0}
                   gradient="from-sky-400 to-blue-600"
                   isLoading={isLoadingSummary}
                 />
@@ -709,14 +779,18 @@ export default function ProjectManagementPage() {
               {canViewPurchaseOrders ? (
                 <KpiCard
                   label="Committed"
-                  value={summary ? formatCurrency(summary.cost.committedValue) : "—"}
-                  detail={summary ? `${summary.cost.committedPct}% of budget · POs and work orders` : "Loading"}
-                  fillPct={summary?.cost.committedPct ?? null}
-                  gradient={
-                    summary?.cost.overBudget
-                      ? "from-rose-400 to-red-600"
-                      : "from-emerald-400 to-teal-600"
+                  value={shortValue(committed)}
+                  detail={
+                    !committed
+                      ? pendingDetail
+                      : isRead(committed) && isRead(committedPct) && committedPct.value !== null
+                        ? `${shortValue(committedPct)} of BOQ value · POs and work orders`
+                        : isRead(committed) && committedPct
+                          ? committedPct.note
+                          : committed.note
                   }
+                  fillPct={isRead(committedPct) ? committedPct.value : null}
+                  gradient={isOverBudget ? "from-rose-400 to-red-600" : "from-emerald-400 to-teal-600"}
                   isLoading={isLoadingSummary}
                 />
               ) : null}
@@ -741,127 +815,154 @@ export default function ProjectManagementPage() {
                     : "from-amber-400 to-orange-600"
                 }
                 isLoading={false}
+                className={isScheduleWide ? "max-lg:col-span-2" : undefined}
               />
             </div>
           ) : (
-            <div className="rounded-2xl border border-dashed border-border/60 bg-background/50 p-6 text-center text-sm text-muted-foreground">
+            <div className="rounded-2xl border border-dashed border-white/40 bg-white/10 p-5 text-center text-sm text-violet-100">
               No project selected. Progress, commitment and schedule appear here once you choose one.
             </div>
           )}
         </div>
-      </section>
+      </HeroBand>
+
+      {projectNotices}
+      {summaryError ? (
+        <PmLoadError
+          message={
+            report
+              ? `${towerRegisterNames(report.unread)} could not be read. What depends on ${report.unread.length === 1 ? "it" : "them"} is marked below; everything else is up to date.`
+              : summaryError
+          }
+          onRetry={() => void reloadSummary()}
+        />
+      ) : null}
 
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-6">
           {/* ── Delivery scopes ──────────────────────────────────────────────────────────── */}
-          <section>
-            <div className="mb-3 flex items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 text-white">
-                <TrendingUp className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <h2 className="text-base font-bold">Delivery scopes</h2>
-                <p className="text-xs text-muted-foreground">
-                  From drawing to erection, in the order the work happens
-                </p>
+          {hasScopes ? (
+            <section>
+              <div className="mb-3 flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 text-white">
+                  <TrendingUp className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold">Delivery scopes</h2>
+                  <p className="text-xs text-muted-foreground">
+                    From drawing to erection, in the order the work happens
+                  </p>
+                </div>
+                <span className="hidden h-px flex-1 bg-border sm:block" />
               </div>
-              <span className="hidden h-px flex-1 bg-border sm:block" />
-            </div>
 
-            {!selectedProject ? (
-              <Card className="border-dashed">
-                <CardContent className="p-6 text-center text-sm text-muted-foreground">
-                  Select a project to see how its four scopes are tracking.
-                </CardContent>
-              </Card>
-            ) : isLoadingSummary ? (
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 2xl:grid-cols-4">
-                {[1, 2, 3, 4].map((index) => (
-                  <Skeleton key={index} className="h-56 rounded-2xl" />
-                ))}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 2xl:grid-cols-4">
-                {visibleScopes.map((scope, index) => {
-                  const accent = scopeAccent[scope.key];
-                  const Icon = accent.icon;
-                  return (
-                    <Link
-                      key={scope.key}
-                      href={withProject(accent.href)}
-                      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-border/60 bg-card p-4 no-underline transition hover:-translate-y-0.5 hover:shadow-lg"
-                    >
-                      <span
-                        className={cn(
-                          "pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br opacity-10 blur-2xl",
-                          accent.gradient,
-                        )}
-                      />
-                      <span className="absolute right-3.5 top-3.5 text-[10.5px] font-extrabold uppercase tracking-widest text-muted-foreground/70">
-                        Step {index + 1}
-                      </span>
-
-                      <div className="flex items-center gap-3">
+              {!selectedProject ? (
+                <Card className="rounded-2xl border-dashed">
+                  <CardContent className="p-6 text-center text-sm text-muted-foreground">
+                    Select a project to see how its four scopes are tracking.
+                  </CardContent>
+                </Card>
+              ) : isLoadingSummary ? (
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 2xl:grid-cols-4">
+                  {[1, 2, 3, 4].map((index) => (
+                    <Skeleton key={index} className="h-56 rounded-2xl" />
+                  ))}
+                </div>
+              ) : !report ? (
+                <Card className="rounded-2xl border-dashed">
+                  <CardContent className="p-6 text-center text-sm text-muted-foreground">
+                    The scopes could not be loaded, so their progress is not known.
+                  </CardContent>
+                </Card>
+              ) : (
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 2xl:grid-cols-4">
+                  {visibleScopes.map((scope) => {
+                    const accent = scopeAccent[scope.key];
+                    const Icon = accent.icon;
+                    return (
+                      <Link
+                        key={scope.key}
+                        href={withProject(accent.href)}
+                        className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-border/60 bg-card p-4 no-underline transition hover:-translate-y-0.5 hover:shadow-lg"
+                      >
                         <span
                           className={cn(
-                            "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-sm",
+                            "pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br opacity-10 blur-2xl",
                             accent.gradient,
                           )}
-                        >
-                          <Icon className="h-5 w-5" />
-                        </span>
-                        <div className="min-w-0 pr-10">
-                          <p className="truncate text-sm font-bold leading-tight">{scope.label}</p>
-                          <p className="truncate text-[11.5px] text-muted-foreground" title={scope.basis}>
-                            {scope.basis}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-baseline gap-2">
-                        <span className="text-2xl font-extrabold tracking-tight tabular-nums">
-                          {scope.progressPct === null ? "—" : `${scope.progressPct}%`}
-                        </span>
-                        <span className="text-[11.5px] font-medium text-muted-foreground">
-                          {scope.progressPct === null ? "nothing recorded" : "complete"}
-                        </span>
-                        <StatusBadge
-                          status={scope.statusLabel}
-                          tone={scopeTone[scope.tone]}
-                          className="ml-auto shrink-0"
-                        >
-                          {scope.statusLabel}
-                        </StatusBadge>
-                      </div>
-
-                      <div className="h-2 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className={cn("h-full rounded-full bg-gradient-to-r", accent.gradient)}
-                          style={{ width: `${Math.min(Math.max(scope.progressPct ?? 0, 0), 100)}%` }}
                         />
-                      </div>
+                        <span className="absolute right-3.5 top-3.5 text-[10.5px] font-extrabold uppercase tracking-widest text-muted-foreground/70">
+                          Step {scope.step}
+                        </span>
 
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {scope.stats.map((stat) => (
-                          <div key={stat.label} className="rounded-lg bg-muted/60 px-2.5 py-1.5">
-                            <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
-                              {stat.label}
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={cn(
+                              "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-sm",
+                              accent.gradient,
+                            )}
+                          >
+                            <Icon className="h-5 w-5" />
+                          </span>
+                          <div className="min-w-0 pr-10">
+                            <p className="truncate text-sm font-bold leading-tight">{scope.label}</p>
+                            <p className="line-clamp-2 text-[11.5px] leading-snug text-muted-foreground" title={scope.basis}>
+                              {scope.basis}
                             </p>
-                            <p className="text-[13px] font-semibold tabular-nums">{stat.value}</p>
                           </div>
-                        ))}
-                      </div>
+                        </div>
 
-                      <div className="mt-auto flex items-center justify-between border-t border-dashed border-border pt-2.5 text-xs text-muted-foreground">
-                        <span>Open {scope.label.toLowerCase()}</span>
-                        <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5 group-hover:text-foreground" />
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="text-2xl font-extrabold tracking-tight tabular-nums">
+                            {scope.problem || scope.progressPct === null ? "—" : `${scope.progressPct}%`}
+                          </span>
+                          <span className="text-[11.5px] font-medium text-muted-foreground">
+                            {scope.problem ? "not loaded" : scope.progressPct === null ? "nothing recorded" : "complete"}
+                          </span>
+                          <StatusBadge
+                            status={scope.statusLabel}
+                            tone={scope.problem ? "neutral" : scopeTone[scope.tone]}
+                            className="ml-auto shrink-0"
+                          >
+                            {scope.problem ? "Not known" : scope.statusLabel}
+                          </StatusBadge>
+                        </div>
+
+                        <div className="h-2 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={cn("h-full rounded-full bg-gradient-to-r", accent.gradient)}
+                            style={{ width: `${scope.problem ? 0 : Math.min(Math.max(scope.progressPct ?? 0, 0), 100)}%` }}
+                          />
+                        </div>
+
+                        {scope.problem ? (
+                          <p className="rounded-lg bg-muted/60 px-2.5 py-2.5 text-xs font-medium text-rose-700">
+                            {scope.problem}
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {scope.stats.map((stat) => (
+                              <div key={stat.label} className="rounded-lg bg-muted/60 px-2.5 py-1.5">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                                  {stat.label}
+                                </p>
+                                <p className="text-[13px] font-semibold tabular-nums">{stat.value}</p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="mt-auto flex items-center justify-between border-t border-dashed border-border pt-2.5 text-xs text-muted-foreground">
+                          <span>Open {scope.label.toLowerCase()}</span>
+                          <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5 group-hover:text-foreground" />
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : null}
 
           {/* ── Project data ─────────────────────────────────────────────────────────────── */}
           {dataCards.length > 0 ? (
@@ -944,7 +1045,7 @@ export default function ProjectManagementPage() {
 
         {/* ── Rail ───────────────────────────────────────────────────────────────────────── */}
         <aside className="space-y-3.5 xl:sticky xl:top-20">
-          <Card className="overflow-hidden border-border/60">
+          <Card className="overflow-hidden rounded-2xl border-border/60">
             <CardHeader className="flex-row items-center justify-between space-y-0 p-4 pb-2">
               <CardTitle className="flex items-center gap-2 text-sm font-bold">
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
@@ -967,40 +1068,65 @@ export default function ProjectManagementPage() {
                     <Skeleton key={index} className="h-10 rounded-lg" />
                   ))}
                 </div>
-              ) : attentionItems.length === 0 ? (
-                <p className="py-3 text-xs text-muted-foreground">
-                  Nothing is flagged on this project right now.
+              ) : !report ? (
+                <p className="py-3 text-xs font-medium text-rose-700">
+                  Not checked: the project summary could not be loaded.
                 </p>
               ) : (
-                <ul className="divide-y divide-dashed divide-border">
-                  {attentionItems.slice(0, 6).map((item) => (
-                    <li key={item.id}>
-                      <Link
-                        href={withProject(`/project-management/${targetPath[item.target]}`)}
-                        className="flex items-start gap-2.5 py-2.5 no-underline"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[12.5px] font-semibold leading-snug">{item.title}</p>
-                          <p className="truncate text-[11.5px] text-muted-foreground" title={item.detail}>
-                            {item.detail}
-                          </p>
-                        </div>
-                        <StatusBadge
-                          status={item.severity}
-                          tone={severityTone[item.severity]}
-                          className="shrink-0"
-                        >
-                          {item.count > 0 ? formatCount(item.count) : item.severity}
-                        </StatusBadge>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  {notChecked.attention ? (
+                    <p className="py-2 text-xs font-medium text-rose-700">Not checked: {notChecked.attention}.</p>
+                  ) : null}
+                  {attentionItems.length === 0 ? (
+                    <p className="py-3 text-xs text-muted-foreground">
+                      {notChecked.attention
+                        ? "Nothing is flagged in what could be read."
+                        : "Nothing is flagged on this project right now."}
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-dashed divide-border">
+                      {shownAttention.map((item) => (
+                        <li key={item.key}>
+                          <Link
+                            href={withProject(`/project-management/${targetPath[item.target]}`)}
+                            className="flex items-start gap-2.5 py-2.5 no-underline"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[12.5px] font-semibold leading-snug">{item.title}</p>
+                              <p className="text-[11.5px] leading-snug text-muted-foreground">{item.note}</p>
+                            </div>
+                            <StatusBadge
+                              status={item.severity}
+                              tone={severityTone[item.severity]}
+                              className="shrink-0"
+                            >
+                              {item.count > 0 ? formatCount(item.count) : item.severity}
+                            </StatusBadge>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {attentionItems.length > ATTENTION_SHOWN ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="mt-1 w-full text-xs text-muted-foreground"
+                      aria-expanded={isShowingAllAttention}
+                      onClick={() => setIsShowingAllAttention((isOpen) => !isOpen)}
+                    >
+                      {isShowingAllAttention
+                        ? "Show fewer"
+                        : `Show ${formatCount(attentionItems.length - ATTENTION_SHOWN)} more`}
+                    </Button>
+                  ) : null}
+                </>
               )}
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden border-border/60">
+          <Card className="overflow-hidden rounded-2xl border-border/60">
             <CardHeader className="p-4 pb-2">
               <CardTitle className="flex items-center gap-2 text-sm font-bold">
                 <CalendarClock className="h-4 w-4 text-sky-500" />
@@ -1018,44 +1144,53 @@ export default function ProjectManagementPage() {
                     <Skeleton key={index} className="h-10 rounded-lg" />
                   ))}
                 </div>
-              ) : upcomingItems.length === 0 ? (
+              ) : !report ? (
+                <p className="py-3 text-xs font-medium text-rose-700">
+                  Not checked: the project summary could not be loaded.
+                </p>
+              ) : upcomingItems.length === 0 && !notChecked.upcoming ? (
                 <p className="py-3 text-xs text-muted-foreground">
                   Nothing dated falls due in the next 45 days.
                 </p>
               ) : (
-                <ul className="divide-y divide-dashed divide-border">
-                  {upcomingItems.map((item) => {
-                    const date = new Date(`${item.date}T00:00:00`);
-                    return (
-                      <li key={item.id}>
-                        <Link
-                          href={withProject(`/project-management/${targetPath[item.target]}`)}
-                          className="flex items-center gap-3 py-2.5 no-underline"
-                        >
-                          <div className="w-11 shrink-0 rounded-lg bg-muted/70 py-1 text-center leading-tight">
-                            <p className="text-[15px] font-bold tabular-nums">
-                              {String(date.getDate()).padStart(2, "0")}
-                            </p>
-                            <p className="text-[9.5px] font-extrabold uppercase text-muted-foreground">
-                              {date.toLocaleDateString("en-IN", { month: "short" })}
-                            </p>
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-[12.5px] font-semibold" title={item.title}>
-                              {item.title}
-                            </p>
-                            <p className="truncate text-[11.5px] text-muted-foreground">
-                              {item.detail}
-                            </p>
-                          </div>
-                          <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">
-                            {item.daysAway === 0 ? "today" : `${item.daysAway}d`}
-                          </span>
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <>
+                  {notChecked.upcoming ? (
+                    <p className="py-2 text-xs font-medium text-rose-700">Not checked: {notChecked.upcoming}.</p>
+                  ) : null}
+                  <ul className="divide-y divide-dashed divide-border">
+                    {upcomingItems.map((item) => {
+                      const date = new Date(`${item.date}T00:00:00`);
+                      return (
+                        <li key={item.id}>
+                          <Link
+                            href={withProject(`/project-management/${targetPath[item.target]}`)}
+                            className="flex items-center gap-3 py-2.5 no-underline"
+                          >
+                            <div className="w-11 shrink-0 rounded-lg bg-muted/70 py-1 text-center leading-tight">
+                              <p className="text-[15px] font-bold tabular-nums">
+                                {String(date.getDate()).padStart(2, "0")}
+                              </p>
+                              <p className="text-[9.5px] font-extrabold uppercase text-muted-foreground">
+                                {date.toLocaleDateString("en-IN", { month: "short" })}
+                              </p>
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-[12.5px] font-semibold" title={item.title}>
+                                {item.title}
+                              </p>
+                              <p className="truncate text-[11.5px] text-muted-foreground">
+                                {item.detail}
+                              </p>
+                            </div>
+                            <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">
+                              {item.daysAway === 0 ? "today" : `${item.daysAway}d`}
+                            </span>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
               )}
             </CardContent>
           </Card>
@@ -1094,13 +1229,13 @@ export default function ProjectManagementPage() {
             </Link>
           ) : null}
 
-          {selectedProject && canViewPurchaseOrders && summary?.cost.overBudget ? (
+          {selectedProject && canViewPurchaseOrders && isOverBudget ? (
             <div className="flex items-start gap-2.5 rounded-2xl border border-destructive/40 bg-destructive/5 p-3.5">
               <IndianRupee className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
               <p className="text-xs text-muted-foreground">
                 Commitment is{" "}
-                <b className="text-foreground">{formatCurrency(summary.cost.varianceValue)}</b> over
-                the BOQ budget for this project.
+                <b className="text-foreground">{shortValue(balance)}</b> over
+                the BOQ value of this project.
               </p>
             </div>
           ) : null}

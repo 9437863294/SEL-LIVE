@@ -1,49 +1,44 @@
 "use client";
 
-import * as React from "react";
+/**
+ * A purchase order on paper. `?copy=vendor` is the copy sent to the vendor; without it, the copy
+ * signed inside the company, with the budget price beside every rate.
+ *
+ * Outside the Project Management layout, so it brings the open-project scope itself. It shows rates
+ * and budget prices, so it answers to the same right as the purchase order register.
+ */
+
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Skeleton } from "@/components/ui/skeleton";
-import { SignatureBlock } from "@/components/shared/company-letterhead";
-import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { useAuthorization } from "@/hooks/useAuthorization";
+import { FileSearch } from "lucide-react";
+import { PrintSheet } from "@/components/indent/print-sheet";
+import { usePrintOnce } from "@/components/indent/use-print-once";
+import { useProjectData } from "@/components/indent/use-project-data";
+import { loadPoPrint } from "@/components/po/load-po-record";
+import { replaceQuery } from "@/components/po/po-address";
+import { PoPageShell } from "@/components/po/po-page-shell";
+import { PoApprovalCopy, PoVendorCopy } from "@/components/po/po-print-copies";
+import { PoScreen } from "@/components/po/po-screen";
+import { useProjectManagementPoContext, type PmPoContextState } from "@/components/po/use-po-host-context";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
 import { PmProjectScopeProvider } from "@/components/project-management/pm-project-scope-provider";
-import { PO_COLLECTION, formatCurrency, formatQuantity, toNumber, type PurchaseOrder } from "@/lib/purchase-orders";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useCompanyProfile } from "@/hooks/use-company-profile";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import {
+  companyGstins,
+  gstinsForOrder,
+  poCopyStanding,
+  profileForCopy,
+  projectGstin,
+  vendorCopyGaps,
+  type PoCopy,
+} from "@/lib/project-management-po-print";
+import { PO_PERMISSION_RESOURCE } from "@/lib/purchase-orders";
 
-const formatDateSafe = (value?: string) => {
-  if (!value) return "N/A";
-  const date = new Date(`${value}T00:00:00`);
-  return Number.isNaN(date.getTime())
-    ? value
-    : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-};
-
-const PrintableStyles = () => (
-  <style>{`
-    @media print {
-      @page { size: A4 portrait; margin: 0; }
-      html, body {
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
-        margin: 0;
-        padding: 0;
-        background: #fff !important;
-      }
-      #printable-sheet { padding: 10mm; width: 210mm; box-sizing: border-box; }
-      table { width: 100%; border-collapse: collapse; border: 1px solid #000; page-break-inside: auto; }
-      tr { page-break-inside: avoid; page-break-after: auto; }
-      thead { display: table-header-group; }
-      th, td { border: 1px solid #000; padding: 2px 4px; vertical-align: top; font-size: 9pt; }
-      th { font-weight: bold; text-align: center; }
-      .no-print { display: none !important; }
-      .signatures { page-break-inside: avoid; }
-    }
-  `}</style>
-);
-
-/** Outside the Project Management layout, so it brings the open-project scope itself. */
 export default function PrintPurchaseOrderPage() {
   return (
     <PmProjectScopeProvider>
@@ -53,198 +48,200 @@ export default function PrintPurchaseOrderPage() {
 }
 
 function PrintPurchaseOrder() {
-  const { poId } = useParams() as { poId: string };
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  // The print shows the order and the BOQ budget prices beside it, so it answers to the same
-  // right as the purchase order register. It used to need only a signed-in session.
+  const poId = String(useParams()?.poId ?? "");
+  const mappingId = useSearchParams()?.get("project") ?? "";
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const canView = !isAuthLoading && can("View", "Project Management.Purchase Orders");
+  const project = useProjectManagementPoContext(mappingId);
 
-  const [po, setPo] = useState<PurchaseOrder | null>(null);
-  const [projectName, setProjectName] = useState("");
-  const [budgetPriceByBoqItemId, setBudgetPriceByBoqItemId] = useState<Map<string, number>>(new Map());
-  const [boqSlNoByBoqItemId, setBoqSlNoByBoqItemId] = useState<Map<string, string>>(new Map());
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState("");
+  return (
+    <PoScreen
+      header={null}
+      isAuthLoading={isAuthLoading}
+      allowed={can("View", PO_PERMISSION_RESOURCE)}
+      what="view purchase orders"
+      project={project}
+      skeleton={<PaperSkeleton />}
+    >
+      <PrintedOrder key={`${mappingId}/${poId}`} poId={poId} project={project} />
+    </PoScreen>
+  );
+}
 
+function PaperSkeleton() {
+  return (
+    <div role="status" aria-label="Loading">
+      <Skeleton className="mx-auto h-[80vh] w-full max-w-[210mm]" />
+    </div>
+  );
+}
+
+const COPIES: Array<{ value: PoCopy; label: string }> = [
+  { value: "vendor", label: "For the vendor" },
+  { value: "approval", label: "For approval, with budget" },
+];
+
+function PrintedOrder({
+  poId,
+  project: { context, projectName, globalProjectName },
+}: {
+  poId: string;
+  project: PmPoContextState;
+}) {
+  const searchParams = useSearchParams();
+  const copy: PoCopy = searchParams?.get("copy") === "vendor" ? "vendor" : "approval";
+  const [openedAs] = useState(copy);
+  const [pickedGstin, setPickedGstin] = useState("");
+  const { profile, loading: isProfileLoading } = useCompanyProfile();
+
+  const projectId = context.globalProjectId;
+  const { data, error, isReloading, reload } = useProjectData(`${projectId}/${poId}`, async () => ({
+    record: await loadPoPrint(projectId, poId),
+  }));
+  const record = data?.record ?? null;
+
+  const gstins = record ? gstinsForOrder(record.registrations, profile, record.po.billToGstin) : [];
+  // The order's own, when it names one.
+  const gstin =
+    pickedGstin ||
+    (record ? record.po.billToGstin?.trim() || projectGstin(record.registrations, profile, projectId) : "");
+  const billedTo = gstins.find((entry) => entry.gstin === gstin) ?? null;
+  const isReady = Boolean(record) && !isProfileLoading;
+  const isVendorCopy = copy === "vendor";
+  const isVendorUnread = isVendorCopy && Boolean(record?.vendorFailed);
+  const gaps =
+    record && isReady && isVendorCopy && !isVendorUnread
+      ? vendorCopyGaps({
+          po: record.po,
+          vendor: record.vendor,
+          companyGstin: gstin,
+          liveGstins: companyGstins(record.registrations, profile).map((entry) => entry.gstin),
+        })
+      : [];
+
+  // The name a PDF is saved under.
+  const title = record
+    ? `${record.po.poNumber || "Purchase order"} ${isVendorCopy ? record.po.vendorName : "internal copy"}`
+    : "";
   useEffect(() => {
-    if (isAuthLoading) return;
-    const load = async () => {
-      if (!canView) {
-        setIsLoading(false);
-        setError("You do not have permission to view purchase orders.");
-        return;
-      }
-      if (!mappingId || !poId) {
-        setIsLoading(false);
-        setError("Missing project or purchase order.");
-        return;
-      }
-      setIsLoading(true);
-      setError("");
-      try {
-        const mappingSnapshot = await getDoc(doc(db, "projectManagementProjects", mappingId));
-        if (!mappingSnapshot.exists()) throw new Error("Project mapping not found.");
-        const mapping = mappingSnapshot.data() as {
-          globalProjectId?: string;
-          globalProjectName?: string;
-          projectName?: string;
-        };
-        if (!mapping.globalProjectId) throw new Error("Global project is not mapped.");
+    if (title) document.title = title;
+  }, [title]);
+  // Only the copy that was asked for opens the print dialog by itself, and only when it has nothing
+  // to put right first.
+  usePrintOnce(isReady && copy === openedAs && !isVendorUnread && !gaps.length, title);
 
-        const [poSnapshot, projectSnapshot, boqSnapshot] = await Promise.all([
-          getDoc(doc(db, "projects", mapping.globalProjectId, PO_COLLECTION, poId)),
-          getDoc(doc(db, "projects", mapping.globalProjectId)),
-          getDocs(collection(db, "projects", mapping.globalProjectId, "boqItems")),
-        ]);
-        if (!poSnapshot.exists()) throw new Error("Purchase order not found.");
-
-        setPo({ id: poSnapshot.id, ...poSnapshot.data() } as PurchaseOrder);
-        setProjectName(
-          (projectSnapshot.data()?.projectName as string | undefined) ?? mapping.globalProjectName ?? mapping.projectName ?? "",
-        );
-        setBudgetPriceByBoqItemId(
-          new Map(
-            boqSnapshot.docs.map((d) => [d.id, toNumber((d.data() as Record<string, unknown>)["Budget Price"])]),
-          ),
-        );
-        setBoqSlNoByBoqItemId(
-          new Map(
-            boqSnapshot.docs.map((d) => [d.id, String((d.data() as Record<string, unknown>)["BOQ SL No"] ?? "")]),
-          ),
-        );
-      } catch (err) {
-        console.error(err);
-        setError(err instanceof Error ? err.message : "Failed to load purchase order.");
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    void load();
-  }, [canView, isAuthLoading, mappingId, poId]);
-
-  useEffect(() => {
-    if (!isLoading && po) {
-      const id = setTimeout(() => {
-        if (typeof window !== "undefined") window.print();
-      }, 500);
-      return () => clearTimeout(id);
-    }
-  }, [isLoading, po]);
-
-  if (isLoading || isAuthLoading) {
+  if (!record || !isReady) {
     return (
-      <div className="p-8">
-        <Skeleton className="h-[80vh]" />
-      </div>
+      <PoPageShell>
+        {error ? (
+          <PmLoadError
+            message={`The purchase order could not be loaded. ${error}`}
+            onRetry={reload}
+            retrying={isReloading}
+          />
+        ) : data && !record ? (
+          <PmStateCard
+            icon={FileSearch}
+            title="Purchase order not found"
+            text="It may have been deleted, or it belongs to another project."
+          />
+        ) : (
+          <PaperSkeleton />
+        )}
+      </PoPageShell>
     );
   }
 
-  if (error || !po) {
-    return <div className="p-8">{error || "Purchase order not found."}</div>;
-  }
-
-  const totalBudgetPrice = (po.items ?? []).reduce((sum, item) => {
-    const budgetPrice = item.boqItemId ? budgetPriceByBoqItemId.get(item.boqItemId) ?? 0 : 0;
-    return sum + budgetPrice * item.qty;
-  }, 0);
-  const variance = totalBudgetPrice - po.totalAmount;
+  const shownProject = record.projectName || globalProjectName || projectName;
+  const printedProfile = profileForCopy(profile, billedTo, poCopyStanding(record.po) ? record.po.status : "");
 
   return (
-    <>
-      <PrintableStyles />
-      <div className="bg-white">
-        <div id="printable-sheet">
-          <div className="text-center">
-            <h1 className="text-lg font-extrabold">PURCHASE ORDER</h1>
-          </div>
-
-          <div className="mb-2 mt-4 space-y-1 border border-black p-2 text-[9pt]">
-            <div className="flex justify-between">
-              <span><strong>PO Number:</strong> {po.poNumber}</span>
-              <span><strong>PO Date:</strong> {formatDateSafe(po.poDate)}</span>
+    <PrintSheet
+      orientation={isVendorCopy ? "portrait" : "landscape"}
+      controls={
+        <>
+          <Choice
+            id="po-print-copy"
+            label="Copy"
+            value={copy}
+            options={COPIES}
+            onChange={(value) => {
+              const query = new URLSearchParams(searchParams?.toString());
+              if (value === "vendor") query.set("copy", "vendor");
+              else query.delete("copy");
+              replaceQuery(query.toString());
+            }}
+          />
+          {isVendorCopy && gstins.length > 1 ? (
+            <Choice
+              id="po-print-gstin"
+              label="Billed to"
+              value={gstin}
+              options={gstins.map((entry) => ({ value: entry.gstin, label: `${entry.label}: ${entry.gstin}` }))}
+              onChange={setPickedGstin}
+            />
+          ) : null}
+          {isVendorUnread ? (
+            <div role="alert" className="order-last flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-sm text-amber-800">
+              The vendor&apos;s address and GSTIN could not be read, so they are missing from this copy.
+              <Button type="button" variant="outline" size="sm" disabled={isReloading} onClick={reload}>
+                {isReloading ? "Reading…" : "Try again"}
+              </Button>
             </div>
-            <p><strong>Project:</strong> {projectName || "N/A"}</p>
-            <p><strong>Vendor:</strong> {po.vendorName}{po.vendorCode ? ` (${po.vendorCode})` : ""}</p>
-            <div className="flex justify-between">
-              <span><strong>Delivery Start:</strong> {formatDateSafe(po.startDate)}</span>
-              <span><strong>Delivery End:</strong> {formatDateSafe(po.endDate)}</span>
-            </div>
-          </div>
+          ) : null}
+          {gaps.length ? (
+            <ul className="order-last basis-full space-y-0.5 text-sm text-amber-800" aria-label="Before you send it">
+              {gaps.map((gap) => (
+                <li key={gap}>{gap}</li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      }
+    >
+      {isVendorCopy ? (
+        <PoVendorCopy
+          record={record}
+          projectName={shownProject}
+          profile={printedProfile}
+          billedTo={billedTo}
+        />
+      ) : (
+        <PoApprovalCopy record={record} projectName={shownProject} profile={printedProfile} />
+      )}
+    </PrintSheet>
+  );
+}
 
-          <div className="overflow-x-auto border border-black">
-            <Table className="w-full table-auto text-[8pt]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="border-black text-center">Sl. No.</TableHead>
-                  <TableHead className="border-black text-center">BOQ SL No</TableHead>
-                  <TableHead className="border-black text-center">Description</TableHead>
-                  <TableHead className="border-black text-center">Unit</TableHead>
-                  <TableHead className="border-black text-center">Qty</TableHead>
-                  <TableHead className="border-black text-center">Rate</TableHead>
-                  <TableHead className="border-black text-center">Amount</TableHead>
-                  <TableHead className="border-black text-center">Budget Price</TableHead>
-                  <TableHead className="border-black text-center">Total Budget Price</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(po.items ?? []).map((item, index) => {
-                  const budgetPrice = item.boqItemId ? budgetPriceByBoqItemId.get(item.boqItemId) ?? 0 : 0;
-                  const boqSlNo = item.boqItemId ? boqSlNoByBoqItemId.get(item.boqItemId) : "";
-                  return (
-                    <TableRow key={index}>
-                      <TableCell className="text-center border-black">{index + 1}</TableCell>
-                      <TableCell className="text-center border-black">{boqSlNo || "—"}</TableCell>
-                      <TableCell className="border-black">{item.description}</TableCell>
-                      <TableCell className="text-center border-black">{item.unit || "—"}</TableCell>
-                      <TableCell className="text-right border-black">{formatQuantity(item.qty)}</TableCell>
-                      <TableCell className="text-right border-black">{formatCurrency(item.rate)}</TableCell>
-                      <TableCell className="text-right border-black">{formatCurrency(item.amount)}</TableCell>
-                      <TableCell className="text-right border-black">{formatCurrency(budgetPrice)}</TableCell>
-                      <TableCell className="text-right border-black">{formatCurrency(budgetPrice * item.qty)}</TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-
-          <div className="mt-2 flex justify-end">
-            <div className="w-1/2 text-[9pt]">
-              <Table>
-                <TableBody>
-                  <TableRow>
-                    <TableCell className="font-bold">Total Amount</TableCell>
-                    <TableCell className="text-right font-bold">{formatCurrency(po.totalAmount)}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Total Budget Price</TableCell>
-                    <TableCell className="text-right">{formatCurrency(totalBudgetPrice)}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className={variance >= 0 ? "text-emerald-700" : "text-red-600"}>
-                      {variance >= 0 ? "Savings" : "Overrun"}
-                    </TableCell>
-                    <TableCell className={`text-right ${variance >= 0 ? "text-emerald-700" : "text-red-600"}`}>
-                      {formatCurrency(Math.abs(variance))}
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </div>
-          </div>
-
-          {po.terms && (
-            <div className="mt-2 border border-black p-2 text-[9pt]">
-              <strong>Terms / Remarks:</strong> {po.terms}
-            </div>
-          )}
-
-          {/* Prepared / Checked / Approved, or the captions set in Settings › Company Profile. */}
-          <SignatureBlock className="signatures mt-16 px-4" />
-        </div>
-      </div>
-    </>
+function Choice({
+  id,
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  options: Array<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <Label htmlFor={id} className="shrink-0">
+        {label}
+      </Label>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger id={id} className="w-72 min-w-0 max-w-full text-left">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }

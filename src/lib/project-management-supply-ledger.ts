@@ -205,12 +205,35 @@ export interface SupplyDoc {
   /** Stage-specific fields kept in one bag rather than four record types. */
   meta?: Record<string, unknown>;
   remarks?: string;
+  /** Who cancelled what was still open, when and why. A document can keep accepted lines. */
+  cancelledAt?: unknown;
+  cancelledBy?: string;
+  cancelledByName?: string;
+  cancelRemarks?: string;
+  /** An MDCC whose client moved its last valid day: every move, oldest first. */
+  validityChanges?: SupplyValidityChange[];
+  /** Who last took a recorded outcome back, when and why. */
+  reopenedAt?: unknown;
+  reopenedBy?: string;
+  reopenedByName?: string;
+  reopenReason?: string;
   createdAt?: unknown;
   createdBy?: string;
   createdByName?: string;
   updatedAt?: unknown;
   updatedBy?: string;
   updatedByName?: string;
+}
+
+/** One change of an MDCC's valid-until date. Dates are `YYYY-MM-DD`, either may be empty. */
+export interface SupplyValidityChange {
+  from: string;
+  to: string;
+  remark: string;
+  /** When it was changed, as an ISO time: an array cannot hold a server timestamp. */
+  at: string;
+  by: string;
+  byName: string;
 }
 
 export interface SupplyDocItem {
@@ -242,6 +265,20 @@ export interface SupplyDocItem {
   shortQty?: number;
   damagedQty?: number;
   remarks?: string;
+  /** What was recorded before the outcome was taken back; the form for the new one starts from it. */
+  previousOutcome?: SupplyPreviousOutcome;
+}
+
+/** An outcome that was taken back, kept on its line. */
+export interface SupplyPreviousOutcome {
+  acceptedQty: number;
+  shortQty?: number;
+  damagedQty?: number;
+  observations?: PunchItem[];
+  serials?: string[];
+  remarks?: string;
+  /** The date the outcome carried. */
+  decidedDate?: string;
 }
 
 /** A PO line at one stage, with the ceiling already resolved. */
@@ -271,6 +308,8 @@ export interface SupplyLedger {
   orderedQty: number;
   /** The ceiling handed down by the stage above. */
   upstreamQty: number;
+  /** Set when the line skips inspection, so a refusal names the stage it really waits for. */
+  directPath?: true;
   /** Σ accepted quantity. This is what the next stage may present. */
   acceptedQty: number;
   /** Σ presented quantity on open, undecided items. */
@@ -311,21 +350,34 @@ export const generateSupplyDocNumber = (
   `${supplyStage(stage).numberPrefix}-${docDate.replace(/-/g, "")}-${docId.slice(0, 5).toUpperCase()}`;
 
 /**
+ * The stage a line's ceiling comes from.
+ *
+ * The picker, the save and every refusal ask here. A direct-path line takes the stage's
+ * `directUpstream` where one is defined, which is what lets a box of bolts dispatch without a
+ * client certificate; asked apart, the picker could offer what the save then refuses.
+ */
+export function supplyUpstreamSource(
+  stage: SupplyLedgerStage,
+  options: { directPath?: boolean } = {},
+): UpstreamSource {
+  const definition = supplyStage(stage);
+  return options.directPath && definition.directUpstream
+    ? definition.directUpstream
+    : definition.upstream;
+}
+
+/**
  * The ceiling for one PO line at one stage, given every upstream stage's accepted quantity.
  *
  * `upstreamQtys` is keyed by source, so a caller assembles it once per line from the MC,
- * Inspection and earlier supply ledgers. A direct-path line takes the stage's `directUpstream`
- * where one is defined, which is what lets a box of bolts dispatch without a client certificate.
+ * Inspection and earlier supply ledgers. See `supplyUpstreamSource` for which one is read.
  */
 export function resolveUpstreamQty(
   stage: SupplyLedgerStage,
   upstreamQtys: Partial<Record<UpstreamSource, number>>,
   options: { directPath?: boolean } = {},
 ): number {
-  const definition = supplyStage(stage);
-  const source =
-    options.directPath && definition.directUpstream ? definition.directUpstream : definition.upstream;
-  return Math.max(0, round3(num(upstreamQtys[source])));
+  return Math.max(0, round3(num(upstreamQtys[supplyUpstreamSource(stage, options)])));
 }
 
 /** Rejected quantity on a decided item. Derived, never stored. */
@@ -340,11 +392,14 @@ function classifySupplyItem(
   item: Pick<SupplyDocItem, "status">,
   doc: Pick<SupplyDoc, "status">,
 ): "decided" | "reserved" | "draft" | "void" {
-  if (VOID_DOC_STATUSES.has(doc.status)) return "void";
   if (item.status === "Cancelled") return "void";
   // Accepted and Rejected are one case: the accepted part consumes ceiling and the remainder
   // returns. A Rejected item is simply one where nothing was accepted.
+  //
+  // Asked before the document's own status: material that was cleared, sent or received stays so
+  // when the rest of its document is cancelled, and the stored balance keeps counting it.
   if (item.status === "Accepted" || item.status === "Rejected") return "decided";
+  if (VOID_DOC_STATUSES.has(doc.status)) return "void";
   if (doc.status === "Draft") return "draft";
   if (RESERVING_DOC_STATUSES.has(doc.status)) return "reserved";
   // A completed document with a still-pending item shouldn't occur, but holding the quantity is
@@ -409,6 +464,7 @@ export function buildSupplyLedger(
     unit: line.unit,
     orderedQty: round3(num(line.orderedQty)),
     upstreamQty,
+    ...(line.directPath ? { directPath: true as const } : {}),
     acceptedQty,
     inFlightQty,
     rejectedQty,
@@ -465,6 +521,7 @@ const UPSTREAM_LABELS: Record<UpstreamSource, string> = {
   grn: "GRN",
 };
 
+/** `directPath` is the ledger's own answer unless the caller says otherwise. */
 export function validatePresentedQty(
   stage: SupplyLedgerStage,
   requestedQty: number,
@@ -477,10 +534,9 @@ export function validatePresentedQty(
     return { ok: false, message: `${definition.presentedLabel} quantity must be greater than zero.` };
   }
   if (ledger.awaitingUpstream) {
-    const source =
-      options.directPath && definition.directUpstream
-        ? definition.directUpstream
-        : definition.upstream;
+    const source = supplyUpstreamSource(stage, {
+      directPath: options.directPath ?? ledger.directPath,
+    });
     return {
       ok: false,
       message: `${ledger.poNumber} · ${ledger.itemDescription} has no ${UPSTREAM_LABELS[source]} quantity yet, so nothing can go on a ${definition.docNoun}.`,
@@ -610,6 +666,30 @@ export function deriveSupplyDocStatus(
   return "Partially Completed";
 }
 
+/** Whether an outcome was recorded for a line. A line that was refused in full has one too. */
+export const isDecidedSupplyItem = (item: Pick<SupplyDocItem, "status">): boolean =>
+  item.status === "Accepted" || item.status === "Rejected";
+
+/**
+ * Documents as they read today, whatever an earlier version of the screens stored.
+ *
+ * Cancelling a partly recorded document used to mark the whole of it "Cancelled", although its
+ * recorded lines still count, in the ledger and in the stored balance. Such a document reads as
+ * "Completed": every line it kept has an outcome. Nothing is written, and a document that needs
+ * no correction comes back as the same object.
+ */
+export function settleSupplyDocs<Doc extends Pick<SupplyDoc, "id" | "status">>(
+  docs: readonly Doc[],
+  items: readonly Pick<SupplyDocItem, "docId" | "status">[],
+): Doc[] {
+  const decided = new Set(items.filter(isDecidedSupplyItem).map((item) => item.docId));
+  return docs.map((doc) =>
+    VOID_DOC_STATUSES.has(doc.status) && decided.has(doc.id)
+      ? { ...doc, status: "Completed" as const }
+      : doc,
+  );
+}
+
 /* ── Per-item view figures ──────────────────────────────────────────────────────────────────── */
 
 export interface SupplyItemView {
@@ -682,6 +762,7 @@ export function checkSupplyBalance(
   requestedQty: number,
   upstreamQty: number,
   balance: SupplyPoLineBalance | null,
+  options: { directPath?: boolean } = {},
 ): QtyCheck {
   const definition = supplyStage(stage);
   const accepted = balance ? num(balance.acceptedQty) : 0;
@@ -695,7 +776,7 @@ export function checkSupplyBalance(
   if (upstreamQty <= EPSILON) {
     return {
       ok: false,
-      message: `No ${UPSTREAM_LABELS[definition.upstream]} quantity remains for this line, so nothing can go on a ${definition.docNoun}.`,
+      message: `No ${UPSTREAM_LABELS[supplyUpstreamSource(stage, options)]} quantity remains for this line, so nothing can go on a ${definition.docNoun}.`,
     };
   }
   if (qty > available + EPSILON) {

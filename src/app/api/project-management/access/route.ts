@@ -3,9 +3,10 @@
  *
  *   GET  — everybody's Project Management rights, by entry, and those they hold from elsewhere.
  *          Needs Project Management › Access › View (or Manage), held app-wide.
- *   POST — { userId, entries, reason? }: replace one person's Project Management rights.
+ *   POST — { userId, entries, reason?, expected? }: replace one person's Project Management rights.
  *          Needs Access › Manage app-wide; refused for the caller's own access; a removal
- *          needs a reason.
+ *          needs a reason. With `expected`, the entries the editor started from, it answers 409
+ *          and saves nothing when they are no longer what is stored.
  *
  * See `src/lib/project-management-access-server.ts`.
  */
@@ -36,6 +37,7 @@ export async function POST(request: Request) {
       userId: body.userId,
       entries: body.entries,
       reason: body.reason,
+      expected: body.expected,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {

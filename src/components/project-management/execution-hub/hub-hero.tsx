@@ -18,6 +18,7 @@ import { ArrowLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { HeroBand } from "@/components/project-management/hero-band";
 import { cn } from "@/lib/utils";
 import {
   EXECUTION_HUB_THEMES,
@@ -61,6 +62,119 @@ export function HubHero({ scope, mappingId, projectName, headline, isLoading }: 
       hot: headline.openMeasurementCount > 0,
     },
   ];
+
+  // On the band the tiles are solid; on Erection's light hero they stay translucent.
+  const tile = scope === "Civil" ? "bg-card" : "bg-card/80 backdrop-blur-sm";
+
+  const figures = (
+    <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div className={cn("col-span-2 flex items-center gap-3 rounded-2xl border border-border/50 p-3.5 lg:col-span-1", tile)}>
+        {isLoading ? (
+          <Skeleton className="h-[68px] w-[68px] shrink-0 rounded-full" />
+        ) : (
+          <svg
+            viewBox="0 0 64 64"
+            className="h-[68px] w-[68px] shrink-0"
+            role="img"
+            aria-label={`Physical progress ${formatHubPct(headline.actualPct)}`}
+          >
+            <defs>
+              <linearGradient id={ringId} x1="0" x2="1">
+                <stop offset="0" stopColor={theme.ring[0]} />
+                <stop offset="0.5" stopColor={theme.ring[1]} />
+                <stop offset="1" stopColor={theme.ring[2]} />
+              </linearGradient>
+            </defs>
+            <circle cx="32" cy="32" r={RING_RADIUS} fill="none" stroke="hsl(var(--muted))" strokeWidth="6" />
+            <circle
+              cx="32"
+              cy="32"
+              r={RING_RADIUS}
+              fill="none"
+              stroke={`url(#${ringId})`}
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray={`${(clampPct(headline.actualPct) / 100) * RING_LENGTH} ${RING_LENGTH}`}
+              transform="rotate(-90 32 32)"
+            />
+            <text x="32" y="36" textAnchor="middle" className="fill-foreground text-[14px] font-bold">
+              {formatHubPct(headline.actualPct)}
+            </text>
+          </svg>
+        )}
+        <div className="min-w-0">
+          <p className="text-sm font-bold leading-tight">Physical progress</p>
+          <p className="text-[11.5px] leading-snug text-muted-foreground">
+            Plan for today: {formatHubPct(headline.plannedToDatePct)}
+          </p>
+          {isLoading || headline.gapPoints === null ? null : (
+            <p
+              className={cn(
+                "text-[11.5px] font-bold",
+                headline.gapPoints < 0 ? "text-amber-600" : "text-emerald-600",
+              )}
+            >
+              {headline.gapPoints < 0
+                ? `${formatHubQty(Math.abs(headline.gapPoints))} pts behind`
+                : headline.gapPoints > 0
+                  ? `${formatHubQty(headline.gapPoints)} pts ahead`
+                  : "On plan"}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {kpis.map((kpi, index) => (
+        <div
+          key={kpi.label}
+          className={cn(
+            "min-w-0 rounded-2xl border border-border/50 px-3.5 py-2.5 lg:min-w-[130px]",
+            tile,
+            // Three tiles under a full-width ring: the third takes a whole row on phones.
+            index === kpis.length - 1 && "col-span-2 lg:col-span-1",
+          )}
+        >
+          <p className="truncate text-[11.5px] font-bold text-muted-foreground" title={kpi.label}>
+            {kpi.label}
+          </p>
+          {isLoading ? (
+            <Skeleton className="my-1 h-6 w-20" />
+          ) : (
+            <p
+              className={cn(
+                "truncate text-xl font-extrabold leading-tight tracking-tight tabular-nums",
+                kpi.hot && "text-amber-600",
+              )}
+              title={kpi.value}
+            >
+              {kpi.value}
+            </p>
+          )}
+          <p className="truncate text-[11.5px] font-medium text-muted-foreground" title={kpi.detail}>
+            {kpi.detail}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+
+  // Civil sits on the module's band like every other screen. Erection keeps this hero as it was
+  // (the user asked for no change there, 2026-12-23).
+  if (scope === "Civil") {
+    return (
+      <HeroBand
+        back={back}
+        icon={Icon}
+        crumbs={[
+          { label: "Project Management", href: "/project-management" },
+          { label: projectName || "Project", href: projectHref },
+        ]}
+        title={theme.title}
+      >
+        <div className="text-foreground">{figures}</div>
+      </HeroBand>
+    );
+  }
 
   return (
     <section className="relative isolate overflow-hidden rounded-3xl border border-border/50 bg-card/60 shadow-sm">
@@ -135,94 +249,7 @@ export function HubHero({ scope, mappingId, projectName, headline, isLoading }: 
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-          <div className="col-span-2 flex items-center gap-3 rounded-2xl border border-border/50 bg-card/80 p-3.5 backdrop-blur-sm lg:col-span-1">
-            {isLoading ? (
-              <Skeleton className="h-[68px] w-[68px] shrink-0 rounded-full" />
-            ) : (
-              <svg
-                viewBox="0 0 64 64"
-                className="h-[68px] w-[68px] shrink-0"
-                role="img"
-                aria-label={`Physical progress ${formatHubPct(headline.actualPct)}`}
-              >
-                <defs>
-                  <linearGradient id={ringId} x1="0" x2="1">
-                    <stop offset="0" stopColor={theme.ring[0]} />
-                    <stop offset="0.5" stopColor={theme.ring[1]} />
-                    <stop offset="1" stopColor={theme.ring[2]} />
-                  </linearGradient>
-                </defs>
-                <circle cx="32" cy="32" r={RING_RADIUS} fill="none" stroke="hsl(var(--muted))" strokeWidth="6" />
-                <circle
-                  cx="32"
-                  cy="32"
-                  r={RING_RADIUS}
-                  fill="none"
-                  stroke={`url(#${ringId})`}
-                  strokeWidth="6"
-                  strokeLinecap="round"
-                  strokeDasharray={`${(clampPct(headline.actualPct) / 100) * RING_LENGTH} ${RING_LENGTH}`}
-                  transform="rotate(-90 32 32)"
-                />
-                <text x="32" y="36" textAnchor="middle" className="fill-foreground text-[14px] font-bold">
-                  {formatHubPct(headline.actualPct)}
-                </text>
-              </svg>
-            )}
-            <div className="min-w-0">
-              <p className="text-sm font-bold leading-tight">Physical progress</p>
-              <p className="text-[11.5px] leading-snug text-muted-foreground">
-                Plan for today: {formatHubPct(headline.plannedToDatePct)}
-              </p>
-              {isLoading || headline.gapPoints === null ? null : (
-                <p
-                  className={cn(
-                    "text-[11.5px] font-bold",
-                    headline.gapPoints < 0 ? "text-amber-600" : "text-emerald-600",
-                  )}
-                >
-                  {headline.gapPoints < 0
-                    ? `${formatHubQty(Math.abs(headline.gapPoints))} pts behind`
-                    : headline.gapPoints > 0
-                      ? `${formatHubQty(headline.gapPoints)} pts ahead`
-                      : "On plan"}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {kpis.map((kpi, index) => (
-            <div
-              key={kpi.label}
-              className={cn(
-                "min-w-0 rounded-2xl border border-border/50 bg-card/80 px-3.5 py-2.5 backdrop-blur-sm lg:min-w-[130px]",
-                // Three tiles under a full-width ring: the third takes a whole row on phones.
-                index === kpis.length - 1 && "col-span-2 lg:col-span-1",
-              )}
-            >
-              <p className="truncate text-[11.5px] font-bold text-muted-foreground" title={kpi.label}>
-                {kpi.label}
-              </p>
-              {isLoading ? (
-                <Skeleton className="my-1 h-6 w-20" />
-              ) : (
-                <p
-                  className={cn(
-                    "truncate text-xl font-extrabold leading-tight tracking-tight tabular-nums",
-                    kpi.hot && "text-amber-600",
-                  )}
-                  title={kpi.value}
-                >
-                  {kpi.value}
-                </p>
-              )}
-              <p className="truncate text-[11.5px] font-medium text-muted-foreground" title={kpi.detail}>
-                {kpi.detail}
-              </p>
-            </div>
-          ))}
-        </div>
+        {figures}
       </div>
     </section>
   );

@@ -28,6 +28,7 @@ import {
 } from 'react';
 import { Loader2, PanelLeftClose, PanelLeftOpen, ShieldAlert, type LucideIcon } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { onPlainClick } from '@/components/navigation/plain-click';
 import { ModuleBottomNav, type ModuleMoreLink, type ModuleNavTab } from '@/components/navigation/ModuleBottomNav';
 import { SidebarNavTooltip, useSidebarIconsOnly } from '@/components/navigation/use-sidebar-mode';
 import { ModuleMobileHeader } from '@/components/shared/page-header';
@@ -46,6 +47,8 @@ export type ModuleNavTone =
 export interface ModuleNavItem {
   id: string;
   label: string;
+  /** The name under its icon in the phone's bar, when `label` is too long for a ~50px slot. */
+  shortLabel?: string;
   href: string;
   icon?: LucideIcon;
   /**
@@ -58,6 +61,12 @@ export interface ModuleNavItem {
   visible?: boolean;
   /** A count or short tag after the label; `null`, `undefined`, `0` and `''` show nothing. */
   badge?: number | string | null;
+  /**
+   * For an item that switches what the page shows instead of leaving it: a plain click runs this,
+   * so nothing is fetched and nothing typed is lost. `href` still says where it leads, for a new
+   * tab. Give such an item its own `match` too, since the path does not tell it apart.
+   */
+  onSelect?: () => void;
   /** Sub-pages, listed under the item while it (or one of them) is the current page. */
   children?: ModuleNavItem[];
   /** The icon tile's colour. */
@@ -230,6 +239,7 @@ function NavLink({ item, active, collapsed }: { item: ModuleNavItem; active: boo
         data-tone={item.tone}
         aria-current={active ? 'page' : undefined}
         title={collapsed ? item.label : undefined}
+        onClick={onPlainClick(item.onSelect)}
       >
         {Icon && (
           <span data-slot="module-nav-icon" aria-hidden>
@@ -255,6 +265,7 @@ function ChildLinks({ items, activeIds }: { items: ModuleNavItem[]; activeIds: S
               href={child.href}
               data-slot={active ? 'module-nav-child module-nav-child-active' : 'module-nav-child'}
               aria-current={active ? 'page' : undefined}
+              onClick={onPlainClick(child.onSelect)}
             >
               <span data-slot="module-nav-label">{child.label}</span>
               {badge !== null && <span data-slot="module-nav-badge">{badge}</span>}
@@ -324,7 +335,18 @@ export function ModuleShell({
     const add = (items: ModuleNavItem[], group: string | undefined, inheritedIcon?: LucideIcon) => {
       for (const item of items) {
         const icon = item.icon ?? inheritedIcon;
-        if (icon) list.push({ href: item.href, label: item.label, icon, group, exact: first || item.match === 'exact' });
+        if (icon) {
+          list.push({
+            href: item.href,
+            label: item.label,
+            shortLabel: item.shortLabel,
+            icon,
+            group,
+            exact: first || item.match === 'exact',
+            match: typeof item.match === 'function' ? item.match : undefined,
+            onSelect: item.onSelect,
+          });
+        }
         first = false;
         if (item.children?.length) add(item.children, group, icon);
       }

@@ -1,45 +1,48 @@
 "use client";
 
 /**
- * Choosing what goes on an MVAC: one item at a time, or several at once.
+ * Choosing what goes on an MVAC: every item accepted at site and not yet on a certificate, whoever
+ * supplied it, one row for each ordered item with the GRNs that brought it.
  *
- * The same two controls Create JMC uses over the BOQ — a searchable picker in the row, and an
- * "add several" dialog — but over a different list. A JMC measures contract lines; an MVAC
- * accepts material that has actually arrived, so the list here is what **GRN has accepted and no
- * certificate has taken yet**, whoever supplied it, one row per purchase-order item with the GRNs
- * that delivered it named beside it.
- *
- * Lines already on the form are left out of both controls rather than shown and refused: the same
- * item on two rows would be checked against the balance twice and pass twice, which is how a
- * register ends up over-accepted.
- *
- * Presentation only — the candidate list and the balance rules come from
- * `project-management-mvac-dashboard.ts`.
+ * An item that cannot be chosen is one filter away, with its reason: somebody looking for material
+ * they can see on the ground has to be able to find out why it is not offered.
  */
 
 import { useMemo, useState } from "react";
-import { ArrowUpDown, Check, Search, Truck } from "lucide-react";
+import { PackageSearch, Truck } from "lucide-react";
+import { formatIsoDate } from "@/lib/iso-date";
+import { qtyWithUnit } from "@/lib/project-management-mc-register";
+import type { MvacGrnSource } from "@/lib/project-management-mvac-dashboard";
+import {
+  filterMvacLines,
+  mvacLineRefusal,
+  type MvacLine,
+  type MvacLineFilters,
+  type MvacLineView,
+} from "@/lib/project-management-mvac-lines";
+import { supplyVendorChoices } from "@/lib/project-management-supply-register";
+import { formatQuantity } from "@/lib/quantity-format";
+import { cn } from "@/lib/utils";
+import { CLOSE_TABLE } from "@/components/jmc/record-table";
+import {
+  PM_DIALOG,
+  PmDataList,
+  PmEmptyState,
+  type PmListColumn,
+} from "@/components/project-management/pm-shell";
+import { usePaging } from "@/components/project-management/use-paging";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { Pager } from "@/components/shared/pager";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
-import {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -47,360 +50,291 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  filterMvacCandidates,
-  formatMvacQty,
-  type MvacCandidateLine,
-} from "@/lib/project-management-mvac-dashboard";
-import { cn } from "@/lib/utils";
 
-/** The GRN numbers behind a line, as a short list with the rest counted. */
+/** A Radix Select has no empty value, so "every vendor" needs one of its own. */
+const EVERY = "every";
+const NO_FILTERS: MvacLineFilters = { search: "", vendorKey: "", view: "available" };
+
+const count = (value: number) => value.toLocaleString("en-IN");
+const items = (value: number) => `${count(value)} ${value === 1 ? "item" : "items"}`;
+
+/** The GRNs that brought an item, the first few by number and the rest counted. */
 export function MvacGrnChips({
   grns,
   unit,
-  max = 3,
+  max = 2,
 }: {
-  grns: MvacCandidateLine["grns"];
+  grns: readonly MvacGrnSource[];
   unit?: string;
   max?: number;
 }) {
-  if (grns.length === 0) {
-    return (
-      <span className="whitespace-nowrap text-[11px] font-semibold text-muted-foreground">
-        no GRN recorded
-      </span>
-    );
-  }
-
+  if (!grns.length) return <span className="text-muted-foreground">—</span>;
+  const said = (grn: MvacGrnSource) =>
+    `${grn.grnNumber}: ${qtyWithUnit(grn.qty, unit)}, ${formatIsoDate(grn.date)}`;
+  const rest = grns.slice(max);
   return (
     <span className="flex flex-wrap items-center gap-1">
-      {grns.slice(0, max).map((grn) => (
+      {grns.slice(0, max).map((grn, index) => (
         <span
-          key={`${grn.grnNumber}-${grn.date}`}
-          className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-extrabold"
-          title={`${formatMvacQty(grn.qty, unit)} accepted on ${grn.date || "an unrecorded date"}`}
+          key={`${index}-${grn.grnNumber}`}
+          className="inline-flex max-w-full items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-medium"
+          title={said(grn)}
         >
-          <Truck className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-          {grn.grnNumber}
+          <Truck className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="truncate">{grn.grnNumber}</span>
         </span>
       ))}
-      {grns.length > max ? (
-        <span className="text-[10.5px] font-bold text-muted-foreground">
-          +{grns.length - max}
+      {rest.length ? (
+        <span className="text-xs text-muted-foreground" title={rest.map(said).join("\n")}>
+          +{rest.length} more
         </span>
       ) : null}
     </span>
   );
 }
 
-/* ── One item, in a register row ────────────────────────────────────────────────────────────── */
-
-export function MvacItemSelector({
-  candidates,
-  selectedKey,
-  onSelect,
-  isLoading,
+export function MvacItemsDialog({
+  lines,
+  onForm,
+  onAdd,
+  onClose,
 }: {
-  /** Everything still available, including the line this row already holds. */
-  candidates: readonly MvacCandidateLine[];
-  selectedKey: string;
-  onSelect: (line: MvacCandidateLine | null) => void;
-  isLoading?: boolean;
+  /** Every ordered item, those that cannot be chosen included. */
+  lines: readonly MvacLine[];
+  /** The items already on the certificate. */
+  onForm: ReadonlySet<string>;
+  onAdd: (chosen: MvacLine[]) => void;
+  onClose: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
 
-  const selected = useMemo(
-    () => candidates.find((row) => row.key === selectedKey) ?? null,
-    [candidates, selectedKey],
-  );
+  const vendors = useMemo(() => supplyVendorChoices(lines), [lines]);
+  const shown = useMemo(() => filterMvacLines(lines, filters, onForm), [lines, filters, onForm]);
+  const paging = usePaging(shown);
+  const { onPage } = paging.pager;
 
-  const sorted = useMemo(() => {
-    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-    const direction = sortDirection === "asc" ? 1 : -1;
-    return [...candidates].sort(
-      (a, b) => collator.compare(a.itemDescription, b.itemDescription) * direction,
-    );
-  }, [candidates, sortDirection]);
+  const isFree = (line: MvacLine) => !mvacLineRefusal(line, onForm);
+  const free = shown.filter(isFree);
+  const areAllTicked = free.length > 0 && free.every((line) => ticked.has(line.id));
+  const chosen = lines.filter((line) => ticked.has(line.id) && isFree(line));
+  // A search that finds nothing to add says whether the item is there but cannot be chosen.
+  const refused =
+    filters.view === "available" && !shown.length
+      ? filterMvacLines(lines, { ...filters, view: "unavailable" }, onForm).length
+      : 0;
 
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          className="w-full justify-between"
-        >
-          <span className="truncate">{selected ? selected.itemDescription : "Select item..."}</span>
-          <Search className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-
-      {/* Capped to the viewport so a phone does not get a 700px panel hanging off its edge. */}
-      <PopoverContent
-        className="z-[99999] w-[min(760px,calc(100vw_-_1.5rem))] p-0"
-        side="bottom"
-        align="start"
-        sideOffset={4}
-        onOpenAutoFocus={(event) => event.preventDefault()}
-      >
-        <Command>
-          <CommandInput placeholder="Search by item, PO, vendor or GRN no..." />
-          <CommandList className="max-h-72 overflow-y-auto">
-            <CommandEmpty>
-              {isLoading ? "Loading..." : "Nothing left for joint acceptance."}
-            </CommandEmpty>
-            <CommandGroup>
-              <div className="flex items-center border-b px-4 py-2 text-xs font-medium text-muted-foreground sm:grid sm:grid-cols-[3fr_1.4fr_1.6fr_1fr]">
-                <button
-                  type="button"
-                  onClick={() => setSortDirection((current) => (current === "asc" ? "desc" : "asc"))}
-                  className="flex cursor-pointer select-none items-center gap-1 text-left"
-                  title="Sort by item"
-                >
-                  Item
-                  <ArrowUpDown
-                    className={cn(
-                      "h-3 w-3 transition-transform",
-                      sortDirection === "desc" && "rotate-180",
-                    )}
-                  />
-                </button>
-                <div className="hidden text-left sm:block">PO · Vendor</div>
-                <div className="hidden text-left sm:block">From GRN</div>
-                <div className="hidden text-right sm:block">Available</div>
-              </div>
-
-              {sorted.map((row) => {
-                const isSelected = row.key === selectedKey;
-                return (
-                  <CommandItem
-                    key={row.key}
-                    value={row.key}
-                    keywords={[
-                      row.itemDescription,
-                      row.poNumber,
-                      row.vendorName,
-                      ...row.grns.map((grn) => grn.grnNumber),
-                    ].filter(Boolean)}
-                    onSelect={(key) => {
-                      onSelect(candidates.find((entry) => entry.key === key) ?? null);
-                      setOpen(false);
-                    }}
-                    className={cn("px-2 py-2", isSelected && "bg-accent text-accent-foreground")}
-                  >
-                    <div className="grid w-full grid-cols-2 items-center gap-x-2 gap-y-0.5 sm:grid-cols-[3fr_1.4fr_1.6fr_1fr] sm:gap-2">
-                      <div className="col-span-2 flex items-center gap-2 truncate pr-2 text-sm font-medium sm:col-span-1">
-                        {isSelected ? (
-                          <Check className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-                        ) : null}
-                        <span className="truncate">{row.itemDescription}</span>
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {row.poNumber} · {row.vendorName}
-                      </div>
-                      <div className="text-xs">
-                        <MvacGrnChips grns={row.grns} unit={row.unit} max={2} />
-                      </div>
-                      <div className="text-right text-sm font-semibold tabular-nums">
-                        {formatMvacQty(row.availableQty, row.unit)}
-                      </div>
-                    </div>
-                  </CommandItem>
-                );
-              })}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/* ── Several at once ────────────────────────────────────────────────────────────────────────── */
-
-export function MvacGrnMultiSelectDialog({
-  isOpen,
-  onOpenChange,
-  candidates,
-  onConfirm,
-}: {
-  isOpen: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** Only what is still free — lines already on the form are not offered. */
-  candidates: readonly MvacCandidateLine[];
-  onConfirm: (lines: MvacCandidateLine[]) => void;
-}) {
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [query, setQuery] = useState("");
-  const [vendor, setVendor] = useState("all");
-
-  /*
-   * A fresh dialog each time it opens: last time's ticks and filters are not a draft anybody
-   * wants back. Adjusted during render rather than in an effect — the pattern React documents for
-   * "reset state when a prop changes" — so it costs no second pass.
-   */
-  const [wasOpen, setWasOpen] = useState(isOpen);
-  if (isOpen !== wasOpen) {
-    setWasOpen(isOpen);
-    if (isOpen) {
-      setSelected(new Set());
-      setQuery("");
-      setVendor("all");
-    }
-  }
-
-  const vendors = useMemo(
-    () => [...new Set(candidates.map((row) => row.vendorName))].sort(),
-    [candidates],
-  );
-
-  const shown = useMemo(() => {
-    const byText = filterMvacCandidates(candidates, query);
-    return vendor === "all" ? byText : byText.filter((row) => row.vendorName === vendor);
-  }, [candidates, query, vendor]);
-
-  const allShownChosen = shown.length > 0 && shown.every((row) => selected.has(row.key));
-
-  const toggle = (key: string, checked: boolean) =>
-    setSelected((current) => {
+  const filter = (change: Partial<MvacLineFilters>) => {
+    setFilters((current) => ({ ...current, ...change }));
+    onPage(1);
+  };
+  const tick = (wanted: readonly MvacLine[], isOn: boolean) =>
+    setTicked((current) => {
       const next = new Set(current);
-      if (checked) next.add(key);
-      else next.delete(key);
+      for (const line of wanted) {
+        if (isOn) next.add(line.id);
+        else next.delete(line.id);
+      }
       return next;
     });
+  const toggle = (line: MvacLine) => {
+    if (isFree(line)) tick([line], !ticked.has(line.id));
+  };
+
+  const columns: PmListColumn<MvacLine>[] = [
+    {
+      header: "Add",
+      className: "w-12",
+      mobile: "aside",
+      cell: (line) => (
+        // The whole row or card can be tapped; the box is what the keyboard reaches.
+        <Checkbox
+          checked={ticked.has(line.id) && isFree(line)}
+          disabled={!isFree(line)}
+          onClick={(event) => event.stopPropagation()}
+          onCheckedChange={() => toggle(line)}
+          aria-label={`Add ${line.ledger.itemDescription}, ${line.ledger.poNumber}`}
+          className="h-5 w-5 sm:h-4 sm:w-4"
+        />
+      ),
+    },
+    {
+      header: "Item",
+      mobile: "title",
+      cell: (line) => (
+        <span
+          className="block font-medium sm:line-clamp-2 sm:min-w-[12rem] sm:max-w-[22rem]"
+          title={line.ledger.itemDescription}
+        >
+          {line.ledger.itemDescription || "—"}
+        </span>
+      ),
+    },
+    {
+      header: "Purchase order",
+      className: "whitespace-nowrap",
+      cell: (line) => <span title={line.ledger.poNumber}>{line.ledger.poNumber || "—"}</span>,
+    },
+    {
+      header: "Vendor",
+      cell: (line) => (
+        <span className="block truncate sm:max-w-[10rem]" title={line.vendorName || undefined}>
+          {line.vendorName || "—"}
+        </span>
+      ),
+    },
+    { header: "From GRN", cell: (line) => <MvacGrnChips grns={line.grns} unit={line.ledger.unit} /> },
+    { header: "Unit", mobile: "omit", cell: (line) => line.ledger.unit || "—" },
+    {
+      header: "Received",
+      align: "right",
+      mobile: "omit",
+      cell: (line) => <span className="tabular-nums">{formatQuantity(line.ledger.upstreamQty)}</span>,
+    },
+    {
+      header: "Available",
+      align: "right",
+      cell: (line) => (
+        <span className="whitespace-nowrap font-semibold tabular-nums">
+          {formatQuantity(line.ledger.availableQty)}
+          <span className="font-normal sm:hidden"> {line.ledger.unit}</span>
+        </span>
+      ),
+    },
+    ...(filters.view === "available"
+      ? []
+      : [
+          {
+            header: "Why it cannot be added",
+            mobile: "footer",
+            cell: (line) => {
+              const reason = mvacLineRefusal(line, onForm);
+              return reason ? <span className="block text-sm sm:min-w-[12rem]">{reason}</span> : null;
+            },
+          } satisfies PmListColumn<MvacLine>,
+        ]),
+  ];
 
   return (
-    <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] w-[min(1000px,calc(100vw-1.5rem))] max-w-none flex-col gap-4">
-        <DialogHeader>
-          <DialogTitle>Add items from GRN</DialogTitle>
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent
+        className={cn(PM_DIALOG.contentTall, "xl:max-w-6xl")}
+        onInteractOutside={(event) => {
+          // A stray tap beside the dialog must not throw a long list of ticks away.
+          if (chosen.length) event.preventDefault();
+        }}
+      >
+        <DialogHeader className={PM_DIALOG.header}>
+          <DialogTitle>Add items</DialogTitle>
           <DialogDescription>
-            Everything received at site and not yet on a certificate. Any vendor — tick what this
-            MVAC covers.
+            Material accepted on a GRN and not yet on a certificate, from every vendor.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Item, PO, vendor or GRN no."
-            aria-label="Search what is available"
-            className="h-9 w-full sm:w-[280px]"
-          />
-          <Select value={vendor} onValueChange={setVendor}>
-            <SelectTrigger className="h-9 w-full text-left sm:w-[220px]">
-              <SelectValue placeholder="Every vendor" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Every vendor</SelectItem>
-              {vendors.map((name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <span className="ml-auto text-xs font-semibold text-muted-foreground">
-            {selected.size} selected · {shown.length} shown
-          </span>
-        </div>
-
-        {/* A native scroller, not ScrollArea: a wide table inside that wrapper loses its
-            scrollbars. */}
-        <div className="min-h-0 flex-1 overflow-auto rounded-lg border">
-          <table className="w-full min-w-[720px] text-sm">
-            <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
-              <tr className="text-left text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
-                <th className="w-10 p-2">
-                  <Checkbox
-                    checked={allShownChosen}
-                    aria-label="Select everything shown"
-                    onCheckedChange={(checked) =>
-                      setSelected((current) => {
-                        const next = new Set(current);
-                        for (const row of shown) {
-                          if (checked) next.add(row.key);
-                          else next.delete(row.key);
-                        }
-                        return next;
-                      })
-                    }
-                  />
-                </th>
-                <th className="p-2">Item</th>
-                <th className="p-2">PO · Vendor</th>
-                <th className="p-2">From GRN</th>
-                <th className="p-2 text-right">Received</th>
-                <th className="p-2 text-right">Available</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="p-8 text-center text-sm text-muted-foreground">
-                    {candidates.length === 0
-                      ? "Nothing is waiting for joint acceptance."
-                      : "Nothing matches that filter."}
-                  </td>
-                </tr>
-              ) : (
-                shown.map((row) => {
-                  const checked = selected.has(row.key);
-                  return (
-                    <tr
-                      key={row.key}
-                      className={cn(
-                        "border-t hover:bg-muted/40",
-                        checked && "bg-rose-50/60 dark:bg-rose-950/20",
-                      )}
-                    >
-                      <td className="p-2 align-top">
-                        <Checkbox
-                          checked={checked}
-                          aria-label={`Add ${row.itemDescription}`}
-                          onCheckedChange={(state) => toggle(row.key, state === true)}
-                        />
-                      </td>
-                      <td className="max-w-[280px] p-2 font-medium">
-                        <span className="block truncate" title={row.itemDescription}>
-                          {row.itemDescription}
-                        </span>
-                      </td>
-                      <td className="p-2 text-xs text-muted-foreground">
-                        {row.poNumber} · {row.vendorName}
-                      </td>
-                      <td className="p-2">
-                        <MvacGrnChips grns={row.grns} unit={row.unit} />
-                      </td>
-                      <td className="whitespace-nowrap p-2 text-right tabular-nums text-muted-foreground">
-                        {formatMvacQty(row.receivedQty, row.unit)}
-                      </td>
-                      <td className="whitespace-nowrap p-2 text-right font-semibold tabular-nums">
-                        {formatMvacQty(row.availableQty, row.unit)}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <DialogClose asChild>
-            <Button variant="outline">Cancel</Button>
-          </DialogClose>
-          <Button
-            disabled={selected.size === 0}
-            onClick={() => {
-              onConfirm(candidates.filter((row) => selected.has(row.key)));
-              onOpenChange(false);
+        {/* A dialog stands outside the page, so the module's rules for phone cards and filters need the mark here. */}
+        <div data-pm-theme="" className={cn(PM_DIALOG.bodyScroll, "relative sm:pt-1")}>
+          <FilterBar
+            search={{
+              value: filters.search,
+              onChange: (search) => filter({ search }),
+              placeholder: "Item, order, vendor, GRN…",
+              label: "Search by item, purchase order, vendor or GRN number",
             }}
+            activeCount={Number(Boolean(filters.vendorKey)) + Number(filters.view !== NO_FILTERS.view)}
+            onClear={() => filter(NO_FILTERS)}
+            summary={
+              <span role="status">
+                {items(shown.length)}
+                {chosen.length ? `, ${count(chosen.length)} ticked` : ""}
+              </span>
+            }
+            actions={
+              free.length ? (
+                <Button type="button" variant="outline" size="sm" onClick={() => tick(free, !areAllTicked)}>
+                  {areAllTicked ? "Untick" : "Tick"} all {count(free.length)}
+                </Button>
+              ) : undefined
+            }
           >
-            Add {selected.size || ""} item{selected.size === 1 ? "" : "s"}
+            <Select
+              value={filters.vendorKey || EVERY}
+              onValueChange={(value) => filter({ vendorKey: value === EVERY ? "" : value })}
+            >
+              <SelectTrigger aria-label="Vendor" className="text-left sm:max-w-[14rem] [&>span]:truncate">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={EVERY}>Every vendor</SelectItem>
+                {vendors.map((vendor) => (
+                  <SelectItem key={vendor.value} value={vendor.value}>
+                    {vendor.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={filters.view} onValueChange={(value) => filter({ view: value as MvacLineView })}>
+              <SelectTrigger aria-label="Which items" className="text-left">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="available">Can be added</SelectItem>
+                <SelectItem value="unavailable">Cannot be added</SelectItem>
+                <SelectItem value="all">Every item</SelectItem>
+              </SelectContent>
+            </Select>
+          </FilterBar>
+
+          <PmDataList
+            dense
+            rows={paging.rows}
+            columns={columns}
+            tableClassName={CLOSE_TABLE}
+            onRowClick={toggle}
+            rowClassName={(line) =>
+              !isFree(line)
+                ? "text-muted-foreground"
+                : ticked.has(line.id)
+                  ? "border-violet-300 bg-violet-50"
+                  : undefined
+            }
+            empty={
+              <PmEmptyState
+                icon={PackageSearch}
+                title={
+                  !lines.length
+                    ? "No purchase order is issued on this project yet"
+                    : !refused
+                      ? "No item matches"
+                      : filters.search.trim() || filters.vendorKey
+                        ? "What matches cannot be added now"
+                        : "Nothing can be added now"
+                }
+                description={
+                  !lines.length
+                    ? "Items show here once an order is issued and a GRN has accepted them at site."
+                    : refused
+                      ? `${items(refused)}: not received yet, on another certificate, or already on this one.`
+                      : "Clear the search and the filters to see more."
+                }
+                action={
+                  refused ? (
+                    <Button type="button" variant="outline" size="sm" onClick={() => filter({ view: "unavailable" })}>
+                      Show why
+                    </Button>
+                  ) : undefined
+                }
+              />
+            }
+          />
+          <Pager {...paging.pager} />
+        </div>
+
+        <DialogFooter className={PM_DIALOG.footer}>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" disabled={!chosen.length} onClick={() => onAdd(chosen)}>
+            {chosen.length ? `Add ${items(chosen.length)}` : "Add items"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -9,578 +9,465 @@
  * address this used to have and now only points here.
  *
  * The register is deliberately cross-project — one approver works every project's requests — so the
- * project is chosen inside the request dialog. `?project=` only pre-selects it, which is how Survey
- * hands a over-tolerance reading across (see `?boqItemId=` and `?surveyedQty=`).
+ * project is chosen inside the request dialog. `?project=` only pre-selects it there, and is what the
+ * list starts with; what waits on other projects is said above it. Survey hands an
+ * over-tolerance reading across with `?boqItemId=` and `?surveyedQty=` too, and only that opens the
+ * dialog by itself: the sidebar's own link carries the project, and used to open it on every visit.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useContext, useDeferredValue, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import {
-  Check,
-  GitPullRequestArrow,
-  Loader2,
-  Plus,
-  ShieldAlert,
-  X,
-} from "lucide-react";
-import {
-  addDoc,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  increment,
-  serverTimestamp,
-  updateDoc,
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { BoqItem } from "@/lib/types";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { logUserActivity } from "@/lib/activity-logger";
-import {
-  computeVariancePct,
-  VARIATION_COLLECTION,
-  VARIATION_PERMISSION_RESOURCE,
-  type BoqVariation,
-} from "@/lib/project-management-variations";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import { Skeleton } from "@/components/ui/skeleton";
-import { BoqItemSelector } from "@/components/billing-recon/BoqItemSelector";
-import {
-  PM_DIALOG,
-  PmDataList,
-  PmEmptyState,
-  type PmListColumn,
-} from "@/components/project-management/pm-shell";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
+import { GitPullRequestArrow, Plus, SearchX } from "lucide-react";
+import { FIGURE_COLUMN, NAME_COLUMN } from "@/components/project-management/boq/boq-table-classes";
+import { useTurnPage } from "@/components/project-management/boq/use-turn-page";
+import { useVariationOrders } from "@/components/project-management/boq/use-variation-orders";
+import { VariationDecisionDialog } from "@/components/project-management/boq/variation-decision-dialog";
+import { VariationRequestDialog } from "@/components/project-management/boq/variation-request-dialog";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import { PmExportButton } from "@/components/project-management/pm-export-button";
+import { PmAccessDenied, PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { PINNED_COLUMN } from "@/components/project-management/register-tools";
+import { usePaging } from "@/components/project-management/use-paging";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { PageHeader } from "@/components/shared/page-header";
+import { Pager } from "@/components/shared/pager";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { PmProjectScopeContext } from "@/hooks/pm-project-scope-context";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { boqIsoDate } from "@/lib/project-management-boq-register";
+import {
+  VARIATION_EXPORT_COLUMNS,
+  filterVariations,
+  formatVariationDate,
+  formatVariationQuantity,
+  pendingElsewhere,
+  variationCounts,
+  variationExportRow,
+  variationExtra,
+  variationFiltersFor,
+  variationProjects,
+  type VariationDraft,
+  type VariationFilters,
+} from "@/lib/project-management-boq-variation-register";
+import { VARIATION_PERMISSION_RESOURCE, type BoqVariation } from "@/lib/project-management-variations";
 import { cn } from "@/lib/utils";
 
-const PROJECTS_COLLECTION = "projectManagementProjects";
+const count = (value: number) => value.toLocaleString("en-IN");
 
-type ProjectMapping = {
-  id: string;
-  projectName: string;
-  globalProjectId: string;
-  globalProjectName: string;
-  status: "Active" | "Inactive";
-};
+/** Who, when and why: in the table where the window has room for them, always behind the row's button. */
+const WHERE_THERE_IS_ROOM = "hidden whitespace-nowrap min-[1900px]:table-cell";
 
-const formatDate = (value?: { toDate?: () => Date }) => {
-  if (!value?.toDate) return "—";
-  return value.toDate().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-};
+const STATUSES: ReadonlyArray<{ value: VariationFilters["status"]; label: string }> = [
+  { value: "all", label: "Any status" },
+  { value: "Pending", label: "Pending" },
+  { value: "Approved", label: "Approved" },
+  { value: "Rejected", label: "Rejected" },
+];
 
-export default function VariationOrdersPage() {
-  const searchParams = useSearchParams();
-  const deepLinkMappingId = searchParams?.get("project") ?? "";
-  const deepLinkBoqItemId = searchParams?.get("boqItemId") ?? "";
-  const deepLinkSurveyedQty = searchParams?.get("surveyedQty") ?? "";
-  /** Back to the BOQ hub, keeping the project when one was carried in. */
-  const boqHref = deepLinkMappingId
-    ? `/project-management/boq?project=${encodeURIComponent(deepLinkMappingId)}`
-    : "/project-management/boq";
-  const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { user } = useAuth();
-  const { toast } = useToast();
-
-  const canView = can("View", VARIATION_PERMISSION_RESOURCE);
-  const canAdd = can("Add", VARIATION_PERMISSION_RESOURCE);
-  // Separate rights: approving rewrites a BOQ quantity, rejecting does not. Both buttons used to show
-  // for whoever held either one, so a reject-only reviewer could approve.
-
-  const [allVariations, setVariations] = useState<BoqVariation[]>([]);
-  const [allMappings, setMappings] = useState<ProjectMapping[]>([]);
-  /*
-   * This register spans every project, so each row answers to the right for its own project —
-   * a per-project grant on one site must not show, raise or decide variations on another.
-   */
-  const canFor = (action: string, globalProjectId: string | undefined) =>
-    Boolean(globalProjectId) && can(action, VARIATION_PERMISSION_RESOURCE, globalProjectId);
-  const variations = useMemo(
-    () =>
-      allVariations.filter(
-        (variation) =>
-          Boolean(variation.globalProjectId) &&
-          can("View", VARIATION_PERMISSION_RESOURCE, variation.globalProjectId),
-      ),
-    [allVariations, can],
+function RegisterSkeleton() {
+  return (
+    <div className="space-y-4" role="status" aria-label="Loading variation orders">
+      <Skeleton className="h-16 w-full rounded-2xl" />
+      <div className="flex gap-2">
+        <Skeleton className="h-10 flex-1 sm:w-64 sm:flex-none" />
+        <Skeleton className="h-10 w-28 sm:w-40" />
+      </div>
+      <div className="space-y-2.5 sm:hidden">
+        {[0, 1, 2].map((card) => (
+          <Skeleton key={card} className="h-52 w-full rounded-xl" />
+        ))}
+      </div>
+      <div className="hidden space-y-3 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:block">
+        {[0, 1, 2, 3, 4, 5].map((line) => (
+          <Skeleton key={line} className="h-7 w-full" />
+        ))}
+      </div>
+    </div>
   );
-  const mappings = useMemo(
-    () =>
-      allMappings.filter(
-        (mapping) =>
-          Boolean(mapping.globalProjectId) &&
-          can("Add", VARIATION_PERMISSION_RESOURCE, mapping.globalProjectId),
-      ),
-    [allMappings, can],
+}
+
+function VariationRegister({
+  register,
+  openProject,
+  onOpen,
+}: {
+  register: ReturnType<typeof useVariationOrders>;
+  /** The company project the module is open at; its requests are what the list starts with. */
+  openProject: { id: string; name: string } | null;
+  onOpen: (variation: BoqVariation) => void;
+}) {
+  const { variations, may } = register;
+  const start = variationFiltersFor(openProject?.id);
+  const [filters, setFilters] = useState<VariationFilters>(start);
+  // The box answers at once; the list follows.
+  const applied = useDeferredValue(filters);
+  const shown = useMemo(() => filterVariations(variations, applied), [variations, applied]);
+  const counts = useMemo(() => variationCounts(shown), [shown]);
+  const projects = useMemo(() => variationProjects(variations, openProject), [variations, openProject]);
+  const isEveryProject = applied.project === "all";
+  /** Before the search and the status: what the chosen project has in all. */
+  const inAll = useMemo(
+    () => filterVariations(variations, { ...variationFiltersFor(null), project: applied.project }).length,
+    [variations, applied.project],
   );
-  const [isLoading, setIsLoading] = useState(true);
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [decidingId, setDecidingId] = useState("");
+  const waitingElsewhere = pendingElsewhere(variations, applied.project);
+  const paging = usePaging(shown);
+  const { listRef, turnPage } = useTurnPage(paging.pager.onPage);
 
-  const [selectedMappingId, setSelectedMappingId] = useState("");
-  const [projectBoqItems, setProjectBoqItems] = useState<BoqItem[]>([]);
-  const [isLoadingBoqItems, setIsLoadingBoqItems] = useState(false);
-  const [selectedBoqItem, setSelectedBoqItem] = useState<BoqItem | null>(null);
-  const [requestedQty, setRequestedQty] = useState("");
-  const [reason, setReason] = useState("");
-  const [deepLinkApplied, setDeepLinkApplied] = useState(false);
-
-  const loadData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const [variationSnapshot, mappingSnapshot] = await Promise.all([
-        getDocs(collection(db, VARIATION_COLLECTION)),
-        getDocs(collection(db, PROJECTS_COLLECTION)),
-      ]);
-      setVariations(
-        variationSnapshot.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as BoqVariation)
-          .sort((a, b) => {
-            if (a.status !== b.status) return a.status === "Pending" ? -1 : 1;
-            return (b.requestedOn?.toMillis?.() ?? 0) - (a.requestedOn?.toMillis?.() ?? 0);
-          }),
-      );
-      setMappings(
-        mappingSnapshot.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as ProjectMapping)
-          .filter((item) => item.status === "Active")
-          .sort((a, b) => a.projectName.localeCompare(b.projectName)),
-      );
-    } catch (error) {
-      console.error("Failed to load variation orders:", error);
-      toast({ title: "Unable to load variation orders", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [toast]);
-
-  useEffect(() => {
-    if (isAuthLoading) return;
-    if (!canView) {
-      setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canView, isAuthLoading, loadData]);
-
-  // Arriving from Survey with ?project=&boqItemId= — open the request dialog pre-filled instead
-  // of making the user re-select what they just came from.
-  useEffect(() => {
-    // Only for somebody who may raise a variation: the link used to open the request form for a
-    // View-only user too, and the form saved without checking Add.
-    if (deepLinkApplied || !deepLinkMappingId || !mappings.length || !canAdd) return;
-    const mapping = mappings.find((item) => item.id === deepLinkMappingId);
-    if (!mapping) return;
-    setDeepLinkApplied(true);
-    setIsDialogOpen(true);
-    setSelectedMappingId(mapping.id);
-    setIsLoadingBoqItems(true);
-    (async () => {
-      try {
-        const snapshot = await getDocs(collection(db, "projects", mapping.globalProjectId, "boqItems"));
-        const items = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as BoqItem);
-        setProjectBoqItems(items);
-        if (deepLinkBoqItemId) {
-          const match = items.find((item) => item.id === deepLinkBoqItemId);
-          if (match) setSelectedBoqItem(match);
-        }
-        if (deepLinkSurveyedQty) setRequestedQty(deepLinkSurveyedQty);
-      } catch (error) {
-        console.error("Failed to load BOQ items for variation request:", error);
-        toast({ title: "Unable to load BOQ items", variant: "destructive" });
-      } finally {
-        setIsLoadingBoqItems(false);
-      }
-    })();
-  }, [canAdd, deepLinkApplied, deepLinkMappingId, deepLinkBoqItemId, deepLinkSurveyedQty, mappings, toast]);
-
-  const resetDialog = () => {
-    setSelectedMappingId("");
-    setProjectBoqItems([]);
-    setSelectedBoqItem(null);
-    setRequestedQty("");
-    setReason("");
+  const change = (changes: Partial<VariationFilters>) => {
+    setFilters((current) => ({ ...current, ...changes }));
+    paging.pager.onPage(1);
   };
+  const clear = () => change(start);
+  const showEveryProject = () => change(variationFiltersFor(null));
 
-  const handleMappingChange = async (mappingId: string) => {
-    setSelectedMappingId(mappingId);
-    setSelectedBoqItem(null);
-    const mapping = mappings.find((item) => item.id === mappingId);
-    if (!mapping) return;
-    setIsLoadingBoqItems(true);
-    try {
-      const snapshot = await getDocs(collection(db, "projects", mapping.globalProjectId, "boqItems"));
-      setProjectBoqItems(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as BoqItem));
-    } catch (error) {
-      console.error("Failed to load BOQ items for variation request:", error);
-      toast({ title: "Unable to load BOQ items", variant: "destructive" });
-    } finally {
-      setIsLoadingBoqItems(false);
-    }
-  };
-
-  const handleCreate = async () => {
-    if (!canAdd) {
-      toast({ title: "You may not raise variations", variant: "destructive" });
-      return;
-    }
-    const mapping = mappings.find((item) => item.id === selectedMappingId);
-    if (!mapping || !selectedBoqItem || !user) {
-      toast({ title: "Select a project and a BOQ item", variant: "destructive" });
-      return;
-    }
-    const qty = Number(requestedQty);
-    if (!qty || qty <= 0) {
-      toast({ title: "Enter a valid requested quantity", variant: "destructive" });
-      return;
-    }
-    if (!reason.trim()) {
-      toast({ title: "A reason is required", variant: "destructive" });
-      return;
-    }
-    const boqQty = Number(selectedBoqItem["QTY"] ?? 0);
-
-    setIsSaving(true);
-    try {
-      await addDoc(collection(db, VARIATION_COLLECTION), {
-        projectMappingId: mapping.id,
-        projectManagementProjectName: mapping.projectName,
-        globalProjectId: mapping.globalProjectId,
-        globalProjectName: mapping.globalProjectName,
-        boqItemId: selectedBoqItem.id,
-        boqSlNo: String(selectedBoqItem["BOQ SL No"] ?? selectedBoqItem["SL. No."] ?? ""),
-        description: String(selectedBoqItem["Description"] ?? ""),
-        boqQty,
-        requestedQty: qty,
-        variancePct: computeVariancePct(qty, boqQty),
-        reason: reason.trim(),
-        requestedBy: user.id,
-        requestedByName: user.name,
-        requestedOn: serverTimestamp(),
-        status: "Pending",
-      });
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: "Project Management",
-        action: "Request Variation Order",
-        details: { project: mapping.projectName, boqSlNo: selectedBoqItem["BOQ SL No"], requestedQty: qty },
-      });
-      toast({ title: "Variation order requested" });
-      setIsDialogOpen(false);
-      resetDialog();
-      await loadData();
-    } catch (error) {
-      console.error("Failed to create variation order:", error);
-      toast({ title: "Unable to create variation order", variant: "destructive" });
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const decide = async (variation: BoqVariation, status: "Approved" | "Rejected") => {
-    if (!user) return;
-    if (!canFor(status === "Approved" ? "Approve" : "Reject", variation.globalProjectId)) {
-      toast({
-        title: "No permission",
-        description: `You are not allowed to ${status === "Approved" ? "approve" : "reject"} variation orders.`,
-        variant: "destructive",
-      });
-      return;
-    }
-    setDecidingId(variation.id);
-    try {
-      await updateDoc(doc(db, VARIATION_COLLECTION, variation.id), {
-        status,
-        decidedBy: user.id,
-        decidedByName: user.name,
-        decidedOn: serverTimestamp(),
-      });
-      if (status === "Approved") {
-        // Raises the BOQ item's effective allowance by exactly the excess this variation covers,
-        // so Indent's own availability check (boqQty + variationApprovedQty - alreadyIndented)
-        // now permits the requested quantity.
-        const extra = Math.max(0, variation.requestedQty - variation.boqQty);
-        if (extra > 0) {
-          await updateDoc(doc(db, "projects", variation.globalProjectId, "boqItems", variation.boqItemId), {
-            variationApprovedQty: increment(extra),
-          });
-        }
-      }
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: "Project Management",
-        action: `${status} Variation Order`,
-        details: { project: variation.projectManagementProjectName, boqSlNo: variation.boqSlNo },
-      });
-      toast({ title: `Variation order ${status.toLowerCase()}` });
-      await loadData();
-    } catch (error) {
-      console.error("Failed to decide variation order:", error);
-      toast({ title: "Unable to update variation order", variant: "destructive" });
-    } finally {
-      setDecidingId("");
-    }
-  };
-
-  const pendingCount = useMemo(() => variations.filter((item) => item.status === "Pending").length, [variations]);
-
-  if (isAuthLoading || (isLoading && canView)) {
+  if (!variations.length) {
     return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Skeleton className="mb-6 h-9 w-72" />
-        <Skeleton className="h-80 w-full" />
-      </main>
-    );
-  }
-
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <PageHeader title="Variation Orders" />
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view variation orders.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
+      <section className="rounded-2xl border border-border/60 bg-card shadow-sm">
+        <PmEmptyState
+          icon={GitPullRequestArrow}
+          title="No variation orders yet"
+          description="When a site needs more than the BOQ and its tolerance allow, ask for a variation. It is listed here until somebody decides."
+        />
+      </section>
     );
   }
 
   const columns: PmListColumn<BoqVariation>[] = [
+    // One project's list has the same name on every row.
+    ...(isEveryProject
+      ? [
+          {
+            header: "Project",
+            className: "min-w-32 max-w-40 min-[1900px]:max-w-52",
+            cell: (row: BoqVariation) => (
+              <span className="block truncate" title={row.projectManagementProjectName}>
+                {row.projectManagementProjectName}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    { header: "BOQ SL No", className: "whitespace-nowrap", cell: (row) => row.boqSlNo || "–" },
     {
-      header: "Project",
+      // Takes what the other columns leave.
+      header: "Description",
       mobile: "title",
-      className: "whitespace-nowrap font-medium",
-      cell: (variation) => variation.projectManagementProjectName,
-    },
-    {
-      header: "BOQ Item",
-      mobile: "title",
-      className: "max-w-xs truncate",
-      cell: (variation) => (
-        <span title={variation.description}>
-          {variation.boqSlNo} — {variation.description}
+      className: NAME_COLUMN,
+      cell: (row) => (
+        <span className="block truncate" title={row.description}>
+          {row.description || "No description"}
         </span>
       ),
-    },
-    { header: "BOQ Qty", align: "right", cell: (variation) => variation.boqQty },
-    {
-      header: "Requested",
-      align: "right",
-      className: "font-medium",
-      cell: (variation) => variation.requestedQty,
-    },
-    {
-      header: "Variance",
-      align: "right",
-      cell: (variation) => (
-        <span className={variation.variancePct > 0 ? "text-amber-600" : ""}>
-          {variation.variancePct > 0 ? "+" : ""}{variation.variancePct}%
-        </span>
-      ),
-    },
-    {
-      // Free text: a wrapping sub-line on the phone card rather than a truncated detail.
-      header: "Reason",
-      mobile: "title",
-      className: "max-w-xs truncate",
-      cell: (variation) => <span title={variation.reason}>{variation.reason}</span>,
-    },
-    {
-      header: "Requested By",
-      className: "whitespace-nowrap",
-      cell: (variation) => variation.requestedByName,
     },
     {
       header: "Status",
       mobile: "aside",
-      cell: (variation) => <StatusBadge status={variation.status} tone={pmStatusTone(variation.status)} />,
+      cell: (row) => <StatusBadge status={row.status} tone={pmStatusTone(row.status)} />,
     },
     {
-      header: "Actions",
+      header: "BOQ quantity",
+      align: "right",
+      className: FIGURE_COLUMN,
+      cell: (row) => formatVariationQuantity(row.boqQty),
+    },
+    {
+      header: "Asked for",
+      align: "right",
+      className: cn(FIGURE_COLUMN, "font-medium"),
+      cell: (row) => formatVariationQuantity(row.requestedQty),
+    },
+    {
+      header: "Above BOQ",
+      align: "right",
+      className: FIGURE_COLUMN,
+      cell: (row) => formatVariationQuantity(variationExtra(row)),
+    },
+    {
+      header: "Variance %",
+      align: "right",
+      className: FIGURE_COLUMN,
+      cell: (row) =>
+        Number.isFinite(row.variancePct)
+          ? `${row.variancePct > 0 ? "+" : ""}${row.variancePct.toLocaleString("en-IN")}`
+          : "–",
+    },
+    {
+      header: "Reason",
+      className: cn(WHERE_THERE_IS_ROOM, "max-w-48"),
+      cell: (row) => (
+        <span className="block truncate" title={row.reason}>
+          {row.reason || "–"}
+        </span>
+      ),
+    },
+    { header: "Asked by", className: WHERE_THERE_IS_ROOM, cell: (row) => row.requestedByName || "–" },
+    {
+      header: "Asked on",
+      className: "hidden whitespace-nowrap 2xl:table-cell",
+      cell: (row) => formatVariationDate(row.requestedOn) || "–",
+    },
+    { header: "Decided by", className: WHERE_THERE_IS_ROOM, cell: (row) => row.decidedByName || "–" },
+    { header: "Decided on", className: WHERE_THERE_IS_ROOM, cell: (row) => formatVariationDate(row.decidedOn) || "–" },
+    {
+      header: "Open",
       align: "right",
       mobile: "footer",
-      className: "w-28",
-      cell: (variation) =>
-        variation.status === "Pending" &&
-        (canFor("Approve", variation.globalProjectId) || canFor("Reject", variation.globalProjectId)) ? (
-          // Icon-only in the table; on a phone card each stretches into a labelled button.
-          <div className="flex w-full justify-end gap-1 sm:w-auto">
-            {canFor("Approve", variation.globalProjectId) && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="max-sm:border"
-                disabled={decidingId === variation.id}
-                onClick={() => void decide(variation, "Approved")}
-                title="Approve"
-              >
-                {decidingId === variation.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4 text-emerald-600" />}
-                <span className="ml-2 sm:hidden">Approve</span>
-              </Button>
-            )}
-            {canFor("Reject", variation.globalProjectId) && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="max-sm:border"
-                disabled={decidingId === variation.id}
-                onClick={() => void decide(variation, "Rejected")}
-                title="Reject"
-              >
-                {decidingId === variation.id && !canFor("Approve", variation.globalProjectId) ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4 text-destructive" />}
-                <span className="ml-2 sm:hidden">Reject</span>
-              </Button>
-            )}
-          </div>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            {variation.decidedByName ? `by ${variation.decidedByName}` : "—"}
-          </span>
-        ),
+      className: PINNED_COLUMN,
+      cell: (row) => {
+        const canDecide =
+          row.status === "Pending" && (may("Approve", row.globalProjectId) || may("Reject", row.globalProjectId));
+        return (
+          <Button
+            type="button"
+            variant={canDecide ? "default" : "outline"}
+            size="sm"
+            className="sm:h-8 sm:w-[4.75rem] sm:px-0"
+            aria-label={`${canDecide ? "Decide" : "Details of"} the variation on BOQ line ${row.boqSlNo}`}
+            onClick={() => onOpen(row)}
+          >
+            {canDecide ? "Decide" : "Details"}
+          </Button>
+        );
+      },
     },
   ];
 
   return (
-    <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-      <PageHeader
-        title="Variation Orders"
-        description={`${variations.length} total · ${pendingCount} pending approval`}
-        icon={GitPullRequestArrow}
-        backHref={boqHref}
-        backLabel="Back to BOQ"
+    <>
+      <DprStatStrip label="Figures of the requests listed" columns={4}>
+        <DprStat
+          label="Requests"
+          value={count(shown.length)}
+          detail={
+            shown.length < inAll ? `of ${count(inAll)}` : isEveryProject ? "on every project" : "on this project"
+          }
+          accent="#7c3aed"
+        />
+        <DprStat
+          label="Pending"
+          value={count(counts.Pending)}
+          detail="waiting for a decision"
+          accent="#d97706"
+          valueClassName={counts.Pending ? "text-amber-700" : undefined}
+        />
+        <DprStat label="Approved" value={count(counts.Approved)} detail="extra quantity allowed" accent="#059669" />
+        <DprStat label="Rejected" value={count(counts.Rejected)} detail="BOQ left as it was" accent="#e11d48" />
+      </DprStatStrip>
+
+      {waitingElsewhere ? (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm text-amber-900">
+          {waitingElsewhere === 1
+            ? "1 request on another project is waiting for a decision."
+            : `${count(waitingElsewhere)} requests on other projects are waiting for a decision.`}
+          <Button
+            type="button"
+            variant="link"
+            className="h-9 px-0 text-amber-900"
+            onClick={() => change({ ...variationFiltersFor(null), status: "Pending" })}
+          >
+            Show them
+          </Button>
+        </p>
+      ) : null}
+
+      <FilterBar
+        search={{
+          value: filters.search,
+          onChange: (search) => change({ search }),
+          placeholder: "Search requests",
+          label: "Search by project, serial, description, reason or person",
+        }}
+        activeCount={(filters.status === "all" ? 0 : 1) + (filters.project === start.project ? 0 : 1)}
+        onClear={clear}
+        summary={shown.length < inAll ? `${count(shown.length)} of ${count(inAll)} shown` : null}
         actions={
-        <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) resetDialog(); }}>
-          <DialogTrigger asChild>
-            <Button disabled={!canAdd}>
-              <Plus className="mr-2 h-4 w-4" />
-              Request Variation
+          <PmExportButton
+            filename={`Variation orders ${boqIsoDate(new Date())}`}
+            sheetName="Variation orders"
+            disabled={!shown.length}
+            build={() => ({ columns: VARIATION_EXPORT_COLUMNS, rows: shown.map(variationExportRow) })}
+          />
+        }
+      >
+        <Select value={filters.status} onValueChange={(status) => change({ status: status as VariationFilters["status"] })}>
+          <SelectTrigger className="text-left" aria-label="Filter by status">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STATUSES.map((status) => (
+              <SelectItem key={status.value} value={status.value}>
+                {status.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {projects.length > 1 ? (
+          <Select value={filters.project} onValueChange={(project) => change({ project })}>
+            <SelectTrigger className="text-left sm:max-w-[16rem]" aria-label="Filter by project">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Any project</SelectItem>
+              {projects.map((project) => (
+                <SelectItem key={project.id} value={project.id}>
+                  {project.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+      </FilterBar>
+
+      <div ref={listRef} className="scroll-mt-20 space-y-4">
+        <PmDataList
+          rows={paging.rows}
+          columns={columns}
+          dense
+          maxHeightClassName="sm:max-h-[min(70dvh,44rem)]"
+          empty={
+            inAll ? (
+              <PmEmptyState
+                icon={SearchX}
+                title="No request matches"
+                description="No variation order matches the search and the filters."
+                action={
+                  <Button type="button" variant="outline" onClick={clear}>
+                    Clear filters
+                  </Button>
+                }
+              />
+            ) : (
+              <PmEmptyState
+                icon={GitPullRequestArrow}
+                title="No variation orders on this project yet"
+                description="When the site needs more than the BOQ and its tolerance allow, ask for a variation. It is listed here until somebody decides."
+                action={
+                  <Button type="button" variant="outline" onClick={showEveryProject}>
+                    Show every project
+                  </Button>
+                }
+              />
+            )
+          }
+        />
+        <Pager {...paging.pager} onPage={turnPage} />
+      </div>
+    </>
+  );
+}
+
+export default function VariationOrdersPage() {
+  const searchParams = useSearchParams();
+  const linkedProject = searchParams?.get("project") ?? "";
+  const linkedLine = searchParams?.get("boqItemId") ?? "";
+  const linkedQuantity = searchParams?.get("surveyedQty") ?? "";
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const canView = can("View", VARIATION_PERMISSION_RESOURCE);
+  const canAdd = can("Add", VARIATION_PERMISSION_RESOURCE);
+  const register = useVariationOrders({ enabled: !isAuthLoading && canView });
+  const { projects, tolerancePct, may } = register;
+  const scope = useContext(PmProjectScopeContext);
+  const openId = scope?.globalProjectId ?? null;
+  const openName = scope?.projectName ?? "";
+  const openProject = useMemo(() => (openId ? { id: openId, name: openName } : null), [openId, openName]);
+
+  /** What the request dialog opens with; null while it is closed. */
+  const [start, setStart] = useState<Pick<VariationDraft, "mappingId" | "boqItemId" | "quantity"> | null>(
+    linkedLine ? { mappingId: linkedProject, boqItemId: linkedLine, quantity: linkedQuantity } : null,
+  );
+  const [opened, setOpened] = useState<BoqVariation | null>(null);
+  const isOpenTo = (mappingId: string) => projects?.some((project) => project.mappingId === mappingId) ?? false;
+
+  const back = useBackNavigation(
+    linkedProject ? `/project-management/boq?project=${encodeURIComponent(linkedProject)}` : "/project-management/boq",
+    { fallbackLabel: "Back to BOQ" },
+  );
+
+  return (
+    <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
+      <PageHeader
+        title="Variation orders"
+        icon={GitPullRequestArrow}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+        actions={
+          canView && canAdd ? (
+            <Button
+              type="button"
+              disabled={!projects?.length}
+              onClick={() =>
+                setStart({ mappingId: isOpenTo(linkedProject) ? linkedProject : "", boqItemId: "", quantity: "" })
+              }
+            >
+              <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+              Ask for a variation
             </Button>
-          </DialogTrigger>
-          <DialogContent className={cn(PM_DIALOG.content, "sm:max-w-xl")}>
-            <DialogHeader className={PM_DIALOG.header}>
-              <DialogTitle>Request a Variation Order</DialogTitle>
-              <DialogDescription>
-                Quantities above the approved BOQ (beyond the configured tolerance) can&apos;t be indented, ordered, or
-                billed without an approved variation covering the excess.
-              </DialogDescription>
-            </DialogHeader>
-            <div className={cn(PM_DIALOG.body, "grid grid-cols-1 gap-4 space-y-0 py-4")}>
-              <div className="space-y-2">
-                <Label>Project</Label>
-                <Select value={selectedMappingId} onValueChange={handleMappingChange}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select a project..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {mappings.map((mapping) => (
-                      <SelectItem key={mapping.id} value={mapping.id}>
-                        {mapping.projectName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              {selectedMappingId && (
-                <div className="space-y-2">
-                  <Label>BOQ Item</Label>
-                  <BoqItemSelector
-                    boqItems={projectBoqItems}
-                    selectedSlNo={selectedBoqItem ? String(selectedBoqItem["BOQ SL No"] ?? "") : null}
-                    onSelect={setSelectedBoqItem}
-                    isLoading={isLoadingBoqItems}
-                  />
-                </div>
-              )}
-              {selectedBoqItem && (
-                <p className="text-xs text-muted-foreground">
-                  Current BOQ quantity: {String(selectedBoqItem["QTY"] ?? 0)} {String(selectedBoqItem["Unit"] ?? "")}
-                </p>
-              )}
-              <div className="space-y-2">
-                <Label>Requested quantity</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  value={requestedQty}
-                  onChange={(event) => setRequestedQty(event.target.value)}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Reason</Label>
-                <Textarea
-                  placeholder="Why does the surveyed/required quantity exceed the BOQ?"
-                  value={reason}
-                  onChange={(event) => setReason(event.target.value)}
-                />
-              </div>
-            </div>
-            <DialogFooter className={PM_DIALOG.footer}>
-              <DialogClose asChild>
-                <Button variant="outline">Cancel</Button>
-              </DialogClose>
-              <Button onClick={handleCreate} disabled={isSaving || !canAdd}>
-                {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Submit Request
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+          ) : undefined
         }
       />
 
-      <PmDataList
-        rows={variations}
-        columns={columns}
-        empty={
-          <PmEmptyState
-            icon={GitPullRequestArrow}
-            title="No variation orders"
-            description="Requests appear here when surveyed or required quantities exceed the BOQ."
-          />
-        }
-      />
+      {isAuthLoading ? (
+        <RegisterSkeleton />
+      ) : !canView ? (
+        <PmAccessDenied what="view variation orders" />
+      ) : (
+        <>
+          {register.error ? (
+            <PmLoadError
+              message={register.hasLoaded ? `${register.error} What you see was read before that.` : register.error}
+              onRetry={register.reload}
+              retrying={register.isReloading}
+            />
+          ) : canAdd && register.hasLoaded && !projects ? (
+            <PmLoadError
+              message="The projects could not be read, so no new variation can be asked for just now."
+              onRetry={register.reload}
+              retrying={register.isReloading}
+            />
+          ) : null}
+          {register.isLoading ? (
+            <RegisterSkeleton />
+          ) : register.hasLoaded ? (
+            <VariationRegister
+              key={openId ?? "every project"}
+              register={register}
+              openProject={openProject}
+              onOpen={setOpened}
+            />
+          ) : null}
+        </>
+      )}
+
+      {/* A link opens it only for somebody who may ask on that project: it gives nobody a right. */}
+      {start && projects && canView && canAdd && (!start.mappingId || isOpenTo(start.mappingId)) ? (
+        <VariationRequestDialog
+          start={start}
+          projects={projects}
+          variations={register.variations}
+          tolerancePct={tolerancePct}
+          onSend={register.request}
+          onClose={() => setStart(null)}
+        />
+      ) : null}
+      {opened ? (
+        <VariationDecisionDialog
+          key={opened.id}
+          variation={opened}
+          canApprove={may("Approve", opened.globalProjectId)}
+          canReject={may("Reject", opened.globalProjectId)}
+          tolerancePct={tolerancePct}
+          onDecide={register.decide}
+          onClose={() => setOpened(null)}
+        />
+      ) : null}
     </main>
   );
 }

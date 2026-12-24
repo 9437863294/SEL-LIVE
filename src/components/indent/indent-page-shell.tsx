@@ -20,5 +20,3 @@ export {
 
 /** Indent's accent — the amber the Indent tile already uses on the Supply hub. */
 export const INDENT_GRADIENT = "from-amber-500 to-orange-600";
-/** Settings screens use the slate accent Project Management gives every settings surface. */
-export const INDENT_SETTINGS_GRADIENT = "from-slate-500 to-slate-700";

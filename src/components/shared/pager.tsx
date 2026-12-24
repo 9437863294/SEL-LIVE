@@ -21,7 +21,7 @@ export function Pager({ page, pages, total, pageSize, onPage, onPageSize }: { pa
       </span>
       <div className="flex items-center gap-2">
         {onPageSize ? (
-          <select aria-label="Rows per page" value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))} className="h-8 rounded-md border border-input bg-background px-2 text-sm">
+          <select aria-label="Rows per page" value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))} className="h-8 rounded-md border border-input bg-background px-2 text-sm max-sm:h-10">
             {[25, 50, 100, 200].map((size) => (
               <option key={size} value={size}>
                 {size} / page
@@ -29,13 +29,13 @@ export function Pager({ page, pages, total, pageSize, onPage, onPageSize }: { pa
             ))}
           </select>
         ) : null}
-        <Button variant="outline" size="icon" className="h-8 w-8" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page">
+        <Button variant="outline" size="icon" className="h-8 w-8 max-sm:h-10 max-sm:w-10" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page">
           <ChevronLeft className="h-4 w-4" />
         </Button>
         <span className="tabular-nums">
           {page} / {pages}
         </span>
-        <Button variant="outline" size="icon" className="h-8 w-8" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page">
+        <Button variant="outline" size="icon" className="h-8 w-8 max-sm:h-10 max-sm:w-10" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page">
           <ChevronRight className="h-4 w-4" />
         </Button>
       </div>

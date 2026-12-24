@@ -100,6 +100,13 @@ export interface ControlAccountValidationError {
 const normalise = (value: unknown): string =>
   typeof value === "string" ? value.trim().toLowerCase() : "";
 
+/** Zero-width marks a pasted or imported sheet carries: "Civil" with one in it looks the same and
+ *  compares differently, so the same scope would come out as two. */
+const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
+
+const cleanText = (value: unknown): string =>
+  typeof value === "string" ? value.replace(INVISIBLE, "").replace(/\s+/g, " ").trim() : "";
+
 /** Strips whitespace and dots so "Scope 1", "scope1" and "Scope.1" all collapse to "scope1" —
  *  the same tolerance `readLooseScope` applies in civil-execution.ts, generalised to every
  *  dimension so category columns get the same treatment. */
@@ -116,13 +123,12 @@ export function readBoqDimension(
   dimension: BoqDimension,
 ): string {
   if (!item) return "";
-  const reserved = item[DIMENSION_RESERVED_KEY[dimension]];
-  if (typeof reserved === "string" && reserved.trim()) return reserved.trim();
+  const reserved = cleanText(item[DIMENSION_RESERVED_KEY[dimension]]);
+  if (reserved) return reserved;
 
   const needle = collapseKey(dimension);
   const match = Object.keys(item).find((key) => collapseKey(key) === needle);
-  const value = match ? item[match] : undefined;
-  return typeof value === "string" ? value.trim() : "";
+  return match ? cleanText(item[match]) : "";
 }
 
 /** Whether a single rule matches an item. A rule with no dimensions matches nothing (see

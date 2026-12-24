@@ -1,548 +1,507 @@
 "use client";
 
 /**
- * The JMC log, from the user's `sel-jmc-log` mock-up.
+ * The JMC log: every certificate raised on the project, what it is worth, how much of it the client
+ * has certified, and where it is. "Stage dates" lays the run of each one out under its row, with the
+ * day every stage approved it, as the user's `sel-jmc-log` mock-up has it.
  *
- * The log was a wide table with one column per workflow stage holding a date. It was accurate and
- * almost unreadable: the thing a reader wants from this screen — where is this certificate, and how
- * much of it has been certified — had to be reconstructed by scanning a row of dates for the last
- * one filled in. So each certificate is now one card carrying its own tracker, the stage dates sit
- * under the step they belong to, and the money is a pair of figures with a bar.
- *
- * Above the list: what the register comes to, and a row of stage buttons that both report how many
- * are sitting at each step and filter the list to them.
- *
- * Props only — no data, no permissions, no Firestore. Row actions are passed in, so deleting and
- * opening stay the page's business.
- *
- * Colours are plain hex and theme tokens, never `color-mix()`: Chrome 109 on the Windows 7 PCs
- * drops it silently, which would leave these tiles and tracker dots blank.
+ * Props only: it reads no permissions and changes nothing, so deleting a JMC, giving a stuck one to
+ * somebody and entering certified quantities afterwards stay the page's business.
  */
 
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
+import { FileText, FilePlus, History, ListChecks, PencilLine, Trash2, UserCheck } from "lucide-react";
+import { FilterDates } from "@/components/indent/filter-dates";
+import { WorkbookExportButton } from "@/components/indent/workbook-export-button";
 import {
-  Calendar,
-  Check,
-  CircleDollarSign,
-  Clock,
-  Download,
-  FileText,
-  History,
-  Search,
-  Trophy,
-} from "lucide-react";
+  JmcCertificateDialog,
+  JmcStageBar,
+  JmcStageTrack,
+  jmcHolders,
+} from "@/components/jmc/jmc-certificate-details";
+import { jmcLinesSheet, jmcLogSheet } from "@/components/jmc/jmc-log-sheets";
+import {
+  ACTIONS_COLUMN,
+  CLOSE_TABLE,
+  NUMBER_COLUMN,
+  PrintLink,
+  RowButtons,
+  WIDEST_ONLY,
+  WIDE_ONLY,
+} from "@/components/jmc/record-table";
+import { RowDetails, RowMenu, type RowMenuAction } from "@/components/mc/register-parts";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import {
+  PmDataList,
+  PmEmptyState,
+  PmTableFoot,
+  type PmListColumn,
+} from "@/components/project-management/pm-shell";
+import { ROW_BUTTON, useRegisterSort } from "@/components/project-management/register-tools";
+import { usePaging } from "@/components/project-management/use-paging";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { ListSortControl } from "@/components/shared/list-sort-control";
+import { Pager } from "@/components/shared/pager";
+import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { compareRows, type SortField } from "@/lib/list-sort";
+import { formatJmcAmount, type JmcWorkflowStepLike } from "@/lib/project-management-jmc-dashboard";
+import { formatDay, formatMoment, readDue } from "@/lib/project-management-jmc-desk";
 import {
-  HeroBand,
-  HERO_PRIMARY_BUTTON,
-  HERO_SECONDARY_BUTTON,
-} from "@/components/project-management/hero-band";
-import { JMC_MAIN_CLASS } from "@/components/jmc/jmc-page-shell";
-import { formatJmcAmount } from "@/lib/project-management-jmc-dashboard";
+  JMC_OPEN,
+  JMC_OVERDUE,
+  JMC_REJECTED,
+  JMC_REMOVED,
+  JMC_THROUGH,
+  JMC_UNCERTIFIED,
+  JMC_UNOWNED,
+  NO_JMC_FILTER,
+  filterJmcRecords,
+  isJmcAt,
+  isJmcLeftUncertified,
+  isJmcStuck,
+  jmcFiles,
+  jmcListTotals,
+  jmcMoney,
+  jmcScopeChoices,
+  jmcStageFilter,
+  type JmcRecord,
+  type JmcRegisterFilter,
+} from "@/lib/project-management-jmc-register";
+import { plural } from "@/lib/project-management-mc-register";
 import { cn } from "@/lib/utils";
 
-/** The stage tints, continuing past the mock-up's four so a longer workflow keeps its sequence. */
-const STAGE_COLOURS: ReadonlyArray<readonly [string, string]> = [
-  ["#6ee7b7", "#059669"],
-  ["#67e8f9", "#0891b2"],
-  ["#93c5fd", "#2563eb"],
-  ["#c4b5fd", "#7c3aed"],
-  ["#fcd34d", "#d97706"],
-  ["#f9a8d4", "#db2777"],
+export interface JmcLogViewProps {
+  records: readonly JmcRecord[];
+  steps: readonly JmcWorkflowStepLike[];
+  people: ReadonlyArray<{ id: string; name?: string; email?: string; status?: string }>;
+  /** The global project, and the name its file is saved under. */
+  projectId: string;
+  projectName: string;
+  /** The certificate on paper; empty when there is nothing to print it with. */
+  printHref: (record: JmcRecord) => string;
+  /** The list to open on, as a link asked for it: one of `isJmcAt`'s. */
+  initialWhere?: string;
+  /** Where one is raised, for somebody who may. */
+  createHref?: string;
+  /** Asks before deleting one; absent for somebody who may not. */
+  onDelete?: (record: JmcRecord) => void;
+  /** Gives one that nobody can move on to somebody; absent for somebody who may not. */
+  onAssign?: (record: JmcRecord) => void;
+  /** Enters certified quantities on one that is through its stages; absent for somebody who may not. */
+  onCertify?: (record: JmcRecord) => void;
+  /** Who can still enter the ones a finished JMC lacks. */
+  certifyNote?: string;
+}
+
+const SORT_FIELDS: SortField[] = [
+  { key: "date", label: "JMC date", type: "date" },
+  { key: "jmcNo", label: "JMC No.", type: "text" },
+  { key: "value", label: "JMC value", type: "number" },
+  { key: "certified", label: "Certified value", type: "number" },
+  { key: "certifiedPct", label: "Certified %", type: "number" },
+  { key: "deadline", label: "Due", type: "date" },
 ];
 
-export interface JmcLogRow {
-  id: string;
-  jmcNo: string;
-  /** The JMC date as it should read, already formatted. */
-  dateLabel: string;
-  /**
-   * Which step it is waiting at, counting the configured workflow only — `steps.length` once it
-   * has cleared them all.
-   */
-  stageIndex: number;
-  stageName: string;
-  status: string;
-  value: number;
-  certified: number;
-  /** Stage name → the date that step completed, blank where it has not. */
-  stageDates: Record<string, string>;
-}
+const ANY = "all";
+/** Lists of what has gone wrong, offered only while there is something on them. */
+const TROUBLE = new Set([JMC_REMOVED, JMC_OVERDUE, JMC_UNOWNED, JMC_UNCERTIFIED]);
 
-export interface JmcLogViewProps {
-  back: { href: string; label: string; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void };
-  crumbs?: readonly { label: string; href?: string }[];
-  projectName: string;
-  description: ReactNode;
-  /** The configured workflow step names, in order. */
-  steps: readonly string[];
-  rows: readonly JmcLogRow[];
-  create?: { href: string };
-  onExport?: () => void;
-  onOpen: (row: JmcLogRow) => void;
-  /** The page's own buttons for a row — view document, delete. */
-  renderActions?: (row: JmcLogRow) => ReactNode;
-  isLoading?: boolean;
-}
-
-/* ── Parts ──────────────────────────────────────────────────────────────────────────────────── */
-
-function Kpi({
-  icon: Icon,
-  label,
-  value,
-  note,
-  tone,
-  valueClassName,
-}: {
-  icon: typeof Check;
-  label: string;
-  value: string;
-  note: string;
-  tone: readonly [string, string];
-  valueClassName?: string;
-}) {
-  return (
-    <Card className="overflow-hidden border-border/60">
-      <CardContent className="flex items-center gap-3 p-4">
-        <span
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white shadow-md"
-          style={{ backgroundImage: `linear-gradient(140deg, ${tone[0]}, ${tone[1]})` }}
-          aria-hidden="true"
-        >
-          <Icon className="h-5 w-5" />
-        </span>
-        <div className="min-w-0">
-          <span className="block text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground">
-            {label}
-          </span>
-          <span className={cn("block truncate text-xl font-extrabold leading-tight", valueClassName)}>
-            {value}
-          </span>
-          <span className="block truncate text-xs font-semibold text-muted-foreground">{note}</span>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-/** One step of a certificate's run: done, the one it is waiting at, or still ahead. */
-function TrackerStep({
-  label,
-  detail,
-  index,
-  state,
-}: {
-  label: string;
-  detail: string;
-  index: number;
-  state: "done" | "now" | "ahead";
-}) {
-  return (
-    <div className="relative min-w-0 text-center">
-      <span
-        className={cn(
-          "relative z-10 mx-auto mb-1.5 grid h-7 w-7 place-items-center rounded-full border-2 text-[11px] font-extrabold",
-          state === "done" && "border-emerald-600 bg-emerald-600 text-white",
-          state === "now" && "border-amber-500 bg-amber-50 text-amber-700 ring-4 ring-amber-100",
-          state === "ahead" && "border-border bg-background text-muted-foreground",
-        )}
-      >
-        {state === "done" ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : index + 1}
-      </span>
-      <span
-        className={cn(
-          "block truncate text-[11.5px] font-bold",
-          state === "now" ? "text-amber-700" : "text-muted-foreground",
-        )}
-        title={label}
-      >
-        {label}
-      </span>
-      <span className="block truncate text-[10.5px] text-muted-foreground" title={detail}>
-        {detail}
-      </span>
-    </div>
-  );
-}
-
-function LogRow({
-  row,
-  trackerLabels,
-  onOpen,
-  renderActions,
-}: {
-  row: JmcLogRow;
-  trackerLabels: readonly string[];
-  onOpen: (row: JmcLogRow) => void;
-  renderActions?: (row: JmcLogRow) => ReactNode;
-}) {
-  // Creating the certificate is always behind it, so its position on the tracker is one past the
-  // workflow index.
-  const at = row.stageIndex + 1;
-  const pct = row.value > 0 ? Math.min(100, (row.certified / row.value) * 100) : 0;
-  const done = at >= trackerLabels.length;
-
-  return (
-    <div className="grid gap-4 border-b p-4 last:border-b-0 hover:bg-muted/30 lg:grid-cols-[minmax(240px,1.3fr)_minmax(280px,2fr)_minmax(190px,1fr)_auto] lg:items-center">
-      <div className="flex min-w-0 items-center gap-3">
-        <span
-          className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl text-white shadow-md"
-          style={{ backgroundImage: "linear-gradient(140deg, #6ee7b7, #059669)" }}
-          aria-hidden="true"
-        >
-          <FileText className="h-5 w-5" />
-        </span>
-        <div className="min-w-0">
-          <button
-            type="button"
-            onClick={() => onOpen(row)}
-            className="block max-w-full truncate text-left text-[13px] font-extrabold hover:underline"
-            title={row.jmcNo}
-          >
-            {row.jmcNo || "—"}
-          </button>
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-            <Calendar className="h-3 w-3 shrink-0" aria-hidden="true" />
-            JMC date {row.dateLabel}
-          </span>
-        </div>
-      </div>
-
-      {/* The tracker. The rule behind the dots is drawn from the first to the last, so it never
-          sticks out past either end however many steps this workflow has. */}
-      <div className="relative min-w-0">
-        <span
-          className="absolute top-[13px] h-[3px] rounded-full bg-border"
-          style={{
-            left: `${50 / trackerLabels.length}%`,
-            right: `${50 / trackerLabels.length}%`,
-          }}
-          aria-hidden="true"
-        />
-        <span
-          className="absolute top-[13px] h-[3px] rounded-full"
-          style={{
-            left: `${50 / trackerLabels.length}%`,
-            width: `${(Math.min(at, trackerLabels.length - 1) / (trackerLabels.length - 1 || 1)) * (100 - 100 / trackerLabels.length)}%`,
-            backgroundImage: "linear-gradient(90deg, #34d399, #0891b2)",
-          }}
-          aria-hidden="true"
-        />
-        <div
-          className="relative grid"
-          style={{ gridTemplateColumns: `repeat(${trackerLabels.length}, minmax(0, 1fr))` }}
-        >
-          {trackerLabels.map((label, index) => {
-            const state = index < at ? "done" : index === at ? "now" : "ahead";
-            const detail =
-              index === 0
-                ? row.dateLabel
-                : row.stageDates[label] || (index === at ? row.status || "Pending" : "—");
-            return (
-              <TrackerStep
-                key={`${label}-${index}`}
-                label={label}
-                detail={state === "done" || index === 0 ? detail : state === "now" ? detail : "—"}
-                index={index}
-                state={state}
-              />
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="grid gap-1.5">
-        <div className="flex justify-between gap-2 text-xs font-bold text-muted-foreground">
-          <span>JMC value</span>
-          <span className="font-extrabold tabular-nums text-foreground">
-            {formatJmcAmount(row.value)}
-          </span>
-        </div>
-        <div className="flex justify-between gap-2 text-xs font-bold text-muted-foreground">
-          <span>Certified</span>
-          <span className="font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
-            {formatJmcAmount(row.certified)}
-          </span>
-        </div>
-        <div className="h-2 overflow-hidden rounded-full bg-muted">
-          <span
-            className="block h-full rounded-full"
-            style={{
-              width: `${pct}%`,
-              backgroundImage: "linear-gradient(90deg, #34d399, #059669)",
-            }}
-          />
-        </div>
-        <span className="text-[11px] font-bold text-muted-foreground">
-          {pct.toFixed(1)}% certified
-        </span>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-start gap-2 lg:justify-end">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-extrabold",
-            done
-              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-              : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
-          )}
-        >
-          <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
-          {done ? "Certified" : row.status || "Pending"}
-        </span>
-        <Button size="sm" className="h-8" onClick={() => onOpen(row)}>
-          Open
-        </Button>
-        {renderActions?.(row)}
-      </div>
-    </div>
-  );
-}
-
-/* ── The screen ─────────────────────────────────────────────────────────────────────────────── */
+const Dash = () => <span className="text-muted-foreground">—</span>;
 
 export function JmcLogView({
-  back,
-  crumbs,
-  projectName,
-  description,
+  records,
   steps,
-  rows,
-  create,
-  onExport,
-  onOpen,
-  renderActions,
-  isLoading,
+  people,
+  projectId,
+  projectName,
+  printHref,
+  initialWhere = "",
+  createHref,
+  onDelete,
+  onAssign,
+  onCertify,
+  certifyNote,
 }: JmcLogViewProps) {
-  const [query, setQuery] = useState("");
-  const [stageFilter, setStageFilter] = useState<number | null>(null);
-
-  const trackerLabels = useMemo(() => ["Create", ...steps], [steps]);
-
-  const totals = useMemo(() => {
-    const value = rows.reduce((sum, row) => sum + row.value, 0);
-    const certified = rows.reduce((sum, row) => sum + row.certified, 0);
-    const pending = rows.filter((row) => row.stageIndex < steps.length).length;
-    return { value, certified, pending };
-  }, [rows, steps.length]);
-
-  /** How many are sitting at each configured step, plus those that have cleared them all. */
-  const funnel = useMemo(() => {
-    const buckets = steps.map((name, index) => ({
-      key: String(index),
-      index,
-      name,
-      count: rows.filter((row) => row.stageIndex === index).length,
-    }));
-    const completed = rows.filter((row) => row.stageIndex >= steps.length).length;
-    return completed > 0
-      ? [
-          ...buckets,
-          { key: "done", index: steps.length, name: "Through every stage", count: completed },
-        ]
-      : buckets;
-  }, [rows, steps]);
-
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return rows.filter((row) => {
-      const stageMatch =
-        stageFilter === null ||
-        (stageFilter >= steps.length ? row.stageIndex >= steps.length : row.stageIndex === stageFilter);
-      const textMatch =
-        needle === "" ||
-        `${row.jmcNo} ${row.stageName}`.toLowerCase().includes(needle);
-      return stageMatch && textMatch;
+  const places = useMemo(() => {
+    const at = (value: string, label: string) => ({
+      value,
+      label,
+      count: records.filter((record) => isJmcAt(record, value, steps, undefined, people)).length,
     });
-  }, [rows, query, stageFilter, steps.length]);
+    return [
+      at(JMC_OPEN, "Still in the workflow"),
+      ...steps.map((step, index) => at(jmcStageFilter(step.id), `${index + 1}. ${step.name}`)),
+      at(JMC_REMOVED, "At a stage since removed"),
+      at(JMC_OVERDUE, "Past the time allowed"),
+      at(JMC_UNOWNED, "With nobody to act"),
+      at(JMC_THROUGH, "Completed"),
+      at(JMC_UNCERTIFIED, "Completed, not all certified"),
+      at(JMC_REJECTED, "Rejected"),
+    ];
+  }, [records, steps, people]);
 
-  const listTitle =
-    stageFilter === null
-      ? "All JMCs"
-      : stageFilter >= steps.length
-        ? "Through every stage"
-        : steps[stageFilter] ?? "All JMCs";
+  const [filter, setFilter] = useState<JmcRegisterFilter>(() => ({
+    ...NO_JMC_FILTER,
+    // An old link can name a stage that is gone.
+    where: places.some(({ value }) => value === initialWhere) ? initialWhere : "",
+  }));
+  const patch = (change: Partial<JmcRegisterFilter>) => setFilter((current) => ({ ...current, ...change }));
+  const sort = useRegisterSort(SORT_FIELDS, { field: "date", direction: "desc" });
+  const [showsStages, setShowsStages] = useState(false);
+  const [openedId, setOpenedId] = useState("");
 
-  const pct = totals.value > 0 ? (totals.certified / totals.value) * 100 : 0;
+  const totals = useMemo(() => jmcListTotals(records), [records]);
+  const scopes = useMemo(() => jmcScopeChoices(records.flatMap((record) => record.lines)), [records]);
+
+  const { field: sortKey, direction } = sort.sort;
+  const rows = useMemo(() => {
+    const sortField = SORT_FIELDS.find((field) => field.key === sortKey) ?? SORT_FIELDS[0];
+    return filterJmcRecords(records, filter, steps, undefined, people).sort((a, b) =>
+      compareRows(
+        a as unknown as Record<string, unknown>,
+        b as unknown as Record<string, unknown>,
+        sortField,
+        direction,
+      ),
+    );
+  }, [records, filter, steps, people, sortKey, direction]);
+  const listed = useMemo(() => jmcListTotals(rows), [rows]);
+  const paging = usePaging(rows);
+  const now = new Date();
+
+  // Read off the register as it is now, so what is open follows a refresh.
+  const opened = records.find((record) => record.id === openedId);
+
+  /** What this person can do about one that is stuck or finished; at most one of the two applies. */
+  const nextStep = (record: JmcRecord) =>
+    onAssign && steps.length && isJmcStuck(record, people)
+      ? { key: "assign", label: "Assign", icon: UserCheck, onSelect: () => onAssign(record) }
+      : onCertify && record.place.kind === "through" && record.lines.length
+        ? {
+            key: "certify",
+            label: isJmcLeftUncertified(record) ? "Enter certified quantities" : "Correct certified quantities",
+            icon: PencilLine,
+            onSelect: () => onCertify(record),
+          }
+        : null;
+
+  const menuOf = (record: JmcRecord): RowMenuAction[] => {
+    const files = jmcFiles(record.entry);
+    const next = nextStep(record);
+    return [
+      ...(next ? [next] : []),
+      ...files.slice(0, 3).map((file) => ({
+        key: file.url,
+        label:
+          files.length === 1 ? "Open the document" : file.name.length > 32 ? `${file.name.slice(0, 31)}…` : file.name,
+        icon: FileText,
+        href: file.url,
+        newTab: true,
+      })),
+      ...(onDelete
+        ? [{ key: "delete", label: "Delete", icon: Trash2, danger: true, onSelect: () => onDelete(record) }]
+        : []),
+    ];
+  };
+
+  const columns: PmListColumn<JmcRecord>[] = [
+    {
+      header: "JMC No.",
+      className: NUMBER_COLUMN,
+      mobile: "title",
+      cell: ({ jmcNo }) => <span className="font-medium">{jmcNo || "—"}</span>,
+    },
+    { header: "Status", mobile: "aside", cell: ({ status }) => <StatusBadge status={status} /> },
+    {
+      header: "JMC date",
+      className: "whitespace-nowrap",
+      cell: ({ date }) => <span className="tabular-nums">{formatDay(date)}</span>,
+    },
+    {
+      header: "Items",
+      align: "right",
+      className: WIDE_ONLY,
+      cell: ({ lines }) => <span className="tabular-nums">{lines.length.toLocaleString("en-IN")}</span>,
+    },
+    {
+      header: "JMC value",
+      align: "right",
+      className: "whitespace-nowrap",
+      cell: ({ value }) => <span className="font-semibold tabular-nums">{jmcMoney(value)}</span>,
+    },
+    {
+      header: "Certified value",
+      align: "right",
+      className: "whitespace-nowrap",
+      cell: ({ certified }) => <span className="tabular-nums">{jmcMoney(certified)}</span>,
+    },
+    {
+      header: "Certified %",
+      align: "right",
+      className: WIDE_ONLY,
+      cell: ({ certifiedPct }) =>
+        certifiedPct === null ? <Dash /> : <span className="tabular-nums">{certifiedPct}%</span>,
+    },
+    {
+      header: "Stage",
+      className: "w-full min-w-[7rem] max-w-0",
+      cell: (record) => {
+        const holders = record.place.kind === "stage" ? jmcHolders(record, people) || "nobody" : "";
+        return (
+          <>
+            <span
+              className="block truncate"
+              title={holders ? `${record.stage}, with ${holders}` : record.stage}
+            >
+              {record.stage}
+            </span>
+            <JmcStageBar record={record} steps={steps} />
+          </>
+        );
+      },
+    },
+    {
+      header: "With",
+      className: cn(WIDEST_ONLY, "max-w-[13rem]"),
+      cell: (record) => {
+        if (record.place.kind !== "stage") return <Dash />;
+        const holders = jmcHolders(record, people);
+        return holders ? (
+          <span className="block truncate" title={holders}>
+            {holders}
+          </span>
+        ) : (
+          <span className="font-medium text-rose-700">Nobody</span>
+        );
+      },
+    },
+    {
+      header: "Due",
+      className: "whitespace-nowrap",
+      cell: ({ place, deadline }) => {
+        if (place.kind !== "stage") return <Dash />;
+        const due = readDue(deadline, now);
+        return (
+          <span
+            className={due.state === "overdue" ? "font-medium text-rose-700" : undefined}
+            title={due.date ? `${due.text}: ${formatMoment(due.date)}` : undefined}
+          >
+            {due.short}
+          </span>
+        );
+      },
+    },
+    {
+      header: "Actions",
+      align: "right",
+      className: ACTIONS_COLUMN,
+      mobile: "footer",
+      cell: (record) => {
+        const href = printHref(record);
+        return (
+          <RowButtons>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={ROW_BUTTON}
+              onClick={() => setOpenedId(record.id)}
+            >
+              Details
+            </Button>
+            {href ? <PrintLink href={href} label={`Print JMC ${record.jmcNo}`} /> : null}
+            <RowMenu label={`More for JMC ${record.jmcNo}`} actions={menuOf(record)} />
+          </RowButtons>
+        );
+      },
+    },
+  ];
+
+  const openedNext = opened ? nextStep(opened) : null;
 
   return (
-    <main className={JMC_MAIN_CLASS}>
-      <HeroBand
-        band="emerald"
-        icon={History}
-        back={back}
-        crumbs={crumbs}
-        title="JMC Log"
-        description={description}
+    <>
+      <DprStatStrip label="JMC log figures" columns={4}>
+        <DprStat
+          label="JMCs"
+          value={totals.count.toLocaleString("en-IN")}
+          detail={`${totals.through.toLocaleString("en-IN")} completed, ${totals.rejected.toLocaleString("en-IN")} rejected`}
+          accent="#7c3aed"
+        />
+        <DprStat
+          label="JMC value"
+          value={formatJmcAmount(totals.value)}
+          detail={totals.rejected ? "Rejected JMCs left out" : "What the site measured"}
+          accent="#0284c7"
+        />
+        <DprStat
+          label="Certified value"
+          value={formatJmcAmount(totals.certified)}
+          detail={totals.certifiedPct === null ? "Nothing measured yet" : `${totals.certifiedPct}% of the JMC value`}
+          accent="#059669"
+        />
+        <DprStat
+          label="Still in the workflow"
+          value={totals.open.toLocaleString("en-IN")}
+          detail={totals.open ? `${formatJmcAmount(totals.openValue)} of JMC value` : "Nothing is waiting"}
+          accent="#d97706"
+        />
+      </DprStatStrip>
+
+      <FilterBar
+        search={{
+          value: filter.search,
+          onChange: (search) => patch({ search }),
+          placeholder: "JMC No., item…",
+          label: "Search the JMC log",
+        }}
+        activeCount={[filter.where, filter.scope, filter.from || filter.to].filter(Boolean).length}
+        onClear={() => setFilter(NO_JMC_FILTER)}
+        summary={`${rows.length.toLocaleString("en-IN")} of ${plural(records.length, "JMC")}`}
         actions={
           <>
-            {onExport ? (
+            {steps.length ? (
               <Button
-                variant="outline"
-                onClick={onExport}
-                disabled={rows.length === 0}
-                className={HERO_SECONDARY_BUTTON}
+                type="button"
+                variant={showsStages ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={showsStages}
+                disabled={!rows.length}
+                onClick={() => setShowsStages((shown) => !shown)}
               >
-                <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-                <span className="sm:hidden">Export</span>
-                <span className="hidden sm:inline">Export All as Excel</span>
+                <ListChecks className="mr-2 h-4 w-4" aria-hidden="true" />
+                Stage dates
               </Button>
             ) : null}
-            {create ? (
-              <Button asChild className={cn(HERO_PRIMARY_BUTTON, "text-emerald-900")}>
-                <Link href={create.href}>Create JMC</Link>
-              </Button>
-            ) : null}
+            <WorkbookExportButton
+              filename={`JMC log ${projectName}`}
+              disabled={!rows.length}
+              build={() => [jmcLogSheet(rows, steps, people), jmcLinesSheet(rows)]}
+            />
           </>
         }
+      >
+        <Select
+          value={filter.where || ANY}
+          onValueChange={(value) => patch({ where: value === ANY ? "" : value })}
+        >
+          <SelectTrigger aria-label="Where it is" className="text-left sm:max-w-[16rem]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY}>Every stage</SelectItem>
+            {places
+              .filter(({ value, count }) => !TROUBLE.has(value) || count || filter.where === value)
+              .map(({ value, label, count }) => (
+                <SelectItem key={value} value={value}>
+                  {label} ({count.toLocaleString("en-IN")})
+                </SelectItem>
+              ))}
+          </SelectContent>
+        </Select>
+        {scopes.length > 1 || filter.scope ? (
+          <Select
+            value={filter.scope || ANY}
+            onValueChange={(value) => patch({ scope: value === ANY ? "" : value })}
+          >
+            <SelectTrigger aria-label="Scope" className="text-left sm:max-w-[14rem]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ANY}>Every scope</SelectItem>
+              {scopes.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+        <FilterDates
+          what="JMC date"
+          from={filter.from}
+          to={filter.to}
+          onFrom={(from) => patch({ from })}
+          onTo={(to) => patch({ to })}
+        />
+        <ListSortControl control={sort} />
+      </FilterBar>
+
+      <PmDataList
+        dense
+        rows={paging.rows}
+        columns={columns}
+        tableClassName={CLOSE_TABLE}
+        rowClassName={({ place }) => (place.kind === "rejected" ? "text-muted-foreground" : undefined)}
+        expandedIds={showsStages ? new Set(paging.rows.map((record) => record.id)) : undefined}
+        renderExpanded={
+          showsStages
+            ? (record) => (
+                <RowDetails>
+                  <JmcStageTrack record={record} steps={steps} />
+                </RowDetails>
+              )
+            : undefined
+        }
+        empty={
+          records.length ? (
+            <PmEmptyState
+              icon={History}
+              title="No JMC matches"
+              description="Change the search or the filters to see more JMCs."
+            />
+          ) : (
+            <PmEmptyState
+              icon={History}
+              title="No JMC has been raised yet"
+              description="Every JMC raised on this project is listed here."
+              action={
+                createHref ? (
+                  <Button asChild variant="outline" size="sm">
+                    <Link href={createHref}>
+                      <FilePlus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                      Create JMC
+                    </Link>
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
+        }
+        foot={
+          <PmTableFoot
+            left={`${plural(listed.count, "JMC")}${listed.rejected ? `, ${listed.rejected.toLocaleString("en-IN")} rejected and left out of the value` : ""}`}
+            right={`JMC value ${jmcMoney(listed.value)}, certified ${jmcMoney(listed.certified)}`}
+          />
+        }
       />
+      <Pager {...paging.pager} />
 
-      {isLoading ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {[0, 1, 2, 3].map((tile) => (
-              <Skeleton key={tile} className="h-[86px] rounded-xl" />
-            ))}
-          </div>
-          <Skeleton className="h-64 rounded-xl" />
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Kpi
-              icon={FileText}
-              label="JMCs raised"
-              value={String(rows.length)}
-              note={projectName ? `on ${projectName}` : "on this project"}
-              tone={["#6ee7b7", "#059669"]}
-            />
-            <Kpi
-              icon={CircleDollarSign}
-              label="JMC value"
-              value={formatJmcAmount(totals.value)}
-              note="total raised"
-              tone={["#93c5fd", "#2563eb"]}
-            />
-            <Kpi
-              icon={Trophy}
-              label="Certified value"
-              value={formatJmcAmount(totals.certified)}
-              note={`${pct.toFixed(1)}% of JMC value`}
-              tone={["#c4b5fd", "#7c3aed"]}
-            />
-            <Kpi
-              icon={Clock}
-              label="Awaiting certification"
-              value={formatJmcAmount(totals.value - totals.certified)}
-              note={`${totals.pending} JMC${totals.pending === 1 ? "" : "s"} still in the workflow`}
-              tone={["#fcd34d", "#d97706"]}
-              valueClassName="text-amber-700 dark:text-amber-400"
-            />
-          </div>
-
-          {funnel.length > 0 ? (
-            <div className="grid grid-cols-1 overflow-hidden rounded-xl border bg-card sm:grid-cols-2 lg:grid-cols-4">
-              {funnel.map((bucket) => {
-                const [light, strong] = STAGE_COLOURS[bucket.index % STAGE_COLOURS.length]!;
-                const active = stageFilter === bucket.index;
-                return (
-                  <button
-                    key={bucket.key}
-                    type="button"
-                    onClick={() => setStageFilter(active ? null : bucket.index)}
-                    aria-pressed={active}
-                    className={cn(
-                      "flex items-center gap-3 border-b p-3.5 text-left transition-colors last:border-b-0 sm:border-r sm:[&:nth-child(2n)]:border-r-0 lg:border-b-0 lg:border-r lg:last:border-r-0 lg:[&:nth-child(2n)]:border-r",
-                      active ? "bg-muted" : "hover:bg-muted/50",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "grid h-9 w-9 shrink-0 place-items-center rounded-xl text-base font-extrabold tabular-nums",
-                        bucket.count > 0 ? "text-white shadow-md" : "bg-muted text-muted-foreground",
-                      )}
-                      style={
-                        bucket.count > 0
-                          ? { backgroundImage: `linear-gradient(140deg, ${light}, ${strong})` }
-                          : undefined
-                      }
-                    >
-                      {bucket.count}
-                    </span>
-                    <span className="min-w-0">
-                      <span
-                        className="block truncate text-[13px] font-extrabold"
-                        style={active ? { color: strong } : undefined}
-                      >
-                        {bucket.name}
-                      </span>
-                      <span className="block text-[11.5px] font-bold text-muted-foreground">
-                        {bucket.count > 0 ? `${bucket.count} here` : "none here"}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          <Card className="overflow-hidden border-border/60">
-            <div className="flex flex-wrap items-center gap-3 border-b bg-muted/30 p-3.5">
-              <span
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-white"
-                style={{ backgroundImage: "linear-gradient(140deg, #6ee7b7, #059669)" }}
-                aria-hidden="true"
-              >
-                <History className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <span className="block text-sm font-extrabold">{listTitle}</span>
-                <span className="block text-[11.5px] font-semibold text-muted-foreground">
-                  Newest first · stage dates fill in as each stage completes
-                </span>
-              </div>
-              <div className="relative ml-auto w-full sm:w-[280px]">
-                <Search
-                  className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search JMC No..."
-                  aria-label="Search the JMC log"
-                  className="h-9 pl-9"
-                />
-              </div>
-            </div>
-
-            <CardContent className="p-0">
-              {shown.length === 0 ? (
-                <p className="p-10 text-center text-sm font-semibold text-muted-foreground">
-                  {rows.length === 0
-                    ? "No JMC has been raised on this project yet."
-                    : `No JMC ${stageFilter === null ? "" : `at ${listTitle} `}matches${query ? ` "${query}"` : ""}.`}
-                </p>
-              ) : (
-                shown.map((row) => (
-                  <LogRow
-                    key={row.id}
-                    row={row}
-                    trackerLabels={trackerLabels}
-                    onOpen={onOpen}
-                    renderActions={renderActions}
-                  />
-                ))
-              )}
-            </CardContent>
-          </Card>
-        </>
-      )}
-    </main>
+      {opened ? (
+        <JmcCertificateDialog
+          record={opened}
+          steps={steps}
+          people={people}
+          projectId={projectId}
+          printHref={printHref(opened)}
+          certifyNote={certifyNote}
+          action={
+            openedNext
+              ? {
+                  label: openedNext.label,
+                  onSelect: () => {
+                    setOpenedId("");
+                    openedNext.onSelect();
+                  },
+                }
+              : undefined
+          }
+          onClose={() => setOpenedId("")}
+        />
+      ) : null}
+    </>
   );
 }

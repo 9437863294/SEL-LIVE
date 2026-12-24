@@ -87,6 +87,8 @@ export interface ListColumn<T> {
   align?: 'left' | 'right';
   /** Extra classes for the desktop `<TableCell>`/`<TableHead>` — e.g. 'hidden md:table-cell'. */
   className?: string;
+  /** For the `<TableHead>` alone — a heading that may wrap over figures that may not. */
+  headClassName?: string;
   mobile?: 'title' | 'aside' | 'detail' | 'footer' | 'omit';
 }
 
@@ -228,7 +230,7 @@ export function DataList<T extends { id: string }>({
               </div>
 
               {details.length > 0 && (
-                <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-slate-100 pt-2">
+                <dl data-slot="data-list-details" className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-slate-100 pt-2">
                   {details.map(column => (
                     <div key={column.header} className={column.align === 'right' ? 'text-right' : undefined}>
                       <dt className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{column.header}</dt>
@@ -335,6 +337,7 @@ export function DataList<T extends { id: string }>({
                       maxHeightClassName && 'sticky top-0 z-10 bg-slate-100 shadow-[inset_0_-1px_0_#e2e8f0]',
                       column.align === 'right' && 'text-right',
                       column.className,
+                      column.headClassName,
                     )}
                   >
                     {column.header}

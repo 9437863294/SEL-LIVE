@@ -7,6 +7,7 @@ import {
   overallScopeProgress,
   projectBoqValue,
   projectManagementNumber,
+  receivedShareOfOrders,
 } from '../src/lib/project-management-dashboard.ts';
 import {
   calculateWorkPackageSummary,
@@ -670,7 +671,7 @@ test('upcoming ignores malformed and missing dates rather than guessing', () => 
 test('a scope with nothing recorded reports null progress, not zero', () => {
   const stages = buildProjectScopeStages({
     engineering: { drawingCount: 0, approvedDrawingCount: 0, overdueDrawingCount: 0 },
-    supply: { orderedCount: 0, atSiteCount: 0, livePoCount: 0, overduePoCount: 0 },
+    supply: { orderedCount: 0, atSiteCount: 0, receivedPct: null, livePoCount: 0, overduePoCount: 0 },
     civil: { workOrderCount: 0, workOrderValue: 0, certifiedValue: 0, openMeasurementCount: 0 },
     erection: { packageCount: 0, completedCount: 0, blockedCount: 0, averageProgressPct: null },
   });
@@ -682,7 +683,7 @@ test('a scope with nothing recorded reports null progress, not zero', () => {
 test('each scope is measured by its own ratio, and carries the two figures behind it', () => {
   const stages = buildProjectScopeStages({
     engineering: { drawingCount: 64, approvedDrawingCount: 48, overdueDrawingCount: 0 },
-    supply: { orderedCount: 40, atSiteCount: 10, livePoCount: 22, overduePoCount: 0 },
+    supply: { orderedCount: 40, atSiteCount: 10, receivedPct: 25, livePoCount: 22, overduePoCount: 0 },
     civil: { workOrderCount: 3, workOrderValue: 1000, certifiedValue: 250, openMeasurementCount: 0 },
     erection: { packageCount: 14, completedCount: 2, blockedCount: 0, averageProgressPct: 9 },
   });
@@ -700,7 +701,7 @@ test('each scope is measured by its own ratio, and carries the two figures behin
 test('a scope in trouble reports it, with blocked erection the loudest', () => {
   const stages = buildProjectScopeStages({
     engineering: { drawingCount: 64, approvedDrawingCount: 48, overdueDrawingCount: 3 },
-    supply: { orderedCount: 40, atSiteCount: 10, livePoCount: 22, overduePoCount: 2 },
+    supply: { orderedCount: 40, atSiteCount: 10, receivedPct: 25, livePoCount: 22, overduePoCount: 2 },
     civil: { workOrderCount: 3, workOrderValue: 1000, certifiedValue: 250, openMeasurementCount: 4 },
     erection: { packageCount: 14, completedCount: 2, blockedCount: 1, averageProgressPct: 9 },
   });
@@ -714,12 +715,38 @@ test('a scope in trouble reports it, with blocked erection the loudest', () => {
 test('overall progress averages only the scopes that have data', () => {
   const stages = buildProjectScopeStages({
     engineering: { drawingCount: 10, approvedDrawingCount: 5, overdueDrawingCount: 0 },
-    supply: { orderedCount: 10, atSiteCount: 1, livePoCount: 2, overduePoCount: 0 },
+    supply: { orderedCount: 10, atSiteCount: 1, receivedPct: 10, livePoCount: 2, overduePoCount: 0 },
     civil: { workOrderCount: 0, workOrderValue: 0, certifiedValue: 0, openMeasurementCount: 0 },
     erection: { packageCount: 0, completedCount: 0, blockedCount: 0, averageProgressPct: null },
   });
   // (50 + 10) / 2 — the two untouched scopes must not drag it to 15.
   assert.equal(overallScopeProgress(stages), 30);
+});
+
+test('supply is measured by the value received, not by the lines with something on them', () => {
+  const orders = [
+    { items: [{ boqItemId: 'a', qty: 100, rate: 10 }, { boqItemId: 'b', qty: 10, rate: 900 }] },
+    { items: [{ boqItemId: 'a', qty: 50, cancelledQty: 50, rate: 10 }, { description: 'not from the BOQ', qty: 5, rate: 5 }] },
+  ];
+  assert.equal(receivedShareOfOrders(orders, new Map([['a', 100], ['b', 1]])), 19, '(1000 + 900) of 10000');
+  assert.equal(receivedShareOfOrders(orders, new Map([['a', 500]])), 10, 'an over-delivery counts as one delivery');
+  assert.equal(receivedShareOfOrders(orders, new Map()), 0);
+  assert.equal(receivedShareOfOrders([], new Map([['a', 5]])), null, 'nothing on order is not 0%');
+  const noRates = [{ items: [{ boqItemId: 'a', qty: 100 }, { boqItemId: 'b', qty: 10 }] }];
+  assert.equal(receivedShareOfOrders(noRates, new Map([['a', 50], ['b', 10]])), 75);
+
+  const summary = calculateProjectControlTower({
+    ...emptyTowerInput,
+    today: new Date(2026, 7, 16),
+    purchaseOrders: [{ status: 'Issued', ...orders[0] }, { status: 'Draft', ...orders[1] }],
+    grns: [
+      { boqItemId: 'a', status: 'Received Clean', acceptedQty: 100 },
+      { boqItemId: 'b', status: 'Received with Discrepancy', acceptedQty: 1 },
+    ],
+  });
+  const supply = summary.scopes.find((scope) => scope.key === 'supply');
+  assert.equal(supply.progressPct, 19, 'both lines have a receipt, and most of the value has not come');
+  assert.deepEqual(supply.stats, [{ label: 'Live POs', value: '1' }, { label: 'Lines at site', value: '2' }]);
 });
 
 test('the control tower measures erection by its work packages, ignoring civil ones', () => {
@@ -741,14 +768,14 @@ test('the control tower measures erection by its work packages, ignoring civil o
   assert.equal(erection.statusLabel, '1 blocked');
 });
 
-test('supply progress is received lines over ordered lines', () => {
+test('without rates on the orders, supply progress is the mean of its lines', () => {
   const summary = calculateProjectControlTower({
     ...emptyTowerInput,
     today: new Date(2026, 7, 16),
     purchaseOrders: [
-      { id: 'po-1', status: 'Issued', totalAmount: 100, items: [{ boqItemId: 'a' }, { boqItemId: 'b' }, { boqItemId: 'c' }, { boqItemId: 'd' }] },
+      { id: 'po-1', status: 'Issued', totalAmount: 100, items: [{ boqItemId: 'a', qty: 5 }, { boqItemId: 'b', qty: 900 }, { boqItemId: 'c', qty: 1 }, { boqItemId: 'd', qty: 2 }] },
     ],
-    grns: [{ id: 'g1', status: 'Received Clean' }],
+    grns: [{ boqItemId: 'a', status: 'Received Clean', acceptedQty: 5 }],
   });
   const supply = summary.scopes.find((scope) => scope.key === 'supply');
   assert.equal(supply.progressPct, 25);
@@ -1699,7 +1726,7 @@ test('result concerns call out rejected quantity and punch items that would bloc
       { punchId: 'p3', description: 'z', severity: 'Major', closed: true },
     ],
   });
-  assert.match(blocking.join(' | '), /1 open punch item that will block MDCC/);
+  assert.match(blocking.join(' | '), /1 Critical or Major punch item to be closed before MDCC/);
   assert.match(blocking.join(' | '), /1 open minor punch item/);
 
   // A closed blocking punch is not a concern.
@@ -2251,7 +2278,18 @@ test('rejection alone does not reopen collection; an explicit request does', asy
   const { recollectionRequested: _cleared, ...replaced } = needsReplacement;
   const replacement = { ...replaced, collection: { receivedOn: '2026-04-20' } };
   assert.equal(isAwaitingVendorCollection(replacement, true), false);
-  assert.equal(computeMdlDrawingStage(replacement, true), 'Rejected');
+  // The new copy came in after the rejected round went out, so it waits to be reviewed and
+  // submitted, as the first copy did.
+  assert.equal(computeMdlDrawingStage(replacement, true), 'Ready for Review');
+  const resubmitted = {
+    ...replacement,
+    status: 'In Progress',
+    revisions: mdlRevisions({
+      R0: { submissionDate: '2026-04-05', status: 'Rejected' },
+      R1: { submissionDate: '2026-04-25', status: 'Under Review' },
+    }),
+  };
+  assert.equal(computeMdlDrawingStage(resubmitted, true), 'With Client');
 
   // A replacement request on an item whose PO was cancelled owes nothing — there is no live
   // purchase order to collect against.

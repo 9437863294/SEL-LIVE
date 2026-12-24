@@ -1,21 +1,19 @@
 "use client";
 
 /**
- * The JMC dashboard's two charts: certificates raised, and certified value.
+ * The JMC dashboard's two charts over time: JMCs raised, and the value certified on them.
  *
  * The chart setup itself is shared (`module-dashboard-charts.tsx`) — MVAC's dashboard plots the
  * same two shapes with quantity in place of money — so this file is only JMC's vocabulary and the
- * mapping from its month reading onto the shared series.
+ * mapping from its month reading onto the shared series. A month's certified value is that of the JMCs
+ * raised in it, whenever it was certified, which is what the second title says.
  */
 
 import {
   ModuleTrendCharts,
   type ModuleTrendMonth,
 } from "@/components/project-management/module-dashboard-charts";
-import {
-  formatJmcAmount,
-  type JmcMonthReading,
-} from "@/lib/project-management-jmc-dashboard";
+import { shortJmcAmount, type JmcMonthReading } from "@/lib/project-management-jmc-dashboard";
 
 export function JmcDashboardCharts({ months }: { months: readonly JmcMonthReading[] }) {
   const series: ModuleTrendMonth[] = months.map((month) => ({
@@ -28,13 +26,13 @@ export function JmcDashboardCharts({ months }: { months: readonly JmcMonthReadin
   return (
     <ModuleTrendCharts
       months={series}
-      countTitle="Certificates raised"
+      countTitle="JMCs raised each month"
       countLabel="Raised"
-      countEmpty="No certificates raised in the last six months."
-      valueTitle="Certified value"
+      countEmpty="No JMC was raised in the last six months."
+      valueTitle="Certified value, by the month the JMC was raised"
       valueLabel="Certified"
-      valueEmpty="Nothing certified in the last six months."
-      formatValue={formatJmcAmount}
+      valueEmpty="Nothing is certified on the JMCs of the last six months."
+      formatValue={shortJmcAmount}
     />
   );
 }

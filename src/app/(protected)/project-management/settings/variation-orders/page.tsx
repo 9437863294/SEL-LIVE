@@ -10,71 +10,52 @@
  * Settings › General.
  */
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowRight, GitPullRequestArrow, SlidersHorizontal } from "lucide-react";
+import { GitPullRequestArrow, Settings2 } from "lucide-react";
+import { PmSettingsHubView } from "@/components/project-management/settings-hub-view";
 import { PageHeader } from "@/components/shared/page-header";
-import { Card, CardContent } from "@/components/ui/card";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 
 export default function VariationOrdersMovedPage() {
-  const searchParams = useSearchParams();
-  const query = searchParams?.toString() ?? "";
-  const registerHref = `/project-management/boq/variation-orders${query ? `?${query}` : ""}`;
-
-  const onward = [
-    {
-      title: "Variation Orders",
-      description: "Request, approve and reject BOQ quantity variations.",
-      detail: "Project Management › BOQ › Variation Orders",
-      href: registerHref,
-      icon: GitPullRequestArrow,
-      gradient: "from-amber-500 to-orange-600",
-    },
-    {
-      title: "Variation tolerance",
-      description: "The percentage a surveyed quantity may exceed the BOQ before a variation is needed.",
-      detail: "Project Management › Settings › General",
-      href: "/project-management/settings/general",
-      icon: SlidersHorizontal,
-      gradient: "from-slate-500 to-slate-700",
-    },
-  ];
+  const query = useSearchParams()?.toString() ?? "";
+  const back = useBackNavigation("/project-management/settings", { fallbackLabel: "Back to Settings" });
 
   return (
-    <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
+    <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
       <PageHeader
-        title="Variation Orders"
-        description="This register now lives under BOQ."
+        title="Variation orders"
         icon={GitPullRequestArrow}
-        backHref="/project-management/settings"
-        backLabel="Back to Settings"
+        breadcrumbs={[
+          { label: "Project Management", href: "/project-management" },
+          { label: "Settings", href: "/project-management/settings" },
+        ]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
       />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {onward.map((item) => {
-          const Icon = item.icon;
-          return (
-            <Link key={item.href} href={item.href} className="group no-underline">
-              <Card className="h-full overflow-hidden border-border/60 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
-                <div className={`h-1 w-full bg-gradient-to-r ${item.gradient}`} />
-                <CardContent className="flex items-center gap-2.5 p-3">
-                  <div
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br shadow-sm ${item.gradient}`}
-                  >
-                    <Icon className="h-4 w-4 text-white" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold leading-tight">{item.title}</p>
-                    <p className="text-xs text-muted-foreground">{item.description}</p>
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground/80">{item.detail}</p>
-                  </div>
-                  <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-1" />
-                </CardContent>
-              </Card>
-            </Link>
-          );
-        })}
-      </div>
+      <p className="text-sm text-muted-foreground">Variation orders have moved from Settings to BOQ.</p>
+
+      <PmSettingsHubView
+        sections={[
+          {
+            key: "register",
+            title: "Variation orders",
+            description: "Request, approve and reject changes to BOQ quantities.",
+            words: "",
+            href: `/project-management/boq/variation-orders${query ? `?${query}` : ""}`,
+            icon: GitPullRequestArrow,
+          },
+          {
+            key: "tolerance",
+            title: "General settings",
+            description: "How far a quantity may go above the BOQ before it needs a variation order.",
+            words: "",
+            href: "/project-management/settings/general",
+            icon: Settings2,
+          },
+        ]}
+      />
     </main>
   );
 }

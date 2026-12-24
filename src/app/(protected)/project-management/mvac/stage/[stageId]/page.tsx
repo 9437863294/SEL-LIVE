@@ -1,399 +1,502 @@
 "use client";
 
 /**
- * An MVAC workflow stage: the certificates sitting on this desk, and what may be done to them.
+ * An MVAC workflow stage: the certificates waiting at it, and the decision on each.
  *
- * The screen is the shared `WorkflowStageView` — the same one JMC's stages use. What is here is
- * the module's own business: who may act, which actions this step offers, and the transaction that
- * moves a certificate on.
+ *   - **What was accepted is not entered here.** The accepted quantity of each item is written by the
+ *     register's own dialog, which owns the balances; the action for it opens that dialog on the
+ *     certificate.
+ *   - **Rejecting is a verdict of the run, not a cancellation.** It takes the certificate off every
+ *     desk, but the quantity it holds stays held until it is cancelled on the register.
  *
- * Two MVAC-specific rules worth stating:
- *
- *   - **Recording acceptance is not done here.** The accepted and rejected quantity per line is
- *     written by the register's decision dialog, which already owns the balance arithmetic; the
- *     action on this page opens that dialog on the right certificate rather than keeping a second
- *     copy of it.
- *   - **Rejecting is a workflow verdict, not a cancellation.** It takes the certificate out of the
- *     run and off everyone's desk, but the quantity it reserved stays reserved — releasing that is
- *     `Cancel` on the register, which is a deliberate, separate act.
+ * No permission is asked for beyond seeing the module: a certificate is here because the workflow
+ * sent it, and being chosen for a stage is the right to act at it.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import {
-  Timestamp,
-  arrayUnion,
-  doc as firestoreDoc,
-  runTransaction,
-} from "firebase/firestore";
-import { Loader2, MoreHorizontal } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Timestamp, arrayUnion, doc } from "firebase/firestore";
+import { GitMerge } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
+import { FLEXIBLE_COLUMN, PrintLink, WIDE_ONLY } from "@/components/jmc/record-table";
+import { StageDesk, type StageDeskRow } from "@/components/jmc/stage-desk";
+import { StageReviewDialog, type ReviewChoice } from "@/components/jmc/stage-review-dialog";
+import { MvacAssign } from "@/components/mvac/mvac-assign";
+import {
+  MvacCertificateDetails,
+  MvacCertificateDialog,
+  mvacRunOf,
+} from "@/components/mvac/mvac-certificate-details";
+import { MvacLoadingState, MvacPageShell } from "@/components/mvac/mvac-page-shell";
+import { mvacTrail, useMvacRecords, useMvacRegister } from "@/components/mvac/mvac-shell";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
+import type { PmListColumn } from "@/components/project-management/pm-shell";
+import { SupplyFilePicker, useSupplyUploads } from "@/components/project-management/supply-document-files";
+import { supplyGate, useSupplyProject } from "@/components/project-management/supply-document-shared";
+import { PageHeader } from "@/components/shared/page-header";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { Button } from "@/components/ui/button";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
-import { db } from "@/lib/firebase";
 import { logUserActivity } from "@/lib/activity-logger";
-import { calculateDeadline, getAssigneeForStep } from "@/lib/workflow-utils";
-import { useMvacRegister } from "@/components/mvac/mvac-shell";
-import { useSupplyProject } from "@/components/project-management/supply-document-screens";
+import { db } from "@/lib/firebase";
+import { runTransaction } from "@/lib/firestore-safe-writes";
+import { formatIsoDate } from "@/lib/iso-date";
 import {
-  WorkflowStageView,
-  type WorkflowStageTab,
-  type WorkflowStageTask,
-} from "@/components/workflow/workflow-stage-view";
+  actionPast,
+  ownLastAction,
+  readDate,
+  readDue,
+  readStageActions,
+} from "@/lib/project-management-jmc-desk";
+import { isMvacUnrecorded, mvacPlace } from "@/lib/project-management-mvac-dashboard";
 import {
   PM_MVAC_PERMISSION_RESOURCE,
   PM_MVAC_RECORD_ACTION,
+  PM_MVAC_WORKFLOW_ACTIONS,
+  mvacDocumentHref,
+  mvacPrintHref,
   mvacTabHref,
 } from "@/lib/project-management-mvac-module";
 import { supplyStage } from "@/lib/project-management-supply-ledger";
 import {
-  formatMvacQty,
-  mvacDate,
-  mvacDocTotals,
-  type MvacDocLike,
-  type MvacItemLike,
-} from "@/lib/project-management-mvac-dashboard";
+  addUnitTotals,
+  supplyTotalText,
+  type SupplyRegisterRecord,
+} from "@/lib/project-management-supply-register";
+import { toNumber } from "@/lib/quantity-format";
+import type { ActionLog, WorkflowStep } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { WORKFLOW_APPROVE_ACTIONS } from "@/lib/workflow-run-position";
-import type { ActionConfig, ActionLog, WorkflowStep } from "@/lib/types";
+import { calculateDeadline, getAssigneeForStep } from "@/lib/workflow-utils";
 
-const humanDate = (value: unknown): string => {
-  const date = mvacDate(value);
-  return date
-    ? date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
-    : "—";
-};
-
-/** The deadline as a person reads it; nothing where the certificate carries none. */
-function dueFrom(value: unknown, now: Date): WorkflowStageTask["due"] {
-  const deadline = mvacDate(value);
-  if (!deadline) return null;
-  const days = Math.round(
-    (new Date(deadline.getFullYear(), deadline.getMonth(), deadline.getDate()).getTime() -
-      new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) /
-      86400000,
-  );
-  if (days < 0) {
-    const late = Math.abs(days);
-    return { label: `${late} day${late === 1 ? "" : "s"} overdue`, overdue: true };
-  }
-  if (days === 0) return { label: "Due today", overdue: false };
-  return { label: `Due in ${days} day${days === 1 ? "" : "s"}`, overdue: false };
+interface MvacDeskRow extends StageDeskRow {
+  record: SupplyRegisterRecord;
 }
 
-const pastTense = (action: string): string =>
-  ({
-    Approve: "approved",
-    Complete: "completed",
-    Verified: "verified",
-    Reject: "rejected",
-    "Needs Correction": "sent back for correction",
-  })[action] ?? `${action.toLowerCase()}ed`;
+const DEFINITION = supplyStage("mvac");
+
+const itemCount = (count: number) => `${count.toLocaleString("en-IN")} ${count === 1 ? "item" : "items"}`;
+
+const COLUMNS: readonly PmListColumn<MvacDeskRow>[] = [
+  {
+    header: "MVAC No.",
+    className: "whitespace-nowrap",
+    mobile: "title",
+    cell: ({ record }) => <span className="font-medium">{record.docNumber}</span>,
+  },
+  {
+    header: "Acceptance",
+    cell: ({ record }) =>
+      !isMvacUnrecorded(mvacRunOf(record)) ? (
+        <StatusBadge status={record.status} />
+      ) : (
+        <StatusBadge tone="warning">
+          {record.status === "Partially Completed" ? "Partly recorded" : "Not recorded"}
+        </StatusBadge>
+      ),
+  },
+  {
+    header: "Item",
+    className: FLEXIBLE_COLUMN,
+    mobile: "title",
+    cell: ({ record }) => (
+      <span className="line-clamp-2" title={record.itemLabel}>
+        {record.itemLabel || "—"}
+      </span>
+    ),
+  },
+  {
+    header: "Submitted",
+    align: "right",
+    cell: ({ record }) => (
+      <span
+        className="font-semibold tabular-nums sm:whitespace-nowrap"
+        title={supplyTotalText(record.totals, "presentedQty")}
+      >
+        {supplyTotalText(record.totals, "presentedQty", 2)}
+      </span>
+    ),
+  },
+  {
+    header: "Vendor",
+    className: cn(WIDE_ONLY, "max-w-[14rem]"),
+    cell: ({ record }) => (
+      <span className="block truncate" title={record.vendorName}>
+        {record.vendorName || "—"}
+      </span>
+    ),
+  },
+  { header: "MVAC date", className: "whitespace-nowrap", cell: ({ record }) => formatIsoDate(record.docDate) },
+];
 
 export default function MvacStagePage() {
-  const { stageId } = useParams() as { stageId: string };
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const router = useRouter();
-  const { toast } = useToast();
-  const { user } = useAuth();
+  const stageId = String(useParams()?.stageId ?? "");
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { user, users } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { globalProjectId, projectName } = useSupplyProject(mappingId);
-  const { workflow, steps, docs, items, isLoading, reload } = useMvacRegister();
+  const canView = can("View", PM_MVAC_PERMISSION_RESOURCE);
+  const canRaise = can(DEFINITION.raiseAction, PM_MVAC_PERMISSION_RESOURCE);
+  const canAssign = !isAuthLoading && can("Edit Settings", PM_MVAC_PERMISSION_RESOURCE);
+  const project = useSupplyProject(mappingId);
+  const register = useMvacRegister();
+  const records = useMvacRecords();
+  const { workflow, steps } = register;
   const back = useBackNavigation(mvacTabHref("", mappingId), { fallbackLabel: "Back to MVAC" });
 
-  const definition = supplyStage("mvac");
+  const [reviewing, setReviewing] = useState<SupplyRegisterRecord | null>(null);
+  const [opened, setOpened] = useState<SupplyRegisterRecord | null>(null);
+  const [assigning, setAssigning] = useState<SupplyRegisterRecord | null>(null);
+
   const userId = user?.id ?? "";
-  const canRaise = !isAuthLoading && can(definition.raiseAction, PM_MVAC_PERMISSION_RESOURCE);
+  const stageIndex = workflow.findIndex((step) => String(step.id) === stageId);
+  const stage = stageIndex >= 0 ? workflow[stageIndex] : null;
 
-  const [busyId, setBusyId] = useState("");
-
-  const stage = useMemo(
-    () => workflow.find((step) => String(step.id) === String(stageId)) ?? null,
-    [workflow, stageId],
-  );
-  const stageIndex = useMemo(
-    () => workflow.findIndex((step) => String(step.id) === String(stageId)),
-    [workflow, stageId],
-  );
-
-  const itemsByDoc = useMemo(() => {
-    const map = new Map<string, MvacItemLike[]>();
-    for (const item of items) {
-      const docId = String(item.docId ?? "");
-      if (!docId) continue;
-      const list = map.get(docId);
-      if (list) list.push(item);
-      else map.set(docId, [item]);
-    }
-    return map;
-  }, [items]);
-
-  /** A certificate as the shared screen reads it. */
-  const toTask = useCallback(
-    (record: MvacDocLike, now: Date): WorkflowStageTask => {
-      const totals = mvacDocTotals(itemsByDoc.get(record.id) ?? []);
+  const { waiting, done } = useMemo(() => {
+    const now = new Date();
+    const rows = records.map((record): MvacDeskRow => {
+      const run = mvacRunOf(record);
+      const place = mvacPlace(run, steps);
       return {
         id: record.id,
-        title: String(record.docNumber ?? ""),
-        dateLabel: `MVAC date ${humanDate(record.docDate)}`,
-        figure: formatMvacQty(totals.presented),
-        status: String(record.workflowStatus ?? record.status ?? ""),
-        due: dueFrom(record.deadline, now),
+        record,
+        assignees: run.assignees ?? [],
+        due: readDue(place.kind === "stage" ? run.deadline : null, now),
+        raised: readDate(run.createdAt) ?? readDate(record.docDate),
+        own: stage ? ownLastAction(run.history, stage.name, userId) : null,
       };
+    });
+    const here = rows.filter((row) => {
+      const place = mvacPlace(mvacRunOf(row.record), steps);
+      return place.kind === "stage" && place.index === stageIndex;
+    });
+    const mine = new Set(here.filter((row) => row.assignees.map(String).includes(userId)).map((row) => row.id));
+    return { waiting: here, done: rows.filter((row) => row.own && !mine.has(row.id)) };
+  }, [records, steps, stage, stageIndex, userId]);
+
+  const gate = supplyGate({
+    isAuthLoading,
+    canView,
+    project,
+    permission: "see MVAC certificates",
+    purpose: "see the certificates waiting at its stages",
+    skeleton: <MvacLoadingState />,
+  });
+  if (isAuthLoading || project.isResolving || (!gate && register.isLoading)) return <MvacLoadingState />;
+
+  const loadError = register.loadError ? (
+    <PmLoadError
+      message={register.loadError}
+      onRetry={() => void register.reload()}
+      retrying={register.isRefreshing}
+    />
+  ) : null;
+
+  const crumbs = mvacTrail(mappingId, project.projectName);
+
+  if (gate || !register.isReady || !stage) {
+    return (
+      <MvacPageShell>
+        <PageHeader
+          title={stage?.name || "MVAC stage"}
+          icon={GitMerge}
+          breadcrumbs={crumbs}
+          backHref={back.href}
+          backLabel={back.label}
+        />
+        {gate ||
+          loadError || (
+            <PmStateCard
+              icon={GitMerge}
+              title="This stage is no longer in the workflow"
+              text="It was removed from the approval workflow. The MVAC dashboard shows the stages there are now."
+              action={
+                <Button asChild variant="outline">
+                  <Link href={mvacTabHref("", mappingId)}>Open MVAC</Link>
+                </Button>
+              }
+            />
+          )}
+      </MvacPageShell>
+    );
+  }
+
+  const hasActions = readStageActions(stage, PM_MVAC_WORKFLOW_ACTIONS).length > 0;
+
+  return (
+    <MvacPageShell>
+      <StageDesk<MvacDeskRow>
+        back={{ href: back.href, label: back.label }}
+        crumbs={crumbs}
+        stage={stage}
+        stageIndex={stageIndex}
+        steps={steps.map((step) => step.name)}
+        raiseLabel="Create MVAC"
+        nouns={{ one: "certificate", many: "certificates" }}
+        log={{ href: mvacTabHref("documents", mappingId), label: "MVAC register" }}
+        create={canRaise ? { href: mvacTabHref("new", mappingId), label: "Create an MVAC" } : undefined}
+        userId={userId}
+        people={users}
+        waiting={waiting}
+        done={done}
+        columns={COLUMNS}
+        searchText={({ record }) => record.searchText}
+        searchPlaceholder="Search number, item, vendor"
+        figure={(mine) => ({
+          label: "Submitted, with you",
+          value: supplyTotalText(addUnitTotals(mine.map((row) => row.record.totals)), "presentedQty", 2),
+          detail: mine.length
+            ? itemCount(mine.reduce((sum, row) => sum + row.record.items.length, 0))
+            : undefined,
+        })}
+        onReview={hasActions ? ({ record }) => setReviewing(record) : undefined}
+        onDetails={({ record }) => setOpened(record)}
+        onAssign={canAssign ? ({ record }) => setAssigning(record) : undefined}
+        rowExtra={({ record }) => (
+          <PrintLink href={mvacPrintHref(mappingId, record.id)} label={`Print ${record.docNumber}`} />
+        )}
+        notice={loadError}
+      />
+
+      {reviewing ? (
+        <MvacReview
+          key={reviewing.id}
+          record={reviewing}
+          records={records}
+          stage={stage}
+          stageIndex={stageIndex}
+          mappingId={mappingId}
+          globalProjectId={project.globalProjectId}
+          projectName={project.projectName}
+          onClose={() => setReviewing(null)}
+        />
+      ) : null}
+      {opened ? (
+        <MvacCertificateDialog
+          record={opened}
+          records={records}
+          steps={steps}
+          people={users}
+          mappingId={mappingId}
+          onClose={() => setOpened(null)}
+        />
+      ) : null}
+      {assigning ? (
+        <MvacAssign
+          key={assigning.id}
+          records={[assigning]}
+          globalProjectId={project.globalProjectId}
+          projectName={project.projectName}
+          onClose={() => setAssigning(null)}
+        />
+      ) : null}
+    </MvacPageShell>
+  );
+}
+
+/** The decision on one certificate, and the transaction that moves it on. */
+function MvacReview({
+  record,
+  records,
+  stage,
+  stageIndex,
+  mappingId,
+  globalProjectId,
+  projectName,
+  onClose,
+}: {
+  record: SupplyRegisterRecord;
+  records: readonly SupplyRegisterRecord[];
+  stage: WorkflowStep;
+  stageIndex: number;
+  mappingId: string;
+  globalProjectId: string;
+  projectName: string;
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const { toast } = useToast();
+  const { user, users } = useAuth();
+  const { can } = useAuthorization();
+  const { workflow, steps, reload } = useMvacRegister();
+  const uploads = useSupplyUploads(globalProjectId, "mvac");
+  const isUnrecorded = isMvacUnrecorded(mvacRunOf(record));
+  const nextStep = workflow[stageIndex + 1] as WorkflowStep | undefined;
+  /** Set on the stage, in Settings: a file has to be attached with the decision. */
+  const wantsFile = (stage as { upload?: unknown }).upload === "Required";
+
+  const choices = readStageActions(stage, PM_MVAC_WORKFLOW_ACTIONS).flatMap(
+    ({ name, requiresComment }): ReviewChoice[] => {
+      if (name === PM_MVAC_RECORD_ACTION) {
+        if (!isUnrecorded) return [];
+        return [
+          {
+            name,
+            opensForm: true,
+            effect: can(DEFINITION.completeAction, PM_MVAC_PERMISSION_RESOURCE)
+              ? "Opens the register to enter how much of each item was accepted. The certificate stays here."
+              : "Opens the register, but entering quantities there needs the Sign right on MVAC. Ask an administrator for it.",
+          },
+        ];
+      }
+      if (WORKFLOW_APPROVE_ACTIONS.includes(name)) {
+        const unrecorded = isUnrecorded
+          ? " What was accepted is not recorded yet, and nothing can be billed until it is."
+          : "";
+        return [
+          {
+            name,
+            requiresComment,
+            effect: `${nextStep ? `Sends it on to ${nextStep.name}.` : "Ends its run: this is the last stage."}${unrecorded}`,
+          },
+        ];
+      }
+      if (name === "Reject") {
+        return [
+          {
+            name,
+            requiresComment,
+            isStop: true,
+            effect:
+              "Takes it off every desk. It keeps holding its quantity until it is cancelled on the register.",
+          },
+        ];
+      }
+      return [
+        {
+          name,
+          requiresComment,
+          effect:
+            "Notes what has to be put right and leaves it here. The quantities of a raised certificate cannot be changed: for that, reject it, cancel it and raise another.",
+        },
+      ];
     },
-    [itemsByDoc],
   );
 
-  /**
-   * My two queues.
-   *
-   * Pending is what is assigned to me *and* sitting at this step. Completed is what I have already
-   * acted on here, whether it went forward or back — read off the history, so it survives the
-   * certificate moving on to somebody else.
-   */
-  const { pending, completed } = useMemo(() => {
-    const now = new Date();
-    if (!userId || !stage) {
-      return { pending: [] as WorkflowStageTask[], completed: [] as WorkflowStageTask[] };
+  const decide = async (choice: ReviewChoice, comment: string) => {
+    if (!user) return;
+    if (choice.name === PM_MVAC_RECORD_ACTION) {
+      router.push(mvacDocumentHref(mappingId, record.id, "decide"));
+      return;
     }
-
-    const mine = docs.filter(
-      (record) =>
-        String(record.workflowStepId ?? "") === String(stageId) &&
-        (record.assignees ?? []).some((id) => String(id) === userId) &&
-        String(record.workflowStatus ?? "") !== "Completed" &&
-        String(record.workflowStatus ?? "") !== "Rejected" &&
-        String(record.status ?? "") !== "Cancelled",
-    );
-    const mineIds = new Set(mine.map((record) => record.id));
-
-    const done = docs.filter(
-      (record) =>
-        !mineIds.has(record.id) &&
-        (record.history ?? []).some(
-          (action) =>
-            String((action as { stepName?: unknown }).stepName ?? "") === stage.name &&
-            String((action as { userId?: unknown }).userId ?? "") === userId,
-        ),
-    );
-
-    return {
-      pending: mine.map((record) => toTask(record, now)),
-      completed: done.map((record) => toTask(record, now)),
-    };
-  }, [docs, userId, stage, stageId, toTask]);
-
-  /**
-   * Moving a certificate on, in one transaction, exactly as JMC moves one of its own.
-   *
-   * No extra permission is asked for here: the certificate is on this desk because the workflow
-   * put it there, and an assigned step action needs no matching role permission — the same rule
-   * the other workflow modules follow.
-   */
-  const handleAction = async (docId: string, action: string | ActionConfig) => {
-    if (!globalProjectId || !user || !stage) return;
-    const actionName = typeof action === "string" ? action : action.name;
-    setBusyId(docId);
-
+    const isAdvance = WORKFLOW_APPROVE_ACTIONS.includes(choice.name);
+    const sendTo = isAdvance ? nextStep : undefined;
+    let files = 0;
     try {
-      const docRef = firestoreDoc(
-        db,
-        "projects",
-        globalProjectId,
-        definition.headerCollection,
-        docId,
-      );
-      const totals = mvacDocTotals(itemsByDoc.get(docId) ?? []);
-
-      /*
-       * The next step's assignees and deadline are resolved before the transaction: both read
-       * other documents (the assignment map, the working-hours calendar), and a Firestore
-       * transaction may not read outside itself once it has started writing.
-       */
-      const index = workflow.findIndex((step) => String(step.id) === String(stage.id));
-      const nextStep: WorkflowStep | undefined = WORKFLOW_APPROVE_ACTIONS.includes(actionName)
-        ? workflow[index + 1]
-        : undefined;
-      let nextAssignees: string[] = [];
-      let nextDeadline: Timestamp | null = null;
-      if (nextStep) {
-        nextAssignees = await getAssigneeForStep(nextStep, {
+      /* Both read other documents, which a transaction may not do once it has begun to write. */
+      let assignees: string[] = [];
+      let deadline: Timestamp | null = null;
+      if (sendTo) {
+        assignees = await getAssigneeForStep(sendTo, {
           projectId: globalProjectId,
-          amount: totals.presented,
+          amount: record.items.reduce((sum, item) => sum + toNumber(item.presentedQty), 0),
         } as never);
-        if (!nextAssignees.length) {
+        if (!assignees.length) {
           throw new Error(
-            `No one is assigned to ${nextStep.name}. Set its assignees in Settings › Workflow Configuration.`,
+            `No one is assigned to ${sendTo.name}. Set its people in Settings, under Approval workflow.`,
           );
         }
-        nextDeadline = Timestamp.fromDate(await calculateDeadline(new Date(), nextStep.tat));
+        deadline = Timestamp.fromDate(await calculateDeadline(new Date(), sendTo.tat));
       }
+      const attachments = await uploads.sendAll({ id: user.id, name: user.name });
+      files = attachments.length;
 
+      const certificateRef = doc(db, "projects", globalProjectId, DEFINITION.headerCollection, record.id);
       await runTransaction(db, async (transaction) => {
-        const snapshot = await transaction.get(docRef);
-        if (!snapshot.exists()) throw new Error("This certificate no longer exists.");
-
+        const snapshot = await transaction.get(certificateRef);
+        if (!snapshot.exists()) throw new Error("This certificate is no longer there.");
+        const place = mvacPlace({ id: record.id, ...snapshot.data() }, steps);
+        if (place.kind !== "stage" || place.index !== stageIndex) {
+          throw new Error(
+            "Somebody has already dealt with this certificate, so it is no longer at this stage. Close this and look at the list again.",
+          );
+        }
         const log: ActionLog = {
-          action: actionName,
-          comment: "",
+          action: choice.name,
+          comment,
           userId: user.id,
           userName: user.name,
           timestamp: Timestamp.now(),
           stepName: stage.name,
+          ...(attachments[0] ? { attachment: { name: attachments[0].name, url: attachments[0].url } } : {}),
         };
-
-        const update: Record<string, unknown> = { history: arrayUnion(log) };
-
-        if (WORKFLOW_APPROVE_ACTIONS.includes(actionName)) {
-          if (nextStep) {
-            update.workflowStepId = nextStep.id;
-            update.workflowStage = nextStep.name;
-            update.workflowStatus = "In Progress";
-            update.assignees = nextAssignees;
-            update.deadline = nextDeadline;
-          } else {
-            // The end of the run. The supply status stays as it is — what was accepted is the
-            // decision dialog's business, not the workflow's.
-            update.workflowStepId = null;
-            update.workflowStage = "Completed";
-            update.workflowStatus = "Completed";
-            update.assignees = [];
-            update.deadline = null;
-          }
-        } else if (actionName === "Reject") {
-          update.workflowStepId = null;
-          update.workflowStage = "Rejected";
-          update.workflowStatus = "Rejected";
-          update.assignees = [];
-          update.deadline = null;
+        const change: Record<string, unknown> = {
+          history: arrayUnion(log),
+          ...(attachments.length ? { attachments: arrayUnion(...attachments) } : {}),
+        };
+        if (sendTo) {
+          Object.assign(change, {
+            workflowStepId: sendTo.id,
+            workflowStage: sendTo.name,
+            workflowStatus: "In Progress",
+            assignees,
+            deadline,
+          });
+        } else if (isAdvance || choice.name === "Reject") {
+          // The end of the run. What the register says of it stays as it is: the quantity accepted is
+          // the register's business, not the workflow's.
+          const verdict = isAdvance ? "Completed" : "Rejected";
+          Object.assign(change, {
+            workflowStepId: null,
+            workflowStage: verdict,
+            workflowStatus: verdict,
+            assignees: [],
+            deadline: null,
+          });
         }
-        // Anything else — "Needs Correction" — is recorded and leaves the certificate where it is,
-        // so the desk it is on can act again once the correction is made.
-
-        transaction.update(docRef, update);
+        // "Needs Correction" is only noted: the certificate stays with the same people.
+        transaction.update(certificateRef, change);
       });
-
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: "Project Management",
-        action: `MVAC ${actionName}`,
-        details: { project: projectName, step: stage.name, docId },
-      });
-
-      toast({
-        title: `Certificate ${pastTense(actionName)}`,
-        description:
-          actionName === "Reject"
-            ? "It is off everyone's desk. The quantity it holds is released by cancelling it on the register."
-            : nextStep
-              ? `It is now with ${nextStep.name}.`
-              : undefined,
-      });
-      await reload();
     } catch (error) {
-      console.error("Failed to action the certificate:", error);
-      toast({
-        title: "Unable to complete that action",
-        description: error instanceof Error ? error.message : "Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setBusyId("");
+      // Somebody else may have dealt with it: the list behind the dialog has to show that.
+      void reload();
+      throw error;
     }
-  };
 
-  /** Opening a certificate, and recording its acceptance, both happen on the register. */
-  const openOnRegister = (docId: string, decide: boolean) =>
-    router.push(
-      `${mvacTabHref("documents", mappingId)}&${decide ? "decide" : "focus"}=${encodeURIComponent(docId)}`,
-    );
-
-  const renderActions = (task: WorkflowStageTask, tab: WorkflowStageTab) => {
-    const actions = Array.isArray(stage?.actions)
-      ? (stage!.actions as (string | ActionConfig)[])
-      : [];
-
-    return (
-      <>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8"
-          onClick={() => openOnRegister(task.id, false)}
-        >
-          Details
-        </Button>
-
-        {busyId === task.id ? (
-          <Loader2 className="h-4 w-4 animate-spin" aria-label="Working" />
-        ) : tab === "pending" && actions.length > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="sm" className="h-8" aria-label={`Actions for ${task.title}`}>
-                Actions
-                <MoreHorizontal className="ml-1.5 h-4 w-4" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {actions.map((action) => {
-                const actionName = typeof action === "string" ? action : action.name;
-                return (
-                  <DropdownMenuItem
-                    key={actionName}
-                    onSelect={(event) => {
-                      event.preventDefault();
-                      if (actionName === PM_MVAC_RECORD_ACTION) openOnRegister(task.id, true);
-                      else void handleAction(task.id, action);
-                    }}
-                  >
-                    {actionName}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </>
-    );
+    void logUserActivity({
+      userId: user.id,
+      userName: user.name,
+      userEmail: user.email,
+      module: "Project Management",
+      action: `MVAC ${choice.name}`,
+      details: { project: projectName, docNumber: record.docNumber, step: stage.name, docId: record.id, files },
+      recordId: record.id,
+      recordRef: record.docNumber,
+    });
+    onClose();
+    toast({
+      title: `${record.docNumber} ${actionPast(choice.name)}`,
+      description: sendTo
+        ? `It is now with ${sendTo.name}.`
+        : choice.name === "Reject"
+          ? "To free the quantity it holds, cancel it on the register."
+          : isAdvance && isUnrecorded
+            ? "What was accepted is still to be recorded on the register."
+            : undefined,
+    });
+    void reload();
   };
 
   return (
-    <WorkflowStageView
-      back={back}
-      crumbs={[
-        { label: "MVAC", href: mvacTabHref("", mappingId) },
-        ...(stageIndex >= 0 ? [{ label: `Stage ${stageIndex + 1}` }] : []),
-      ]}
-      stageName={stage?.name || "MVAC Stage"}
-      stageIndex={stageIndex}
-      steps={steps.map((step) => step.name)}
-      projectName={projectName}
-      description={
-        projectName
-          ? `Joint acceptance tasks assigned to you for ${projectName}`
-          : "Joint acceptance tasks assigned to you"
-      }
-      pending={pending}
-      completed={completed}
-      recordPlural="MVACs"
-      figureLabel="Presented qty"
-      createStepLabel="Create MVAC"
-      log={{ href: mvacTabHref("documents", mappingId), label: "MVAC register" }}
-      create={canRaise ? { href: mvacTabHref("new", mappingId), label: "Create MVAC" } : undefined}
-      onOpen={(task) => openOnRegister(task.id, false)}
-      renderActions={renderActions}
-      isLoading={isLoading || isAuthLoading}
-      band="rose"
-    />
-  );
-}
+    <StageReviewDialog
+      title={record.docNumber}
+      description={record.itemLabel}
+      choices={choices}
+      renderFields={(_, isBusy) => (
+        <div className="space-y-1.5">
+          <p className="text-sm font-medium">
+            Files
+            {wantsFile ? (
+              <span className="text-rose-600" aria-hidden="true">
+                {" "}
+                *
+              </span>
+            ) : (
+              <span className="font-normal text-muted-foreground"> (optional)</span>
+            )}
+          </p>
+          {wantsFile ? (
+            <p className="text-xs text-muted-foreground">{stage.name} needs a file with every decision.</p>
+          ) : null}

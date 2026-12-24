@@ -158,7 +158,7 @@ export function StatusSummary({ tree, total, onDownload, levels = DEFAULT_LEVEL_
     const label = (
       <>
         {LEVEL_ICON[row.level]}
-        {row.level !== 'group' && <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{row.level === 'scope' ? levels.scope : levels.schedule}</span>}
+        {row.level !== 'group' && <span className="shrink-0 whitespace-nowrap text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{row.level === 'scope' ? levels.scope : levels.schedule}</span>}
         <span className={cn('min-w-0 break-words', row.level === 'scope' && 'font-bold', row.level === 'schedule' && 'font-semibold', row.level === 'group' && !row.group && 'italic text-muted-foreground')}>{row.name}</span>
       </>
     );

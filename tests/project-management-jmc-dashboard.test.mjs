@@ -4,8 +4,10 @@ import test from 'node:test';
 const {
   analyseJmcRegister,
   formatJmcAmount,
+  shortJmcAmount,
   jmcApprovedSteps,
   jmcDate,
+  jmcPlace,
   jmcRaisedOn,
   jmcQuantityCheck,
   jmcStageIndex,
@@ -130,6 +132,38 @@ test('with no workflow configured nothing is complete', () => {
   assert.deepEqual(reading.stages, []);
 });
 
+/* ── Where a certificate stands ─────────────────────────────────────────────────────────────── */
+
+test('a certificate stands at the step it was sent to, which is what the stage page lists by', () => {
+  // Its history says the first step was passed; it has since been sent back to it.
+  const sentBack = entry('a', { currentStepId: '1', history: [approve('Verification of JMC', '2026-11-11')] });
+  assert.deepEqual(jmcPlace(sentBack, steps), { kind: 'stage', index: 0 });
+  assert.deepEqual(jmcPlace(entry('b', { currentStepId: 3 }), steps), { kind: 'stage', index: 2 });
+});
+
+test('a certificate with no step on it is placed by its history', () => {
+  assert.deepEqual(jmcPlace(entry('a'), steps), { kind: 'stage', index: 0 });
+  assert.deepEqual(
+    jmcPlace(entry('b', { history: steps.map((step) => approve(step.name, '2026-11-12')) }), steps),
+    { kind: 'through' },
+  );
+});
+
+test('how it ended comes before any step still written on it', () => {
+  assert.deepEqual(jmcPlace(entry('a', { status: 'Rejected', currentStepId: '1' }), steps), { kind: 'rejected' });
+  assert.deepEqual(jmcPlace(entry('b', { status: 'Cancelled' }), steps), { kind: 'rejected' });
+  assert.deepEqual(jmcPlace(entry('c', { status: 'Completed', currentStepId: '1' }), steps), { kind: 'through' });
+});
+
+test('a certificate at a step since removed is on no stage, and with no workflow there is nowhere to be', () => {
+  assert.deepEqual(jmcPlace(entry('a', { currentStepId: '9', stage: 'Old check' }), steps), {
+    kind: 'removed',
+    stage: 'Old check',
+  });
+  assert.deepEqual(jmcPlace(entry('b', { currentStepId: '9' }), []), { kind: 'none' });
+  assert.deepEqual(jmcPlace(entry('c'), []), { kind: 'none' });
+});
+
 /* ── The reading ────────────────────────────────────────────────────────────────────────────── */
 
 test('every certificate is counted once, as waiting at exactly one step', () => {
@@ -188,6 +222,7 @@ test('the month series always spans the asked-for window, gaps included', () => 
   const reading = summariseJmcRegister({ entries: [entry('a')], steps, now: NOW, months: 6 });
   assert.equal(reading.months.length, 6);
   assert.equal(reading.months[reading.months.length - 1].key, '2026-11');
+  assert.equal(reading.months[reading.months.length - 1].label, 'Nov 26');
   assert.equal(reading.months[0].key, '2026-06');
   assert.equal(reading.months[reading.months.length - 1].raised, 1);
   assert.equal(reading.months[0].raised, 0);
@@ -212,6 +247,25 @@ test('the oldest wait counts only unfinished certificates', () => {
   assert.equal(summariseJmcRegister({ entries, steps, now: NOW }).oldestWaitingDays, 10);
 });
 
+test('a rejected certificate is counted as raised, and is out of every other figure', () => {
+  const reading = summariseJmcRegister({
+    entries: [
+      entry('open', { currentStepId: '2' }),
+      entry('rejected', { status: 'Rejected', jmcDate: '2026-10-01T00:00:00.000Z' }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.equal(reading.count, 2);
+  assert.equal(reading.rejected, 1);
+  assert.equal(reading.inProgress, 1);
+  assert.equal(reading.totalValue, 200);
+  assert.equal(reading.oldestWaitingDays, 9);
+  assert.deepEqual(reading.stages.map((stage) => stage.waiting), [0, 1, 0]);
+  assert.equal(reading.months.reduce((sum, month) => sum + month.raised, 0), 2);
+  assert.equal(reading.months.reduce((sum, month) => sum + month.certifiedValue, 0), 200);
+});
+
 /* ── The quantity guard ─────────────────────────────────────────────────────────────────────── */
 
 test('an executed quantity within the uncertified balance is fine', () => {
@@ -234,6 +288,14 @@ test('a fully certified line has no balance left', () => {
   const check = jmcQuantityCheck({ executedQty: 1, boqQty: 100, totalCertifiedQty: 100 });
   assert.equal(check.balance, 0);
   assert.equal(check.over, true);
+});
+
+test('decimals that do not add up exactly in a computer do not refuse the last of a line', () => {
+  const check = jmcQuantityCheck({ executedQty: 0.1, boqQty: 0.3, totalCertifiedQty: 0.2 });
+  assert.equal(check.over, false);
+  assert.equal(check.excess, 0);
+  assert.equal(jmcQuantityCheck({ executedQty: 0, boqQty: 0.3, totalCertifiedQty: 0.1 + 0.2 }).balance, 0);
+  assert.equal(jmcQuantityCheck({ executedQty: 0.101, boqQty: 0.3, totalCertifiedQty: 0.2 }).over, true);
 });
 
 test('certification beyond the BOQ quantity does not produce a negative balance', () => {
@@ -265,6 +327,10 @@ test('amounts read in lakh and crore, and a bad number does not print NaN', () =
   assert.equal(formatJmcAmount(3_20_00_000), '₹3.20 Cr');
   assert.equal(formatJmcAmount(-1_00_000), '-₹1.00 L');
   assert.equal(formatJmcAmount(Number.NaN), '₹0');
+  assert.deepEqual(
+    [2_40_00_000, 60_00_000, 1_62_00_000, 10_00_000, 1_00_00_000, 48_000, 0].map(shortJmcAmount),
+    ['₹2.4 Cr', '₹60 L', '₹1.62 Cr', '₹10 L', '₹1 Cr', '₹48,000', '₹0'],
+  );
 });
 
 test('an empty register reads as empty, not as an error', () => {
@@ -304,6 +370,25 @@ test('rejected certificates leave every figure but their own count and value', (
   );
 });
 
+test('a certificate at a removed step gets a bar of its own, and one nobody has is counted', () => {
+  const analytics = analyseJmcRegister({
+    entries: [
+      entry('a', { currentStepId: '1', assignees: ['u1'] }),
+      entry('b', { currentStepId: '1', assignees: [] }),
+      entry('c', { currentStepId: '9', stage: 'Old check' }),
+    ],
+    steps,
+    now: NOW,
+  });
+  assert.equal(analytics.unownedCount, 1);
+  assert.equal(analytics.removedCount, 1);
+  assert.equal(analytics.openCount, 3);
+  assert.deepEqual(
+    analytics.pipeline.map((bar) => [bar.key, bar.count]),
+    [['1', 2], ['2', 0], ['3', 0], ['removed', 1], ['done', 0]],
+  );
+});
+
 test('the pipeline puts each live certificate at its step or through every stage, with its value', () => {
   const analytics = analyseJmcRegister({
     entries: [
@@ -330,7 +415,9 @@ test('the pipeline puts each live certificate at its step or through every stage
       ['done', 'done', 1, 400],
     ],
   );
-  assert.equal(analytics.pipeline[3].label, 'Through every stage');
+  assert.equal(analytics.pipeline[3].label, 'Completed');
+  assert.equal(analytics.completedCount, 1);
+  assert.equal(analytics.completedValue, 400);
   assert.equal(analytics.openCount, 3);
   assert.equal(analytics.openValue, 600);
   assert.equal(analytics.measuredValue, 1000);

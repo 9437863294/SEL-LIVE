@@ -1,477 +1,525 @@
 "use client";
 
 /**
- * Raising an MVAC.
+ * Raising an MVAC, and finishing a draft of one.
  *
- * MVAC no longer shares the create form of MDCC, DI and GRN. Those three present a vendor's order
- * book for clearance, dispatch or receipt; MVAC is the joint acceptance of what is already lying
- * at site, which crosses vendors — so the form is Create JMC's shape, and the item picker offers
- * what a GRN has accepted rather than a vendor's purchase-order lines.
+ * MVAC does not share the form of MDCC, DI and GRN. Those put one vendor's orders forward; an MVAC is
+ * the joint acceptance of what is lying at site, which crosses vendors. This file owns the data, the
+ * rules and the save; `MvacCreateView` is the screen.
  *
- * This file owns the data, the permission, the validation and the save; `MvacCreateView` is the
- * screen.
- *
- * Raising a certificate also starts the configured workflow, the way JMC does — first step, its
- * assignees, its deadline. Where no workflow is configured the certificate simply opens on the
- * register, which is how MVAC has always worked and must keep working.
+ * Raising a certificate also starts the configured workflow, the way JMC does: first stage, its
+ * people, its deadline. Where no workflow is configured the certificate opens on the register. That
+ * the stages could not be *read* is not the same thing, and stops it: a certificate raised without
+ * its run would wait on nobody's desk.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type MouseEvent } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Timestamp } from "firebase/firestore";
+import { FilePlus, FileX2 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useBackNavigation } from "@/hooks/use-back-navigation";
-import { useToast } from "@/hooks/use-toast";
 import { logUserActivity } from "@/lib/activity-logger";
-import { calculateDeadline, getAssigneeForStep } from "@/lib/workflow-utils";
-import { useSupplyProject } from "@/components/project-management/supply-document-screens";
-import { useMvacRegister } from "@/components/mvac/mvac-shell";
-import { MvacCreateView, type MvacFormRow } from "@/components/mvac/mvac-create-view";
+import { formatIsoDate, todayIso } from "@/lib/iso-date";
+import { markNextNavigationAsReplace } from "@/lib/navigation-history";
+import { parseQtyInput } from "@/lib/project-management-mc-register";
+import { mvacLines, mvacFormTotals, mvacRowProblem, type MvacLine } from "@/lib/project-management-mvac-lines";
 import { PM_MVAC_PERMISSION_RESOURCE, mvacTabHref } from "@/lib/project-management-mvac-module";
+import { missingFieldText } from "@/lib/project-management-settings-fields";
 import {
+  canEditSupplyDraft,
   supplyPoLineKey,
   supplyStage,
-  validatePresentedQty,
-  type SupplyLedger,
+  type SupplyDoc,
+  type SupplyDocItem,
 } from "@/lib/project-management-supply-ledger";
 import {
-  SUPPLY_BALANCE_CONFLICT,
+  sortSupplyItems,
+  supplyAttachments,
+  supplyTotalText,
+} from "@/lib/project-management-supply-register";
+import {
   createSupplyDoc,
-  loadSupplyChain,
   submitSupplyDraft,
   updateSupplyDraft,
   upstreamQtyByLineKey,
   type SupplyChain,
   type SupplyDraftLine,
 } from "@/lib/project-management-supply-service";
-import {
-  buildMvacCandidates,
-  mvacGrnSourcesByLine,
-  type MvacCandidateLine,
-} from "@/lib/project-management-mvac-dashboard";
 import type { ActionLog } from "@/lib/types";
-import { todayIso } from "@/lib/iso-date";
+import { calculateDeadline, getAssigneeForStep } from "@/lib/workflow-utils";
+import { FormNotice, useFirstProblem } from "@/components/jmc/certificate-form";
+import { useAttemptToast } from "@/components/jmc/use-attempt-toast";
+import { MvacCreateView, type MvacFormValues } from "@/components/mvac/mvac-create-view";
+import { MvacPageShell } from "@/components/mvac/mvac-page-shell";
+import { mvacTrail, useMvacRegister } from "@/components/mvac/mvac-shell";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
+import { useSupplyUploads } from "@/components/project-management/supply-document-files";
+import {
+  SupplyFormSkeleton,
+  supplyFailure,
+  supplyGate,
+  useSupplyChain,
+  useSupplyProject,
+  type SupplyChainState,
+} from "@/components/project-management/supply-document-shared";
+import { useFieldControl } from "@/components/project-management/use-field-control";
+import { useUnsavedGuard } from "@/components/project-management/use-unsaved-guard";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { PageHeader } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
 
+const lineIdOf = (item: SupplyDocItem) => supplyPoLineKey(String(item.poId), String(item.poLineId));
 
-const blankRow = (id: string): MvacFormRow => ({ id, lineKey: "", qty: "" });
+const documentHref = (mappingId: string, docId: string) =>
+  `${mvacTabHref("documents", mappingId)}&focus=${encodeURIComponent(docId)}`;
+
+function startingValues(draft: SupplyDoc | null, draftItems: readonly SupplyDocItem[]): MvacFormValues {
+  return {
+    docDate: String(draft?.docDate ?? todayIso()),
+    counterparty: String(draft?.counterparty ?? ""),
+    remarks: String(draft?.remarks ?? ""),
+    rows: draftItems.map((item) => ({ id: lineIdOf(item), qty: String(Number(item.presentedQty ?? 0)) })),
+    files: supplyAttachments(draft),
+  };
+}
 
 export default function NewMvacPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
   const draftId = searchParams?.get("draft") ?? "";
-  const router = useRouter();
-  const { toast } = useToast();
-  const { user } = useAuth();
+  // Another project, or another draft, is another form.
+  return <FormScreen key={`${mappingId}|${draftId}`} mappingId={mappingId} draftId={draftId} />;
+}
+
+function FormScreen({ mappingId, draftId }: { mappingId: string; draftId: string }) {
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { globalProjectId, projectName } = useSupplyProject(mappingId);
-  const { workflow, steps, reload } = useMvacRegister();
+  const canView = can("View", PM_MVAC_PERMISSION_RESOURCE);
+  const project = useSupplyProject(mappingId);
+  const supply = useSupplyChain(project, !isAuthLoading && canView);
   const back = useBackNavigation(mvacTabHref("documents", mappingId), {
     fallbackLabel: "Back to the MVAC register",
   });
 
-  const definition = supplyStage("mvac");
-  const canView = !isAuthLoading && can("View", PM_MVAC_PERMISSION_RESOURCE);
-  const canRaise = !isAuthLoading && can(definition.raiseAction, PM_MVAC_PERMISSION_RESOURCE);
+  const gate = supplyGate({
+    isAuthLoading,
+    canView,
+    project,
+    permission: "see MVAC balances",
+    purpose: "raise a joint acceptance on it",
+    skeleton: <SupplyFormSkeleton />,
+  });
+  const draft = draftId
+    ? (supply.chain?.stages.mvac.docs.find((entry) => entry.id === draftId) ?? null)
+    : null;
 
-  const [chain, setChain] = useState<SupplyChain | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-  const [loadError, setLoadError] = useState("");
-  const [docDate, setDocDate] = useState(todayIso());
-  const [counterparty, setCounterparty] = useState("");
-  const [remarks, setRemarks] = useState("");
-
-  /* The register starts with one empty row, as Create JMC does: a form with no rows reads as a
-     screen that has not finished loading. */
-  const nextRowId = useRef(1);
-  const makeRowId = () => `row-${nextRowId.current++}`;
-  const [rows, setRows] = useState<MvacFormRow[]>([blankRow("row-0")]);
-  /**
-   * The draft this form is editing, if any: which one has been put into the fields, and which
-   * item document each row already is.
-   */
-  const [loadedDraftId, setLoadedDraftId] = useState("");
-  const [itemIdByKey, setItemIdByKey] = useState<Record<string, string>>({});
-
-  const loadData = useCallback(async () => {
-    if (!globalProjectId || !canView) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    setLoadError("");
-    try {
-      setChain(await loadSupplyChain(globalProjectId));
-    } catch (error) {
-      console.error("Failed to load what is available for joint acceptance:", error);
-      setLoadError("What is available for joint acceptance could not be read. Reload to try again.");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [globalProjectId, canView]);
-
-  useEffect(() => {
-    if (isAuthLoading) return;
-    // Reading the chain once the project resolves is what an effect is for — synchronising React
-    // with an external system; `loadData` owns its own loading flag, including turning it off
-    // when there is nothing to read.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadData();
-  }, [isAuthLoading, loadData]);
-
-  const state = chain?.stages.mvac ?? null;
-
-  /** The draft being edited, and its lines, straight out of the chain. */
-  const draft = useMemo(
-    () => (draftId ? (state?.docs.find((entry) => entry.id === draftId) ?? null) : null),
-    [draftId, state],
-  );
-  const draftItems = useMemo(
-    () => (draftId ? (state?.items.filter((item) => item.docId === draftId) ?? []) : []),
-    [draftId, state],
-  );
-  const isEditing = Boolean(draft);
-
-  /** Every received line with balance left, with the GRNs behind it. */
-  const candidates: MvacCandidateLine[] = useMemo(() => {
-    if (!chain || !state) return [];
-    const grnSources = mvacGrnSourcesByLine(chain.stages.grn.items, chain.stages.grn.docs);
-    const boqItemIdByLineKey = new Map<string, string | undefined>(
-      state.poLines.map((line) => [supplyPoLineKey(line.poId, line.poLineId), line.boqItemId]),
-    );
-    return buildMvacCandidates({
-      ledgers: [...state.ledgers.values()],
-      grnSources,
-      vendorByPoId: chain.vendorByPoId,
-      boqItemIdByLineKey,
-      // A draft's own lines stay on the form even if another document has taken their balance
-      // since: otherwise they would vanish and could not even be removed.
-      alwaysInclude: new Set(
-        draftItems.map((item) => supplyPoLineKey(String(item.poId), String(item.poLineId))),
-      ),
-    });
-  }, [chain, state, draftItems]);
-
-  const ledgerByKey = useMemo(
-    () => new Map<string, SupplyLedger>(state ? [...state.ledgers.entries()] : []),
-    [state],
-  );
-
-  /*
-   * Putting the draft into the form. Once only — `loadedDraftId` is the latch — so a re-render
-   * while somebody is typing does not snap their changes back to what was saved.
-   */
-  if (draft && loadedDraftId !== draft.id) {
-    setLoadedDraftId(draft.id);
-    setDocDate(String(draft.docDate ?? todayIso()));
-    setCounterparty(String(draft.counterparty ?? ""));
-    setRemarks(String(draft.remarks ?? ""));
-    setRows(
-      draftItems.length > 0
-        ? draftItems.map((item, index) => ({
-            id: `draft-${index}`,
-            lineKey: supplyPoLineKey(String(item.poId), String(item.poLineId)),
-            qty: String(Number(item.presentedQty ?? 0)),
-          }))
-        // A fixed id, not the counter: this runs during render, where a ref may not be read.
-        : [blankRow("draft-blank")],
-    );
-    setItemIdByKey(
-      Object.fromEntries(
-        draftItems.map((item) => [
-          supplyPoLineKey(String(item.poId), String(item.poLineId)),
-          item.id,
-        ]),
-      ),
+  if (!gate && supply.chain && (!draftId || (draft && canEditSupplyDraft(draft.status)))) {
+    return (
+      <MvacForm
+        mappingId={mappingId}
+        globalProjectId={project.globalProjectId}
+        projectName={project.projectName}
+        supply={supply}
+        chain={supply.chain}
+        draft={draft}
+      />
     );
   }
 
-  /**
-   * Why each typed quantity is refused — the ledger's own rule, not a second one.
-   *
-   * A line can only be on the form once (both pickers leave out what is already taken), so each
-   * row is checked on its own and two rows cannot quietly add up past the balance.
-   */
-  const errorByRowId = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const row of rows) {
-      if (!row.lineKey || row.qty === "") continue;
-      const qty = Number(row.qty);
-      if (!Number.isFinite(qty)) {
-        out[row.id] = "That is not a quantity.";
-        continue;
-      }
-      const ledger = ledgerByKey.get(row.lineKey);
-      if (!ledger) continue;
-      const check = validatePresentedQty("mvac", qty, ledger);
-      if (!check.ok) out[row.id] = check.message ?? "This quantity cannot be presented.";
+  const openRegister = (label: string, href: string) => (
+    <Button asChild variant="outline">
+      <Link href={href}>{label}</Link>
+    </Button>
+  );
+  return (
+    <MvacPageShell>
+      <PageHeader
+        title={draftId ? "Edit MVAC draft" : "Create MVAC"}
+        icon={FilePlus}
+        breadcrumbs={mvacTrail(mappingId, project.projectName)}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+      />
+      {gate ??
+        (supply.failed ? (
+          <PmLoadError
+            message="What is available for joint acceptance could not be loaded. Check the internet, then try again."
+            onRetry={supply.reload}
+          />
+        ) : !supply.chain ? (
+          <SupplyFormSkeleton />
+        ) : draft ? (
+          <PmStateCard
+            icon={FileX2}
+            title={`${draft.docNumber} is no longer a draft`}
+            text={`It is ${draft.status.toLowerCase()}, so it cannot be changed here.`}
+            action={openRegister("Open it in the register", documentHref(mappingId, draft.id))}
+          />
+        ) : (
+          <PmStateCard
+            icon={FileX2}
+            title="This draft is no longer there"
+            text="Somebody may have deleted it since the register was opened."
+            action={openRegister("Back to the register", mvacTabHref("documents", mappingId))}
+          />
+        ))}
+    </MvacPageShell>
+  );
+}
+
+function MvacForm({
+  mappingId,
+  globalProjectId,
+  projectName,
+  supply,
+  chain,
+  draft,
+}: {
+  mappingId: string;
+  globalProjectId: string;
+  projectName: string;
+  supply: SupplyChainState;
+  chain: SupplyChain;
+  draft: SupplyDoc | null;
+}) {
+  const router = useRouter();
+  const { toast, startAttempt, fail } = useAttemptToast();
+  const { user } = useAuth();
+  const { can } = useAuthorization();
+  const canRaise = can(supplyStage("mvac").raiseAction, PM_MVAC_PERMISSION_RESOURCE);
+  const register = useMvacRegister();
+  const { workflow } = register;
+  const state = chain.stages.mvac;
+
+  const draftId = draft?.id ?? "";
+  const draftItems = useMemo(
+    () => (draftId ? sortSupplyItems(state.items.filter((item) => item.docId === draftId)) : []),
+    [state, draftId],
+  );
+  const lines = useMemo(
+    () =>
+      mvacLines({
+        mvac: state,
+        grn: chain.stages.grn,
+        vendorByPoId: chain.vendorByPoId,
+        boqSlNoByBoqItemId: chain.boqSlNoByBoqItemId,
+      }),
+    [state, chain],
+  );
+  const lineById = useMemo(() => new Map(lines.map((line) => [line.id, line])), [lines]);
+
+  /** What the form opened with, to tell whether anything has been typed since. */
+  const [opening] = useState(() => startingValues(draft, draftItems));
+  const [form, setForm] = useState(opening);
+  const uploads = useSupplyUploads(globalProjectId, "mvac");
+  const [saving, setSaving] = useState<"draft" | "raise" | null>(null);
+  const isBusy = useRef(false);
+  const [showProblems, setShowProblems] = useState(false);
+  const { formRef, showFirstProblem, refusals } = useFirstProblem();
+  const [confirmLeave, setConfirmLeave] = useState(false);
+
+  const isDirty = uploads.files.length > 0 || JSON.stringify(form) !== JSON.stringify(opening);
+  useUnsavedGuard(isDirty && !saving);
+  const back = useBackNavigation(mvacTabHref("documents", mappingId), {
+    fallbackLabel: "Back to the MVAC register",
+  });
+  const handleBack = (event: MouseEvent<HTMLAnchorElement>) => {
+    const opensAnotherTab = event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey;
+    if (isDirty && !saving && !opensAnotherTab) {
+      event.preventDefault();
+      setConfirmLeave(true);
+      return;
     }
-    return out;
-  }, [rows, ledgerByKey]);
+    back.onClick(event);
+  };
 
-  /* ── The form's own handlers ──────────────────────────────────────────────────────────────── */
+  /* ── What is wrong with it ── */
 
-  const handleAddRow = () => setRows((current) => [...current, blankRow(makeRowId())]);
+  const { field } = useFieldControl("mvacNew");
+  const fields = {
+    docDate: field("docDate"),
+    counterparty: field("counterparty"),
+    remarks: field("remarks"),
+  };
+  const detailProblems = {
+    docDate: form.docDate ? "" : "Choose the date.",
+    counterparty: missingFieldText(fields.counterparty, form.counterparty),
+    remarks: missingFieldText(fields.remarks, form.remarks),
+  };
+  const rowProblems = new Map<string, string>();
+  for (const row of form.rows) {
+    const line = lineById.get(row.id);
+    // A box just emptied is not a mistake until somebody tries to save it.
+    if (line && !row.qty.trim() && !showProblems) continue;
+    const problem = mvacRowProblem(row, line);
+    if (problem) rowProblems.set(row.id, problem);
+  }
+  const today = todayIso();
+  /** An item every GRN brought after the date typed: the date, most likely, is a slip. */
+  const notYetReceived = form.docDate
+    ? form.rows
+        .map((row) => lineById.get(row.id))
+        .find((line) => line?.grns.length && line.grns.every((grn) => grn.date > form.docDate))
+    : undefined;
+  const dateNote =
+    form.docDate > today
+      ? "This date is still to come."
+      : notYetReceived
+        ? `${notYetReceived.ledger.itemDescription} was only accepted at site on ${formatIsoDate(
+            notYetReceived.grns[notYetReceived.grns.length - 1].date,
+          )}.`
+        : undefined;
 
-  const handleRemoveRow = (rowId: string) =>
-    setRows((current) => {
-      const next = current.filter((row) => row.id !== rowId);
-      // Never leave the register with no rows at all: an empty table reads as a broken screen.
-      return next.length > 0 ? next : [blankRow(makeRowId())];
-    });
-
-  /** Picking an item fills the row's quantity with what is available — full acceptance is the
-   *  common case, and it is the figure the person is agreeing to or cutting down. */
-  const handlePickItem = (rowId: string, line: MvacCandidateLine | null) =>
-    setRows((current) =>
-      current.map((row) =>
-        row.id === rowId
-          ? {
-              ...row,
-              lineKey: line?.key ?? "",
-              qty: line ? String(line.availableQty) : "",
-            }
-          : row,
-      ),
-    );
-
-  const handleQtyChange = (rowId: string, value: string) =>
-    setRows((current) => current.map((row) => (row.id === rowId ? { ...row, qty: value } : row)));
-
-  const handleAddMany = (lines: readonly MvacCandidateLine[]) =>
-    setRows((current) => {
-      const added = lines.map((line) => ({
-        id: makeRowId(),
-        lineKey: line.key,
-        qty: String(line.availableQty),
-      }));
-      // The blank starter row is replaced rather than left above the items just added.
-      const kept = current.filter((row) => row.lineKey !== "");
-      return [...kept, ...added];
-    });
-
-  /* ── Saving ───────────────────────────────────────────────────────────────────────────────── */
+  /* ── Saving ── */
 
   const handleSave = async (submit: boolean) => {
-    if (!globalProjectId || !user || !state) return;
-
-    const byKey = new Map(candidates.map((line) => [line.key, line]));
-    const chosen = rows
-      .map((row) => ({ row, line: row.lineKey ? byKey.get(row.lineKey) : undefined }))
-      .filter((entry): entry is { row: MvacFormRow; line: MvacCandidateLine } =>
-        Boolean(entry.line && entry.row.qty !== "" && Number(entry.row.qty) > 0),
-      );
-
-    if (!chosen.length) {
-      toast({
-        title: "Nothing on the certificate yet",
-        description: "Add an item from GRN and say how much is accepted.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (Object.keys(errorByRowId).length) {
-      toast({
-        title: "Fix the highlighted quantities first",
-        description: Object.values(errorByRowId)[0],
-        variant: "destructive",
-      });
+    if (isBusy.current || !user || !canRaise || (submit && !register.isReady)) return;
+    if (
+      Object.values(detailProblems).some(Boolean) ||
+      !form.rows.length ||
+      form.rows.some((row) => mvacRowProblem(row, lineById.get(row.id))) ||
+      uploads.hasRefused
+    ) {
+      setShowProblems(true);
+      showFirstProblem();
+      if (uploads.hasRefused) {
+        toast({ title: "Take the file that cannot be added off first", variant: "destructive" });
+      }
       return;
     }
 
-    setIsSaving(true);
+    isBusy.current = true;
+    setSaving(submit ? "raise" : "draft");
+    startAttempt();
     try {
-      const lines: SupplyDraftLine[] = chosen.map(({ row, line }) => ({
-        poId: line.poId,
-        poNumber: line.poNumber,
-        poLineId: line.poLineId,
-        boqItemId: line.boqItemId,
-        itemDescription: line.itemDescription,
-        unit: line.unit,
-        presentedQty: Number(row.qty),
-        // Carried so an edited line is updated where it is rather than replaced.
-        itemId: itemIdByKey[line.key],
-      }));
-      const totalQty = lines.reduce((sum, line) => sum + line.presentedQty, 0);
+      const actor = { id: user.id, name: user.name };
+      const chosen = form.rows.map((row) => ({ row, line: lineById.get(row.id) as MvacLine }));
+      const itemIdByLine = new Map(draftItems.map((item) => [lineIdOf(item), item.id]));
+      const draftLines = chosen.map(
+        ({ row, line }): SupplyDraftLine => ({
+          poId: line.ledger.poId,
+          poNumber: line.ledger.poNumber,
+          poLineId: line.ledger.poLineId,
+          boqItemId: line.boqItemId,
+          itemDescription: line.ledger.itemDescription,
+          unit: line.ledger.unit,
+          presentedQty: parseQtyInput(row.qty) ?? 0,
+          // Carried so an edited line is updated where it is rather than replaced.
+          itemId: itemIdByLine.get(line.id),
+        }),
+      );
+      const totalQty = draftLines.reduce((sum, line) => sum + line.presentedQty, 0);
 
       /*
-       * One certificate can now cover several vendors, so the header names the vendor only when
-       * there is genuinely one. Where there are more, the register says so and the vendors are
-       * recorded on the document rather than silently dropped.
+       * One certificate can cover several vendors, so the header names a vendor only when there is
+       * genuinely one; the others are recorded on the document rather than silently dropped. Saving a
+       * draft merges into what is stored, so what no longer holds is sent as empty: Firestore refuses
+       * a field that is undefined, and leaving it out would keep the old value.
        */
-      const vendorNames = [...new Set(chosen.map(({ line }) => line.vendorName))].sort();
-      const singleVendorPoId = vendorNames.length === 1 ? chosen[0].line.poId : "";
-      const meta = vendorNames.length > 1 ? { vendors: vendorNames.join(", ") } : undefined;
+      const vendorNames = [...new Set(chosen.map(({ line }) => line.vendorName || "Unknown vendor"))].sort();
+      const isOneVendor = vendorNames.length === 1;
+      const vendorFields = {
+        vendorId: isOneVendor ? chosen[0].line.vendorId : "",
+        vendorName: isOneVendor ? vendorNames[0] : "Several vendors",
+      };
+      const meta: Record<string, unknown> | undefined = !isOneVendor
+        ? { vendors: vendorNames.join(", ") }
+        : draft?.meta?.vendors
+          ? { vendors: "" }
+          : undefined;
+
+      const attachments = [...form.files, ...(await uploads.sendAll(actor))];
+      const docFields: Record<string, unknown> =
+        attachments.length || opening.files.length ? { attachments } : {};
 
       /* The configured run, where there is one: raised already sitting at its first desk. */
-      let docFields: Record<string, unknown> | undefined;
-      if (submit && workflow.length > 0) {
-        const firstStep = workflow[0];
+      const firstStep = submit ? workflow[0] : undefined;
+      if (firstStep) {
         const assignees = await getAssigneeForStep(firstStep, {
           projectId: globalProjectId,
           amount: totalQty,
         } as never);
         if (!assignees || assignees.length === 0) {
           throw new Error(
-            `No one is assigned to ${firstStep.name}. Set its assignees in Settings › Workflow Configuration.`,
+            `No one is assigned to ${firstStep.name}. Set its people in Settings, under Approval workflow.`,
           );
         }
         const deadline = await calculateDeadline(new Date(), firstStep.tat);
         const created: ActionLog = {
           action: "Created",
-          comment: remarks.trim() || "MVAC raised for joint acceptance.",
+          comment: form.remarks.trim() || "MVAC raised for joint acceptance.",
           userId: user.id,
           userName: user.name,
           timestamp: Timestamp.now(),
           stepName: "Creation",
         };
-        docFields = {
+        Object.assign(docFields, {
           workflowStepId: firstStep.id,
           workflowStage: firstStep.name,
           workflowStatus: "In Progress",
           assignees,
           deadline: Timestamp.fromDate(deadline),
           history: [created],
-        };
+        });
       }
 
-      /*
-       * Three paths, one form: a new certificate, a draft saved again, and a draft raised. The
-       * last two keep the document that already exists rather than leaving an orphan behind.
-       */
-      const existingItemIds = draftItems.map((item) => item.id);
-      const vendorFields = {
-        vendorId: singleVendorPoId
-          ? (chain?.vendorByPoId.get(singleVendorPoId)?.vendorId ?? undefined)
-          : undefined,
-        vendorName: vendorNames.length === 1 ? vendorNames[0] : "Several vendors",
+      const shared = {
+        globalProjectId,
+        stage: "mvac" as const,
+        docDate: form.docDate,
+        counterparty: form.counterparty,
+        meta,
+        remarks: form.remarks,
+        lines: draftLines,
+        actor,
       };
+      let docId = draftId;
+      let docNumber: string;
+      if (draft) {
+        const change = {
+          ...shared,
+          docId,
+          existingItemIds: draftItems.map((item) => item.id),
+          docFields: { ...vendorFields, ...docFields },
+        };
+        ({ docNumber } = submit
+          ? await submitSupplyDraft({ ...change, upstreamQtyByLineKey: upstreamQtyByLineKey(state) })
+          : await updateSupplyDraft(change));
+      } else {
+        ({ docId, docNumber } = await createSupplyDoc({
+          ...shared,
+          ...vendorFields,
+          upstreamQtyByLineKey: upstreamQtyByLineKey(state),
+          submit,
+          docFields,
+        }));
+      }
 
-      const { docNumber } = isEditing
-        ? submit
-          ? await submitSupplyDraft({
-              globalProjectId,
-              stage: "mvac",
-              docId: draft!.id,
-              docDate,
-              counterparty,
-              meta,
-              remarks,
-              lines,
-              existingItemIds,
-              upstreamQtyByLineKey: upstreamQtyByLineKey(state),
-              actor: { id: user.id, name: user.name },
-              docFields: { ...vendorFields, ...(docFields ?? {}) },
-            })
-          : await updateSupplyDraft({
-              globalProjectId,
-              stage: "mvac",
-              docId: draft!.id,
-              docDate,
-              counterparty,
-              meta,
-              remarks,
-              lines,
-              existingItemIds,
-              actor: { id: user.id, name: user.name },
-              docFields: vendorFields,
-            })
-        : await createSupplyDoc({
-            globalProjectId,
-            stage: "mvac",
-            ...vendorFields,
-            docDate,
-            counterparty,
-            meta,
-            remarks,
-            lines,
-            upstreamQtyByLineKey: upstreamQtyByLineKey(state),
-            submit,
-            actor: { id: user.id, name: user.name },
-            docFields,
-          });
-
+      const quantity = supplyTotalText(mvacFormTotals(form.rows, lineById), "presentedQty");
       void logUserActivity({
         userId: user.id,
         userName: user.name,
         userEmail: user.email,
         module: "Project Management",
-        action: submit
-          ? "Raise MVAC"
-          : isEditing
-            ? "Edit MVAC Draft"
-            : "Create MVAC Draft",
+        action: submit ? "Raise MVAC" : draft ? "Edit MVAC Draft" : "Create MVAC Draft",
         details: {
           project: projectName,
           docNumber,
-          lines: lines.length,
-          presentedQty: totalQty,
+          lines: draftLines.length,
+          presentedQty: quantity,
           vendors: vendorNames,
-          purchaseOrders: [...new Set(lines.map((line) => line.poNumber))],
+          purchaseOrders: [...new Set(draftLines.map((line) => line.poNumber))],
+          files: attachments.length,
         },
+        recordId: docId,
         recordRef: docNumber,
       });
-
       toast({
         title: submit
           ? `${docNumber} raised`
-          : isEditing
+          : draft
             ? `${docNumber} updated`
-            : `${docNumber} saved as draft`,
+            : `${docNumber} saved as a draft`,
         description: submit
-          ? `${totalQty} on ${lines.length} line${lines.length === 1 ? "" : "s"}${
-              docFields ? `, now with ${String(docFields.workflowStage)}.` : "."
-            }`
+          ? `${quantity} on ${draftLines.length === 1 ? "1 item" : `${draftLines.length} items`}${
+              firstStep ? `, now with ${firstStep.name}` : ""
+            }.`
           : "A draft holds no quantity until it is raised.",
       });
-      void reload();
-      router.push(mvacTabHref("documents", mappingId));
+      void register.reload();
+
+      // Back from the register must not return to a form that has been saved. The buttons stay locked:
+      // the page is on its way out, and a second press would raise a second certificate.
+      markNextNavigationAsReplace();
+      router.replace(documentHref(mappingId, docId));
     } catch (error) {
-      console.error("Failed to raise the joint acceptance:", error);
-      const message = error instanceof Error ? error.message : "Please try again.";
-      toast({
-        title: message.includes(SUPPLY_BALANCE_CONFLICT)
-          ? "Available balance changed"
-          : "Unable to raise the certificate",
-        description: message.replace(`${SUPPLY_BALANCE_CONFLICT}: `, ""),
-        variant: "destructive",
-      });
-      if (message.includes(SUPPLY_BALANCE_CONFLICT)) void loadData();
-    } finally {
-      setIsSaving(false);
+      console.error("The joint acceptance could not be saved:", error);
+      const failure = supplyFailure(error, "Check the internet, then try again.");
+      fail(
+        failure.conflict
+          ? "Somebody else has taken some of this quantity"
+          : submit
+            ? "The certificate was not raised"
+            : "The draft was not saved",
+        failure.conflict
+          ? `${failure.text} The balances are being read again; correct the marked items and save once more.`
+          : `${failure.text} What you typed is still here.`,
+      );
+      if (failure.conflict) {
+        setShowProblems(true);
+        supply.reload();
+      }
+      isBusy.current = false;
+      setSaving(null);
     }
   };
 
+  const areStepsUnknown = canRaise && !register.isLoading && !register.isReady;
+
   return (
-    <MvacCreateView
-      back={back}
-      crumbs={[
-        { label: "MVAC", href: mvacTabHref("", mappingId) },
-        { label: isEditing ? "Edit draft" : "New" },
-      ]}
-      editingDocNumber={isEditing ? String(draft!.docNumber ?? "") : undefined}
-      projectName={projectName}
-      steps={steps}
-      candidates={candidates}
-      rows={rows}
-      onAddRow={handleAddRow}
-      onRemoveRow={handleRemoveRow}
-      onPickItem={handlePickItem}
-      onQtyChange={handleQtyChange}
-      onAddMany={handleAddMany}
-      errorByRowId={errorByRowId}
-      docDate={docDate}
-      onDocDateChange={setDocDate}
-      counterparty={counterparty}
-      onCounterpartyChange={setCounterparty}
-      remarks={remarks}
-      onRemarksChange={setRemarks}
-      canRaise={canRaise}
-      isLoading={isLoading || isAuthLoading}
-      isSaving={isSaving}
-      onSave={(submit) => void handleSave(submit)}
-      loadError={loadError}
-    />
+    <>
+      <MvacCreateView
+        title={draft ? `Edit ${draft.docNumber}` : "Create MVAC"}
+        crumbs={mvacTrail(mappingId, projectName)}
+        back={{ href: back.href, label: back.label, onClick: handleBack }}
+        notices={
+          <>
+            {supply.failed ? (
+              <PmLoadError
+                message="The balances could not be read again, so what you see may be out of date. Check the internet, then try again."
+                onRetry={supply.reload}
+                retrying={supply.isRefreshing}
+              />
+            ) : null}
+            {areStepsUnknown ? (
+              <PmLoadError
+                message="The approval stages could not be read, so a certificate cannot be raised yet. A draft can still be saved."
+                onRetry={() => void register.reload()}
+                retrying={register.isRefreshing}
+              />
+            ) : null}
+            {!canRaise ? (
+              <FormNotice>
+                You can see what is available but not raise a certificate. Ask an administrator for the
+                Request right on MVAC.
+              </FormNotice>
+            ) : null}
+          </>
+        }
+        formRef={formRef}
+        refusals={refusals}
+        steps={register.isReady ? workflow.map((step) => step.name) : null}
+        lines={lines}
+        form={form}
+        onChange={(change) => setForm((current) => ({ ...current, ...change }))}
+        uploads={uploads}
+        fields={fields}
+        rowProblems={rowProblems}
+        detailProblems={showProblems ? detailProblems : {}}
+        dateNote={dateNote}
+        itemsProblem={showProblems && !form.rows.length ? "Add at least one item to the certificate." : undefined}
+        canRaise={canRaise}
+        saving={saving}
+        onSave={(submit) => void handleSave(submit)}
+      />
+
+      <ConfirmDialog
+        open={confirmLeave}
+        onOpenChange={setConfirmLeave}
+        title="Leave without saving?"
+        description={
+          draft
+            ? `What you have changed on ${draft.docNumber} will be lost. The draft stays as it was last saved.`
+            : "What you have typed for this certificate will be lost."
+        }
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        destructive
+        onConfirm={() => back.go()}
+      />
+    </>
   );
 }

@@ -20,5 +20,3 @@ export {
 
 /** RFQ's accent — matching the RFQ tile on the Supply hub. */
 export const RFQ_GRADIENT = "from-violet-500 to-purple-600";
-/** Settings screens use the slate accent Project Management gives every settings surface. */
-export const RFQ_SETTINGS_GRADIENT = "from-slate-500 to-slate-700";

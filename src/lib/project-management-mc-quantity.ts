@@ -161,6 +161,11 @@ export interface McHeader {
   revision: number;
   supersedesMcId?: string;
   remarks?: string;
+  /**
+   * Set once it has been submitted through the approval stages. Its request has the same id, in
+   * `mcClearanceApprovals`. Absent on one the register decides.
+   */
+  decidedThrough?: "stages";
   createdAt?: unknown;
   createdBy?: string;
   createdByName?: string;
@@ -200,6 +205,8 @@ export interface McPoLine {
   orderedQty: number;
   /** Quantity cancelled on the PO. Reduces what may ever be cleared. */
   cancelledQty?: number;
+  /** The order's rate for one unit, before tax: what a clearance is worth to its approvers. */
+  rate?: number;
 }
 
 /* ── The ledger ─────────────────────────────────────────────────────────────────────────────── */
@@ -249,16 +256,17 @@ export function effectivePoQty(line: Pick<McPoLine, "orderedQty" | "cancelledQty
 /**
  * How one MC item counts, given its own status and its header's.
  *
- * A rejected or cancelled header voids its items whatever they say — otherwise an approved line on
- * a cancelled MC would keep holding quantity nobody can use.
+ * Asked of the line before the header: what was cleared stays cleared when the rest of its MC is
+ * cancelled or rejected, and the stored balance keeps counting it. A rejected or cancelled header
+ * voids only the lines nobody had decided.
  */
 function classifyMcItem(
   item: Pick<McItem, "status">,
   header: Pick<McHeader, "status">,
 ): "approved" | "reserved" | "draft" | "void" {
-  if (VOID_HEADER_STATUSES.has(header.status)) return "void";
   if (item.status === "Rejected" || item.status === "Cancelled") return "void";
   if (item.status === "Approved") return "approved";
+  if (VOID_HEADER_STATUSES.has(header.status)) return "void";
   if (header.status === "Draft") return "draft";
   if (RESERVING_HEADER_STATUSES.has(header.status) && RESERVING_ITEM_STATUSES.has(item.status)) {
     return "reserved";
@@ -501,6 +509,28 @@ export function deriveMcHeaderStatus(
   if (live.every((item) => item.status === "Rejected")) return "Rejected";
   if (live.some((item) => item.status === "Approved")) return "Partially Approved";
   return "Submitted";
+}
+
+/** Whether a line still waits for its decision, so that it is the one a decision is about. */
+export const isOpenMcItem = (item: Pick<McItem, "status">): boolean => RESERVING_ITEM_STATUSES.has(item.status);
+
+/**
+ * Clearances as they read today, whatever an earlier version of the screens stored.
+ *
+ * One stored as cancelled or rejected that still holds cleared lines reads as "Approved": those lines
+ * count, in the ledger and in the stored balance, and every line it kept is decided. Nothing is
+ * written, and a clearance that needs no correction comes back as the same object.
+ */
+export function settleMcHeaders<Header extends Pick<McHeader, "id" | "status">>(
+  headers: readonly Header[],
+  items: readonly Pick<McItem, "mcId" | "status">[],
+): Header[] {
+  const cleared = new Set(items.filter((item) => item.status === "Approved").map((item) => item.mcId));
+  return headers.map((header) =>
+    VOID_HEADER_STATUSES.has(header.status) && cleared.has(header.id)
+      ? { ...header, status: "Approved" as const }
+      : header,
+  );
 }
 
 /* ── PO amendment guard ─────────────────────────────────────────────────────────────────────── */

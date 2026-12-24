@@ -188,7 +188,14 @@ export function HeroBand({
         >
           <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
         </span>
-        <div className={cn("min-w-0 flex-1", inlineActions ? "sm:basis-[16rem]" : "basis-[16rem]")}>
+        {/* Under a module's own theme the title stays beside the arrow and icon on a phone; elsewhere
+            it takes a row of its own there, as those screens were designed. */}
+        <div
+          className={cn(
+            "min-w-0 flex-1",
+            inlineActions ? "sm:basis-[16rem]" : moduleBand ? "basis-[9rem] sm:basis-[16rem]" : "basis-[16rem]",
+          )}
+        >
           {crumbs?.length ? (
             <nav aria-label="Breadcrumb" className="truncate text-[11px] font-bold tracking-[0.06em] text-violet-200">
               {crumbs.map((crumb, index) => {

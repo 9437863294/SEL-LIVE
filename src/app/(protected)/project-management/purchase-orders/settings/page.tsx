@@ -1,77 +1,68 @@
 "use client";
 
-import { useMemo } from "react";
+/** Purchase order settings: one card for each thing the module lets you set up. */
+
 import { useSearchParams } from "next/navigation";
 import { GitMerge, Settings2 } from "lucide-react";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useProjectManagementPoContext } from "@/components/po/use-po-host-context";
-import {
-  PO_SETTINGS_GRADIENT,
-  PoAccessDenied,
-  PoCardGridLoadingState,
-  PoNavCard,
-  PoNavCardGrid,
-  PoPageShell,
-  PoProjectNotFound,
-} from "@/components/po/po-page-shell";
+import { PoNavCard, PoNavCardGrid, PoPageShell } from "@/components/po/po-page-shell";
+import { PoScreen } from "@/components/po/po-screen";
+import { poTrail, useProjectManagementPoContext } from "@/components/po/use-po-host-context";
+import { PmFormFieldsCard } from "@/components/project-management/pm-form-fields-card";
+import { PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
 import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { PO_PERMISSION_RESOURCE } from "@/lib/purchase-orders";
 
 export default function PurchaseOrderSettingsPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound, projectName } = useProjectManagementPoContext(mappingId);
-  const { can, isLoading: authLoading } = useAuthorization();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const project = useProjectManagementPoContext(mappingId);
+  const { context } = project;
+  const back = useBackNavigation(mappingId ? context.poHref() : "/project-management", {
+    fallbackLabel: mappingId ? "Back to Purchase Orders" : undefined,
+  });
 
-  const canViewPage = useMemo(() => {
-    if (authLoading) return false;
-    try {
-      return can("View Settings", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authLoading, can, context.permissionResource]);
-
-  if (authLoading || isResolving) {
-    return <PoCardGridLoadingState tiles={3} />;
-  }
-
-  if (!canViewPage) {
-    return <PoAccessDenied description="You do not have permission to access these settings." />;
-  }
-
-  if (notFound) {
-    return (
-      <PoProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its purchase order settings."
-        href="/project-management"
-      />
-    );
-  }
+  const header = (
+    <PageHeader
+      sticky
+      title="Purchase order settings"
+      icon={Settings2}
+      breadcrumbs={poTrail(project)}
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+    />
+  );
 
   return (
-    <PoPageShell>
-      <PageHeader
-        title="Purchase Order Settings"
-        description={
-          projectName
-            ? `Configure how purchase orders are approved for issue on ${projectName}.`
-            : "Configure how purchase orders are approved for issue."
-        }
-        icon={Settings2}
-        backHref={context.poHref()}
-        backLabel="Back to Purchase Orders"
-      />
-
-
-      <PoNavCardGrid>
-        <PoNavCard
-          title="Issue Workflow"
-          description="Set up the approval stages a PO must pass before it is issued."
-          href={context.poHref("settings/workflow-configuration")}
-          icon={GitMerge}
-          gradient={PO_SETTINGS_GRADIENT}
-        />
-      </PoNavCardGrid>
-    </PoPageShell>
+    <PoScreen
+      header={header}
+      isAuthLoading={isAuthLoading}
+      allowed={can("View Settings", PO_PERMISSION_RESOURCE)}
+      what="open the purchase order settings"
+      project={project}
+      skeleton={
+        <div role="status" aria-label="Loading">
+          <PoNavCardGrid>
+            <PmLinkCardSkeleton />
+            <PmLinkCardSkeleton />
+          </PoNavCardGrid>
+        </div>
+      }
+    >
+      <PoPageShell>
+        {header}
+        <PoNavCardGrid>
+          <PoNavCard
+            title="Approval workflow"
+            description="Who approves at each stage, and how long they have"
+            href={context.poHref("settings/workflow-configuration")}
+            icon={GitMerge}
+          />
+          <PmFormFieldsCard form="poNew" projectId={mappingId} />
+        </PoNavCardGrid>
+      </PoPageShell>
+    </PoScreen>
   );
 }

@@ -3,383 +3,376 @@
 /**
  * Purchase Orders dashboard — the sub-module's landing page, its sidebar's "Dashboard" entry.
  *
- * Figures only (the user's rule for a module with a sidebar): the PO register at a glance, how many
- * issue requests wait at each configured approval stage, and this month's orders. The pages
- * themselves — New, Register, each stage, Settings — are in the sidebar (`PmSubmoduleShell`), so
- * this screen carries no link cards, no record lists and no buttons.
+ * Figures and charts only (the user's rule for a module with a sidebar): the orders by status, what
+ * waits at each approval stage, what needs following up, and this month. New, Register, each stage
+ * and Settings are in the sidebar (`PmSubmoduleShell`), so this screen carries no link cards and no
+ * record lists; a figure that counts a list opens that list.
  *
  * The PO register that used to live at this path is at `purchase-orders/register`.
  */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ShoppingCart } from "lucide-react";
-import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { WorkflowStep } from "@/lib/types";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
+import { collection, doc, getDocFromServer, getDocsFromServer } from "firebase/firestore";
+import { Plus, ShoppingCart } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { workflowStepsFrom } from "@/components/indent/approval-support";
 import {
-  PO_COLLECTION,
-  formatCurrency,
-  isPoOverdue,
-  toNumber,
-  type PurchaseOrder,
-} from "@/lib/purchase-orders";
+  DashboardSkeleton,
+  FigureSection,
+  FindingLink,
+  ShortRupees,
+  StageStrip,
+  StatLink,
+  countText,
+  plural,
+} from "@/components/indent/dashboard-parts";
+import { useProjectData } from "@/components/indent/use-project-data";
+import { PoScreen } from "@/components/po/po-screen";
 import { useProjectManagementPoContext } from "@/components/po/use-po-host-context";
 import {
-  PoAccessDenied,
-  PoCardGridLoadingState,
-  PoPageShell,
-  PoProjectNotFound,
-} from "@/components/po/po-page-shell";
+  DprFindingsList,
+  DprStat,
+  DprStatStrip,
+  type DprFinding,
+} from "@/components/project-management/dpr/reports-parts";
+import { ModuleTrendCharts } from "@/components/project-management/module-dashboard-charts";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmContent, PmEmptyState, PmShell } from "@/components/project-management/pm-shell";
+import { PageHeader } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { db } from "@/lib/firebase";
+import { todayIso } from "@/lib/iso-date";
+import { formatJmcAmount } from "@/lib/project-management-jmc-dashboard";
+import { summarisePurchaseOrders, type PoDashboard } from "@/lib/project-management-po-dashboard";
+import { shortMoney } from "@/lib/project-management-po-register";
 import {
   DEFAULT_PO_ISSUE_STEPS,
   PO_ISSUE_APPROVAL_COLLECTION,
   PO_ISSUE_WORKFLOW_DOC_ID,
-  isTerminalPoIssueStatus,
+  type PmPoContext,
   type PoIssueApproval,
 } from "@/lib/project-management-po-workflow";
-import { PageHeader } from "@/components/shared/page-header";
-import { InfoTip } from "@/components/shared/info-tip";
-import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
-import { todayIso } from "@/lib/iso-date";
+import { PO_COLLECTION, PO_PERMISSION_RESOURCE, type PurchaseOrder } from "@/lib/purchase-orders";
+import type { WorkflowStep } from "@/lib/types";
 
-interface PoSummary {
-  total: number;
-  vendors: number;
-  drafts: number;
-  /** Drafts with an issue request still open. */
-  draftsInApproval: number;
-  draftValue: number;
-  issued: number;
-  /** Issued POs past their planned end date (`isPoOverdue`). */
-  issuedOverdue: number;
-  received: number;
-  cancelled: number;
-  /** Issued and Received — what downstream counts as committed. */
-  committedValue: number;
-  openByStep: Record<number, number>;
-  pastDeadline: number;
-  raisedThisMonth: number;
-  valueRaisedThisMonth: number;
-  /** Open (not Received or Cancelled) POs whose planned end date falls this month. */
-  dueThisMonth: number;
-}
-
-const EMPTY_SUMMARY: PoSummary = {
-  total: 0,
-  vendors: 0,
-  drafts: 0,
-  draftsInApproval: 0,
-  draftValue: 0,
-  issued: 0,
-  issuedOverdue: 0,
-  received: 0,
-  cancelled: 0,
-  committedValue: 0,
-  openByStep: {},
-  pastDeadline: 0,
-  raisedThisMonth: 0,
-  valueRaisedThisMonth: 0,
-  dueThisMonth: 0,
-};
-
-/** A Firestore Timestamp, a Date, epoch millis or an ISO string → millis; 0 when absent. */
-const millisOf = (value: unknown): number => {
-  if (!value) return 0;
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === "object" && "toMillis" in value) {
-    const toMillis = (value as { toMillis?: () => number }).toMillis;
-    return typeof toMillis === "function" ? toMillis.call(value) : 0;
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? 0 : parsed;
-  }
-  return 0;
-};
-
-const formatCompactCurrency = (value: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    notation: "compact",
-    maximumFractionDigits: 2,
-  }).format(value);
-
-/** A rupee figure, short in the strip and whole on hover. */
-function Money({ value }: { value: number }) {
-  return <span title={formatCurrency(value)}>{formatCompactCurrency(value)}</span>;
-}
-
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-
-/** Columns for a strip of `count` figures, leaving as few holes as the strip's layouts allow. */
-const stripColumns = (count: number): 2 | 3 | 4 | 6 | 8 =>
-  count <= 2 ? 2 : count === 3 ? 3 : count === 4 ? 4 : count <= 6 ? 6 : 8;
-
-const STAGE_ACCENTS = ["#2563eb", "#7c3aed", "#0891b2", "#d97706", "#db2777", "#4f46e5", "#0d9488", "#ea580c"];
-
-function StripHeading({ children, info }: { children: string; info?: ReactNode }) {
-  return (
-    <div className="flex items-center gap-1.5 px-0.5">
-      <h2 className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">{children}</h2>
-      {info ? <InfoTip label={`About ${children.toLowerCase()}`}>{info}</InfoTip> : null}
-    </div>
-  );
+/** From the server: offline, the browser's copy is empty and would read as "no orders yet". */
+async function loadDashboard(globalProjectId: string) {
+  const [workflow, orders, requests] = await Promise.all([
+    getDocFromServer(doc(db, "workflows", PO_ISSUE_WORKFLOW_DOC_ID)),
+    getDocsFromServer(collection(db, "projects", globalProjectId, PO_COLLECTION)),
+    getDocsFromServer(collection(db, "projects", globalProjectId, PO_ISSUE_APPROVAL_COLLECTION)),
+  ]);
+  return {
+    steps: workflowStepsFrom(workflow, DEFAULT_PO_ISSUE_STEPS),
+    orders: orders.docs.map((entry) => ({ ...entry.data(), id: entry.id }) as PurchaseOrder),
+    requests: requests.docs.map((entry) => ({ ...entry.data(), id: entry.id }) as PoIssueApproval),
+    today: todayIso(),
+  };
 }
 
 export default function PurchaseOrdersHubPage() {
-  const { toast } = useToast();
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound } = useProjectManagementPoContext(mappingId);
-  const { can, isLoading: authIsLoading } = useAuthorization();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const project = useProjectManagementPoContext(mappingId);
+  const { context, projectName } = project;
+  const back = useBackNavigation(mappingId ? context.parentHref : "/project-management", {
+    fallbackLabel: mappingId ? "Back to Supply" : undefined,
+  });
 
-  const [steps, setSteps] = useState<WorkflowStep[]>([]);
-  const [summary, setSummary] = useState<PoSummary>(EMPTY_SUMMARY);
-  const [isWorkflowLoading, setIsWorkflowLoading] = useState(true);
-  const [workflowError, setWorkflowError] = useState<string | null>(null);
-
-  const safeCan = (action: string) => {
-    if (authIsLoading) return false;
-    try {
-      return can(action, context.permissionResource);
-    } catch {
-      return false;
-    }
-  };
-
-  const canViewModule = safeCan("View");
-
-  const globalProjectId = context.globalProjectId;
-
-  useEffect(() => {
-    if (authIsLoading || isResolving) return;
-    let cancelled = false;
-
-    void (async () => {
-      setIsWorkflowLoading(true);
-      setWorkflowError(null);
-      try {
-        const workflowSnapshot = await getDoc(doc(db, "workflows", PO_ISSUE_WORKFLOW_DOC_ID));
-        const rawSteps = workflowSnapshot.exists()
-          ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-          : DEFAULT_PO_ISSUE_STEPS;
-        const nextSteps = (Array.isArray(rawSteps) ? rawSteps : [])
-          .filter((step) => step && step.name)
-          .map((step, index) => ({ ...step, id: String(step.id || index + 1) }));
-        if (cancelled) return;
-        setSteps(nextSteps);
-
-        if (globalProjectId) {
-          const [approvalSnapshot, poSnapshot] = await Promise.all([
-            getDocs(collection(db, "projects", globalProjectId, PO_ISSUE_APPROVAL_COLLECTION)),
-            getDocs(collection(db, "projects", globalProjectId, PO_COLLECTION)),
-          ]);
-          if (cancelled) return;
-
-          const now = new Date();
-          const nowMillis = now.getTime();
-          const thisMonth = todayIso().slice(0, 7);
-          const next: PoSummary = { ...EMPTY_SUMMARY, openByStep: {} };
-
-          // POs with an issue request still open — the same rule as `openIssueRequestForPo`.
-          const poIdsInApproval = new Set<string>();
-          approvalSnapshot.docs.forEach((approvalDoc) => {
-            const approval = approvalDoc.data() as PoIssueApproval;
-            if (isTerminalPoIssueStatus(approval.status)) return;
-            if (approval.poId) poIdsInApproval.add(approval.poId);
-            // The same rule the stage screens use (`poIssuesForStep`).
-            next.openByStep[approval.currentStepIndex] = (next.openByStep[approval.currentStepIndex] ?? 0) + 1;
-            const deadline = millisOf(approval.deadline);
-            if (deadline > 0 && deadline < nowMillis) next.pastDeadline += 1;
-          });
-
-          const vendorIds = new Set<string>();
-          poSnapshot.docs.forEach((poDoc) => {
-            const po = { id: poDoc.id, ...poDoc.data() } as PurchaseOrder;
-            const status = String(po.status ?? "");
-            const amount = toNumber(po.totalAmount);
-            next.total += 1;
-            if (po.vendorId) vendorIds.add(po.vendorId);
-
-            if (status === "Draft") {
-              next.drafts += 1;
-              next.draftValue += amount;
-              if (poIdsInApproval.has(po.id)) next.draftsInApproval += 1;
-            } else if (status === "Issued") {
-              next.issued += 1;
-              next.committedValue += amount;
-              if (isPoOverdue(po, now)) next.issuedOverdue += 1;
-            } else if (status === "Received") {
-              next.received += 1;
-              next.committedValue += amount;
-            } else if (status === "Cancelled") {
-              next.cancelled += 1;
-            }
-
-            if (String(po.poDate ?? "").slice(0, 7) === thisMonth) {
-              next.raisedThisMonth += 1;
-              if (status !== "Cancelled") next.valueRaisedThisMonth += amount;
-            }
-            if (
-              status !== "Received" &&
-              status !== "Cancelled" &&
-              String(po.endDate ?? "").slice(0, 7) === thisMonth
-            ) {
-              next.dueThisMonth += 1;
-            }
-          });
-          next.vendors = vendorIds.size;
-          setSummary(next);
-        }
-      } catch (error) {
-        console.error("Failed to load the purchase order dashboard:", error);
-        if (cancelled) return;
-        setWorkflowError("Failed to load the purchase order figures.");
-        toast({
-          title: "Could not load purchase orders",
-          description: "Please try again later.",
-          variant: "destructive",
-        });
-      } finally {
-        if (!cancelled) setIsWorkflowLoading(false);
+  const header = (
+    <PageHeader
+      sticky
+      title="Purchase Orders"
+      icon={ShoppingCart}
+      breadcrumbs={
+        projectName
+          ? [{ label: projectName, href: `/project-management?project=${encodeURIComponent(mappingId)}` }]
+          : undefined
       }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authIsLoading, isResolving, globalProjectId, toast]);
-
-  if (authIsLoading || isResolving || isWorkflowLoading) {
-    return <PoCardGridLoadingState tiles={5} />;
-  }
-
-  if (!canViewModule) {
-    return <PoAccessDenied description="You do not have permission to access purchase orders." />;
-  }
-
-  if (notFound) {
-    return (
-      <PoProjectNotFound
-        description="Return to Project Management and choose a project before opening purchase orders."
-        href="/project-management"
-      />
-    );
-  }
-
-  const stageCount = steps.length;
-  const openInStages = steps.reduce((sum, _step, index) => sum + (summary.openByStep[index] ?? 0), 0);
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+    />
+  );
 
   return (
-    <PoPageShell>
-      <PageHeader title="Purchase Orders" icon={ShoppingCart} backHref={context.parentHref} />
-
-      {workflowError ? (
-        <Card className="border-border/60">
-          <CardHeader>
-            <CardTitle>Purchase orders unavailable</CardTitle>
-            <CardDescription>{workflowError}</CardDescription>
-          </CardHeader>
-        </Card>
-      ) : (
-        <div className="space-y-4">
-          {summary.total === 0 ? (
-            <p className="text-sm text-muted-foreground">No purchase orders have been raised on this project yet.</p>
-          ) : null}
-
-          <section className="space-y-1.5">
-            <StripHeading info="Counts every purchase order on this project by its status. Committed value is the total of issued and received orders; a draft commits nothing.">
-              Register
-            </StripHeading>
-            <DprStatStrip label="Purchase order register" columns={6}>
-              <DprStat
-                label="Purchase orders"
-                value={String(summary.total)}
-                detail={plural(summary.vendors, "vendor")}
-                accent="#475569"
-              />
-              <DprStat
-                label="Drafts"
-                value={String(summary.drafts)}
-                detail={`${summary.draftsInApproval} in issue approval`}
-                accent="#94a3b8"
-              />
-              <DprStat
-                label="Issued"
-                value={String(summary.issued)}
-                detail={summary.issuedOverdue > 0 ? `${summary.issuedOverdue} past end date` : "None past end date"}
-                accent="#2563eb"
-                valueClassName={summary.issuedOverdue > 0 ? "text-amber-700" : undefined}
-              />
-              <DprStat label="Received" value={String(summary.received)} accent="#059669" />
-              <DprStat label="Cancelled" value={String(summary.cancelled)} accent="#e11d48" />
-              <DprStat
-                label="Committed value"
-                value={<Money value={summary.committedValue} />}
-                detail={`${formatCompactCurrency(summary.draftValue)} more in drafts`}
-                accent="#7c3aed"
-              />
-            </DprStatStrip>
-          </section>
-
-          <section className="space-y-1.5">
-            <StripHeading info="Issue requests waiting at each approval stage now; one sent back for correction waits at the first stage. Past deadline counts those whose stage deadline has gone by.">
-              In approval by stage
-            </StripHeading>
-            {stageCount ? (
-              <DprStatStrip label="Issue requests in approval by stage" columns={stripColumns(stageCount + 1)}>
-                {steps.map((step, index) => (
-                  <DprStat
-                    key={`${step.id}-${index}`}
-                    label={step.name}
-                    value={String(summary.openByStep[index] ?? 0)}
-                    detail={`Stage ${index + 1} of ${stageCount}`}
-                    accent={STAGE_ACCENTS[index % STAGE_ACCENTS.length]}
-                  />
-                ))}
-                <DprStat
-                  label="Past deadline"
-                  value={String(summary.pastDeadline)}
-                  detail={openInStages ? `Of ${openInStages} waiting` : "Nothing waiting"}
-                  accent="#e11d48"
-                  valueClassName={summary.pastDeadline > 0 ? "text-destructive" : undefined}
-                />
-              </DprStatStrip>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No approval stages are configured, so a purchase order is issued without approval.
-              </p>
-            )}
-          </section>
-
-          <section className="space-y-1.5">
-            <StripHeading info="Raised goes by the PO date. Due to finish counts open orders whose planned end date falls this month.">
-              This month
-            </StripHeading>
-            <DprStatStrip label="Purchase orders this month" columns={3}>
-              <DprStat label="Raised" value={String(summary.raisedThisMonth)} accent="#2563eb" />
-              <DprStat
-                label="Value raised"
-                value={<Money value={summary.valueRaisedThisMonth} />}
-                detail="Excluding cancelled"
-                accent="#0891b2"
-              />
-              <DprStat
-                label="Due to finish"
-                value={String(summary.dueThisMonth)}
-                detail="Not yet received"
-                accent="#d97706"
-              />
-            </DprStatStrip>
-          </section>
-        </div>
-      )}
-    </PoPageShell>
+    <PoScreen
+      header={header}
+      isAuthLoading={isAuthLoading}
+      allowed={can("View", PO_PERMISSION_RESOURCE)}
+      what="view purchase orders"
+      project={project}
+      skeleton={<DashboardSkeleton />}
+    >
+      <Dashboard key={mappingId} header={header} context={context} canAdd={can("Add", PO_PERMISSION_RESOURCE)} />
+    </PoScreen>
   );
+}
+
+function Dashboard({ header, context, canAdd }: { header: ReactNode; context: PmPoContext; canAdd: boolean }) {
+  const { user } = useAuth();
+  const userId = user?.id ?? "";
+  const { data, error, isReloading, loadedAt, reload } = useProjectData(context.globalProjectId, () =>
+    loadDashboard(context.globalProjectId),
+  );
+  const summary = useMemo(
+    () =>
+      data
+        ? summarisePurchaseOrders(data.orders, data.requests, {
+            userId,
+            stageCount: data.steps.length,
+            today: data.today,
+            now: loadedAt,
+          })
+        : null,
+    [data, userId, loadedAt],
+  );
+
+  return (
+    <PmShell>
+      {header}
+
+      <PmContent className="space-y-4">
+        {error ? (
+          <PmLoadError
+            message={`The purchase order figures could not be ${data ? "read again, so these may be out of date" : "loaded"}. ${error}`}
+            onRetry={reload}
+            retrying={isReloading}
+          />
+        ) : null}
+
+        {data && summary ? (
+          summary.total ? (
+            <Figures summary={summary} steps={data.steps} context={context} />
+          ) : (
+            <section className="rounded-2xl border border-border/60 bg-card shadow-sm">
+              <PmEmptyState
+                icon={ShoppingCart}
+                title="No purchase orders yet"
+                description="Once an order is raised on this project, what is waiting, issued, received and overdue shows here."
+                action={
+                  canAdd ? (
+                    <Button size="sm" asChild>
+                      <Link href={context.poHref("new")}>
+                        <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                        New purchase order
+                      </Link>
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </section>
+          )
+        ) : error ? null : (
+          <DashboardSkeleton />
+        )}
+      </PmContent>
+    </PmShell>
+  );
+}
+
+function Figures({
+  summary,
+  steps,
+  context,
+}: {
+  summary: PoDashboard;
+  steps: readonly WorkflowStep[];
+  context: PmPoContext;
+}) {
+  const { byStatus, approval, months } = summary;
+  const thisMonth = months[months.length - 1];
+  const registerHref = context.poHref("register");
+  /** The register showing what a figure counts; the names are the register's own filters. */
+  const listHref = (filter: "status" | "due", value: string) => `${registerHref}&${filter}=${encodeURIComponent(value)}`;
+  const stageHref = (stepId: string) => context.poHref(`stage/${encodeURIComponent(stepId)}`);
+  const onlyStageForMe = summary.myStages.length === 1 ? steps[summary.myStages[0]] : undefined;
+
+  return (
+    <>
+      <FigureSection
+        title="Orders"
+        tip="Every purchase order on this project, by status. Committed value is what issued and received orders come to; a draft commits nothing."
+      >
+        <DprStatStrip label="Orders by status" columns={6}>
+          <StatLink
+            href={registerHref}
+            label="Purchase orders"
+            value={countText(summary.total)}
+            detail={plural(summary.vendors, "vendor")}
+            accent="#475569"
+          />
+          <StatLink
+            href={listHref("status", "Draft")}
+            label="Drafts"
+            value={countText(byStatus.Draft.count)}
+            detail={`${countText(summary.draftsInApproval)} in issue approval`}
+            accent="#94a3b8"
+          />
+          <StatLink
+            href={listHref("status", "Issued")}
+            label="Issued"
+            value={countText(byStatus.Issued.count)}
+            detail={
+              summary.issuedOverdue ? `${countText(summary.issuedOverdue)} past the end date` : "None past the end date"
+            }
+            accent="#0284c7"
+          />
+          <StatLink
+            href={listHref("status", "Received")}
+            label="Received"
+            value={countText(byStatus.Received.count)}
+            detail={`${formatJmcAmount(byStatus.Received.value)} in value`}
+            accent="#059669"
+          />
+          <StatLink
+            href={listHref("status", "Cancelled")}
+            label="Cancelled"
+            value={countText(byStatus.Cancelled.count)}
+            detail={`${formatJmcAmount(byStatus.Cancelled.value)} in value`}
+            accent="#e11d48"
+          />
+          <DprStat
+            label="Committed value"
+            value={<ShortRupees value={summary.committedValue} />}
+            detail={`${formatJmcAmount(byStatus.Draft.value)} more in drafts`}
+            accent="#7c3aed"
+          />
+        </DprStatStrip>
+      </FigureSection>
+
+      {steps.length ? (
+        <FigureSection
+          title="Waiting for issue approval"
+          tip="Orders at each approval stage now, as that stage's page lists them; one sent back for correction waits at the first stage. Past deadline counts the ones whose time at their stage has run out."
+        >
+          <StageStrip
+            label="Waiting for issue approval"
+            steps={steps}
+            load={approval}
+            stageHref={stageHref}
+            mineHref={onlyStageForMe ? stageHref(onlyStageForMe.id) : undefined}
+          />
+        </FigureSection>
+      ) : (
+        <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          No approval stage is set, so an order is issued as soon as somebody marks it as issued. Stages are set under
+          Approval workflow.
+        </p>
+      )}
+
+      <Findings summary={summary} steps={steps} listHref={listHref} stageHref={stageHref} />
+
+      <FigureSection
+        title="This month"
+        tip="Raised goes by the PO date. Due to finish counts orders not yet received or cancelled whose planned end date is in this month."
+      >
+        <DprStatStrip label="Orders this month" columns={3}>
+          <DprStat label="Raised" value={countText(thisMonth?.count ?? 0)} accent="#0284c7" />
+          <DprStat
+            label="Value raised"
+            value={<ShortRupees value={thisMonth?.value ?? 0} />}
+            detail="Without cancelled orders"
+            accent="#0891b2"
+          />
+          <DprStat
+            label="Due to finish"
+            value={countText(summary.dueThisMonth)}
+            detail="Not yet received"
+            accent="#d97706"
+          />
+        </DprStatStrip>
+      </FigureSection>
+
+      <ModuleTrendCharts
+        months={months}
+        countTitle="Orders raised each month"
+        countLabel="Orders"
+        countEmpty="No order was raised in the last six months."
+        valueTitle="Value raised each month"
+        valueLabel="Value"
+        valueEmpty="No order raised in the last six months has a value."
+        formatValue={shortMoney}
+      />
+    </>
+  );
+}
+
+/** What needs following up, a line each. Nothing at all when nothing does. */
+function Findings({
+  summary: { approval, sentBack, dead, deadStage, overdue, withoutEndDate },
+  steps,
+  listHref,
+  stageHref,
+}: {
+  summary: PoDashboard;
+  steps: readonly WorkflowStep[];
+  listHref: (filter: "status" | "due", value: string) => string;
+  stageHref: (stepId: string) => string;
+}) {
+  const findings: DprFinding[] = [];
+  if (approval.unassigned) {
+    findings.push({
+      key: "unassigned",
+      tone: "danger",
+      title: `${plural(approval.unassigned, "order")} with nobody to approve ${approval.unassigned === 1 ? "it" : "them"}`,
+      detail: "The stage had no approver. Ask an administrator.",
+      action: <FindingLink href={listHref("status", "in-approval")}>Show</FindingLink>,
+    });
+  }
+  // Without any stage left, everything still open is at one that is gone.
+  if (approval.stranded) {
+    findings.push({
+      key: "stranded",
+      tone: "danger",
+      title: `${plural(approval.stranded, "order")} at a stage that no longer exists`,
+      detail: `Nobody can act on ${approval.stranded === 1 ? "it" : "them"} until the stage is put back.`,
+      action: <FindingLink href={listHref("status", "in-approval")}>Show</FindingLink>,
+    });
+  }
+  if (overdue) {
+    findings.push({
+      key: "overdue",
+      tone: "danger",
+      title: `${plural(overdue, "order")} past the planned end date`,
+      detail: "Not received, or not marked as received.",
+      action: <FindingLink href={listHref("due", "overdue")}>Show</FindingLink>,
+    });
+  }
+  if (sentBack) {
+    findings.push({
+      key: "sent-back",
+      tone: "warning",
+      title: `${plural(sentBack, "order")} sent back for correction`,
+      detail: `Correct ${sentBack === 1 ? "it" : "them"}, then the first stage approves again.`,
+      action: steps[0] ? <FindingLink href={stageHref(steps[0].id)}>Show</FindingLink> : undefined,
+    });
+  }
+  if (dead) {
+    const stage = steps[deadStage];
+    findings.push({
+      key: "dead",
+      tone: "warning",
+      title: `${plural(dead, "approval request")} left open`,
+      detail:
+        dead === 1
+          ? "Its order is no longer a draft; reject it."
+          : "Their orders are no longer drafts; reject them.",
+      action: stage ? <FindingLink href={stageHref(stage.id)}>Show</FindingLink> : undefined,
+    });
+  }
+  if (withoutEndDate) {
+    findings.push({
+      key: "undated",
+      tone: "info",
+      title: `${plural(withoutEndDate, "open order")} without a planned end date`,
+      detail: "Nothing says when they are late.",
+      action: <FindingLink href={listHref("due", "none")}>Show</FindingLink>,
+    });
+  }
+  return findings.length ? <DprFindingsList findings={findings} empty="" /> : null;
 }

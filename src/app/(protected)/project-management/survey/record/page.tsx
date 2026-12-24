@@ -1,140 +1,105 @@
 "use client";
 
 /**
- * Record Survey — the BOQ-item deviation table.
+ * Record survey — every BOQ item, what is certified on it, and what is still in review.
  *
- * This screen used to live at /project-management/survey and wrote `surveyedQty` straight onto the
- * BOQ item. Surveyed quantities now have to be certified before they can drive variations or
- * procurement, so recording here opens a survey entry that walks the configured workflow; the BOQ
- * item is only touched when the final step approves (see project-management-survey-workflow.ts).
+ * A surveyed quantity has to be certified before it can drive variations or procurement, so
+ * recording here opens a survey entry that walks the configured stages; the BOQ item is only touched
+ * when the last one approves (see project-management-survey-workflow.ts).
  *
- * The deviation columns therefore show two different things: the classification of whatever is
- * already approved on the BOQ item, and — where one exists — the entry still in review.
+ * The columns therefore show two different things: the quantity already certified on the BOQ item,
+ * and — where there is one — the entry still in review.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  AlertTriangle,
-  Compass,
-  GitPullRequestArrow,
-  Loader2,
-  Ruler,
-} from "lucide-react";
-import {
-  addDoc,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  runTransaction,
-  serverTimestamp,
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { BoqItem, WorkflowStep } from "@/lib/types";
+import { AlertTriangle, Compass, FileText, Ruler } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { logUserActivity } from "@/lib/activity-logger";
-import { DEFAULT_VARIATION_TOLERANCE_PCT } from "@/lib/project-management-variations";
-import { PO_COLLECTION, type PurchaseOrder } from "@/lib/purchase-orders";
 import {
-  DEFAULT_PLAUSIBILITY_LIMIT_PCT,
-  SURVEY_CLASSIFICATIONS,
-  classifySurveyDeviation,
-  formatDeviationPct,
-  surveyClassificationStyles,
-  type SurveyClassification,
-  type SurveyDeviation,
-} from "@/lib/project-management-survey";
+  ACTIONS_COLUMN,
+  CLOSE_TABLE,
+  FLEXIBLE_COLUMN,
+  RowButtons,
+  RowIconButton,
+  WIDEST_ONLY,
+  WIDE_ONLY,
+} from "@/components/jmc/record-table";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import { PmExportButton } from "@/components/project-management/pm-export-button";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
+import { pmStatusTone } from "@/components/project-management/pm-status-tones";
+import { ROW_BUTTON } from "@/components/project-management/register-tools";
+import { usePaging } from "@/components/project-management/use-paging";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { PageHeader } from "@/components/shared/page-header";
+import { Pager } from "@/components/shared/pager";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { SurveyCorrection } from "@/components/survey/survey-correction";
 import {
-  DEFAULT_SURVEY_STEPS,
-  SURVEY_ENTRY_COLLECTION,
-  SURVEY_PERMISSION_RESOURCE,
-  SURVEY_WORKFLOW_DOC_ID,
-  initialSurveyState,
-  isTerminalSurveyStatus,
-  type SurveyEntry,
-} from "@/lib/project-management-survey-workflow";
-import { getAssigneeForStep, calculateDeadline } from "@/lib/workflow-utils";
-import { applySurveyEntryToBoqInTransaction } from "@/lib/project-management-survey-entries";
-import { useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
+  SurveyEntryDialog,
+  deviationPctText,
+  formatSignedQuantity,
+} from "@/components/survey/survey-entry-details";
 import {
-  SURVEY_GRADIENT,
   SurveyAccessDenied,
   SurveyLoadingState,
   SurveyPageShell,
   SurveyProjectNotFound,
 } from "@/components/survey/survey-page-shell";
 import {
-  PM_DIALOG,
-  PmDataList,
-  PmEmptyState,
-  type PmListColumn,
-} from "@/components/project-management/pm-shell";
+  SurveyRecordDialog,
+  type SentSurvey,
+  type SurveyItem,
+} from "@/components/survey/survey-record-dialog";
+import { useSurveyBoq } from "@/components/survey/use-survey-boq";
+import { useSurveyDrafts } from "@/components/survey/use-survey-drafts";
+import { surveyTrail, useProjectManagementSurveyContext } from "@/components/survey/use-survey-host-context";
+import { useSurveyRegister } from "@/components/survey/use-survey-register";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { useToast } from "@/hooks/use-toast";
+import { logUserActivity } from "@/lib/activity-logger";
+import { shortJmcAmount } from "@/lib/project-management-jmc-dashboard";
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+  SURVEY_CLASSIFICATIONS,
+  classifySurveyDeviation,
+  type SurveyClassification,
+  type SurveyDeviation,
+} from "@/lib/project-management-survey";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+  SURVEY_ROW_STATES,
+  matchesSurveyRow,
+  openEntriesByItem,
+  readSurveyCoverage,
+  surveyWaitingAt,
+  type SurveyRecord,
+  type SurveyRowState,
+} from "@/lib/project-management-survey-records";
+import {
+  SURVEY_PERMISSION_RESOURCE,
+  canCorrectSurvey,
+  isWithSurveyor,
+} from "@/lib/project-management-survey-workflow";
+import { formatQuantity, toNumber } from "@/lib/quantity-format";
 import { cn } from "@/lib/utils";
-import { FilterBar } from "@/components/shared/filter-bar";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge, type StatusTone } from "@/components/shared/status-badge";
 
-type SurveyRow = {
-  boqItem: BoqItem;
-  boqSlNo: string;
-  description: string;
-  unit: string;
-  boqQty: number;
-  budgetPrice: number;
-  /** Approved figure currently on the BOQ item. */
-  surveyedQty: number | null;
-  surveyRemarks: string;
-  surveyedByName: string;
-  indentedQty: number;
-  orderedQty: number;
+interface SurveyListRow extends SurveyDeviation {
+  id: string;
+  item: SurveyItem;
   /** The entry still in review for this item, if any. */
-  openEntry: SurveyEntry | null;
-};
-
-/** A row with its deviation, as the list renders it — `PmDataList` needs an `id`. */
-type SurveyListRow = SurveyDeviation & { id: string; row: SurveyRow };
-
-const toNumber = (value: unknown) => {
-  const parsed = Number(String(value ?? "").replace(/,/g, "").trim());
-  return Number.isFinite(parsed) ? parsed : 0;
-};
-
-const formatQuantity = (value: number) =>
-  new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(value);
+  openEntry: SurveyRecord | null;
+  hasEntries: boolean;
+  hasDraft: boolean;
+  /** What has been indented or ordered beyond the certified quantity, at budget price. */
+  surplusValue: number;
+}
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
 
-const getBoqSlNo = (item: BoqItem) => String(item["BOQ SL No"] ?? item["SL. No."] ?? "");
-
-/** A variation still has to be raised; a reduction is informational. */
-const SURVEY_CLASSIFICATION_TONE: Partial<Record<SurveyClassification, StatusTone>> = {
-  "Variation Required": "warning",
-  "Scope Reduction": "info",
-};
+const Dash = () => <span className="text-muted-foreground">—</span>;
 
 export default function RecordSurveyPage() {
   const router = useRouter();
@@ -143,498 +108,584 @@ export default function RecordSurveyPage() {
   const { toast } = useToast();
   const { user } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { context, isResolving, notFound, projectName } = useProjectManagementSurveyContext(mappingId);
-
-  const canView = can("View", SURVEY_PERMISSION_RESOURCE);
-  const canRecord = can("Record", SURVEY_PERMISSION_RESOURCE);
-
-  const [rows, setRows] = useState<SurveyRow[]>([]);
-  const [steps, setSteps] = useState<WorkflowStep[]>([]);
-  const [tolerancePct, setTolerancePct] = useState(DEFAULT_VARIATION_TOLERANCE_PCT);
-  const [plausibilityPct, setPlausibilityPct] = useState(DEFAULT_PLAUSIBILITY_LIMIT_PCT);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-
-  const [search, setSearch] = useState("");
-  const [classificationFilter, setClassificationFilter] = useState<SurveyClassification | "All">("All");
-
-  const [activeRow, setActiveRow] = useState<SurveyRow | null>(null);
-  const [surveyedQtyInput, setSurveyedQtyInput] = useState("");
-  const [remarksInput, setRemarksInput] = useState("");
-
+  const { context, isResolving, notFound, failed, retry, projectName } =
+    useProjectManagementSurveyContext(mappingId);
   const globalProjectId = context.globalProjectId;
 
-  const loadData = useCallback(async () => {
-    if (!globalProjectId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const [boqSnapshot, indentSnapshot, poSnapshot, settingsSnapshot, workflowSnapshot, entrySnapshot] =
-        await Promise.all([
-          getDocs(collection(db, "projects", globalProjectId, "boqItems")),
-          getDocs(collection(db, "projects", globalProjectId, "indents")),
-          getDocs(collection(db, "projects", globalProjectId, PO_COLLECTION)),
-          getDoc(doc(db, "projectManagementSettings", "general")),
-          getDoc(doc(db, "workflows", SURVEY_WORKFLOW_DOC_ID)),
-          getDocs(collection(db, "projects", globalProjectId, SURVEY_ENTRY_COLLECTION)),
-        ]);
+  const canView = !isAuthLoading && can("View", SURVEY_PERMISSION_RESOURCE);
+  const canRecord = !isAuthLoading && can("Record", SURVEY_PERMISSION_RESOURCE);
 
-      const storedTolerance = settingsSnapshot.data()?.variationTolerancePct;
-      setTolerancePct(typeof storedTolerance === "number" ? storedTolerance : DEFAULT_VARIATION_TOLERANCE_PCT);
-      const storedPlausibility = settingsSnapshot.data()?.plausibilityLimitPct;
-      setPlausibilityPct(typeof storedPlausibility === "number" ? storedPlausibility : DEFAULT_PLAUSIBILITY_LIMIT_PCT);
+  const boq = useSurveyBoq(globalProjectId, canView, { withSupply: true });
+  const register = useSurveyRegister(globalProjectId, canView);
+  const { drafts, keep, forget } = useSurveyDrafts(globalProjectId, user?.id ?? "");
 
-      const rawSteps = workflowSnapshot.exists()
-        ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-        : DEFAULT_SURVEY_STEPS;
-      setSteps(Array.isArray(rawSteps) ? rawSteps.filter((step) => step && step.name) : []);
+  const [search, setSearch] = useState("");
+  const [classification, setClassification] = useState<SurveyClassification | "">("");
+  const [state, setState] = useState<SurveyRowState | "">("");
+  const [activeId, setActiveId] = useState("");
+  const [openEntries, setOpenEntries] = useState<SurveyRecord[] | null>(null);
+  const [correcting, setCorrecting] = useState<SurveyRecord | null>(null);
 
-      // Only one entry can be open per BOQ item; the newest wins if data ever says otherwise.
-      const openEntryByBoqItem = new Map<string, SurveyEntry>();
-      entrySnapshot.docs.forEach((entryDoc) => {
-        const entry = { id: entryDoc.id, ...entryDoc.data() } as SurveyEntry;
-        if (isTerminalSurveyStatus(entry.status)) return;
-        openEntryByBoqItem.set(entry.boqItemId, entry);
-      });
+  const { limits, steps } = register;
+  const rows = useMemo<SurveyListRow[]>(() => {
+    const open = openEntriesByItem(register.entries);
+    const surveyed = new Set(register.entries.map((entry) => entry.boqItemId));
+    return boq.items.map((item) => {
+      const reading = classifySurveyDeviation(
+        item.surveyedQty,
+        item.boqQty,
+        limits.tolerancePct,
+        limits.plausibilityPct,
+      );
+      const surplusQty = Math.max(item.indentedQty, item.orderedQty) - (item.surveyedQty ?? item.boqQty);
+      const openEntry = open.get(item.id) ?? null;
+      return {
+        id: item.id,
+        item,
+        ...reading,
+        openEntry,
+        hasEntries: surveyed.has(item.id),
+        // A correction is kept under the survey's own id, a new survey under its item's.
+        hasDraft: openEntry && isWithSurveyor(openEntry) ? openEntry.id in drafts : item.id in drafts,
+        surplusValue:
+          reading.classification === "Scope Reduction" && surplusQty > 0 ? surplusQty * item.budgetPrice : 0,
+      };
+    });
+  }, [boq.items, register.entries, limits, drafts]);
 
-      const indentedQtyByBoqItem = new Map<string, number>();
-      indentSnapshot.docs.forEach((indentDoc) => {
-        const data = indentDoc.data() as { status?: string; items?: Array<{ boqItemId?: string; requestedQty?: unknown }> };
-        if (["Rejected", "Cancelled"].includes(data.status ?? "")) return;
-        (Array.isArray(data.items) ? data.items : []).forEach((item) => {
-          const id = String(item.boqItemId ?? "");
-          if (!id) return;
-          indentedQtyByBoqItem.set(id, (indentedQtyByBoqItem.get(id) ?? 0) + toNumber(item.requestedQty));
-        });
-      });
-
-      const orderedQtyByBoqItem = new Map<string, number>();
-      poSnapshot.docs.forEach((poDoc) => {
-        const data = poDoc.data() as PurchaseOrder;
-        if (!["Issued", "Received"].includes(data.status)) return;
-        (data.items ?? []).forEach((item) => {
-          if (!item.boqItemId) return;
-          orderedQtyByBoqItem.set(item.boqItemId, (orderedQtyByBoqItem.get(item.boqItemId) ?? 0) + toNumber(item.qty));
-        });
-      });
-
-      const nextRows: SurveyRow[] = boqSnapshot.docs.map((boqDoc) => {
-        const boqItem = { id: boqDoc.id, ...boqDoc.data() } as BoqItem;
-        const storedSurveyedQty = boqItem.surveyedQty;
-        return {
-          boqItem,
-          boqSlNo: getBoqSlNo(boqItem),
-          description: String(boqItem["Description"] ?? ""),
-          unit: String(boqItem["Unit"] ?? ""),
-          boqQty: toNumber(boqItem["QTY"]),
-          budgetPrice: toNumber(boqItem["Budget Price"]),
-          surveyedQty: typeof storedSurveyedQty === "number" ? storedSurveyedQty : null,
-          surveyRemarks: String(boqItem.surveyRemarks ?? ""),
-          surveyedByName: String(boqItem.surveyedByName ?? ""),
-          indentedQty: indentedQtyByBoqItem.get(boqDoc.id) ?? 0,
-          orderedQty: orderedQtyByBoqItem.get(boqDoc.id) ?? 0,
-          openEntry: openEntryByBoqItem.get(boqDoc.id) ?? null,
-        };
-      });
-      setRows(nextRows.sort((a, b) => a.boqSlNo.localeCompare(b.boqSlNo, undefined, { numeric: true })));
-    } catch (error) {
-      console.error("Failed to load survey data:", error);
-      toast({ title: "Unable to load survey data", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [globalProjectId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || isResolving || !canView) {
-      if (!isAuthLoading && !isResolving) setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canView, isAuthLoading, isResolving, loadData]);
-
-  const rowsWithDeviation = useMemo(
-    () =>
-      rows.map((row) => ({
-        row,
-        ...classifySurveyDeviation(row.surveyedQty, row.boqQty, tolerancePct, plausibilityPct),
-      })),
-    [rows, tolerancePct, plausibilityPct],
+  const coverage = useMemo(
+    () => readSurveyCoverage(rows.map((row) => ({ ...row.item, isInReview: Boolean(row.openEntry) }))),
+    [rows],
+  );
+  const needsCorrection = useMemo(
+    () => rows.filter((row) => row.openEntry && isWithSurveyor(row.openEntry)).length,
+    [rows],
   );
 
-  const coverage = useMemo(() => {
-    const totalValue = rows.reduce((sum, row) => sum + row.boqQty * row.budgetPrice, 0);
-    const surveyedValue = rows
-      .filter((row) => row.surveyedQty != null)
-      .reduce((sum, row) => sum + row.boqQty * row.budgetPrice, 0);
-    return { totalValue, surveyedValue, pct: totalValue ? Math.round((surveyedValue / totalValue) * 100) : 0 };
-  }, [rows]);
+  const filtered = useMemo(
+    () =>
+      rows.filter((row) =>
+        matchesSurveyRow(
+          {
+            boqSlNo: row.item.boqSlNo,
+            description: row.item.description,
+            surveyedQty: row.item.surveyedQty,
+            isInReview: Boolean(row.openEntry),
+            needsCorrection: Boolean(row.openEntry && isWithSurveyor(row.openEntry)),
+            hasDraft: row.hasDraft,
+            classification: row.classification,
+          },
+          { search, classification, state },
+        ),
+      ),
+    [rows, search, classification, state],
+  );
+  const paging = usePaging(filtered);
 
-  const filteredRows = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return rowsWithDeviation.filter(({ row, classification }) => {
-      if (classificationFilter !== "All" && classification !== classificationFilter) return false;
-      if (term && !row.boqSlNo.toLowerCase().includes(term) && !row.description.toLowerCase().includes(term)) {
-        return false;
-      }
-      return true;
-    });
-  }, [rowsWithDeviation, search, classificationFilter]);
-
-  const openRecord = (row: SurveyRow) => {
-    setActiveRow(row);
-    setSurveyedQtyInput(
-      row.openEntry ? String(row.openEntry.surveyedQty) : row.surveyedQty != null ? String(row.surveyedQty) : "",
-    );
-    setRemarksInput(row.openEntry ? row.openEntry.remarks : row.surveyRemarks);
+  const activeItem = activeId ? (rows.find((row) => row.id === activeId)?.item ?? null) : null;
+  // The core of the page: without all three, an item could look free when it is in review, or a
+  // survey could skip the stages it has to pass.
+  const isReady = boq.itemsKnown && register.entriesKnown && register.stepsKnown;
+  const loadErrors = [boq.error, register.entriesError, register.stepsError].filter(Boolean);
+  const isRetrying = boq.isRefreshing || register.isRefreshing;
+  const reloadAll = () => {
+    void boq.reload();
+    void register.reload();
   };
 
-  const livePreview = useMemo(() => {
-    if (!activeRow) return null;
-    const qty = Number(surveyedQtyInput);
-    if (!surveyedQtyInput.trim() || !Number.isFinite(qty)) return null;
-    return classifySurveyDeviation(qty, activeRow.boqQty, tolerancePct, plausibilityPct);
-  }, [activeRow, surveyedQtyInput, tolerancePct, plausibilityPct]);
-
-  const handleSubmitSurvey = async () => {
-    if (!globalProjectId || !user || !activeRow) return;
-    const qty = Number(surveyedQtyInput);
-    if (!surveyedQtyInput.trim() || !Number.isFinite(qty) || qty < 0) {
-      toast({ title: "Enter a valid surveyed quantity", variant: "destructive" });
-      return;
-    }
-    setIsSaving(true);
-    try {
-      const initial = initialSurveyState(steps);
-      const firstStep = steps[initial.currentStepIndex];
-
-      let assignees: string[] = [];
-      let deadline: Date | null = null;
-      if (firstStep) {
-        assignees = await getAssigneeForStep(firstStep, {
-          projectId: globalProjectId,
-          departmentId: "",
-          amount: qty * activeRow.budgetPrice,
-        });
-        try {
-          deadline = await calculateDeadline(new Date(), firstStep.tat);
-        } catch {
-          // Working hours aren't configured on this instance — the entry still routes, it just
-          // carries no deadline rather than failing to submit.
-          deadline = null;
-        }
-      }
-
-      const entry: Omit<SurveyEntry, "id"> = {
-        boqItemId: activeRow.boqItem.id,
-        boqSlNo: activeRow.boqSlNo,
-        description: activeRow.description,
-        unit: activeRow.unit,
-        boqQty: activeRow.boqQty,
-        budgetPrice: activeRow.budgetPrice,
-        surveyedQty: qty,
-        remarks: remarksInput.trim(),
-        surveyedBy: user.id,
-        surveyedByName: user.name,
-        createdAt: serverTimestamp(),
-        status: initial.status,
-        currentStepIndex: initial.currentStepIndex,
-        currentStepName: initial.currentStepName,
-        assignees,
-        ...(deadline ? { deadline } : {}),
-        actionLogs: [],
-        projectId: globalProjectId,
-        mappingId,
-      };
-
-      const created = await addDoc(
-        collection(db, "projects", globalProjectId, SURVEY_ENTRY_COLLECTION),
-        entry,
-      );
-
-      // With no workflow configured the entry is born approved, and there is no stage that would
-      // otherwise write it through — so apply it here rather than leaving the BOQ item stale.
-      if (initial.applyToBoq) {
-        await runTransaction(db, async (transaction) => {
-          applySurveyEntryToBoqInTransaction(transaction, globalProjectId, {
-            boqItemId: entry.boqItemId,
-            surveyedQty: entry.surveyedQty,
-            remarks: entry.remarks,
-            surveyedBy: entry.surveyedBy,
-            surveyedByName: entry.surveyedByName,
-          });
-          transaction.update(created, { appliedAt: serverTimestamp() });
-        });
-      }
-
+  const handleSent = (sent: SentSurvey) => {
+    setActiveId("");
+    if (user) {
       void logUserActivity({
         userId: user.id,
         userName: user.name,
         userEmail: user.email,
         module: context.activityModule,
         action: "Submit Survey",
-        details: { project: projectName, boqSlNo: activeRow.boqSlNo, surveyedQty: qty },
+        details: { project: projectName, boqSlNo: sent.item.boqSlNo, surveyedQty: sent.quantity },
       });
-
-      toast({
-        title: steps.length ? "Survey submitted for review" : "Survey recorded",
-        description: steps.length
-          ? `Routed to ${initial.currentStepName}.`
-          : "No workflow is configured, so this was applied directly.",
-      });
-      setActiveRow(null);
-      await loadData();
-    } catch (error) {
-      console.error("Failed to submit survey:", error);
-      toast({ title: "Unable to submit survey", variant: "destructive" });
-    } finally {
-      setIsSaving(false);
     }
+    if (sent.applied) {
+      toast({
+        title: "Quantity saved to the BOQ",
+        description: `${sent.item.boqSlNo}: ${formatQuantity(sent.quantity)} ${sent.item.unit}`,
+      });
+      void boq.reload();
+    } else {
+      toast({
+        title: `Survey sent to ${sent.stageName}`,
+        description: sent.hasNobody
+          ? `Nobody is chosen for ${sent.stageName} yet, so it will wait there. Ask an administrator to set the Survey workflow.`
+          : `${sent.item.boqSlNo}: ${formatQuantity(sent.quantity)} ${sent.item.unit}`,
+        variant: sent.hasNobody ? "destructive" : undefined,
+      });
+    }
+    void register.reload();
   };
 
-  const goToRaiseVariation = (row: SurveyRow) => {
-    const params = new URLSearchParams({ project: mappingId, boqItemId: row.boqItem.id });
-    if (row.surveyedQty != null) params.set("surveyedQty", String(row.surveyedQty));
+  const raiseVariation = (row: SurveyListRow) => {
+    const params = new URLSearchParams({ project: mappingId, boqItemId: row.id });
+    if (row.item.surveyedQty !== null) params.set("surveyedQty", String(row.item.surveyedQty));
     router.push(`/project-management/boq/variation-orders?${params.toString()}`);
   };
 
+  const hasDrafts = rows.some((row) => row.hasDraft);
+  const hasSurplus = rows.some((row) => row.surplusValue > 0);
+  const supplyCell = (value: number) =>
+    boq.supplyFailed || !value ? <Dash /> : <span className="tabular-nums">{formatQuantity(value)}</span>;
+
   const columns: PmListColumn<SurveyListRow>[] = [
-    { header: "BOQ SL No", className: "whitespace-nowrap", mobile: "title", cell: ({ row }) => row.boqSlNo || "—" },
+    {
+      header: "BOQ SL No",
+      className: "whitespace-nowrap",
+      mobile: "title",
+      cell: ({ item }) => item.boqSlNo || "—",
+    },
+    {
+      header: "Result",
+      mobile: "aside",
+      cell: ({ classification: result }) => <StatusBadge status={result} tone={pmStatusTone(result)} />,
+    },
+    {
+      header: "In review",
+      cell: ({ openEntry }) => (openEntry ? <StatusBadge status={openEntry.status} /> : <Dash />),
+    },
+    ...(hasDrafts
+      ? [
+          {
+            header: "On this device",
+            mobile: "aside",
+            className: "whitespace-nowrap",
+            cell: ({ hasDraft }) =>
+              hasDraft ? (
+                <StatusBadge status="Draft" tone="warning">
+                  Not sent yet
+                </StatusBadge>
+              ) : null,
+          } satisfies PmListColumn<SurveyListRow>,
+        ]
+      : []),
     {
       header: "Description",
-      className: "max-w-xs truncate",
+      className: FLEXIBLE_COLUMN,
       mobile: "title",
-      cell: ({ row }) => <span title={row.description}>{row.description}</span>,
-    },
-    { header: "Unit", cell: ({ row }) => row.unit || "—" },
-    { header: "BOQ Qty", align: "right", cell: ({ row }) => formatQuantity(row.boqQty) },
-    {
-      header: "Certified Qty",
-      align: "right",
-      cell: ({ row }) => (
-        <span className="font-medium">{row.surveyedQty != null ? formatQuantity(row.surveyedQty) : "—"}</span>
+      cell: ({ item }) => (
+        <span className="line-clamp-2" title={item.description}>
+          {item.description || "—"}
+        </span>
       ),
+    },
+    { header: "Unit", cell: ({ item }) => item.unit || <Dash /> },
+    {
+      header: "BOQ qty",
+      align: "right",
+      cell: ({ item }) => <span className="tabular-nums">{formatQuantity(item.boqQty)}</span>,
+    },
+    {
+      header: "Certified",
+      align: "right",
+      cell: ({ item }) =>
+        item.surveyedQty !== null ? (
+          <span className="font-semibold tabular-nums">{formatQuantity(item.surveyedQty)}</span>
+        ) : (
+          <Dash />
+        ),
     },
     {
       header: "Deviation",
       align: "right",
-      cell: ({ row, deviation, deviationPct }) =>
-        row.surveyedQty != null ? (
-          <span className={deviation > 0 ? "text-amber-600" : deviation < 0 ? "text-blue-600" : ""}>
-            {deviation > 0 ? "+" : ""}
-            {formatQuantity(deviation)} ({formatDeviationPct(deviationPct)})
-          </span>
+      className: WIDE_ONLY,
+      cell: ({ item, deviation }) =>
+        item.surveyedQty !== null ? (
+          <span className="tabular-nums">{formatSignedQuantity(deviation)}</span>
         ) : (
-          "—"
+          <Dash />
         ),
     },
     {
-      header: "Classification",
-      mobile: "aside",
-      cell: ({ classification }) => (
-        <StatusBadge status={classification} tone={SURVEY_CLASSIFICATION_TONE[classification]} />
-      ),
-    },
-    {
-      header: "In Review",
-      cell: ({ row }) =>
-        row.openEntry ? (
-          <div className="space-y-1">
-            <StatusBadge status={row.openEntry.status} />
-            <p className="text-xs text-muted-foreground">
-              {formatQuantity(row.openEntry.surveyedQty)}
-              {row.openEntry.currentStepName ? ` · ${row.openEntry.currentStepName}` : ""}
-            </p>
-          </div>
+      header: "Deviation %",
+      align: "right",
+      mobile: "omit",
+      cell: ({ item, deviationPct }) =>
+        item.surveyedQty !== null ? (
+          <span className="tabular-nums">{deviationPctText(item.boqQty, deviationPct)}</span>
         ) : (
-          <span className="text-xs text-muted-foreground">—</span>
+          <Dash />
         ),
     },
     {
-      header: "Ledger",
-      cell: ({ row, classification }) => {
-        const exposureQty = Math.max(row.indentedQty, row.orderedQty) - (row.surveyedQty ?? row.boqQty);
-        const hasSurplusExposure =
-          classification === "Scope Reduction" && row.surveyedQty != null && exposureQty > 0;
-        return (
-          <div className="text-xs">
-            <div className="text-muted-foreground">
-              {row.indentedQty > 0 && <div>Indented: {formatQuantity(row.indentedQty)}</div>}
-              {row.orderedQty > 0 && <div>Ordered: {formatQuantity(row.orderedQty)}</div>}
-            </div>
-            {hasSurplusExposure && (
-              <div
-                className="mt-1 flex items-center gap-1 font-medium text-red-600"
-                title={`Surplus exposure: ${formatCurrency(exposureQty * row.budgetPrice)}`}
-              >
-                <AlertTriangle className="h-3 w-3" />
-                Surplus {formatCurrency(exposureQty * row.budgetPrice)}
-              </div>
-            )}
-          </div>
-        );
-      },
+      header: "Qty in review",
+      align: "right",
+      className: WIDE_ONLY,
+      cell: ({ openEntry }) =>
+        openEntry ? (
+          <span className="tabular-nums">{formatQuantity(toNumber(openEntry.surveyedQty))}</span>
+        ) : (
+          <Dash />
+        ),
     },
+    {
+      header: "Waiting at",
+      mobile: "omit",
+      className: cn(WIDEST_ONLY, "whitespace-nowrap"),
+      cell: ({ openEntry }) => (openEntry && surveyWaitingAt(openEntry)) || <Dash />,
+    },
+    {
+      header: "Indented",
+      align: "right",
+      className: WIDEST_ONLY,
+      mobile: "omit",
+      cell: ({ item }) => supplyCell(item.indentedQty),
+    },
+    {
+      header: "Ordered",
+      align: "right",
+      className: WIDEST_ONLY,
+      mobile: "omit",
+      cell: ({ item }) => supplyCell(item.orderedQty),
+    },
+    ...(hasSurplus
+      ? [
+          {
+            header: "Surplus value",
+            align: "right",
+            cell: ({ surplusValue }) =>
+              surplusValue > 0 ? (
+                <span className="inline-flex items-center gap-1 font-medium tabular-nums text-rose-700">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {formatCurrency(surplusValue)}
+                </span>
+              ) : (
+                <Dash />
+              ),
+          } satisfies PmListColumn<SurveyListRow>,
+        ]
+      : []),
     {
       header: "Actions",
       align: "right",
-      className: "w-56",
+      className: ACTIONS_COLUMN,
       mobile: "footer",
       // Nothing to offer → null, so a phone card drops the empty actions row.
-      cell: ({ row, classification }) =>
-        canRecord || classification === "Variation Required" ? (
-          <div className="flex w-full justify-end gap-2 sm:w-auto sm:gap-1">
-            {canRecord && (
+      cell: (row) => {
+        const { openEntry } = row;
+        const mayRecord = canRecord && !openEntry;
+        const mayRaise = row.classification === "Variation Required";
+        if (!mayRecord && !mayRaise && !row.hasEntries) return null;
+        const recordWord = row.hasDraft ? "Finish" : row.item.surveyedQty !== null ? "Survey again" : "Record";
+        const openDetails = () => setOpenEntries(register.entries.filter((entry) => entry.boqItemId === row.id));
+        if (openEntry && canCorrectSurvey(openEntry, user?.id ?? "", canRecord)) {
+          return (
+            <RowButtons>
+              <RowIconButton
+                icon={FileText}
+                word="Details"
+                label={`Details of ${row.item.boqSlNo}`}
+                onClick={openDetails}
+              />
+              <Button type="button" size="sm" className={ROW_BUTTON} onClick={() => setCorrecting(openEntry)}>
+                {row.hasDraft ? "Finish" : "Correct"}
+              </Button>
+            </RowButtons>
+          );
+        }
+        return (
+          <RowButtons>
+            {row.hasEntries && (mayRecord || mayRaise) ? (
+              <RowIconButton
+                icon={FileText}
+                word="Details"
+                label={`Details of ${row.item.boqSlNo}`}
+                onClick={openDetails}
+              />
+            ) : null}
+            {row.hasEntries && !mayRecord && !mayRaise ? (
+              <Button type="button" variant="outline" size="sm" className={ROW_BUTTON} onClick={openDetails}>
+                Details
+              </Button>
+            ) : null}
+            {/* What the item needs next has its words; a new survey is only second to a variation. */}
+            {mayRecord && mayRaise ? (
+              <RowIconButton
+                icon={Ruler}
+                word={recordWord}
+                label={`${recordWord}: ${row.item.boqSlNo}`}
+                onClick={() => setActiveId(row.id)}
+              />
+            ) : null}
+            {mayRecord && !mayRaise ? (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => openRecord(row)}
-                disabled={Boolean(row.openEntry)}
-                title={row.openEntry ? "A survey for this item is already in review" : undefined}
+                className={ROW_BUTTON}
+                onClick={() => setActiveId(row.id)}
               >
-                <Ruler className="mr-1.5 h-3.5 w-3.5" />
-                {row.surveyedQty != null ? "Re-survey" : "Record"}
+                {recordWord}
               </Button>
-            )}
-            {classification === "Variation Required" && (
-              <Button variant="outline" size="sm" onClick={() => goToRaiseVariation(row)}>
-                <GitPullRequestArrow className="mr-1.5 h-3.5 w-3.5" />
-                Raise Variation
+            ) : null}
+            {mayRaise ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={ROW_BUTTON}
+                onClick={() => raiseVariation(row)}
+              >
+                Raise variation
               </Button>
-            )}
-          </div>
-        ) : null,
+            ) : null}
+          </RowButtons>
+        );
+      },
     },
   ];
 
-  if (isAuthLoading || isResolving || (isLoading && canView)) {
+  if (isAuthLoading || isResolving || boq.isLoading || register.isLoading) {
     return <SurveyLoadingState />;
   }
 
   if (!canView) {
-    return <SurveyAccessDenied description="You do not have permission to view the Survey module." />;
+    return <SurveyAccessDenied description="You do not have permission to view surveys. Ask an administrator to give you access." />;
   }
 
-  if (notFound) {
+  if (!failed && notFound) {
     return (
-      <SurveyProjectNotFound
-        description="Return to Project Management and choose a project before opening Survey."
-        href="/project-management"
-      />
+      <SurveyProjectNotFound description="Choose a project to record its surveys." href="/project-management" />
     );
   }
 
   return (
     <SurveyPageShell>
       <PageHeader
-        title="Record Survey"
-        description={
-          `${coverage.pct}% of BOQ value certified (${formatCurrency(coverage.surveyedValue)} of ${formatCurrency(coverage.totalValue)})` +
-          (projectName ? ` for ${projectName}` : "")
-        }
+        title="Record survey"
         icon={Compass}
+        breadcrumbs={surveyTrail({ context, projectName })}
         backHref={context.surveyHref()}
         backLabel="Back to Survey"
       />
 
-      {/* The header hides its subtitle below `md`, and here the subtitle is the screen's one
-          figure — so a phone gets it on a line of its own. */}
-      <p className="text-xs text-muted-foreground md:hidden">
-        {coverage.pct}% of BOQ value certified ({formatCurrency(coverage.surveyedValue)} of{" "}
-        {formatCurrency(coverage.totalValue)})
-      </p>
+      {failed ? (
+        <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+      ) : null}
+      {loadErrors.length ? (
+        <PmLoadError message={loadErrors.join(" ")} onRetry={reloadAll} retrying={isRetrying} />
+      ) : null}
 
-      <FilterBar
-        search={{ value: search, onChange: setSearch, placeholder: "Search BOQ SL No or description..." }}
-        activeCount={classificationFilter !== "All" ? 1 : 0}
-        onClear={() => {
-          setSearch("");
-          setClassificationFilter("All");
-        }}
-      >
-        <Select
-          value={classificationFilter}
-          onValueChange={(value: SurveyClassification | "All") => setClassificationFilter(value)}
-        >
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="All">All classifications</SelectItem>
-            {SURVEY_CLASSIFICATIONS.map((item) => (
-              <SelectItem key={item} value={item}>
-                {item}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </FilterBar>
+      {isReady ? (
+        <>
+          {register.limitsError || boq.supplyFailed ? (
+            <div className="space-y-1 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {register.limitsError ? <p>{register.limitsError}</p> : null}
+              {boq.supplyFailed ? (
+                <p>Indents or purchase orders could not be read, so the indented, ordered and surplus figures are not shown.</p>
+              ) : null}
+            </div>
+          ) : null}
 
-      <PmDataList
-        rows={filteredRows.map((item) => ({ ...item, id: item.row.boqItem.id }))}
-        columns={columns}
-        empty={
-          <PmEmptyState
-            icon={Compass}
-            title="No BOQ items match"
-            description="Try a different search or classification."
+          <DprStatStrip label="Survey figures" columns={4}>
+            <DprStat
+              label="BOQ items"
+              value={formatQuantity(coverage.items)}
+              detail={`${formatQuantity(coverage.todoItems)} to be surveyed`}
+              accent="#7c3aed"
+            />
+            <DprStat
+              label="In review"
+              value={formatQuantity(coverage.inReviewItems)}
+              detail={
+                needsCorrection
+                  ? `${formatQuantity(needsCorrection)} ${needsCorrection === 1 ? "needs" : "need"} correction`
+                  : "items"
+              }
+              accent="#d97706"
+            />
+            <DprStat
+              label="Certified"
+              value={formatQuantity(coverage.certifiedItems)}
+              detail="items with a certified quantity"
+              accent="#059669"
+            />
+            <DprStat
+              label="BOQ value certified"
+              value={coverage.certifiedPct === null ? "—" : `${coverage.certifiedPct}%`}
+              detail={
+                coverage.certifiedPct === null
+                  ? "No budget prices on the BOQ"
+                  : `${shortJmcAmount(coverage.certifiedValue)} of ${shortJmcAmount(coverage.totalValue)}`
+              }
+              accent="#0284c7"
+            />
+          </DprStatStrip>
+
+          <FilterBar
+            search={{
+              value: search,
+              onChange: setSearch,
+              placeholder: "SL No or description…",
+              label: "Search BOQ items",
+            }}
+            activeCount={(classification ? 1 : 0) + (state ? 1 : 0)}
+            onClear={() => {
+              setSearch("");
+              setClassification("");
+              setState("");
+            }}
+            summary={`${formatQuantity(filtered.length)} of ${formatQuantity(rows.length)} items`}
+            actions={
+              <PmExportButton
+                filename={`Survey items ${projectName}`}
+                sheetName="Survey items"
+                disabled={!filtered.length}
+                build={() => ({
+                  columns: [
+                    { header: "BOQ SL No", key: "boqSlNo", width: 14 },
+                    { header: "Description", key: "description", width: 50 },
+                    { header: "Unit", key: "unit", width: 10 },
+                    { header: "BOQ qty", key: "boqQty", width: 14, numFmt: "#,##0.###" },
+                    { header: "Certified qty", key: "certifiedQty", width: 14, numFmt: "#,##0.###" },
+                    { header: "Deviation", key: "deviation", width: 14, numFmt: "#,##0.###" },
+                    { header: "Deviation %", key: "deviationPct", width: 12, numFmt: "0.0%" },
+                    { header: "Result", key: "result", width: 20 },
+                    { header: "In review", key: "inReview", width: 18 },
+                    { header: "Qty in review", key: "reviewQty", width: 14, numFmt: "#,##0.###" },
+                    { header: "Waiting at", key: "stage", width: 22 },
+                    { header: "Indented", key: "indented", width: 14, numFmt: "#,##0.###" },
+                    { header: "Ordered", key: "ordered", width: 14, numFmt: "#,##0.###" },
+                    { header: "Surplus value", key: "surplus", width: 16, numFmt: "#,##0" },
+                  ],
+                  rows: filtered.map((row) => {
+                    const isCertified = row.item.surveyedQty !== null;
+                    return {
+                      boqSlNo: row.item.boqSlNo,
+                      description: row.item.description,
+                      unit: row.item.unit,
+                      boqQty: row.item.boqQty,
+                      certifiedQty: row.item.surveyedQty,
+                      deviation: isCertified ? row.deviation : null,
+                      deviationPct: isCertified && row.item.boqQty ? row.deviationPct / 100 : null,
+                      result: row.classification,
+                      inReview: row.openEntry?.status ?? "",
+                      reviewQty: row.openEntry ? toNumber(row.openEntry.surveyedQty) : null,
+                      stage: row.openEntry ? surveyWaitingAt(row.openEntry) : "",
+                      indented: boq.supplyFailed ? null : row.item.indentedQty,
+                      ordered: boq.supplyFailed ? null : row.item.orderedQty,
+                      surplus: row.surplusValue || null,
+                    };
+                  }),
+                })}
+              />
+            }
+          >
+            <Select
+              value={state || "all"}
+              onValueChange={(value) => setState(value === "all" ? "" : (value as SurveyRowState))}
+            >
+              <SelectTrigger aria-label="Survey state">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All items</SelectItem>
+                {SURVEY_ROW_STATES.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={classification || "all"}
+              onValueChange={(value) => setClassification(value === "all" ? "" : (value as SurveyClassification))}
+            >
+              <SelectTrigger aria-label="Result">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All results</SelectItem>
+                {SURVEY_CLASSIFICATIONS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {option}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FilterBar>
+
+          <PmDataList
+            dense
+            rows={paging.rows}
+            columns={columns}
+            tableClassName={CLOSE_TABLE}
+            empty={
+              rows.length ? (
+                <PmEmptyState
+                  icon={Compass}
+                  title="No item matches"
+                  description="Change the search or the filters to see more items."
+                />
+              ) : (
+                <PmEmptyState
+                  icon={Compass}
+                  title="This project has no BOQ items yet"
+                  description="Surveys are taken against the BOQ. Add or import its items first."
+                />
+              )
+            }
           />
-        }
-      />
+          <Pager {...paging.pager} />
+        </>
+      ) : null}
 
-      <Dialog open={Boolean(activeRow)} onOpenChange={(open) => !open && setActiveRow(null)}>
-        <DialogContent className={PM_DIALOG.content}>
-          <DialogHeader className={PM_DIALOG.header}>
-            <DialogTitle>Record Survey</DialogTitle>
-            <DialogDescription>{activeRow ? `${activeRow.boqSlNo} — ${activeRow.description}` : ""}</DialogDescription>
-          </DialogHeader>
-          <div className={cn(PM_DIALOG.body, "space-y-4 py-2")}>
-            <p className="text-xs text-muted-foreground">
-              BOQ Qty: {activeRow ? formatQuantity(activeRow.boqQty) : "—"} {activeRow?.unit}
-            </p>
-            <div className="space-y-2">
-              <Label htmlFor="surveyed-qty">Surveyed Quantity</Label>
-              <Input
-                id="surveyed-qty"
-                type="number"
-                min="0"
-                step="0.001"
-                value={surveyedQtyInput}
-                onChange={(event) => setSurveyedQtyInput(event.target.value)}
-              />
-            </div>
-            {livePreview && (
-              <div className={`rounded-md px-3 py-2 text-xs font-medium ${surveyClassificationStyles[livePreview.classification]}`}>
-                Deviation {livePreview.deviation > 0 ? "+" : ""}
-                {formatQuantity(livePreview.deviation)} ({formatDeviationPct(livePreview.deviationPct)}) — {livePreview.classification}
-              </div>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="survey-remarks">Remarks</Label>
-              <Textarea
-                id="survey-remarks"
-                placeholder="Optional notes..."
-                value={remarksInput}
-                onChange={(event) => setRemarksInput(event.target.value)}
-              />
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {steps.length
-                ? `This will be sent to ${steps[0].name} for review. The BOQ item is updated only once the final step approves.`
-                : "No survey workflow is configured, so this will be applied to the BOQ item immediately."}
-            </p>
-          </div>
-          <DialogFooter className={PM_DIALOG.footer}>
-            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-            <Button onClick={handleSubmitSurvey} disabled={isSaving}>
-              {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-              {steps.length ? "Submit for review" : "Save"}
+      {activeItem && user ? (
+        <SurveyRecordDialog
+          key={activeItem.id}
+          item={activeItem}
+          draft={drafts[activeItem.id] ?? null}
+          steps={steps}
+          limits={limits}
+          projectId={globalProjectId}
+          mappingId={mappingId}
+          person={{ id: user.id, name: user.name }}
+          onKeep={(draft) => keep(activeItem.id, draft)}
+          onForget={() => forget(activeItem.id)}
+          onClose={() => setActiveId("")}
+          onSent={handleSent}
+        />
+      ) : null}
+      {correcting ? (
+        <SurveyCorrection
+          key={correcting.id}
+          entry={correcting}
+          steps={steps}
+          limits={limits}
+          context={context}
+          projectName={projectName}
+          onClose={() => setCorrecting(null)}
+          onSent={(sent) => {
+            setCorrecting(null);
+            if (sent.applied) void boq.reload();
+            void register.reload();
+          }}
+        />
+      ) : null}
+      <SurveyEntryDialog
+        entries={openEntries}
+        limits={limits}
+        actionFor={(entry) =>
+          canCorrectSurvey(entry, user?.id ?? "", canRecord) ? (
+            <Button
+              type="button"
+              onClick={() => {
+                setOpenEntries(null);
+                setCorrecting(entry);
+              }}
+            >
+              Correct
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          ) : null
+        }
+        onClose={() => setOpenEntries(null)}
+      />
     </SurveyPageShell>
   );
 }

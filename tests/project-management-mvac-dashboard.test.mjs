@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const {
-  buildMvacCandidates,
-  filterMvacCandidates,
-  formatMvacQty,
   isMvacLive,
+  isMvacUnrecorded,
   mvacDate,
   mvacDocTotals,
   mvacGrnSourcesByLine,
+  mvacPlace,
+  mvacPlaceText,
   mvacRaisedOn,
   mvacStagePosition,
   summariseMvacRegister,
@@ -17,6 +17,7 @@ const {
 const { workflowRunPosition, approvedStepNames } = await import(
   '../src/lib/workflow-run-position.ts'
 );
+const { supplyTotalText } = await import('../src/lib/project-management-supply-register.ts');
 
 /* ── Fixtures ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -31,26 +32,55 @@ const approve = (stepName, timestamp = '2026-11-10T00:00:00.000Z') => ({
   timestamp,
 });
 
+/** A certificate as raising it stores it: at the first stage, with somebody there. */
 const certificate = (id, overrides = {}) => ({
   id,
   docNumber: `MVAC-${id}`,
   docDate: '2026-11-10',
   status: 'Open',
   vendorName: 'Havells',
-  history: [],
+  workflowStepId: '1',
+  workflowStage: 'Site Verification',
+  workflowStatus: 'In Progress',
+  assignees: ['u1'],
+  history: [{ stepName: 'Creation', action: 'Created' }],
   ...overrides,
 });
+const atSecond = {
+  workflowStepId: '2',
+  workflowStage: 'Client Joint Acceptance',
+  history: [approve('Site Verification')],
+};
+const throughRun = {
+  workflowStepId: null,
+  workflowStage: 'Completed',
+  workflowStatus: 'Completed',
+  assignees: [],
+  history: [approve('Site Verification'), approve('Client Joint Acceptance')],
+};
+const rejected = { workflowStepId: null, workflowStage: 'Rejected', workflowStatus: 'Rejected', assignees: [] };
+/** Raised while no workflow was configured: it has none of the run's fields. */
+const withoutRun = {
+  workflowStepId: undefined,
+  workflowStage: undefined,
+  workflowStatus: undefined,
+  assignees: undefined,
+  history: undefined,
+};
 
 const line = (docId, overrides = {}) => ({
   docId,
   poId: 'po1',
   poLineId: 'l1',
+  unit: 'Nos',
   presentedQty: 10,
   acceptedQty: 10,
+  status: 'Accepted',
   ...overrides,
 });
 
 const NOW = new Date('2026-11-20T00:00:00.000Z');
+const summarise = (docs, items = [], rest = {}) => summariseMvacRegister({ docs, items, steps, now: NOW, ...rest });
 
 /* ── Dates ──────────────────────────────────────────────────────────────────────────────────── */
 
@@ -80,38 +110,52 @@ test('drafts and cancellations hold no quantity', () => {
   assert.equal(isMvacLive(certificate('1', { status: 'Cancelled' })), false);
 });
 
-test('what was presented and not accepted counts as rejected, never below zero', () => {
-  assert.deepEqual(mvacDocTotals([line('d1'), line('d1', { presentedQty: 6, acceptedQty: 4 })]), {
-    presented: 16,
-    accepted: 14,
-    rejected: 2,
-    lines: 2,
+test('the quantity is kept by unit, and one still to be decided is not a refused one', () => {
+  const totals = mvacDocTotals([
+    line('d1', { presentedQty: 6, acceptedQty: 4 }),
+    line('d1'),
+    line('d1', { unit: 'Mtr', presentedQty: 250, acceptedQty: undefined, status: 'Pending' }),
+  ]);
+  assert.equal(supplyTotalText(totals, 'presentedQty'), '16 Nos + 250 Mtr');
+  assert.equal(supplyTotalText(totals, 'acceptedQty'), '14 Nos');
+  assert.equal(supplyTotalText(totals, 'notAcceptedQty'), '2 Nos');
+  // Accepting more than was submitted is a data error, not a negative refusal.
+  assert.equal(supplyTotalText(mvacDocTotals([line('d1', { presentedQty: 2, acceptedQty: 5 })]), 'notAcceptedQty'), '—');
+  assert.deepEqual(mvacDocTotals(), []);
+});
+
+/* ── Where a certificate stands ─────────────────────────────────────────────────────────────── */
+
+test('a certificate stands at the stage it was sent to, which is where its page lists it', () => {
+  assert.deepEqual(mvacPlace(certificate('1'), steps), { kind: 'stage', index: 0 });
+  assert.deepEqual(mvacPlace(certificate('1', atSecond), steps), { kind: 'stage', index: 1 });
+  // Step ids have been stored as numbers too.
+  assert.deepEqual(mvacPlace(certificate('1', { workflowStepId: 2 }), steps), { kind: 'stage', index: 1 });
+  assert.deepEqual(mvacPlace(certificate('1', throughRun), steps), { kind: 'through' });
+  assert.deepEqual(mvacPlace(certificate('1', rejected), steps), { kind: 'rejected' });
+  assert.deepEqual(mvacPlace(certificate('1', withoutRun), steps), { kind: 'register' });
+  assert.deepEqual(mvacPlace(certificate('1', { workflowStepId: '9', workflowStage: 'Store check' }), steps), {
+    kind: 'stranded',
+    stage: 'Store check',
   });
-  // A correction that accepted more than was presented is a data error, not a negative rejection.
-  assert.equal(mvacDocTotals([line('d1', { presentedQty: 2, acceptedQty: 5 })]).rejected, 0);
-  assert.deepEqual(mvacDocTotals(), { presented: 0, accepted: 0, rejected: 0, lines: 0 });
+  // What the register says comes first: a cancelled certificate is on nobody's page.
+  assert.deepEqual(mvacPlace(certificate('1', { status: 'Cancelled' }), steps), { kind: 'cancelled' });
+  assert.deepEqual(mvacPlace(certificate('1', { status: 'Draft', ...withoutRun }), steps), { kind: 'draft' });
 });
 
-/* ── Where a certificate sits ───────────────────────────────────────────────────────────────── */
+test('where it stands is put in words', () => {
+  const words = (overrides) => mvacPlaceText(mvacPlace(certificate('1', overrides), steps), steps);
+  assert.equal(words(atSecond), 'Client Joint Acceptance');
+  assert.equal(words(throughRun), 'Through every stage');
+  assert.equal(words(rejected), 'Rejected');
+  assert.equal(words({ workflowStepId: '9', workflowStage: 'Store check' }), 'Store check, no longer a stage');
+  assert.equal(words({ status: 'Cancelled' }), '—');
+});
 
-test('a certificate sits at the first step its history has no approval for', () => {
+test('what it has passed is read from its history, up to the first gap', () => {
   assert.equal(mvacStagePosition(certificate('1'), steps), 0);
-  assert.equal(
-    mvacStagePosition(certificate('1', { history: [approve('Site Verification')] }), steps),
-    1,
-  );
-  assert.equal(
-    mvacStagePosition(
-      certificate('1', {
-        history: [approve('Site Verification'), approve('Client Joint Acceptance')],
-      }),
-      steps,
-    ),
-    2,
-  );
-});
-
-test('a skipped step is reported as the gap, not as progress', () => {
+  assert.equal(mvacStagePosition(certificate('1', atSecond), steps), 1);
+  assert.equal(mvacStagePosition(certificate('1', throughRun), steps), 2);
   const skipped = certificate('1', { history: [approve('Client Joint Acceptance')] });
   assert.equal(mvacStagePosition(skipped, steps), 0);
 });
@@ -122,7 +166,7 @@ test('the position rule is the shared one, not a second copy', () => {
   assert.deepEqual([...approvedStepNames(history)], ['Site Verification']);
 });
 
-/* ── Where material comes from ──────────────────────────────────────────────────────────────── */
+/* ── Where material came from ───────────────────────────────────────────────────────────────── */
 
 const grnDocs = [
   { id: 'g1', docNumber: 'GRN-0001', docDate: '2026-10-01', decidedDate: '2026-10-02' },
@@ -157,235 +201,145 @@ test('a cancelled GRN never appears behind a line, and nor does a nil receipt', 
   assert.equal(sources.has('po1::l1'), false);
 });
 
-/* ── What may go on a certificate ───────────────────────────────────────────────────────────── */
+/* ── What the register comes to ─────────────────────────────────────────────────────────────── */
 
-const ledger = (overrides = {}) => ({
-  poId: 'po1',
-  poLineId: 'l1',
-  poNumber: 'PO-1',
-  itemDescription: 'LT Cable 3.5C x 300',
-  unit: 'Mtr',
-  upstreamQty: 100,
-  inFlightQty: 0,
-  acceptedQty: 0,
-  availableQty: 100,
-  ...overrides,
-});
-
-const vendors = new Map([
-  ['po1', { vendorName: 'Havells' }],
-  ['po2', { vendorName: 'Polycab' }],
-]);
-
-test('the picker offers every received line, whoever supplied it', () => {
-  const rows = buildMvacCandidates({
-    ledgers: [
-      ledger(),
-      ledger({ poId: 'po2', poLineId: 'l9', poNumber: 'PO-2', itemDescription: 'Earth Strip' }),
-    ],
-    grnSources: mvacGrnSourcesByLine(
-      [
-        { docId: 'g1', poId: 'po1', poLineId: 'l1', acceptedQty: 100 },
-        { docId: 'g2', poId: 'po2', poLineId: 'l9', acceptedQty: 100 },
-      ],
-      grnDocs,
-    ),
-    vendorByPoId: vendors,
-  });
-
-  assert.deepEqual(
-    rows.map((row) => row.vendorName),
-    ['Polycab', 'Havells'],
-    'sorted by item, not grouped by vendor',
-  );
-  assert.equal(rows[1].grns[0].grnNumber, 'GRN-0001');
-  assert.equal(rows[1].availableQty, 100);
-});
-
-test('a line with nothing left, or nothing received, is not offered', () => {
-  const rows = buildMvacCandidates({
-    ledgers: [
-      ledger({ availableQty: 0 }),
-      ledger({ poLineId: 'l2', upstreamQty: 0, availableQty: 0 }),
-    ],
-    grnSources: new Map(),
-    vendorByPoId: vendors,
-  });
-  assert.equal(rows.length, 0);
-});
-
-test('a draft keeps its own lines even once their balance has gone', () => {
-  const ledgers = [ledger({ availableQty: 0, inFlightQty: 100 })];
-  assert.equal(
-    buildMvacCandidates({ ledgers, grnSources: new Map(), vendorByPoId: vendors }).length,
-    0,
-    'not offered to a new certificate',
-  );
-
-  const [kept] = buildMvacCandidates({
-    ledgers,
-    grnSources: new Map(),
-    vendorByPoId: vendors,
-    alwaysInclude: new Set(['po1::l1']),
-  });
-  assert.equal(kept.key, 'po1::l1');
-  assert.equal(kept.availableQty, 0, 'shown with its real balance, so saving still refuses it');
-});
-
-test('what is already covered by a certificate is reported as used', () => {
-  const [row] = buildMvacCandidates({
-    ledgers: [ledger({ inFlightQty: 30, acceptedQty: 20, availableQty: 50 })],
-    grnSources: new Map(),
-    vendorByPoId: vendors,
-  });
-  assert.equal(row.usedQty, 50);
-  assert.equal(row.availableQty, 50);
-  assert.equal(row.receivedQty, 100);
-});
-
-test('the search reads the item, the order, the vendor and the GRN numbers', () => {
-  const rows = buildMvacCandidates({
-    ledgers: [ledger(), ledger({ poId: 'po2', poLineId: 'l9', poNumber: 'PO-2', itemDescription: 'Earth Strip' })],
-    grnSources: mvacGrnSourcesByLine(
-      [{ docId: 'g2', poId: 'po2', poLineId: 'l9', acceptedQty: 10 }],
-      grnDocs,
-    ),
-    vendorByPoId: vendors,
-  });
-
-  assert.equal(filterMvacCandidates(rows, 'cable')[0]?.poNumber, 'PO-1');
-  assert.equal(filterMvacCandidates(rows, 'polycab')[0]?.poNumber, 'PO-2');
-  assert.equal(filterMvacCandidates(rows, 'GRN-0002')[0]?.poNumber, 'PO-2');
-  assert.equal(filterMvacCandidates(rows, '').length, 2);
-  assert.equal(filterMvacCandidates(rows, 'nothing').length, 0);
-});
-
-/* ── The dashboard ──────────────────────────────────────────────────────────────────────────── */
-
-test('the reading counts certificates by where they sit, and quantity by what they hold', () => {
-  const reading = summariseMvacRegister({
-    docs: [
+test('the reading counts certificates by where they stand, and quantity by unit', () => {
+  const reading = summarise(
+    [
       certificate('a'),
-      certificate('b', { history: [approve('Site Verification')] }),
-      certificate('c', {
-        status: 'Completed',
-        vendorName: 'Polycab',
-        history: [approve('Site Verification'), approve('Client Joint Acceptance')],
-      }),
-      certificate('d', { status: 'Draft' }),
+      certificate('b', atSecond),
+      certificate('c', { ...throughRun, status: 'Completed', vendorName: 'Polycab' }),
+      certificate('d', { ...withoutRun, status: 'Draft' }),
       certificate('e', { status: 'Cancelled' }),
     ],
-    items: [
-      line('a'),
+    [
+      line('a', { acceptedQty: undefined, status: 'Pending' }),
       line('b', { presentedQty: 20, acceptedQty: 15 }),
+      line('b', { unit: 'Mtr', presentedQty: 300, acceptedQty: 300, poId: 'po2' }),
       line('c', { presentedQty: 5, acceptedQty: 5 }),
       line('d', { presentedQty: 99, acceptedQty: 0 }),
     ],
-    steps,
-    now: NOW,
-  });
+  );
 
   assert.equal(reading.count, 3);
   assert.equal(reading.drafts, 1);
   assert.equal(reading.cancelled, 1);
   assert.equal(reading.inWorkflow, 2);
   assert.equal(reading.completed, 1);
-  assert.equal(reading.lines, 3, 'the draft holds no quantity, so its line is not counted');
-  assert.equal(reading.presentedQty, 35);
-  assert.equal(reading.acceptedQty, 30);
-  assert.equal(reading.rejectedQty, 5);
-  assert.equal(reading.vendors, 2);
+  assert.equal(reading.lines, 4, 'the draft holds no quantity, so its line is not counted');
+  assert.equal(reading.orders, 2);
+  assert.equal(supplyTotalText(reading.totals, 'presentedQty'), '35 Nos + 300 Mtr');
+  assert.equal(supplyTotalText(reading.totals, 'acceptedQty'), '20 Nos + 300 Mtr');
+  assert.equal(supplyTotalText(reading.totals, 'notAcceptedQty'), '5 Nos', 'ten still to be decided are not refused');
 
   assert.deepEqual(
-    reading.stages.map((stage) => [stage.name, stage.waiting, stage.cleared, stage.waitingQty]),
+    reading.stages.map((stage) => [
+      stage.name,
+      stage.waiting,
+      stage.cleared,
+      supplyTotalText(stage.waitingTotals, 'presentedQty'),
+    ]),
     [
-      ['Site Verification', 1, 2, 10],
-      ['Client Joint Acceptance', 1, 1, 20],
+      ['Site Verification', 1, 2, '10 Nos'],
+      ['Client Joint Acceptance', 1, 1, '20 Nos + 300 Mtr'],
     ],
   );
 });
 
-test('with no workflow configured, a signed certificate still reads as finished', () => {
-  const reading = summariseMvacRegister({
-    docs: [certificate('a', { status: 'Completed' }), certificate('b', { status: 'Open' })],
-    items: [],
-    steps: [],
-    now: NOW,
-  });
+test('a rejected certificate waits at no stage, and neither does one never sent through any', () => {
+  const reading = summarise([
+    certificate('a', rejected),
+    certificate('b', withoutRun),
+    certificate('c', { ...withoutRun, status: 'Completed' }),
+    certificate('d', { workflowStepId: '9', workflowStage: 'Store check' }),
+  ]);
+  assert.deepEqual(reading.stages.map((stage) => stage.waiting), [0, 0]);
+  assert.equal(reading.inWorkflow, 0);
+  assert.equal(reading.rejected, 1);
+  assert.equal(reading.stranded, 1);
   assert.equal(reading.completed, 1);
-  assert.equal(reading.inWorkflow, 1);
+  assert.equal(reading.unrecorded, 1);
+});
+
+test('through every stage with nothing recorded is said, because it can never be billed', () => {
+  assert.equal(isMvacUnrecorded(certificate('a', throughRun)), true);
+  assert.equal(isMvacUnrecorded(certificate('a', { status: 'Partially Completed' })), true);
+  assert.equal(isMvacUnrecorded(certificate('a', { status: 'Completed' })), false);
+  const reading = summarise([certificate('a', throughRun), certificate('b', { ...throughRun, status: 'Completed' })]);
+  assert.equal(reading.completed, 2);
+  assert.equal(reading.unrecorded, 1);
+  // Still in its run, it is not late: the stage is where it is recorded.
+  assert.equal(summarise([certificate('a')]).unrecorded, 0);
+});
+
+test('past its time, and with nobody to act on it, are counted at a stage only', () => {
+  const past = { deadline: { seconds: Date.parse('2026-11-19T00:00:00Z') / 1000 } };
+  const later = { deadline: { seconds: Date.parse('2026-11-21T00:00:00Z') / 1000 } };
+  const reading = summarise([
+    certificate('a', past),
+    certificate('b', later),
+    certificate('c', { assignees: [] }),
+    certificate('d', { ...rejected, ...past }),
+  ]);
+  assert.equal(reading.overdue, 1);
+  assert.equal(reading.unowned, 1);
+});
+
+test('with no workflow configured, a signed certificate still reads as finished', () => {
+  const reading = summarise(
+    [certificate('a', { ...withoutRun, status: 'Completed' }), certificate('b', withoutRun)],
+    [],
+    { steps: [] },
+  );
+  assert.equal(reading.completed, 1);
+  assert.equal(reading.unrecorded, 1);
   assert.deepEqual(reading.stages, []);
 });
 
 test('the oldest waiting certificate is reported in days, and only while it is waiting', () => {
-  const reading = summariseMvacRegister({
-    docs: [
-      certificate('a', { docDate: '2026-11-01' }),
-      certificate('b', { docDate: '2026-11-18' }),
-      certificate('c', {
-        docDate: '2026-01-01',
-        history: [approve('Site Verification'), approve('Client Joint Acceptance')],
-      }),
-    ],
-    items: [],
-    steps,
-    now: NOW,
-  });
+  const settled = certificate('c', { ...throughRun, docDate: '2026-01-01', status: 'Completed' });
+  const refused = certificate('d', { ...rejected, docDate: '2026-02-01' });
+  const reading = summarise([
+    certificate('a', { docDate: '2026-11-01' }),
+    certificate('b', { docDate: '2026-11-18' }),
+    settled,
+    refused,
+  ]);
   assert.equal(reading.oldestWaitingDays, 19);
-
-  const settled = summariseMvacRegister({
-    docs: [
-      certificate('c', {
-        docDate: '2026-01-01',
-        history: [approve('Site Verification'), approve('Client Joint Acceptance')],
-      }),
-    ],
-    items: [],
-    steps,
-    now: NOW,
-  });
-  assert.equal(settled.oldestWaitingDays, null);
+  assert.equal(summarise([settled, refused]).oldestWaitingDays, null);
+  // Never sent through a stage, and nothing recorded on it yet: it still waits, on the register.
+  assert.equal(summarise([certificate('e', { ...withoutRun, docDate: '2026-11-15' })]).oldestWaitingDays, 5);
 });
 
-test('the month series keeps empty months as gaps', () => {
-  const reading = summariseMvacRegister({
-    docs: [certificate('a', { docDate: '2026-11-10' }), certificate('b', { docDate: '2026-09-02' })],
-    items: [line('a', { acceptedQty: 7 })],
-    steps,
-    now: NOW,
-    months: 4,
-  });
-
-  assert.deepEqual(
-    reading.months.map((month) => [month.key, month.raised, month.acceptedQty]),
+test('the month series keeps empty months as gaps, and plots what was accepted when it was', () => {
+  const reading = summarise(
     [
-      ['2026-08', 0, 0],
-      ['2026-09', 1, 0],
-      ['2026-10', 0, 0],
-      ['2026-11', 1, 7],
+      certificate('a', { docDate: '2026-10-28', decidedDate: '2026-11-10' }),
+      certificate('b', { docDate: '2026-09-02' }),
+    ],
+    [
+      line('a', { acceptedQty: 7 }),
+      line('a', { acceptedQty: 0, status: 'Rejected' }),
+      line('b', { acceptedQty: undefined, status: 'Pending' }),
+    ],
+    { months: 4 },
+  );
+  assert.deepEqual(
+    reading.months.map((month) => [month.key, month.raised, month.acceptedLines, month.acceptedQty]),
+    [
+      ['2026-08', 0, 0, 0],
+      ['2026-09', 1, 0, 0],
+      ['2026-10', 1, 0, 0],
+      ['2026-11', 0, 1, 7],
     ],
   );
 });
 
 test('a certificate raised outside the window is counted but not plotted', () => {
-  const reading = summariseMvacRegister({
-    docs: [certificate('old', { docDate: '2024-01-01' })],
-    items: [line('old')],
-    steps,
-    now: NOW,
-    months: 3,
-  });
+  const reading = summarise([certificate('old', { docDate: '2024-01-01' })], [line('old')], { months: 3 });
   assert.equal(reading.count, 1);
   assert.equal(
-    reading.months.reduce((sum, month) => sum + month.raised, 0),
+    reading.months.reduce((sum, month) => sum + month.raised + month.acceptedLines, 0),
     0,
   );
-});
-
-/* ── Formatting ─────────────────────────────────────────────────────────────────────────────── */
-
-test('quantities are quoted plainly, with their unit where there is one', () => {
-  assert.equal(formatMvacQty(1240), '1,240');
-  assert.equal(formatMvacQty(1240.5, 'Mtr'), '1,240.5 Mtr');
-  assert.equal(formatMvacQty(Number.NaN), '0');
 });

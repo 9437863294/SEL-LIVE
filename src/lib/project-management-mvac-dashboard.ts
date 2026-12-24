@@ -1,26 +1,29 @@
 /**
- * MVAC — the module's readings, and what may be put on a certificate.
+ * MVAC — the module's readings: where each certificate stands, what the register comes to, and which
+ * GRNs brought the material that goes on one.
  *
- * MVAC is the joint acceptance of material already received at site, so two rules decide what the
- * module shows:
+ *   1. **Where a certificate is** is the stage it was last sent to (`workflowStepId`), the same field
+ *      the stage pages list by, so a count here is always the number of certificates on that page.
+ *      What it has *passed* is read from its history (`workflow-run-position.ts`).
  *
- *   1. **What can go on a certificate** is whatever a GRN has accepted and no MVAC has taken yet.
- *      The certificate is therefore built from *items* — one row per purchase-order line, pooling
- *      every GRN that delivered against it — and not from a vendor's order book. A joint walk-down
- *      looks at what is lying on site, which is rarely one vendor's material.
- *
- *   2. **Where a certificate is** comes from its workflow history, by the same rule JMC uses
- *      (`workflow-run-position.ts`): a step is done when the history holds an approving action
- *      naming it, and the certificate sits at the first step that has none.
- *
- * Quantity is the unit throughout. An MVAC says how much was jointly accepted, not what it is
- * worth — the value of that quantity belongs to billing, downstream of here.
+ *   2. **Quantity is kept by unit.** An MVAC says how much was jointly accepted, not what it is
+ *      worth, and metres and numbers do not add up to anything. A quantity still to be decided is
+ *      neither accepted nor refused.
  *
  * Pure — no Firebase, no React — so every rule is tested with `node --experimental-strip-types
  * --test`.
  */
 
-import { supplyPoLineKey } from "./project-management-supply-ledger.ts";
+import {
+  supplyPoLineKey,
+  type SupplyDocItem,
+} from "./project-management-supply-ledger.ts";
+import {
+  addUnitTotals,
+  isAwaitingDecision,
+  supplyUnitTotals,
+  type SupplyUnitTotal,
+} from "./project-management-supply-register.ts";
 import {
   workflowRunPosition,
   type WorkflowHistoryAction,
@@ -52,8 +55,10 @@ export interface MvacItemLike {
   docId?: unknown;
   poId?: unknown;
   poLineId?: unknown;
+  unit?: unknown;
   presentedQty?: unknown;
   acceptedQty?: unknown;
+  /** Pending until its acceptance is recorded, then Accepted or Rejected. */
   status?: unknown;
 }
 
@@ -79,25 +84,6 @@ export interface MvacGrnSource {
   /** When it was accepted at site, falling back to the GRN's own date. */
   date: string;
   qty: number;
-}
-
-/** A line the picker offers: one purchase-order item, with every GRN behind it. */
-export interface MvacCandidateLine {
-  key: string;
-  poId: string;
-  poLineId: string;
-  poNumber: string;
-  boqItemId?: string;
-  itemDescription: string;
-  unit: string;
-  vendorName: string;
-  /** Accepted at GRN — the ceiling this line can ever reach. */
-  receivedQty: number;
-  /** Already on MVAC certificates that are open or signed. */
-  usedQty: number;
-  /** What a new certificate may present. */
-  availableQty: number;
-  grns: MvacGrnSource[];
 }
 
 /* ── Small helpers ──────────────────────────────────────────────────────────────────────────── */
@@ -143,39 +129,63 @@ export const isMvacLive = (doc: MvacDocLike): boolean => {
   return status !== "Draft" && status !== "Cancelled";
 };
 
-/**
- * Where a certificate sits in the configured run.
- *
- * With no workflow configured every certificate reads as `0`, which the screens show as "not in a
- * run" rather than "waiting at step one" — an installation that has not configured MVAC steps is
- * not a backlog.
- */
+/** How many stages of the run a certificate has passed, up to the first it has not. */
 export const mvacStagePosition = (
   doc: MvacDocLike,
   steps: readonly WorkflowStepLike[],
 ): number => workflowRunPosition(doc.history ?? [], steps);
 
-/** What a certificate presented and what was accepted on it. */
-export function mvacDocTotals(items: readonly MvacItemLike[] = []): {
-  presented: number;
-  accepted: number;
-  rejected: number;
-  lines: number;
-} {
-  let presented = 0;
-  let accepted = 0;
-  let lines = 0;
-  for (const item of items) {
-    presented += num(item?.presentedQty);
-    accepted += num(item?.acceptedQty);
-    lines += 1;
-  }
-  // What was presented and not accepted goes back to the pool; it is never negative, however the
-  // two figures were recorded.
-  return { presented, accepted, rejected: Math.max(0, presented - accepted), lines };
+/* ── Where a certificate stands ─────────────────────────────────────────────────────────────── */
+
+export type MvacPlace =
+  | { kind: "draft" }
+  | { kind: "cancelled" }
+  /** Turned down at a stage. It still holds its quantity until it is cancelled on the register. */
+  | { kind: "rejected" }
+  /** On a stage's page, waiting for the people there. */
+  | { kind: "stage"; index: number }
+  /** At a stage since taken out of the workflow, so on no page at all. */
+  | { kind: "stranded"; stage: string }
+  /** Past the last stage. */
+  | { kind: "through" }
+  /** Never sent through stages: raised while none were configured. */
+  | { kind: "register" };
+
+export function mvacPlace(doc: MvacDocLike, steps: readonly WorkflowStepLike[]): MvacPlace {
+  const status = text(doc.status);
+  if (status === "Draft") return { kind: "draft" };
+  if (status === "Cancelled") return { kind: "cancelled" };
+  const run = text(doc.workflowStatus);
+  if (run === "Rejected") return { kind: "rejected" };
+  if (run === "Completed") return { kind: "through" };
+  const stepId = text(doc.workflowStepId);
+  if (!stepId) return { kind: "register" };
+  const index = steps.findIndex((step) => String(step.id) === stepId);
+  return index >= 0 ? { kind: "stage", index } : { kind: "stranded", stage: text(doc.workflowStage) };
 }
 
-/* ── What the picker offers ─────────────────────────────────────────────────────────────────── */
+/** The same in words, for a column headed "Stage". */
+export function mvacPlaceText(place: MvacPlace, steps: readonly WorkflowStepLike[]): string {
+  switch (place.kind) {
+    case "stage":
+      return steps[place.index]?.name ?? "—";
+    case "stranded":
+      return place.stage ? `${place.stage}, no longer a stage` : "A stage that was removed";
+    case "through":
+      return "Through every stage";
+    case "rejected":
+      return "Rejected";
+    case "register":
+      return "No stages";
+    default:
+      return "—";
+  }
+}
+
+/** Raised, and what was accepted on it not recorded yet: nothing on it can be billed. */
+export const isMvacUnrecorded = (doc: MvacDocLike): boolean => isAwaitingDecision(text(doc.status));
+
+/* ── Where material came from ───────────────────────────────────────────────────────────────── */
 
 /**
  * Every GRN that delivered against each purchase-order line, newest first.
@@ -213,114 +223,17 @@ export function mvacGrnSourcesByLine(
   return out;
 }
 
-/** A purchase-order line as the ledger reports it, reduced to what the picker needs. */
-export interface MvacLedgerLike {
-  poId: string;
-  poLineId: string;
-  poNumber: string;
-  itemDescription: string;
-  unit: string;
-  /** Accepted upstream — for MVAC, the GRN-accepted quantity. */
-  upstreamQty: number;
-  /** Presented on open certificates. */
-  inFlightQty: number;
-  acceptedQty: number;
-  availableQty: number;
-}
-
-/**
- * The lines a new certificate may draw on — one per purchase-order item, across every vendor.
- *
- * This is the shape the module changed to: MVAC used to be raised against one vendor's order book,
- * which does not describe a joint walk-down of what is lying on site. A line appears here because
- * a GRN accepted some of it, whoever supplied it.
- *
- * Lines with nothing left are dropped rather than shown greyed out: the list is long, and a line
- * whose material is already covered by a certificate is not a choice the person is making.
- */
-export function buildMvacCandidates({
-  ledgers,
-  grnSources,
-  vendorByPoId,
-  boqItemIdByLineKey,
-  alwaysInclude,
-}: {
-  ledgers: readonly MvacLedgerLike[];
-  grnSources: ReadonlyMap<string, readonly MvacGrnSource[]>;
-  vendorByPoId: ReadonlyMap<string, { vendorName?: string }>;
-  boqItemIdByLineKey?: ReadonlyMap<string, string | undefined>;
-  /**
-   * Line keys to offer whatever their balance — the lines a draft being edited already holds.
-   *
-   * Without this, a draft line whose balance was taken by another document between saving and
-   * reopening would simply vanish from the form, and the person would have no way to see it, let
-   * alone remove it. It is shown with its real (possibly nil) balance, so saving still refuses it.
-   */
-  alwaysInclude?: ReadonlySet<string>;
-}): MvacCandidateLine[] {
-  const out: MvacCandidateLine[] = [];
-
-  for (const ledger of ledgers) {
-    const key = supplyPoLineKey(ledger.poId, ledger.poLineId);
-    const available = num(ledger.availableQty);
-    const received = num(ledger.upstreamQty);
-    const kept = alwaysInclude?.has(key) ?? false;
-    if (!kept && (available <= 0 || received <= 0)) continue;
-
-    out.push({
-      key,
-      poId: ledger.poId,
-      poLineId: ledger.poLineId,
-      poNumber: ledger.poNumber,
-      boqItemId: boqItemIdByLineKey?.get(key),
-      itemDescription: ledger.itemDescription,
-      unit: ledger.unit,
-      vendorName: vendorByPoId.get(ledger.poId)?.vendorName || "Unknown vendor",
-      receivedQty: received,
-      usedQty: num(ledger.inFlightQty) + num(ledger.acceptedQty),
-      availableQty: available,
-      grns: [...(grnSources.get(key) ?? [])],
-    });
-  }
-
-  return out.sort(
-    (a, b) =>
-      a.itemDescription.localeCompare(b.itemDescription) || a.poNumber.localeCompare(b.poNumber),
-  );
-}
-
-/**
- * Narrows the candidate list by free text.
- *
- * Searches the item, the purchase order, the vendor and the GRN numbers, because all four are ways
- * a person names the thing they are looking for — "the cable", "PO/24/118", "Havells", "GRN-0042".
- */
-export function filterMvacCandidates(
-  rows: readonly MvacCandidateLine[],
-  query: string,
-): MvacCandidateLine[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [...rows];
-  return rows.filter((row) =>
-    `${row.itemDescription} ${row.poNumber} ${row.vendorName} ${row.grns
-      .map((grn) => grn.grnNumber)
-      .join(" ")}`
-      .toLowerCase()
-      .includes(needle),
-  );
-}
-
-/* ── The dashboard's reading ────────────────────────────────────────────────────────────────── */
+/* ── What the register comes to ─────────────────────────────────────────────────────────────── */
 
 export interface MvacStageReading {
   id: string;
   name: string;
-  /** Certificates sitting at this step, waiting for it to be actioned. */
+  /** Certificates on this stage's page, whoever they are with. */
   waiting: number;
-  /** Certificates that have completed this step, whether or not they went further. */
+  /** What they submit, by unit. */
+  waitingTotals: SupplyUnitTotal[];
+  /** Certificates that have passed this stage, whether or not they went further. */
   cleared: number;
-  /** Σ presented quantity of the certificates waiting here. */
-  waitingQty: number;
 }
 
 export interface MvacMonthReading {
@@ -328,6 +241,9 @@ export interface MvacMonthReading {
   key: string;
   label: string;
   raised: number;
+  /** Lines accepted, in whole or in part, in the month their acceptance was recorded. */
+  acceptedLines: number;
+  /** What was accepted on them; adds up only where the register has one unit. */
   acceptedQty: number;
 }
 
@@ -336,19 +252,28 @@ export interface MvacDashboardReading {
   count: number;
   drafts: number;
   cancelled: number;
-  /** Raised but not through the configured run. */
+  /** At a stage, waiting for the people there. */
   inWorkflow: number;
-  /** Through every configured step, or signed off where no run is configured. */
+  /** Turned down at a stage and not cancelled: their quantity is still held. */
+  rejected: number;
+  /** At a stage that is no longer in the workflow. */
+  stranded: number;
+  /** Past every stage; or, never sent through any, with its acceptance recorded. */
   completed: number;
+  /** Not at a stage any more, or never was, and the accepted quantity still to be recorded. */
+  unrecorded: number;
+  /** At a stage past the time it allows. */
+  overdue: number;
+  /** At a stage with nobody to act on it. */
+  unowned: number;
   lines: number;
-  presentedQty: number;
-  acceptedQty: number;
-  rejectedQty: number;
-  /** Distinct vendors whose material is on a live certificate. */
-  vendors: number;
+  /** What was submitted, accepted and not accepted, by unit. */
+  totals: SupplyUnitTotal[];
+  /** Distinct purchase orders with material on a live certificate. */
+  orders: number;
   stages: MvacStageReading[];
   months: MvacMonthReading[];
-  /** Days the longest-waiting unfinished certificate has been open; null when none are. */
+  /** Days since the oldest certificate still to be finished was raised; null when none is. */
   oldestWaitingDays: number | null;
 }
 
@@ -362,8 +287,25 @@ const MONTH_LABELS = [
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** The items of each certificate, by its id. */
+export function mvacItemsByDoc(items: readonly MvacItemLike[]): Map<string, MvacItemLike[]> {
+  const byDoc = new Map<string, MvacItemLike[]>();
+  for (const item of items) {
+    const docId = text(item?.docId);
+    if (!docId) continue;
+    const list = byDoc.get(docId);
+    if (list) list.push(item);
+    else byDoc.set(docId, [item]);
+  }
+  return byDoc;
+}
+
+/** What a certificate submits and what was accepted on it, by unit. */
+export const mvacDocTotals = (items: readonly MvacItemLike[] = []): SupplyUnitTotal[] =>
+  supplyUnitTotals(items as unknown as SupplyDocItem[]);
+
 /**
- * Everything the dashboard shows, read off the register in one pass.
+ * Everything the dashboard and the summary show, read off the register in one pass.
  *
  * `now` is a parameter rather than `new Date()` so the month series and the waiting ages are
  * reproducible in a test.
@@ -381,118 +323,109 @@ export function summariseMvacRegister({
   now: Date;
   months?: number;
 }): MvacDashboardReading {
+  // The months to report, oldest first, built from `now` so a month with no certificates still
+  // appears as a gap in the series rather than vanishing from it.
+  const monthByKey = new Map<string, MvacMonthReading>();
+  for (let back = months - 1; back >= 0; back -= 1) {
+    const date = new Date(now.getFullYear(), now.getMonth() - back, 1);
+    const key = monthKey(date);
+    monthByKey.set(key, {
+      key,
+      label: `${MONTH_LABELS[date.getMonth()]} ${String(date.getFullYear()).slice(2)}`,
+      raised: 0,
+      acceptedLines: 0,
+      acceptedQty: 0,
+    });
+  }
+  const monthOf = (date: Date | null) => (date ? monthByKey.get(monthKey(date)) : undefined);
+
   const stages: MvacStageReading[] = steps.map((step) => ({
     id: String(step.id),
     name: step.name,
     waiting: 0,
+    waitingTotals: [],
     cleared: 0,
-    waitingQty: 0,
   }));
-
-  // The months to report, oldest first, built from `now` so a month with no certificates still
-  // appears as a gap in the series rather than vanishing from it.
-  const monthSlots: MvacMonthReading[] = [];
-  const monthByKey = new Map<string, MvacMonthReading>();
-  for (let back = months - 1; back >= 0; back -= 1) {
-    const date = new Date(now.getFullYear(), now.getMonth() - back, 1);
-    const slot: MvacMonthReading = {
-      key: monthKey(date),
-      label: `${MONTH_LABELS[date.getMonth()]} ${String(date.getFullYear()).slice(2)}`,
-      raised: 0,
-      acceptedQty: 0,
-    };
-    monthSlots.push(slot);
-    monthByKey.set(slot.key, slot);
-  }
-
-  const itemsByDoc = new Map<string, MvacItemLike[]>();
-  for (const item of items) {
-    const docId = text(item?.docId);
-    if (!docId) continue;
-    const list = itemsByDoc.get(docId);
-    if (list) list.push(item);
-    else itemsByDoc.set(docId, [item]);
-  }
-
   const reading: MvacDashboardReading = {
     count: 0,
     drafts: 0,
     cancelled: 0,
     inWorkflow: 0,
+    rejected: 0,
+    stranded: 0,
     completed: 0,
+    unrecorded: 0,
+    overdue: 0,
+    unowned: 0,
     lines: 0,
-    presentedQty: 0,
-    acceptedQty: 0,
-    rejectedQty: 0,
-    vendors: 0,
+    totals: [],
+    orders: 0,
     stages,
-    months: monthSlots,
+    months: [...monthByKey.values()],
     oldestWaitingDays: null,
   };
 
-  const vendors = new Set<string>();
-  let oldestWaiting: number | null = null;
+  const itemsByDoc = mvacItemsByDoc(items);
+  const orders = new Set<string>();
 
   for (const doc of docs) {
-    const status = text(doc.status);
-    if (status === "Draft") {
+    const place = mvacPlace(doc, steps);
+    if (place.kind === "draft") {
       reading.drafts += 1;
       continue;
     }
-    if (status === "Cancelled") {
+    if (place.kind === "cancelled") {
       reading.cancelled += 1;
       continue;
     }
 
+    const own = itemsByDoc.get(doc.id) ?? [];
+    const totals = mvacDocTotals(own);
     reading.count += 1;
-    const totals = mvacDocTotals(itemsByDoc.get(doc.id) ?? []);
-    reading.lines += totals.lines;
-    reading.presentedQty += totals.presented;
-    reading.acceptedQty += totals.accepted;
-    reading.rejectedQty += totals.rejected;
+    reading.lines += own.length;
+    reading.totals = addUnitTotals([reading.totals, totals]);
+    for (const item of own) if (text(item.poId)) orders.add(text(item.poId));
 
-    const vendor = text(doc.vendorName);
-    if (vendor) vendors.add(vendor);
+    const passed = Math.min(mvacStagePosition(doc, steps), stages.length);
+    for (let index = 0; index < passed; index += 1) stages[index].cleared += 1;
 
-    const position = mvacStagePosition(doc, steps);
-    for (let index = 0; index < position && index < stages.length; index += 1) {
-      stages[index].cleared += 1;
-    }
-
-    const through = steps.length > 0 ? position >= steps.length : status === "Completed";
-    if (through) {
-      reading.completed += 1;
-    } else {
+    const isUnrecorded = isMvacUnrecorded(doc);
+    if (place.kind === "stage") {
+      const stage = stages[place.index];
+      stage.waiting += 1;
+      stage.waitingTotals = addUnitTotals([stage.waitingTotals, totals]);
       reading.inWorkflow += 1;
-      if (steps.length > 0 && position < stages.length) {
-        stages[position].waiting += 1;
-        stages[position].waitingQty += totals.presented;
-      }
-      const raised = mvacRaisedOn(doc);
-      if (raised) {
-        const days = Math.max(0, Math.floor((now.getTime() - raised.getTime()) / DAY_MS));
-        oldestWaiting = oldestWaiting === null ? days : Math.max(oldestWaiting, days);
-      }
+      const deadline = mvacDate(doc.deadline);
+      if (deadline && deadline.getTime() < now.getTime()) reading.overdue += 1;
+      if (!doc.assignees?.length) reading.unowned += 1;
+    } else if (place.kind === "stranded") {
+      reading.stranded += 1;
+    } else if (place.kind === "rejected") {
+      reading.rejected += 1;
+    } else {
+      if (place.kind === "through" || !isUnrecorded) reading.completed += 1;
+      if (isUnrecorded) reading.unrecorded += 1;
     }
 
     const raised = mvacRaisedOn(doc);
-    if (raised) {
-      const slot = monthByKey.get(monthKey(raised));
-      if (slot) {
-        slot.raised += 1;
-        slot.acceptedQty += totals.accepted;
-      }
+    // A rejected certificate waits for nobody, and neither does one that is recorded and through.
+    const isWaiting =
+      place.kind === "stage" || place.kind === "stranded" || (place.kind !== "rejected" && isUnrecorded);
+    if (raised && isWaiting) {
+      const days = Math.max(0, Math.floor((now.getTime() - raised.getTime()) / DAY_MS));
+      reading.oldestWaitingDays = Math.max(reading.oldestWaitingDays ?? 0, days);
+    }
+
+    const raisedMonth = monthOf(raised);
+    if (raisedMonth) raisedMonth.raised += 1;
+    const accepted = own.filter((item) => num(item.acceptedQty) > 0);
+    const acceptedMonth = accepted.length ? monthOf(mvacDate(doc.decidedDate) ?? raised) : undefined;
+    if (acceptedMonth) {
+      acceptedMonth.acceptedLines += accepted.length;
+      for (const item of accepted) acceptedMonth.acceptedQty += num(item.acceptedQty);
     }
   }
 
-  reading.vendors = vendors.size;
-  reading.oldestWaitingDays = oldestWaiting;
+  reading.orders = orders.size;
   return reading;
-}
-
-/** "1,240", "1,240.5" — quantities as this module quotes them, never in lakh or crore. */
-export function formatMvacQty(value: number, unit?: string): string {
-  const safe = Number.isFinite(value) ? value : 0;
-  const text = safe.toLocaleString("en-IN", { maximumFractionDigits: 3 });
-  return unit ? `${text} ${unit}` : text;
 }

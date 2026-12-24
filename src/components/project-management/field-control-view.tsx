@@ -1,288 +1,440 @@
 "use client";
 
 /**
- * Project Management › Settings › Field Control, from the user's mock-up
- * (`sel-pm-projects-settings`, the `v-fields` screen): the sky band with Save changes, one card for
- * the chosen form — a legend of required and visible fields, the form picker and Reset — and its
- * fields as a table of label, Required, Visible and field key.
+ * Settings › Field Control: one card per form, opened to its fields — what each is called, whether
+ * the form shows it and whether it must be filled in. The search and the filter go through every
+ * form at once and open whatever they find.
  *
- * Props only: `field-control-settings.tsx` owns permissions and Firestore and hands this view the
- * live settings and a save callback — so the screen can be rendered with fabricated data.
+ * What is changed here is kept apart from the saved values, so the bar at the bottom can say how
+ * much is unsaved and only that is written.
  *
- * Rules: a locked field keeps its registry visibility and requirement (only its label changes); a
- * hidden field can't be required, so hiding one clears its Required switch.
+ * Props only: `field-control-settings.tsx` owns permissions and Firestore, so this renders the same
+ * with made-up data in a browser probe.
  */
 
-import { useState } from "react";
-import { Loader2, Lock, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
-import { useBackNavigation } from "@/hooks/use-back-navigation";
-import { useToast } from "@/hooks/use-toast";
+import { useEffect, useRef, useState } from "react";
+import { ChevronRight, Lock, RotateCcw, SearchX } from "lucide-react";
+import { PmEmptyState } from "@/components/project-management/pm-shell";
+import { SettingsFieldError } from "@/components/project-management/settings-form-kit";
+import { SettingsLeaveGuard, SettingsSaveBar } from "@/components/project-management/settings-unsaved";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { FilterBar } from "@/components/shared/filter-bar";
+import { InfoTip } from "@/components/shared/info-tip";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   PM_FORM_KEYS,
   PM_FORM_REGISTRY,
+  type PMFieldDef,
   type PMFormKey,
 } from "@/lib/project-management-field-registry";
-import type { PMFieldSetting } from "@/components/project-management/use-field-control";
-import { HERO_PRIMARY_BUTTON, HeroBand } from "@/components/project-management/hero-band";
 import {
-  DprReportCallout,
-  DprReportCard,
-  DprReportPill,
-} from "@/components/project-management/dpr/reports-parts";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  FIELD_VIEWS,
+  changedFields,
+  describeFieldChange,
+  editedSetting,
+  isFieldListed,
+  isSameSetting,
+  isStandard,
+  withEdit,
+  withFormReset,
+  type FieldChange,
+  type FieldControlValues,
+  type FieldEdits,
+  type FieldSetting,
+  type FieldView,
+} from "@/lib/project-management-settings-fields";
 import { cn } from "@/lib/utils";
 
-/** Every form's field settings, keyed by form then field. */
-export type FieldControlDraft = Record<PMFormKey, Record<string, PMFieldSetting>>;
+/** Saved, or why not. */
+export type FieldControlSaveResult = { saved: true } | { saved: false; message: string };
 
-/** Every form at the registry's defaults: visible, its default requirement and label. */
-export function buildDefaultFieldControlDraft(): FieldControlDraft {
-  const draft = {} as FieldControlDraft;
-  for (const formKey of PM_FORM_KEYS) {
-    draft[formKey] = {};
-    for (const field of PM_FORM_REGISTRY[formKey].fields) {
-      draft[formKey][field.key] = { visible: true, required: field.defaultRequired, label: field.defaultLabel };
-    }
-  }
-  return draft;
-}
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-export interface FieldControlViewProps {
-  /** The settings as stored (merged over the defaults). A new value replaces the edits. */
-  initialDraft: FieldControlDraft;
+const UNSAVED_MARK = "shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800";
+
+/** The columns from `sm` up; below it the name takes the row and the two switches share the next. */
+const ROW_GRID =
+  "grid grid-cols-2 items-center gap-x-4 gap-y-1.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_5.5rem_5.5rem]";
+
+export function FieldControlView({
+  saved,
+  canEdit,
+  startAt,
+  onSave,
+}: {
+  saved: FieldControlValues;
   canEdit: boolean;
-  /** Writes every form's settings; throws when the save fails. */
-  onSave: (draft: FieldControlDraft) => Promise<void>;
-  initialForm?: PMFormKey;
-}
+  /** The form a sub-module's own Settings page sent the person here for: opened, and in view. */
+  startAt?: PMFormKey;
+  onSave: (changes: readonly FieldChange[]) => Promise<FieldControlSaveResult>;
+}) {
+  const [edits, setEdits] = useState<FieldEdits>({});
+  const [opened, setOpened] = useState<readonly PMFormKey[]>(startAt ? [startAt] : []);
+  const startRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    startRef.current?.scrollIntoView({ block: "start" });
+  }, []);
+  const [search, setSearch] = useState("");
+  const [view, setView] = useState<FieldView>("all");
+  const [reset, setReset] = useState<{ form: PMFormKey; isAsking: boolean }>({ form: PM_FORM_KEYS[0], isAsking: false });
+  const [isAsking, setIsAsking] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [failure, setFailure] = useState("");
 
-const SWITCH_REQUIRED =
-  "data-[state=checked]:bg-gradient-to-br data-[state=checked]:from-rose-400 data-[state=checked]:to-rose-600";
-const SWITCH_VISIBLE =
-  "data-[state=checked]:bg-gradient-to-br data-[state=checked]:from-sky-400 data-[state=checked]:to-sky-600";
+  const changes = changedFields(saved, edits);
+  const isNarrowed = Boolean(search.trim()) || view !== "all";
+  const forms = PM_FORM_KEYS.map((form) => {
+    const rows = PM_FORM_REGISTRY[form].fields.map((field) => {
+      const before = saved[form][field.key];
+      const edit = edits[form]?.[field.key];
+      const setting = editedSetting(field, before, edit);
+      return {
+        field,
+        before,
+        setting,
+        name: edit?.label ?? before.label,
+        // By what is saved as well, or a row would vanish from under the switch that was just moved.
+        isListed: [before, setting].some((each) => isFieldListed(form, field, each, { search, view })),
+      };
+    });
+    return { form, rows, listed: rows.filter((row) => row.isListed) };
+  });
+  const total = forms.reduce((sum, { rows }) => sum + rows.length, 0);
+  const listed = forms.reduce((sum, form) => sum + form.listed.length, 0);
 
-const SKY = ["#7dd3fc", "#0284c7"] as const;
-
-export function FieldControlView({ initialDraft, canEdit, onSave, initialForm = "boqAdd" }: FieldControlViewProps) {
-  const { toast } = useToast();
-  const back = useBackNavigation("/project-management/settings", { fallbackLabel: "Settings" });
-  const [activeForm, setActiveForm] = useState<PMFormKey>(initialForm);
-
-  // A fresh snapshot replaces the draft, as the screen always did.
-  const [source, setSource] = useState(initialDraft);
-  const [draft, setDraft] = useState<FieldControlDraft>(initialDraft);
-  if (source !== initialDraft) {
-    setSource(initialDraft);
-    setDraft(initialDraft);
-  }
-  const [saving, setSaving] = useState(false);
-
-  const update = (formKey: PMFormKey, fieldKey: string, patch: Partial<PMFieldSetting>) =>
-    setDraft((current) => ({
-      ...current,
-      [formKey]: { ...current[formKey], [fieldKey]: { ...current[formKey][fieldKey], ...patch } },
-    }));
-
-  const resetForm = (formKey: PMFormKey) =>
-    setDraft((current) => ({ ...current, [formKey]: buildDefaultFieldControlDraft()[formKey] }));
-
-  const save = async () => {
-    if (!canEdit) return;
-    setSaving(true);
-    try {
-      await onSave(draft);
-      toast({ title: "Field control saved" });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      toast({ title: "Error", description: message || "Field control could not be saved.", variant: "destructive" });
-    } finally {
-      setSaving(false);
-    }
+  const change = (form: PMFormKey, key: string, edit: Partial<FieldSetting>) => {
+    setFailure("");
+    setEdits((current) => withEdit(current, form, key, edit));
+  };
+  const clearFilters = () => {
+    setSearch("");
+    setView("all");
   };
 
-  const formDef = PM_FORM_REGISTRY[activeForm];
-  const formState = draft[activeForm] || {};
-  const rows = formDef.fields.map((field) => ({
-    field,
-    setting: formState[field.key] || { visible: true, required: field.defaultRequired, label: field.defaultLabel },
-  }));
-  const requiredCount = rows.filter(({ setting }) => setting.visible && setting.required).length;
-  const visibleCount = rows.filter(({ setting }) => setting.visible).length;
+  const save = async () => {
+    setFailure("");
+    setIsSaving(true);
+    const result = await onSave(changes).catch(
+      (): FieldControlSaveResult => ({ saved: false, message: "The changes could not be saved. Please try again." }),
+    );
+    setIsSaving(false);
+    if (result.saved) setEdits({});
+    else setFailure(result.message);
+  };
 
   return (
-    <div className="space-y-4">
-      <HeroBand
-        band="sky"
-        back={back}
-        icon={SlidersHorizontal}
-        crumbs={[
-          { label: "Project Management", href: "/project-management" },
-          { label: "Settings", href: "/project-management/settings" },
-        ]}
-        title="Field Control"
-        description="Choose which fields appear, whether they're required, and what they're called — per form."
-        actions={
-          canEdit ? (
-            <Button onClick={() => void save()} disabled={saving} className={HERO_PRIMARY_BUTTON}>
-              {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-              Save changes
-            </Button>
-          ) : null
-        }
-      />
+    <>
+      {canEdit ? null : (
+        <p className="text-sm text-muted-foreground">You can see how the forms are set up but not change them.</p>
+      )}
 
-      {!canEdit ? (
-        <DprReportCallout tone="warning" title="You have view-only access to Field Control">
-          Ask your administrator for “Manage Field Control” permission to make changes.
-        </DprReportCallout>
+      <FilterBar
+        search={{ value: search, onChange: setSearch, placeholder: "Search fields", label: "Search the fields of every form" }}
+        activeCount={view === "all" ? 0 : 1}
+        onClear={clearFilters}
+        summary={isNarrowed ? `${listed} of ${total} fields` : `${total} fields on ${PM_FORM_KEYS.length} forms`}
+      >
+        <Select value={view} onValueChange={(value) => setView(value as FieldView)}>
+          <SelectTrigger className="text-left sm:w-56" aria-label="Fields to list">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {FIELD_VIEWS.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </FilterBar>
+
+      {listed === 0 ? (
+        <div className="rounded-2xl border border-border/60 bg-card shadow-sm">
+          <PmEmptyState
+            icon={SearchX}
+            title="No field matches"
+            action={
+              <Button type="button" variant="outline" onClick={clearFilters}>
+                Clear search and filter
+              </Button>
+            }
+          />
+        </div>
       ) : null}
 
-      <DprReportCard
-        icon={SlidersHorizontal}
-        colours={SKY}
-        title={formDef.title}
-        subtitle={formDef.description}
-        aside={
-          <>
-            <span className="flex flex-wrap items-center gap-3 text-xs font-bold text-muted-foreground">
-              <span className="flex items-center gap-1.5">
-                <i className="h-2.5 w-2.5 rounded-[3px]" style={{ backgroundColor: "#e11d48" }} aria-hidden="true" />
-                Required <b className="tabular-nums text-foreground">{requiredCount}</b>
+      <div className="space-y-3" inert={isSaving}>
+        {forms.map(({ form, rows, listed: shown }) => {
+          if (shown.length === 0) return null;
+          const { title, description } = PM_FORM_REGISTRY[form];
+          const isOpen = isNarrowed || opened.includes(form);
+          const unsaved = changes.filter((each) => each.form === form).length;
+          const required = rows.filter(({ setting }) => setting.visible && setting.required).length;
+          const hidden = rows.filter(({ setting }) => !setting.visible).length;
+          const bodyId = `fields-${form}`;
+          const heading = (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[15px] font-semibold tracking-tight" title={title}>
+                  {title}
+                </span>
+                <span className="block text-xs font-normal tabular-nums text-muted-foreground">
+                  {[
+                    isNarrowed ? `${shown.length} of ${rows.length} fields` : plural(rows.length, "field", "fields"),
+                    `${required} required`,
+                    ...(hidden ? [`${hidden} hidden`] : []),
+                  ].join(", ")}
+                </span>
               </span>
-              <span className="flex items-center gap-1.5">
-                <i className="h-2.5 w-2.5 rounded-[3px]" style={{ backgroundColor: "#0284c7" }} aria-hidden="true" />
-                Visible <b className="tabular-nums text-foreground">{visibleCount}</b>
-              </span>
-            </span>
-            <Select value={activeForm} onValueChange={(value) => setActiveForm(value as PMFormKey)}>
-              <SelectTrigger className="h-9 w-full min-w-0 text-left sm:w-56" aria-label="Form">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PM_FORM_KEYS.map((key) => (
-                  <SelectItem value={key} key={key}>
-                    {PM_FORM_REGISTRY[key].title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {canEdit ? (
-              <Button variant="outline" size="sm" className="h-9" onClick={() => resetForm(activeForm)}>
-                <RotateCcw className="mr-2 h-3.5 w-3.5" />
-                Reset
-              </Button>
-            ) : null}
-          </>
-        }
-      >
-        <Table stickyHeader containerClassName="max-h-[65vh]" className="min-w-[760px] table-fixed">
-          <colgroup>
-            <col className="w-[300px]" />
-            <col className="w-[120px]" />
-            <col className="w-[120px]" />
-            <col />
-          </colgroup>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="truncate">Label</TableHead>
-              <TableHead className="truncate text-center">Required</TableHead>
-              <TableHead className="truncate text-center">Visible</TableHead>
-              <TableHead className="truncate">Field key</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(({ field, setting }) => {
-              const renamed = setting.label !== field.defaultLabel;
-              const locked = Boolean(field.locked);
-              return (
-                <TableRow key={field.key} className={cn(locked && "bg-muted/30")}>
-                  <TableCell className="py-1.5">
-                    <Input
-                      aria-label={`Label for ${field.key}`}
-                      className={cn("h-9 w-full min-w-0", renamed && "border-amber-200 bg-amber-50")}
-                      title={renamed ? `Renamed from "${field.defaultLabel}"` : undefined}
-                      value={setting.label}
-                      disabled={!canEdit}
-                      onChange={(event) => update(activeForm, field.key, { label: event.target.value })}
-                    />
-                  </TableCell>
-                  <TableCell className="py-1.5 text-center">
-                    <span
-                      className="inline-flex"
-                      title={
-                        locked
-                          ? "Locked by the form's own logic"
-                          : !setting.visible
-                            ? "Hidden fields cannot be required"
-                            : undefined
+              {unsaved ? <span className={UNSAVED_MARK}>{unsaved} not saved</span> : null}
+            </>
+          );
+          return (
+            <section
+              key={form}
+              ref={form === startAt ? startRef : undefined}
+              aria-label={title}
+              className="scroll-mt-24 rounded-2xl border border-border/60 bg-card shadow-sm"
+            >
+              <div className="flex items-center gap-1 pr-2 sm:pr-3">
+                <h2 className="min-w-0 flex-1">
+                  {isNarrowed ? (
+                    <span className="flex min-h-[4rem] items-center gap-3 px-4 py-3 sm:px-5">{heading}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      aria-controls={isOpen ? bodyId : undefined}
+                      className="flex min-h-[4rem] w-full items-center gap-3 rounded-2xl px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-5"
+                      onClick={() =>
+                        setOpened((current) =>
+                          current.includes(form) ? current.filter((each) => each !== form) : [...current, form],
+                        )
                       }
                     >
-                      <Switch
-                        checked={setting.visible && setting.required}
-                        disabled={!canEdit || locked || !setting.visible}
-                        className={SWITCH_REQUIRED}
-                        aria-label={`${field.key} required`}
-                        onCheckedChange={(value) => update(activeForm, field.key, { required: value })}
+                      <ChevronRight
+                        className={cn(
+                          "h-4 w-4 shrink-0 text-muted-foreground transition-transform",
+                          isOpen && "rotate-90",
+                        )}
+                        aria-hidden="true"
                       />
+                      {heading}
+                    </button>
+                  )}
+                </h2>
+                <InfoTip label={`About ${title}`} className="h-9 w-9">
+                  {description}
+                  {rows.some(({ field }) => field.locked) ? (
+                    <span className="mt-2 block">
+                      The form cannot do without a field marked “Always”. It can be renamed, but not hidden or made
+                      optional.
                     </span>
-                  </TableCell>
-                  <TableCell className="py-1.5 text-center">
-                    <span className="inline-flex" title={locked ? "Locked by the form's own logic" : undefined}>
-                      <Switch
-                        checked={setting.visible}
-                        disabled={!canEdit || locked}
-                        className={SWITCH_VISIBLE}
-                        aria-label={`${field.key} visible`}
-                        onCheckedChange={(value) =>
-                          // A hidden field can't be required.
-                          update(activeForm, field.key, value ? { visible: true } : { visible: false, required: false })
-                        }
-                      />
-                    </span>
-                  </TableCell>
-                  <TableCell className="truncate py-1.5" title={field.key}>
-                    <span className="inline-block max-w-full truncate rounded-md bg-violet-50 px-2 py-0.5 align-middle font-mono text-xs font-bold text-violet-700">
-                      {field.key}
-                    </span>
-                    {locked ? (
-                      <span className="ml-2 inline-flex align-middle">
-                        <DprReportPill tone="neutral">
-                          <Lock className="mr-1 inline h-2.5 w-2.5 align-[-1px]" aria-hidden="true" />
-                          Locked
-                        </DprReportPill>
-                      </span>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </DprReportCard>
+                  ) : null}
+                </InfoTip>
+              </div>
 
-      <DprReportCallout tone="info" title="Locked fields">
-        Locked fields are required by the form&apos;s own logic — for example, the Scope 1/Scope 2/BOQ SL No
-        combination a BOQ item&apos;s duplicate check keys off, or a Purchase Order&apos;s vendor and dates — so
-        they can&apos;t be hidden or made optional here, but their label can still be renamed. Changes apply to
-        everyone using this module.
-      </DprReportCallout>
-    </div>
+              {isOpen ? (
+                <div id={bodyId} className="border-t border-border/60">
+                  <div
+                    className={cn(ROW_GRID, "hidden px-5 pb-1 pt-3 text-xs font-semibold text-muted-foreground sm:grid")}
+                    aria-hidden="true"
+                  >
+                    <span>Field</span>
+                    <span>Name on the form</span>
+                    <span>Shown</span>
+                    <span>Required</span>
+                  </div>
+                  <ul className="divide-y divide-border/60 px-4 sm:px-5">
+                    {shown.map(({ field, before, setting, name }) => (
+                      <FieldRow
+                        key={field.key}
+                        id={`field-${form}-${field.key}`}
+                        field={field}
+                        before={before}
+                        setting={setting}
+                        name={name}
+                        canEdit={canEdit}
+                        onChange={(edit) => change(form, field.key, edit)}
+                      />
+                    ))}
+                  </ul>
+                  {canEdit && rows.some(({ field, setting }) => !isStandard(field, setting)) ? (
+                    <div className="flex justify-end border-t border-border/60 px-4 py-3 sm:px-5">
+                      <Button type="button" variant="outline" onClick={() => setReset({ form, isAsking: true })}>
+                        <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
+                        Use the standard fields
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          );
+        })}
+      </div>
+
+      {canEdit && changes.length > 0 ? (
+        <SettingsSaveBar
+          summary={
+            failure ? (
+              <SettingsFieldError>{failure}</SettingsFieldError>
+            ) : (
+              `${plural(changes.length, "field", "fields")} changed`
+            )
+          }
+          isSaving={isSaving}
+          onDiscard={() => {
+            setFailure("");
+            setEdits({});
+          }}
+          onSave={() => setIsAsking(true)}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={isAsking}
+        onOpenChange={setIsAsking}
+        title="Change the forms for everyone?"
+        description="Everybody who fills in these forms finds them like this from now on. What is already saved in records stays as it is."
+        confirmLabel="Save changes"
+        cancelLabel="Go back"
+        onConfirm={() => {
+          void save();
+        }}
+      >
+        <div className="max-h-[45dvh] space-y-3 overflow-y-auto rounded-xl border border-border/60 bg-muted/40 p-3 text-sm">
+          {PM_FORM_KEYS.filter((form) => changes.some((each) => each.form === form)).map((form) => (
+            <div key={form}>
+              <p className="font-semibold">{PM_FORM_REGISTRY[form].title}</p>
+              <ul className="mt-1 space-y-1">
+                {changes
+                  .filter((each) => each.form === form)
+                  .map((each) => (
+                    <li key={each.field.key} className="[overflow-wrap:anywhere]">
+                      {each.before.label}: <b>{describeFieldChange(each)}</b>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={reset.isAsking}
+        onOpenChange={(open) => setReset((current) => ({ ...current, isAsking: open }))}
+        title="Use the standard fields?"
+        description={`Every field of “${PM_FORM_REGISTRY[reset.form].title}” is shown again under its standard name, and only the standard ones are required. Nothing changes for anybody until you save.`}
+        confirmLabel="Use the standard fields"
+        onConfirm={() => {
+          setFailure("");
+          setEdits((current) => withFormReset(current, saved, reset.form));
+        }}
+      />
+      <SettingsLeaveGuard when={canEdit && changes.length > 0} />
+    </>
+  );
+}
+
+function FieldRow({
+  id,
+  field,
+  before,
+  setting,
+  name,
+  canEdit,
+  onChange,
+}: {
+  id: string;
+  field: PMFieldDef;
+  /** As saved. */
+  before: FieldSetting;
+  /** As it would be saved now. */
+  setting: FieldSetting;
+  /** The name as typed; a blank one means the standard name. */
+  name: string;
+  canEdit: boolean;
+  onChange: (edit: Partial<FieldSetting>) => void;
+}) {
+  return (
+    <li className={cn(ROW_GRID, "py-3 sm:py-1.5")}>
+      <div className="col-span-2 flex min-w-0 items-center gap-2 sm:col-span-1">
+        <Label htmlFor={id} className="min-w-0 truncate py-0.5 font-medium" title={field.defaultLabel}>
+          {field.defaultLabel}
+          <span className="sr-only">, name on the form</span>
+        </Label>
+        {isSameSetting(before, setting) ? null : <span className={UNSAVED_MARK}>Not saved</span>}
+      </div>
+      <Input
+        id={id}
+        value={name}
+        placeholder={field.defaultLabel}
+        maxLength={60}
+        autoComplete="off"
+        disabled={!canEdit}
+        className="col-span-2 min-w-0 sm:col-span-1"
+        onChange={(event) => onChange({ label: event.target.value })}
+      />
+      <FieldSwitch
+        label="Shown"
+        name={field.defaultLabel}
+        isOn={setting.visible}
+        isLocked={field.locked}
+        disabled={!canEdit}
+        onChange={(visible) =>
+          // A hidden field cannot be required; shown again, it is required if it was.
+          onChange({ visible, required: visible && before.visible && before.required })
+        }
+      />
+      <FieldSwitch
+        label="Required"
+        name={field.defaultLabel}
+        isOn={setting.visible && setting.required}
+        isLocked={field.locked}
+        disabled={!canEdit || !setting.visible}
+        title={setting.visible ? undefined : "A hidden field cannot be required"}
+        onChange={(required) => onChange({ required })}
+      />
+    </li>
+  );
+}
+
+/** One yes or no about a field. Its word stands beside it on a phone, above the column otherwise. */
+function FieldSwitch({
+  label,
+  name,
+  isOn,
+  isLocked = false,
+  disabled,
+  title,
+  onChange,
+}: {
+  label: string;
+  name: string;
+  isOn: boolean;
+  isLocked?: boolean;
+  disabled: boolean;
+  title?: string;
+  onChange: (isOn: boolean) => void;
+}) {
+  if (isLocked) {
+    return (
+      <span className="flex min-h-9 items-center gap-1.5 text-sm text-muted-foreground">
+        <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="sm:sr-only">{label}: </span>
+        <span className="max-sm:lowercase">Always</span>
+      </span>
+    );
+  }
+  return (
+    <label className={cn("flex min-h-9 items-center gap-2.5 text-sm", !disabled && "cursor-pointer")} title={title}>
+      <Switch checked={isOn} disabled={disabled} aria-label={`${name}: ${label.toLowerCase()}`} onCheckedChange={onChange} />
+      <span className="sm:hidden" aria-hidden="true">
+        {label}
+      </span>
+    </label>
   );
 }

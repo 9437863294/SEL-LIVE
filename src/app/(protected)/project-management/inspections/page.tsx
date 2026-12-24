@@ -1,382 +1,361 @@
 "use client";
 
 /**
- * Inspections dashboard: the Dashboard entry in the sub-module's own sidebar.
+ * The Inspections dashboard: what has become of the calls raised, how much of what is cleared has
+ * passed, what needs somebody's attention, and the last six months.
  *
- * Figures only, by the user's rule for a module with a sidebar. New call, Inspection calls, each
- * approval stage and Settings are all in the sidebar, so the link cards this page used to carry are
- * gone (the Inspection Reports card too: uploaded reports live on Project Management's Documents
- * screen). Every figure is read from the project's own records:
- *  - calls and quantities from `loadInspectionWorkspace` (`inspectionCalls`, `inspectionCallItems`,
- *    and the cleared quantity per purchase order line from Manufacturing Clearance), the same read
- *    the Inspection calls register makes, so the two agree;
- *  - the per-stage counts from `inspectionResultApprovals`, as each stage page lists them.
- *
- * There is no per-BOQ-item gate register screen. Inspection calls are the working surface, and the
- * per-item gate records the downstream chain reads are derived from recorded call outcomes.
+ * Figures and charts only: the sidebar opens the register, the approval stages and Settings. They
+ * come from the read the inspection register makes, so the two agree.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ClipboardCheck } from "lucide-react";
-import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { WorkflowStep } from "@/lib/types";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
+import { ClipboardCheck, Plus } from "lucide-react";
 import { useProjectManagementInspectionContext } from "@/components/inspection/use-inspection-host-context";
 import {
-  InspectionAccessDenied,
-  InspectionCardGridLoadingState,
-  InspectionPageShell,
-  InspectionProjectNotFound,
-} from "@/components/inspection/inspection-page-shell";
+  loadResultApprovals,
+  useInspectionWorkspace,
+} from "@/components/inspection/use-inspection-workspace";
 import {
-  DEFAULT_INSPECTION_RESULT_STEPS,
-  INSPECTION_RESULT_APPROVAL_COLLECTION,
-  INSPECTION_RESULT_WORKFLOW_DOC_ID,
-  isTerminalInspectionApprovalStatus,
-  type InspectionResultApproval,
-} from "@/lib/project-management-inspection-workflow";
+  ApprovalFigures,
+  DashboardLoadError,
+  FindingLink,
+  StripCaption,
+  UnitBars,
+  approvalFindings,
+  wholeNumber,
+} from "@/components/mc/dashboard-parts";
+import { McPageShell } from "@/components/mc/mc-page-shell";
+import { DashboardSkeleton, pageGate } from "@/components/mc/page-gate";
+import { useProjectLoad } from "@/components/mc/use-project-load";
 import {
-  buildInspectionRegisterRows,
-  type InspectionCallStatus,
-} from "@/lib/project-management-inspection-quantity";
-import {
-  loadInspectionWorkspace,
-  type InspectionWorkspace,
-} from "@/lib/project-management-inspection-service";
-import { formatQuantity } from "@/lib/quantity-format";
-import { todayIso } from "@/lib/iso-date";
-import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
-import { InfoTip } from "@/components/shared/info-tip";
+  DprFindingsList,
+  DprStat,
+  DprStatStrip,
+  type DprFinding,
+} from "@/components/project-management/dpr/reports-parts";
+import { ModuleTrendCharts } from "@/components/project-management/module-dashboard-charts";
+import { PmStateCard } from "@/components/project-management/pm-page-states";
 import { PageHeader } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { todayIso } from "@/lib/iso-date";
+import {
+  buildCallRegister,
+  readCallDashboard,
+  type CallDashboard,
+} from "@/lib/project-management-inspection-register";
+import { isTerminalInspectionApprovalStatus } from "@/lib/project-management-inspection-workflow";
+import { plural, readApprovalQueue, unitTotalText } from "@/lib/project-management-mc-register";
+import { formatQuantity } from "@/lib/quantity-format";
+import { INSPECTION_PERMISSION_RESOURCE } from "@/lib/supply-gates";
 
-/** Open approval requests: per stage index, in all, and how many were sent back for correction. */
-type StageCounts = { byStep: Record<number, number>; open: number; needsCorrection: number };
-
-const NO_STAGE_COUNTS: StageCounts = { byStep: {}, open: 0, needsCorrection: 0 };
-
-/** Dot colours for the approval-stage figures, used in turn. */
-const STAGE_ACCENTS = ["#2563eb", "#7c3aed", "#0d9488", "#d97706", "#db2777", "#0891b2", "#65a30d", "#ea580c"];
-
-/** The strip width that fits `cells` figures with the fewest empty cells. */
-const stripColumns = (cells: number): 2 | 3 | 4 | 6 | 8 =>
-  cells <= 2 ? 2 : cells === 3 ? 3 : cells === 4 ? 4 : cells <= 6 ? 6 : 8;
-
-const plural = (count: number, one: string, many = `${one}s`) =>
-  `${count} ${count === 1 ? one : many}`;
-
-const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
-
-/** The small caption over a strip. The strip's own label is for screen readers only. */
-function StripCaption({ title, tip }: { title: string; tip?: ReactNode }) {
+/** What has become of the calls raised on the project. */
+function CallFigures({ reading }: { reading: CallDashboard }) {
+  const { counts, dueToday, partlyInspected } = reading;
   return (
-    <h2 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-      {title}
-      {tip ? <InfoTip label={`About ${title.toLowerCase()}`}>{tip}</InfoTip> : null}
-    </h2>
+    <div className="space-y-2">
+      <StripCaption
+        title="Inspection calls"
+        tip="Every inspection call on this project. Overdue calls are past the day the material was offered and still have no result; they are counted among those awaiting inspection too. A call whose result is in approval is counted under neither. Rework pending counts calls with rejected quantity that has not been offered again."
+      />
+      <DprStatStrip label="Inspection calls" columns={8}>
+        <DprStat
+          label="Calls"
+          value={formatQuantity(counts.all)}
+          detail={`for ${plural(reading.vendors, "vendor")}`}
+          accent="#7c3aed"
+        />
+        <DprStat label="Drafts" value={formatQuantity(counts.Draft)} detail="Offer no quantity" accent="#64748b" />
+        <DprStat
+          label="Awaiting inspection"
+          value={formatQuantity(counts.Called)}
+          detail={
+            dueToday
+              ? `${formatQuantity(dueToday)} due today`
+              : partlyInspected
+                ? `${formatQuantity(partlyInspected)} partly inspected`
+                : undefined
+          }
+          accent="#d97706"
+        />
+        <DprStat
+          label="Overdue"
+          value={formatQuantity(counts.overdue)}
+          detail={counts.overdue ? "with no result" : "None overdue"}
+          accent="#e11d48"
+          valueClassName={counts.overdue ? "text-rose-700" : undefined}
+        />
+        <DprStat label="Inspected" value={formatQuantity(counts.Completed)} accent="#059669" />
+        <DprStat label="Rework pending" value={formatQuantity(counts.rework)} accent="#f43f5e" />
+        <DprStat
+          label="Punch items open"
+          value={formatQuantity(reading.openPunchItems)}
+          detail={counts.punch ? `on ${plural(counts.punch, "call")}` : "None open"}
+          accent="#f59e0b"
+        />
+        <DprStat label="Cancelled" value={formatQuantity(counts.Cancelled)} accent="#94a3b8" />
+      </DprStatStrip>
+    </div>
   );
 }
 
-export default function InspectionsHubPage() {
-  const { toast } = useToast();
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound } = useProjectManagementInspectionContext(mappingId);
-  const { can, isLoading: authIsLoading } = useAuthorization();
-
-  const [steps, setSteps] = useState<WorkflowStep[]>([]);
-  const [stageCounts, setStageCounts] = useState<StageCounts>(NO_STAGE_COUNTS);
-  const [workspace, setWorkspace] = useState<InspectionWorkspace | null>(null);
-  const [isWorkflowLoading, setIsWorkflowLoading] = useState(true);
-  const [workflowError, setWorkflowError] = useState<string | null>(null);
-  const [registerError, setRegisterError] = useState<string | null>(null);
-
-  const safeCan = (action: string) => {
-    if (authIsLoading) return false;
-    try {
-      return can(action, context.permissionResource);
-    } catch {
-      return false;
-    }
-  };
-
-  const canViewModule = safeCan("View");
-
-  const globalProjectId = context.globalProjectId;
-
-  useEffect(() => {
-    if (authIsLoading || isResolving) return;
-    let cancelled = false;
-
-    void (async () => {
-      // Nothing to read for somebody who will only see the access-denied card.
-      if (!canViewModule) {
-        setIsWorkflowLoading(false);
-        return;
-      }
-      setIsWorkflowLoading(true);
-      setWorkflowError(null);
-      setRegisterError(null);
-
-      // Independent reads, so one failing still lets the other figures show.
-      const [workflowResult, approvalResult, workspaceResult] = await Promise.allSettled([
-        getDoc(doc(db, "workflows", INSPECTION_RESULT_WORKFLOW_DOC_ID)),
-        globalProjectId
-          ? getDocs(collection(db, "projects", globalProjectId, INSPECTION_RESULT_APPROVAL_COLLECTION))
-          : Promise.resolve(null),
-        globalProjectId ? loadInspectionWorkspace(globalProjectId) : Promise.resolve(null),
-      ]);
-      if (cancelled) return;
-
-      if (workflowResult.status === "fulfilled" && approvalResult.status === "fulfilled") {
-        const workflowSnapshot = workflowResult.value;
-        const rawSteps = workflowSnapshot.exists()
-          ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-          : DEFAULT_INSPECTION_RESULT_STEPS;
-        setSteps(
-          (Array.isArray(rawSteps) ? rawSteps : [])
-            .filter((step) => step && step.name)
-            .map((step, index) => ({ ...step, id: String(step.id || index + 1) })),
-        );
-        const counts: StageCounts = { byStep: {}, open: 0, needsCorrection: 0 };
-        approvalResult.value?.docs.forEach((approvalDoc) => {
-          const approval = approvalDoc.data() as InspectionResultApproval;
-          if (isTerminalInspectionApprovalStatus(approval.status)) return;
-          counts.open += 1;
-          if (approval.status === "Needs Correction") counts.needsCorrection += 1;
-          counts.byStep[approval.currentStepIndex] = (counts.byStep[approval.currentStepIndex] ?? 0) + 1;
-        });
-        setStageCounts(counts);
-      } else {
-        console.error(
-          "Failed to load the inspection result workflow:",
-          workflowResult.status === "rejected" ? workflowResult.reason : approvalResult.status === "rejected" ? approvalResult.reason : null,
-        );
-        setWorkflowError("The approval stages could not be loaded.");
-      }
-
-      if (workspaceResult.status === "fulfilled") {
-        setWorkspace(workspaceResult.value);
-      } else {
-        console.error("Failed to load inspection calls:", workspaceResult.reason);
-        setRegisterError("The inspection figures could not be loaded.");
-      }
-
-      if ([workflowResult, approvalResult, workspaceResult].some((result) => result.status === "rejected")) {
-        toast({
-          title: "Could not load every figure",
-          description: "Please try again later.",
-          variant: "destructive",
-        });
-      }
-      setIsWorkflowLoading(false);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authIsLoading, isResolving, canViewModule, globalProjectId, toast]);
-
-  const figures = useMemo(() => {
-    const rows = buildInspectionRegisterRows(workspace?.calls ?? [], workspace?.items ?? []);
-    const ledgers = workspace ? [...workspace.ledgers.values()] : [];
-    const month = todayIso().slice(0, 7);
-    const withStatus = (...statuses: InspectionCallStatus[]) => rows.filter((row) => statuses.includes(row.status));
-
-    // Quantities count calls actually raised: a draft offers nothing yet, a cancelled call released it.
-    const raised = rows.filter((row) => row.status !== "Draft" && row.status !== "Cancelled");
-    const acceptedQty = sum(raised.map((row) => row.acceptedQty));
-    const rejectedQty = sum(raised.map((row) => row.rejectedQty));
-    const callsThisMonth = rows.filter((row) => row.status !== "Draft" && (row.callDate ?? "").startsWith(month));
-    const inspectedThisMonth = raised.filter((row) => (row.inspectionDate ?? "").startsWith(month));
-
-    return {
-      calls: rows.length,
-      vendors: new Set(rows.map((row) => row.vendorName).filter(Boolean)).size,
-      drafts: withStatus("Draft").length,
-      awaiting: withStatus("Called", "Partially Inspected").length,
-      partlyInspected: withStatus("Partially Inspected").length,
-      inspected: withStatus("Completed").length,
-      cancelled: withStatus("Cancelled").length,
-      // Rework is not a status: it is any call that rejected something, as the register's view has it.
-      rework: rows.filter((row) => row.rejectedQty > 0).length,
-      blockedLines: sum(rows.map((row) => row.blockingPunchCount)),
-      raisedCalls: raised.length,
-      offeredQty: sum(raised.map((row) => row.offeredQty)),
-      acceptedQty,
-      rejectedQty,
-      acceptedPct:
-        acceptedQty + rejectedQty > 0 ? Math.round((acceptedQty / (acceptedQty + rejectedQty)) * 100) : 0,
-      offeredPendingQty: sum(ledgers.map((ledger) => ledger.offeredPendingQty)),
-      clearedQty: sum(ledgers.map((ledger) => ledger.clearedQty)),
-      availableQty: sum(ledgers.map((ledger) => ledger.availableQty)),
-      callsThisMonth: callsThisMonth.length,
-      offeredThisMonth: sum(callsThisMonth.map((row) => row.offeredQty)),
-      inspectedThisMonth: inspectedThisMonth.length,
-      acceptedThisMonth: sum(inspectedThisMonth.map((row) => row.acceptedQty)),
-    };
-  }, [workspace]);
-
-  if (authIsLoading || isResolving || isWorkflowLoading) {
-    return <InspectionCardGridLoadingState tiles={5} />;
-  }
-
-  if (!canViewModule) {
-    return <InspectionAccessDenied description="You do not have permission to access inspections." />;
-  }
-
-  if (notFound) {
-    return (
-      <InspectionProjectNotFound
-        description="Return to Project Management and choose a project before opening inspections."
-        href="/project-management"
-      />
-    );
-  }
-
+/** How the inspections went, and how much of what is cleared has passed. */
+function ResultFigures({ reading: { lines, units } }: { reading: CallDashboard }) {
   return (
-    <InspectionPageShell>
-      <PageHeader title="Inspections" icon={ClipboardCheck} backHref={context.parentHref} />
-
-      {registerError ? (
-        <p className="text-sm text-destructive">{registerError}</p>
-      ) : (
+    <>
+      {lines.inspected ? (
         <div className="space-y-2">
           <StripCaption
-            title="Inspection calls"
-            tip="Every inspection call on this project. Awaiting inspection counts called and partly inspected calls. Rework pending counts calls that rejected some quantity; blocked by punch counts lines with an open Critical or Major punch item, which holds them back from MDCC."
+            title="Results"
+            tip="Lines with a result recorded. A line is part accepted when some of what was offered passed and the rest was rejected."
           />
-          <DprStatStrip label="Inspection calls" columns={6}>
+          <DprStatStrip label="Results">
+            <DprStat label="Lines inspected" value={formatQuantity(lines.inspected)} accent="#2563eb" />
             <DprStat
-              label="Calls"
-              value={figures.calls}
-              detail={plural(figures.vendors, "vendor")}
-              accent="#7c3aed"
-            />
-            <DprStat label="Drafts" value={figures.drafts} detail="Offer no quantity" accent="#64748b" />
-            <DprStat
-              label="Awaiting inspection"
-              value={figures.awaiting}
-              detail={figures.partlyInspected > 0 ? `${figures.partlyInspected} partly inspected` : undefined}
-              accent="#d97706"
-            />
-            <DprStat
-              label="Inspected"
-              value={figures.inspected}
-              detail={figures.cancelled > 0 ? `${figures.cancelled} cancelled` : undefined}
+              label="Accepted in full"
+              value={formatQuantity(lines.accepted)}
+              detail={`${Math.floor((lines.accepted / lines.inspected) * 100)}% of those inspected`}
               accent="#059669"
             />
-            <DprStat label="Rework pending" value={figures.rework} detail="Calls with quantity rejected" accent="#f43f5e" />
-            <DprStat
-              label="Blocked by punch"
-              value={figures.blockedLines}
-              detail="Lines held from MDCC"
-              accent="#e11d48"
-              valueClassName={figures.blockedLines > 0 ? "text-destructive" : undefined}
-            />
+            <DprStat label="Part accepted" value={formatQuantity(lines.partly)} accent="#d97706" />
+            <DprStat label="Rejected" value={formatQuantity(lines.rejected)} accent="#e11d48" />
           </DprStatStrip>
-          {workspace && figures.calls === 0 ? (
-            <p className="text-sm text-muted-foreground">No inspection call has been raised on this project yet.</p>
-          ) : null}
         </div>
-      )}
+      ) : null}
+      <UnitBars
+        title="Accepted, by unit"
+        tip="The most that can be offered is what Manufacturing Clearance has approved; each bar shows how much of it has passed inspection. Rejected quantity is left to offer until it is offered again. Each unit is counted on its own."
+        words={{ done: "Accepted", waiting: "Awaiting result", left: "Left to offer" }}
+        units={units}
+        empty="Nothing on this project is cleared for manufacture yet."
+      />
+    </>
+  );
+}
 
-      {workflowError ? (
-        <p className="text-sm text-destructive">{workflowError}</p>
-      ) : steps.length ? (
-        <div className="space-y-2">
-          <StripCaption
-            title="In approval by stage"
-            tip="Passing inspection results still waiting for sign-off at each approval stage, as that stage's page lists them. A failed result is not routed for approval."
+function RecentFigures({ reading: { thisMonth, months } }: { reading: CallDashboard }) {
+  return (
+    <>
+      <div className="space-y-2">
+        <StripCaption
+          title="This month"
+          tip="Raised counts the calls offering material this month; inspected counts the calls whose latest inspection fell this month. Drafts and cancelled calls are left out."
+        />
+        <DprStatStrip label="This month" columns={2}>
+          <DprStat
+            label="Calls raised"
+            value={formatQuantity(thisMonth.raised)}
+            detail={thisMonth.raised && thisMonth.offered.length ? `${unitTotalText(thisMonth.offered, 2)} offered` : undefined}
+            accent="#7c3aed"
           />
-          <DprStatStrip label="In approval by stage" columns={stripColumns(steps.length + 1)}>
-            <DprStat
-              label="All stages"
-              value={stageCounts.open}
-              detail={
-                stageCounts.needsCorrection > 0
-                  ? `${stageCounts.needsCorrection} sent back for correction`
-                  : "Results still open"
-              }
-              accent="#475569"
-            />
-            {steps.map((step, index) => (
-              <DprStat
-                key={step.id}
-                label={step.name}
-                value={stageCounts.byStep[index] ?? 0}
-                accent={STAGE_ACCENTS[index % STAGE_ACCENTS.length]}
-              />
-            ))}
-          </DprStatStrip>
-        </div>
+          <DprStat
+            label="Calls inspected"
+            value={formatQuantity(thisMonth.inspected)}
+            detail={
+              !thisMonth.inspected
+                ? undefined
+                : thisMonth.accepted.length
+                  ? `${unitTotalText(thisMonth.accepted, 2)} accepted`
+                  : "None accepted"
+            }
+            accent="#059669"
+          />
+        </DprStatStrip>
+      </div>
+      <ModuleTrendCharts
+        months={months}
+        countTitle="Calls raised each month"
+        countLabel="Raised"
+        countEmpty="No call was raised in the last six months."
+        valueTitle="Lines inspected each month"
+        valueLabel="Lines inspected"
+        valueEmpty="Nothing was inspected in the last six months."
+        formatValue={wholeNumber}
+      />
+    </>
+  );
+}
+
+/** What on the register needs somebody's attention. */
+function callFindings(
+  { counts, heldLines, latePunchItems }: CallDashboard,
+  sentBack: number,
+  registerHref: string,
+): DprFinding[] {
+  const findings: DprFinding[] = [];
+  if (counts.overdue) {
+    findings.push({
+      key: "overdue",
+      tone: "danger",
+      title: `${plural(counts.overdue, "call")} overdue`,
+      detail: "The day the material was offered has passed, and no result is recorded.",
+      action: <FindingLink href={`${registerHref}&view=overdue`}>Open these</FindingLink>,
+    });
+  }
+  if (sentBack) {
+    findings.push({
+      key: "sent-back",
+      tone: "warning",
+      title: `${plural(sentBack, "result")} sent back to be corrected`,
+      detail: "Correct on the register sends it to the first stage again.",
+      action: <FindingLink href={`${registerHref}&view=approval`}>Open these</FindingLink>,
+    });
+  }
+  if (heldLines) {
+    findings.push({
+      key: "held",
+      tone: "danger",
+      title: `${plural(heldLines, "line")} with a Critical or Major punch item open`,
+      detail: "Close it before the material goes on an MDCC.",
+      action: <FindingLink href={`${registerHref}&view=punch`}>Open these</FindingLink>,
+    });
+  }
+  if (latePunchItems) {
+    findings.push({
+      key: "late-punch",
+      tone: "warning",
+      title: `${plural(latePunchItems, "punch item")} not closed in time`,
+      detail: "The day set for closing has passed.",
+      action: <FindingLink href={`${registerHref}&view=punch`}>Open these</FindingLink>,
+    });
+  }
+  if (counts.rework) {
+    findings.push({
+      key: "rework",
+      tone: "warning",
+      title: `${plural(counts.rework, "call")} with rejected quantity to offer again`,
+      detail: "Once it is reworked or replaced, Offer again on the register raises a new call for it.",
+      action: <FindingLink href={`${registerHref}&view=rework`}>Open these</FindingLink>,
+    });
+  }
+  return findings;
+}
+
+export default function InspectionsDashboardPage() {
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const project = useProjectManagementInspectionContext(mappingId);
+  const { context, projectName } = project;
+  const { globalProjectId } = context;
+  const canView = can("View", INSPECTION_PERMISSION_RESOURCE);
+  const canRequest = can("Request", INSPECTION_PERMISSION_RESOURCE);
+  const isAllowed = !isAuthLoading && canView;
+  const back = useBackNavigation(context.parentHref, { fallbackLabel: "Back to Supply" });
+
+  const calls = useInspectionWorkspace(context, isAllowed);
+  const readApprovals = useCallback(
+    () => loadResultApprovals({ globalProjectId, mappingId }),
+    [globalProjectId, mappingId],
+  );
+  const approvals = useProjectLoad(isAllowed ? globalProjectId : "", readApprovals);
+
+  const workspace = calls.data;
+  const approvalData = approvals.data;
+  const reading = useMemo(
+    () =>
+      workspace &&
+      readCallDashboard(
+        buildCallRegister(workspace.calls, workspace.items, {
+          approvals: approvalData && { requests: approvalData.requests, stageCount: approvalData.steps.length },
+          ledgers: workspace.ledgers,
+        }),
+        [...workspace.ledgers.values()],
+        todayIso(),
+      ),
+    [workspace, approvalData],
+  );
+  const queue = useMemo(
+    () =>
+      approvalData &&
+      readApprovalQueue(
+        approvalData.requests.filter((request) => !isTerminalInspectionApprovalStatus(request.status)),
+        approvalData.steps,
+        approvalData.loadedAt,
+      ),
+    [approvalData],
+  );
+
+  const header = (actions?: ReactNode) => (
+    <PageHeader
+      sticky
+      title="Inspections"
+      icon={ClipboardCheck}
+      breadcrumbs={[{ label: projectName || "Project" }]}
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+      actions={actions}
+    />
+  );
+
+  const gate = pageGate({
+    header: header(),
+    isAuthLoading,
+    allowed: canView,
+    permission: "view inspection calls",
+    project,
+    purpose: "see its inspection calls",
+    skeleton: <DashboardSkeleton />,
+  });
+  if (gate) return gate;
+
+  const newCall = canRequest ? (
+    <Button asChild>
+      <Link href={context.inspectionHref("new")}>
+        <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+        New call
+      </Link>
+    </Button>
+  ) : undefined;
+  const findings = [
+    ...(reading ? callFindings(reading, queue?.sentBack ?? 0, context.inspectionHref("calls")) : []),
+    ...approvalFindings(queue),
+  ];
+
+  return (
+    <McPageShell>
+      {header(newCall)}
+      <DashboardLoadError
+        reads={[
+          { what: "the inspection calls", load: calls },
+          { what: "the approval stages", load: approvals },
+        ]}
+      />
+      {calls.isLoading ? (
+        <DashboardSkeleton />
       ) : (
-        <p className="text-sm text-muted-foreground">No approval stage is configured.</p>
-      )}
-
-      {registerError ? null : (
         <>
-          <div className="space-y-2">
-            <StripCaption
-              title="Quantities"
-              tip="Offered, accepted and rejected add up the lines of every call raised; drafts and cancelled calls are left out. Rejected quantity goes back to the cleared balance for rework. Left to offer is quantity Manufacturing Clearance has approved that no call holds yet. Quantities add every line together, whatever its unit."
+          {!reading ? null : reading.counts.all ? (
+            <CallFigures reading={reading} />
+          ) : (
+            <PmStateCard
+              icon={ClipboardCheck}
+              title={reading.units.length ? "No inspection call raised yet" : "Nothing to inspect yet"}
+              text={
+                reading.units.length
+                  ? "Once a vendor has cleared material ready, raise a call to offer it for inspection."
+                  : "Order lines can be offered for inspection once their manufacturing clearance is approved."
+              }
+              action={reading.units.length ? newCall : undefined}
             />
-            <DprStatStrip label="Quantities" columns={4}>
-              <DprStat
-                label="Offered"
-                value={formatQuantity(figures.offeredQty)}
-                detail={
-                  figures.offeredPendingQty > 0
-                    ? `${formatQuantity(figures.offeredPendingQty)} awaiting a result`
-                    : `On ${plural(figures.raisedCalls, "call")}`
-                }
-                accent="#2563eb"
-              />
-              <DprStat
-                label="Accepted"
-                value={formatQuantity(figures.acceptedQty)}
-                detail={`${figures.acceptedPct}% of quantity with a result`}
-                accent="#059669"
-              />
-              <DprStat
-                label="Rejected"
-                value={formatQuantity(figures.rejectedQty)}
-                detail="Back for rework"
-                accent="#f43f5e"
-              />
-              <DprStat
-                label="Left to offer"
-                value={formatQuantity(figures.availableQty)}
-                detail={`Of ${formatQuantity(figures.clearedQty)} cleared by MC`}
-                accent="#0d9488"
-              />
-            </DprStatStrip>
-          </div>
-
-          <div className="space-y-2">
-            <StripCaption
-              title="This month"
-              tip="Calls raised counts calls dated this month, drafts left out; inspected counts calls whose latest inspection fell this month."
-            />
-            <DprStatStrip label="This month" columns={2}>
-              <DprStat
-                label="Calls raised"
-                value={figures.callsThisMonth}
-                detail={`${formatQuantity(figures.offeredThisMonth)} offered`}
-                accent="#7c3aed"
-              />
-              <DprStat
-                label="Inspected"
-                value={figures.inspectedThisMonth}
-                detail={`${formatQuantity(figures.acceptedThisMonth)} accepted`}
-                accent="#059669"
-              />
-            </DprStatStrip>
-          </div>
+          )}
+          <ApprovalFigures
+            load={approvals}
+            queue={queue}
+            tip={
+              approvalData?.route === "stages"
+                ? "Results waiting at each approval stage, as its page lists them. What they accept counts once the last stage has approved it."
+                : "Results count as soon as they are recorded on the inspection register now. These went to the approval stages before that, and go on through them."
+            }
+          />
+          {findings.length ? <DprFindingsList findings={findings} empty="" /> : null}
+          {reading && (reading.counts.all || reading.units.length) ? <ResultFigures reading={reading} /> : null}
+          {reading?.counts.all ? <RecentFigures reading={reading} /> : null}
         </>
       )}
-    </InspectionPageShell>
+    </McPageShell>
   );
 }

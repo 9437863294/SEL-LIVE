@@ -255,6 +255,15 @@ export const PM_WORKSPACE_SCREENS: readonly WorkspaceScreen[] = [
     hosts: [`${MODULE}.DPR`],
   },
   {
+    key: "controls",
+    title: "Project Controls",
+    description: "Risks, issues, NCR, safety, milestones, baseline and earned value.",
+    path: "/project-management/controls",
+    resource: `${MODULE}.Project Controls`,
+    alsoOpenedBy: [`${MODULE}.Baselines`, `${MODULE}.EVM`],
+    hosts: [],
+  },
+  {
     key: "documents",
     title: "Documents",
     description: "Drawings, certificates and other filed evidence for this project.",

@@ -44,6 +44,9 @@ export interface PoIssueException {
   detail?: string;
 }
 
+/** How an order ended before it could be issued, or after. */
+export type PoClosing = "cancelled" | "deleted";
+
 export interface PoIssueApproval {
   id: string;
   poId: string;
@@ -52,6 +55,10 @@ export interface PoIssueApproval {
   vendorId: string;
   vendorName: string;
   totalAmount: number;
+  /** What the vendor is paid, with the discount, charges and GST, when the order gives any of them. */
+  payableAmount?: number;
+  /** With `payableAmount`: null when the order does not say how much GST is added. */
+  gstPct?: number | null;
   itemCount: number;
   /** Unresolved gaps at the time of submission, snapshotted so the approver judges the same PO the
    * buyer submitted rather than a re-derived view of it. */
@@ -69,6 +76,16 @@ export interface PoIssueApproval {
   actionLogs: ActionLog[];
   /** Set once the approved request has actually flipped the PO to Issued. */
   issuedAt?: unknown;
+  /**
+   * Its order was cancelled or deleted, so there was nothing left to decide. The status is then
+   * Rejected, which every reader of these requests already takes as closed.
+   */
+  closedWithOrder?: PoClosing;
+  /**
+   * The order was changed after a reviewer sent it back. The figures above are then no longer the
+   * order's, so it has to be sent again before anybody can approve it.
+   */
+  orderChangedAt?: unknown;
   projectId: string;
   mappingId: string;
 }
@@ -76,6 +93,13 @@ export interface PoIssueApproval {
 export const PO_ISSUE_ACTIONS = ["Approve", "Reject", "Needs Correction"] as const;
 
 export type PoIssueAction = (typeof PO_ISSUE_ACTIONS)[number];
+
+/** What a request's history holds beside the reviewers' actions. */
+export const PO_REQUEST_LOG = {
+  sentAgain: "Sent again",
+  cancelled: "Order cancelled",
+  deleted: "Order deleted",
+} as const;
 
 export const DEFAULT_PO_ISSUE_STEPS: WorkflowStep[] = [
   {
@@ -107,18 +131,9 @@ export interface PoLike {
 }
 
 /**
- * Whether issuing this PO needs approval first.
- *
- * POs raised before this workflow existed carry no marker and issue directly, exactly as they
- * always did — so nothing already in flight is stalled by turning the feature on. A project with no
- * stages configured also issues directly.
+ * True for POs that predate the workflow, which the register flags rather than hides. Issuing one
+ * goes through the approval stages like any other order; without stages both are issued at once.
  */
-export function poIssueRequiresApproval(po: PoLike, steps: WorkflowStep[]): boolean {
-  if (!po.workflowEnrolled) return false;
-  return steps.length > 0;
-}
-
-/** True for POs that predate the workflow, which the register flags rather than hides. */
 export function isLegacyPo(po: PoLike): boolean {
   return !po.workflowEnrolled;
 }
@@ -165,7 +180,7 @@ export function nextPoIssueState(
   }
 
   if (action === "Needs Correction") {
-    // Back to the buyer. The PO stays a Draft they can edit and resubmit.
+    // Back to the buyer. The PO stays a Draft they can change and send again, from the first stage.
     return {
       status: "Needs Correction",
       currentStepIndex: 0,
@@ -200,6 +215,30 @@ export function canActOnPoIssue(
   return approval.assignees.includes(userId);
 }
 
+/**
+ * Whether nobody acted on a request, or sent it again, between two readings of it. Its status and
+ * stage alone do not tell: one that was sent back, corrected and sent again is Pending at the first
+ * stage as it was before, with other figures. Every step adds a line to its history.
+ */
+export const isSameIssueStand = (
+  left: Pick<PoIssueApproval, "status" | "currentStepIndex" | "actionLogs">,
+  right: Pick<PoIssueApproval, "status" | "currentStepIndex" | "actionLogs">,
+): boolean =>
+  left.status === right.status &&
+  left.currentStepIndex === right.currentStepIndex &&
+  (left.actionLogs?.length ?? 0) === (right.actionLogs?.length ?? 0);
+
+/** Sent back and changed since: nothing can be approved until the buyer sends the order again. */
+export const mustBeSentAgain = (request: Pick<PoIssueApproval, "status" | "orderChangedAt">): boolean =>
+  request.status === "Needs Correction" && Boolean(request.orderChangedAt);
+
+/** What of a stage's actions can be done to this request now. */
+export const openIssueActions = <Action extends { name: PoIssueAction }>(
+  request: Pick<PoIssueApproval, "status" | "orderChangedAt">,
+  actions: readonly Action[],
+): readonly Action[] =>
+  mustBeSentAgain(request) ? actions.filter((action) => action.name !== "Approve") : actions;
+
 /** Issue requests sitting on a given step, for the stage screens. */
 export function poIssuesForStep<T extends Pick<PoIssueApproval, "status" | "currentStepIndex">>(
   approvals: T[],
@@ -228,6 +267,10 @@ export function openIssueRequestForPo<T extends Pick<PoIssueApproval, "poId" | "
     ) ?? null
   );
 }
+
+/** Where a request stands, in a word: one that ended with its order was not refused by anybody. */
+export const poIssueStatusText = (request: Pick<PoIssueApproval, "status" | "closedWithOrder">): string =>
+  request.closedWithOrder ? "Closed" : request.status;
 
 export const poIssueStatusStyles: Record<PoIssueStatus, string> = {
   Pending: "bg-amber-100 text-amber-800 border-amber-200",

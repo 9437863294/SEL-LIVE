@@ -1,77 +1,76 @@
 "use client";
 
-import { useMemo } from "react";
+/** Indent settings: one card for each thing the module lets you set up. */
+
 import { useSearchParams } from "next/navigation";
 import { GitMerge, Settings2 } from "lucide-react";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useProjectManagementIndentContext } from "@/components/indent/use-indent-host-context";
 import {
-  INDENT_SETTINGS_GRADIENT,
   IndentAccessDenied,
-  IndentCardGridLoadingState,
   IndentNavCard,
   IndentNavCardGrid,
-  IndentPageShell,
   IndentProjectNotFound,
 } from "@/components/indent/indent-page-shell";
+import { useProjectManagementIndentContext } from "@/components/indent/use-indent-host-context";
+import { PmFormFieldsCard } from "@/components/project-management/pm-form-fields-card";
+import { PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
+import { PmLoadError } from "@/components/project-management/pm-page-states";
+import { PmContent, PmShell } from "@/components/project-management/pm-shell";
 import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { INDENT_PERMISSION_RESOURCE } from "@/lib/project-management-indent-workflow";
 
 export default function IndentSettingsPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound, projectName } = useProjectManagementIndentContext(mappingId);
-  const { can, isLoading: authLoading } = useAuthorization();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { context, isResolving, notFound, failed, retry, projectName } = useProjectManagementIndentContext(mappingId);
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const back = useBackNavigation(context.indentHref(), { fallbackLabel: "Back to Indent" });
 
-  const canViewPage = useMemo(() => {
-    if (authLoading) return false;
-    try {
-      return can("View Settings", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authLoading, can, context.permissionResource]);
-
-  if (authLoading || isResolving) {
-    return <IndentCardGridLoadingState tiles={3} />;
-  }
-
-  if (!canViewPage) {
-    return <IndentAccessDenied description="You do not have permission to access these settings." />;
-  }
-
-  if (notFound) {
+  if (!isAuthLoading && !can("View Settings", INDENT_PERMISSION_RESOURCE)) {
     return (
-      <IndentProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its Indent settings."
-        href="/project-management"
-      />
+      <IndentAccessDenied description="You do not have permission to open the Indent settings. Ask an administrator to give you access." />
     );
+  }
+  if (notFound && !failed) {
+    return <IndentProjectNotFound description="Choose a project to open its Indent settings." href="/project-management" />;
   }
 
   return (
-    <IndentPageShell>
+    <PmShell>
       <PageHeader
-        title="Indent Settings"
-        description={
-          projectName
-            ? `Configure how indents are approved for ${projectName}.`
-            : "Configure how indents are approved on this project."
-        }
+        sticky
+        title="Indent settings"
         icon={Settings2}
-        backHref={context.indentHref()}
-        backLabel="Back to Indent"
+        breadcrumbs={[
+          { label: projectName || "Project", href: `/project-management?project=${encodeURIComponent(mappingId)}` },
+          { label: "Indent", href: context.indentHref() },
+        ]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
       />
 
-
-      <IndentNavCardGrid>
-        <IndentNavCard
-          title="Workflow Configuration"
-          description="Set up the approval stages an indent must pass."
-          href={context.indentHref("settings/workflow-configuration")}
-          icon={GitMerge}
-          gradient={INDENT_SETTINGS_GRADIENT}
-        />
-      </IndentNavCardGrid>
-    </IndentPageShell>
+      <PmContent>
+        {failed ? (
+          <PmLoadError message="The project could not be read. Check the internet and try again." onRetry={retry} />
+        ) : (
+          <IndentNavCardGrid>
+            {isAuthLoading || isResolving ? (
+              <PmLinkCardSkeleton />
+            ) : (
+              <>
+                <IndentNavCard
+                  title="Approval workflow"
+                  description="Who approves at each stage, and how long they have"
+                  href={context.indentHref("settings/workflow-configuration")}
+                  icon={GitMerge}
+                />
+                <PmFormFieldsCard form="indentNew" projectId={mappingId} />
+              </>
+            )}
+          </IndentNavCardGrid>
+        )}
+      </PmContent>
+    </PmShell>
   );
 }

@@ -424,3 +424,201 @@
   padding: 0;
   min-height: 0;
 }
+
+/* ── Project Management's own layout rules ──────────────────────────────────────────────────────
+   For the screens pm-theme.tsx marks with `data-pm-theme`: all of the module but Daily Progress and
+   Erection, which keep the shared look. */
+
+@media screen {
+  /* The wash behind a short page reaches the foot of the window instead of stopping halfway down.
+     65px is the app header with its border. */
+  [data-pm-theme] [data-slot~='module-shell'] {
+    min-height: calc(100dvh - 65px);
+  }
+}
+
+/* A phone card has room for two values side by side, so a long one takes a second line rather than
+   losing its end, and a figure starts under its label instead of floating mid-card. A dialog is drawn
+   outside the marker, so its lists are found by the marked page behind it. */
+@media (max-width: 639px) {
+  [data-pm-theme] [data-slot='data-list-details'] > div,
+  body:has([data-pm-theme]) [role='dialog'] [data-slot='data-list-details'] > div {
+    min-width: 0;
+    text-align: left;
+  }
+  [data-pm-theme] [data-slot='data-list-details'] dd,
+  [data-pm-theme] [data-slot='data-list-details'] dd .truncate,
+  [data-pm-theme] [data-slot='data-list-details'] dd .whitespace-nowrap,
+  body:has([data-pm-theme]) [role='dialog'] [data-slot='data-list-details'] dd,
+  body:has([data-pm-theme]) [role='dialog'] [data-slot='data-list-details'] dd .truncate,
+  body:has([data-pm-theme]) [role='dialog'] [data-slot='data-list-details'] dd .whitespace-nowrap {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  /* Text for screen readers is placed absolutely. Without a positioned body it counted against the
+     dialog itself, which then scrolled past its own foot. */
+  body:has([data-pm-theme]) .hr-mobile-dialog .hr-dialog-body {
+    position: relative;
+  }
+
+  /* Search, Filters and Export share the first line; what is opened or found follows beneath. */
+  [data-pm-theme] .filter-bar {
+    flex-flow: row wrap;
+    align-items: center;
+  }
+  [data-pm-theme] .filter-bar > :first-child {
+    flex: 1 1 17rem;
+  }
+  [data-pm-theme] .filter-bar > .filter-bar-fields {
+    flex: 1 0 100%;
+    order: 1;
+  }
+  [data-pm-theme] .filter-bar > button {
+    order: 2;
+  }
+  /* "14 of 14 items" beside Export pushed them both to a line of their own; it reads as well below. */
+  [data-pm-theme] .filter-bar > .filter-bar-end {
+    display: contents;
+  }
+  [data-pm-theme] .filter-bar .filter-bar-summary {
+    flex: 1 0 100%;
+    order: 3;
+  }
+  [data-pm-theme] .filter-bar .pm-export-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* A hub card's three figures lost their ends side by side in a narrow card ("₹14.…"); there each
+   takes a line of its own, the name on the left and the figure on the right. The line at the foot
+   of the card is read whole as well. */
+[data-pm-theme] .hub-tile {
+  container-type: inline-size;
+}
+[data-pm-theme] .hub-tile > :last-child > .truncate {
+  overflow: visible;
+  white-space: normal;
+}
+@container (max-width: 18rem) {
+  [data-pm-theme] .hub-tile-stats {
+    gap: 0.25rem;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-pm-theme] .hub-tile-stats > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+}
+
+/* A picker as wide as its words had them touching its arrow. */
+[data-pm-theme] button[role='combobox'] {
+  column-gap: 0.5rem;
+}
+[data-pm-theme] button[role='combobox'] > svg:last-child {
+  flex-shrink: 0;
+}
+
+/* What a finding means is read whole where there is no pointer to hover with (`DprFindingsList`). */
+@media (max-width: 767px) {
+  [data-pm-theme] li > .basis-full.truncate {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
+/* From `sm` the search, the filters and the buttons wrap as one row. The filters used to wrap as a
+   block of their own, which left the search alone above them and Export alone beneath. */
+@media (min-width: 640px) {
+  [data-pm-theme] .filter-bar > .filter-bar-fields {
+    display: contents;
+  }
+  [data-pm-theme] .filter-bar > .filter-bar-fields > * {
+    min-width: 8rem;
+  }
+
+  /* "Saved" stood on the Save button of the bar at the foot of the page until it faded. */
+  body:has([data-pm-save-bar]) [data-slot='toast-viewport'] {
+    bottom: 5.25rem;
+  }
+}
+
+/* Project Management's title band (components/project-management/pm-theme.tsx). The pages hand it the
+   buttons, selects and search boxes they always had; on the gradient the main action turns white and
+   the rest translucent. Plain rgba, no color-mix(), for the Chrome 109 PCs. */
+/* On a phone the buttons share the row and wrap when they do not fit, rather than squeezing their
+   icons away; square icon buttons keep their size. From `sm` they keep their own width. */
+.pm-band-actions > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pm-band-actions > [data-size='icon'],
+.pm-band-actions > .w-8,
+.pm-band-actions > .w-9,
+.pm-band-actions > .w-10,
+.pm-band-actions > .w-11 {
+  flex: 0 0 auto;
+}
+.pm-band-actions svg {
+  flex-shrink: 0;
+}
+@media (max-width: 639px) {
+  .pm-band-actions [data-button-variant]:not([data-size='icon']):not(.w-8):not(.w-9):not(.w-10):not(.w-11) {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+}
+@media (min-width: 640px) {
+  .pm-band-actions > * {
+    flex: 0 1 auto;
+  }
+}
+.pm-band-actions [data-button-variant='default'] {
+  background: #fff;
+  color: #4c1d95;
+  font-weight: 700;
+  border-radius: 0.75rem;
+}
+.pm-band-actions [data-button-variant='default']:hover {
+  background: rgba(255, 255, 255, 0.9);
+  color: #4c1d95;
+}
+.pm-band-actions [data-button-variant='outline'],
+.pm-band-actions [data-button-variant='secondary'],
+.pm-band-actions [data-button-variant='ghost'],
+.pm-band-actions [role='combobox'],
+.pm-band-actions input:not([type='checkbox']):not([type='radio']) {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 0.75rem;
+  color: #fff;
+}
+.pm-band-actions [data-button-variant='outline']:hover,
+.pm-band-actions [data-button-variant='secondary']:hover,
+.pm-band-actions [data-button-variant='ghost']:hover,
+.pm-band-actions [role='combobox']:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+.pm-band-actions [data-button-variant='link'],
+.pm-band-actions > label,
+.pm-band-actions .text-muted-foreground,
+.pm-band-meta .text-muted-foreground,
+.pm-band-meta .text-foreground {
+  color: #ede9fe;
+}
+.pm-band-actions input::placeholder {
+  color: rgba(237, 233, 254, 0.8);
+}
+.pm-band-actions [data-button-variant] svg,
+.pm-band-actions [role='combobox'] svg {
+  color: inherit;
+}

@@ -27,6 +27,8 @@ import { PmProjectScopeContext, type PmProjectScope } from "@/hooks/pm-project-s
 const resolved = new Map<string, { globalProjectId: string; projectName: string }>();
 /** No project open. One shared object, so the context value stays stable from render to render. */
 const NONE = { globalProjectId: "", projectName: "" };
+/** When a lookup that failed is tried again. */
+const RETRY_AFTER_MS = [2_000, 5_000, 15_000, 45_000];
 
 function ProjectParamReader({ onChange }: { onChange: (mappingId: string) => void }) {
   const mappingId = useSearchParams()?.get("project") ?? "";
@@ -40,30 +42,44 @@ export function PmProjectScopeProvider({ children }: { children: ReactNode }) {
   const [mappingId, setMappingId] = useState<string | null>(null);
   // Bumped when a lookup lands, so the cached answer is read again.
   const [, setResolvedCount] = useState(0);
+  /** The project whose last lookup failed: checks go on without it until a later one lands. */
+  const [failedId, setFailedId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!mappingId || resolved.has(mappingId)) return;
     let cancelled = false;
-    void (async () => {
-      let globalProjectId = "";
-      let projectName = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const lookUp = async (attempt: number) => {
       try {
-        const snapshot = await getDoc(doc(db, PM_PROJECT_COLLECTION, mappingId));
-        globalProjectId = String(snapshot.data()?.globalProjectId ?? "");
-        projectName = String(snapshot.data()?.projectName ?? snapshot.data()?.globalProjectName ?? "");
+        const data = (await getDoc(doc(db, PM_PROJECT_COLLECTION, mappingId))).data();
+        resolved.set(mappingId, {
+          globalProjectId: String(data?.globalProjectId ?? ""),
+          projectName: String(data?.projectName ?? data?.globalProjectName ?? ""),
+        });
+        if (!cancelled) setResolvedCount((count) => count + 1);
       } catch (error) {
         console.error("Could not resolve the open project for permission checks:", error);
+        if (cancelled) return;
+        // Not remembered as an answer: whoever has rights on this project alone would be told
+        // "Access denied" on every screen of it until the browser was restarted.
+        setFailedId(mappingId);
+        const wait = RETRY_AFTER_MS[attempt];
+        if (wait !== undefined) timer = setTimeout(() => void lookUp(attempt + 1), wait);
       }
-      resolved.set(mappingId, { globalProjectId, projectName });
-      if (!cancelled) setResolvedCount((count) => count + 1);
-    })();
+    };
+    void lookUp(0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [mappingId]);
 
   const known =
-    mappingId === null ? undefined : mappingId ? resolved.get(mappingId) : NONE;
+    mappingId === null
+      ? undefined
+      : mappingId
+        ? (resolved.get(mappingId) ?? (failedId === mappingId ? NONE : undefined))
+        : NONE;
   const value = useMemo<PmProjectScope>(
     () => ({
       mappingId,

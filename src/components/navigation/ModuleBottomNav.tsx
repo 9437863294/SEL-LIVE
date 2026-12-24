@@ -8,6 +8,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { cn } from '@/lib/utils';
 import { FloatingBottomNav, type FloatingBottomNavProps } from './FloatingBottomNav';
 import type { FloatingNavIcon, FloatingNavItem } from './NavItem';
+import { onPlainClick } from './plain-click';
 import type { FloatingNavTheme } from './themes';
 import { useFloatingNavTheme } from './use-floating-nav-theme';
 
@@ -24,6 +25,8 @@ export interface ModuleNavTab {
   exact?: boolean;
   /** Custom active test, for tabs whose pages do not all sit under their `href`. */
   match?: (pathname: string) => boolean;
+  /** Runs instead of following `href`: a tab that switches the page's view without leaving it. */
+  onSelect?: () => void;
   ariaLabel?: string;
 }
 
@@ -31,10 +34,16 @@ export interface ModuleNavTab {
 export interface ModuleMoreLink {
   href: string;
   label: string;
+  /** The name in the bar itself; the sheet, and screen readers, keep `label`. */
+  shortLabel?: string;
   icon: FloatingNavIcon;
   /** Section heading in the sheet; links are shown in the order given, grouped by first appearance. */
   group?: string;
   exact?: boolean;
+  /** Custom active test, for links the path alone does not tell apart. */
+  match?: (pathname: string) => boolean;
+  /** Runs instead of following `href`, as on a tab. */
+  onSelect?: () => void;
 }
 
 export interface ModuleBottomNavProps {
@@ -143,8 +152,16 @@ export function ModuleBottomNav({
       const path = hrefPath(page.href);
       if (covered.has(path)) continue;
       covered.add(path);
-      const label = barLabel(page.label);
-      list.push({ href: page.href, label, icon: page.icon, exact: page.exact, ariaLabel: label === page.label ? undefined : page.label });
+      const label = page.shortLabel ?? barLabel(page.label);
+      list.push({
+        href: page.href,
+        label,
+        icon: page.icon,
+        exact: page.exact,
+        match: page.match,
+        onSelect: page.onSelect,
+        ariaLabel: label === page.label ? undefined : page.label,
+      });
     }
     return list;
   }, [primaryTabs, pages]);
@@ -152,7 +169,7 @@ export function ModuleBottomNav({
   const items = useMemo<FloatingNavItem[]>(() => {
     const list: FloatingNavItem[] = tabs.map((tab) => ({
       key: tab.href,
-      href: tab.href,
+      href: tab.onSelect ? undefined : tab.href,
       label: tab.label,
       icon: tab.icon,
       badge: tab.badge,
@@ -192,6 +209,7 @@ export function ModuleBottomNav({
         activeItem={activeItem}
         onChange={(key) => {
           if (key === MORE_KEY) onMore?.();
+          else tabs.find((tab) => tab.href === key)?.onSelect?.();
         }}
         theme={theme ?? preferredTheme}
         showLabels={showLabels}
@@ -254,7 +272,8 @@ function ModuleMoreSheet({
   }
   let current: ModuleMoreLink | null = null;
   for (const link of links) {
-    if (matchesHref(pathname, link.href, link.exact) && (!current || hrefPath(link.href).length > hrefPath(current.href).length)) current = link;
+    const hit = link.match ? link.match(pathname) : matchesHref(pathname, link.href, link.exact);
+    if (hit && (!current || hrefPath(link.href).length > hrefPath(current.href).length)) current = link;
   }
 
   return (
@@ -322,9 +341,13 @@ function ModuleMoreSheet({
                   const active = current?.href === link.href;
                   return (
                     <Link
-                      key={link.href}
+                      // Two entries can lead to one page, a register and one of its views.
+                      key={`${link.href}|${link.label}`}
                       href={link.href}
-                      onClick={() => onOpenChange(false)}
+                      onClick={(event) => {
+                        onPlainClick(link.onSelect)?.(event);
+                        onOpenChange(false);
+                      }}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
                         'flex min-h-[5.25rem] flex-col items-center justify-center gap-2 rounded-2xl border p-2 text-center text-[11px] font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',

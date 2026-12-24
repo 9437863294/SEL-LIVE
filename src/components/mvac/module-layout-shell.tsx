@@ -26,13 +26,14 @@ import {
   mvacTabHref,
 } from "@/lib/project-management-mvac-module";
 import { supplyStage } from "@/lib/project-management-supply-ledger";
-import { useSupplyProject } from "@/components/project-management/supply-document-screens";
 import {
   MVAC_TABS,
   MvacRegisterProvider,
   useMvacRegister,
   type MvacTabKey,
 } from "@/components/mvac/mvac-shell";
+import { PmModuleDenied } from "@/components/project-management/pm-module-denied";
+import { useSupplyProject } from "@/components/project-management/supply-document-shared";
 import {
   ModuleShell,
   type ModuleNavGroup,
@@ -119,40 +120,51 @@ function MvacModuleFrame({
           } satisfies ModuleNavTab,
         ]
       : []),
-    { href: mvacTabHref("reports", mappingId), label: "Reports", icon: tabFor("reports").icon },
+    // The same right as the sidebar's entry: a tab that opens on "Access denied" is no use.
+    ...(allowed.reports
+      ? [
+          {
+            href: mvacTabHref("reports", mappingId),
+            label: "Reports",
+            icon: tabFor("reports").icon,
+          } satisfies ModuleNavTab,
+        ]
+      : []),
   ];
 
+  // Without the sidebar: every entry in it would be refused as well.
+  if (!isAuthLoading && !canView) return <PmModuleDenied title="MVAC" icon={ClipboardCheck} />;
+
   return (
-    <ModuleShell
-      title="MVAC"
-      subtitle={projectName || "Project Management"}
-      icon={ClipboardCheck}
-      groups={groups}
-      mobileTabs={mobileTabs}
-      gate={{
-        loading: isAuthLoading,
-        allowed: canView,
-        deniedMessage: "You do not have permission to access MVAC.",
-      }}
-      footer={
-        <Link
-          href={mvacParentHref(mappingId)}
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Back to Supply Chain
-        </Link>
-      }
-    >
-      {children}
-    </ModuleShell>
+    // Drops the pages' own padding, which this shell's already gives (styles/module-shell.css).
+    <div data-pm-shell="">
+      <ModuleShell
+        title="MVAC"
+        subtitle={projectName || "Project Management"}
+        icon={ClipboardCheck}
+        groups={groups}
+        mobileTabs={mobileTabs}
+        gate={{ loading: isAuthLoading, allowed: canView }}
+        footer={
+          <Link
+            href={mvacParentHref(mappingId)}
+            className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back to Supply
+          </Link>
+        }
+      >
+        {children}
+      </ModuleShell>
+    </div>
   );
 }
 
 export default function MvacModuleLayoutShell({ children }: { children: ReactNode }) {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const { globalProjectId, projectName } = useSupplyProject(mappingId);
+  const { globalProjectId, projectName, isResolving } = useSupplyProject(mappingId);
   const { can, isLoading } = useAuthorization();
 
   const check = (action: string) => {
@@ -175,6 +187,7 @@ export default function MvacModuleLayoutShell({ children }: { children: ReactNod
   return (
     <MvacRegisterProvider
       globalProjectId={globalProjectId}
+      isResolving={isLoading || isResolving}
       canRead={canView}
       projectName={projectName}
     >

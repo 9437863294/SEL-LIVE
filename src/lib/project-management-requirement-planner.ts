@@ -14,7 +14,8 @@ export const REQUIREMENT_PLANNER_PERMISSION_RESOURCE = "Project Management.Requi
 export const REQUIREMENT_STATUSES = ["Not Scheduled", "Late", "Due Soon", "Clear", "Fully Indented"] as const;
 export type RequirementStatus = (typeof REQUIREMENT_STATUSES)[number];
 
-const DUE_SOON_WINDOW_DAYS = 14;
+/** "Due Soon" starts this many days before the indent-by date. */
+export const DUE_SOON_WINDOW_DAYS = 14;
 
 /** Indent-by date = required-at-site date minus the (configurable) total procurement lead time. */
 export function computeIndentByDate(requiredAtSiteDate: string, leadTimeDays: number): string | null {

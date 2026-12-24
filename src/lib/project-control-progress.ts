@@ -12,8 +12,8 @@
  *   supply    weighted stage rule over the gate registers (PO → drawing → MC → manufacturing →
  *             inspection → MDCC → DI → GRN → MVAC), configured per project/scope/category
  *   civil     certified JMC quantity ÷ approved quantity — certified, never merely executed
- *   erection  the tower module's own weighted activity roll-up, aggregated over the towers
- *             pointing at the line
+ *   erection  certified JMC quantity as for civil — or, for a line measured by Tower Progress, that
+ *             module's own activity credit, rolled up over the towers
  *
  * ## The verified-progress decision (§3.4a)
  *
@@ -74,16 +74,26 @@ export interface SupplyGateFacts {
   dispatched?: boolean;
   receivedAtSite?: boolean;
   clientAccepted?: boolean;
+  /**
+   * How much of the line has passed a stage, 0–1, where the registers record quantity. It wins over
+   * the yes or no of the same stage: a gate record reads "received" after the first of a hundred
+   * drums, and one drum must not earn what a hundred do.
+   */
+  shares?: Partial<Record<SupplyEarningStage, number>>;
+  /** False when the BOQ says the item needs no inspection, so it has neither inspection nor MDCC. */
+  inspectionRequired?: boolean;
 }
 
 /**
  * Whether each stage has earned, as a fraction of its own weight.
  *
- * All-or-nothing per stage, except `manufacturing`, which is the one stage with a genuine
- * in-between state and no register recording completion. A stage whose fact is absent earns 0 —
- * never a guess.
+ * The share of the line that has passed it, where that is known. Otherwise all-or-nothing per stage,
+ * except `manufacturing`, which is the one stage with a genuine in-between state and no register
+ * recording completion. A stage whose fact is absent earns 0 — never a guess.
  */
 function stageCredit(stage: SupplyEarningStage, facts: SupplyGateFacts): number {
+  const share = facts.shares?.[stage];
+  if (share != null && Number.isFinite(share)) return Math.min(1, Math.max(0, share));
   switch (stage) {
     case "po":
       return facts.ordered ? 1 : 0;
@@ -127,6 +137,8 @@ export function computeSupplyEarnedPct(
   const applies = (stage: SupplyEarningStage): boolean => {
     // Not MDL-tracked: the drawing stage does not exist for this line.
     if (stage === "drawing" && facts.drawingRequired === false) return false;
+    // Bought without inspection: dispatched straight off the order, so neither gate exists.
+    if ((stage === "inspection" || stage === "mdcc") && facts.inspectionRequired === false) return false;
     return true;
   };
 
@@ -252,8 +264,11 @@ export interface LineProgressInput {
   /** Overrides lane detection when the caller already knows. */
   lane?: ExecutionLane;
   supply?: SupplyGateFacts;
-  civil?: { certifiedQty?: number; approvedQty?: number };
+  /** JMC quantities. An erection line takes these too, unless `towers` measures it. */
+  civil?: { certifiedQty?: number; approvedQty?: number; executedQty?: number };
   towers?: readonly TowerProgressFact[];
+  /** The line's value where the plan is not priced on the contract value (`projectBoqValue`). */
+  budgetValue?: number;
 }
 
 export interface LineProgress {
@@ -267,6 +282,8 @@ export interface LineProgress {
   verifiedEarnedValue: number;
   /** earnedValue − verifiedEarnedValue. The §3.4a gap, in money. */
   unverifiedValue: number;
+  /** Work measured in a JMC that nobody has certified yet. Never part of `earnedValue`. */
+  uncertifiedValue: number;
 }
 
 /**
@@ -287,10 +304,11 @@ export function computeLineProgress(
   settings: Pick<ProjectControlSettings, "supplyEarningRule" | "supplyEarningOverrides">,
 ): LineProgress {
   const lane = input.lane ?? detectLane(input.boqItem);
-  const budgetValue = projectBoqValue(input.boqItem);
+  const budgetValue = input.budgetValue ?? projectBoqValue(input.boqItem);
 
   let earnedPct = 0;
   let verifiedEarnedPct = 0;
+  let uncertifiedPct = 0;
 
   if (lane === "supply") {
     const rule = resolveSupplyEarningRule(settings, {
@@ -301,12 +319,12 @@ export function computeLineProgress(
     // Every supply stage is a gate record that has already passed its own predicate, so the live
     // and verified figures are the same by construction.
     verifiedEarnedPct = earnedPct;
-  } else if (lane === "civil") {
-    earnedPct = computeCivilEarnedPct(
-      projectManagementNumber(input.civil?.certifiedQty),
-      projectManagementNumber(input.civil?.approvedQty),
-    );
+  } else if (lane === "civil" || (input.civil && !input.towers)) {
+    const approvedQty = projectManagementNumber(input.civil?.approvedQty);
+    earnedPct = computeCivilEarnedPct(projectManagementNumber(input.civil?.certifiedQty), approvedQty);
     verifiedEarnedPct = earnedPct; // certified means verified
+    const executedPct = computeCivilEarnedPct(projectManagementNumber(input.civil?.executedQty), approvedQty);
+    uncertifiedPct = Math.max(0, executedPct - earnedPct);
   } else {
     const towerResult = computeTowerEarnedPct(input.towers ?? []);
     earnedPct = towerResult.earnedPct;
@@ -326,6 +344,7 @@ export function computeLineProgress(
     earnedValue,
     verifiedEarnedValue,
     unverifiedValue: round2(earnedValue - verifiedEarnedValue),
+    uncertifiedValue: round2((budgetValue * uncertifiedPct) / 100),
   };
 }
 
@@ -340,6 +359,14 @@ export interface LaneSummary {
   earnedPct: number;
 }
 
+/** One control account's share of the roll-up. */
+export interface AccountProgress {
+  budgetValue: number;
+  earnedValue: number;
+  verifiedEarnedValue: number;
+  uncertifiedValue: number;
+}
+
 export interface ProgressRollUp {
   /** Σ budgetValue across every non-header line. */
   budgetValue: number;
@@ -352,7 +379,7 @@ export interface ProgressRollUp {
   unverifiedValue: number;
   lines: LineProgress[];
   byLane: LaneSummary[];
-  byControlAccount: Map<string, { budgetValue: number; earnedValue: number; verifiedEarnedValue: number }>;
+  byControlAccount: Map<string, AccountProgress>;
   /** Lines whose budget value is zero — they can never earn, so they are reported rather than
    *  silently diluting nothing. */
   zeroValueLineCount: number;
@@ -401,18 +428,16 @@ export function rollUpProgress(
     };
   }).filter((summary) => summary.lineCount > 0);
 
-  const byControlAccount = new Map<
-    string,
-    { budgetValue: number; earnedValue: number; verifiedEarnedValue: number }
-  >();
+  const byControlAccount = new Map<string, AccountProgress>();
   for (const line of lines) {
     if (!line.controlAccountId) continue;
     const bucket =
       byControlAccount.get(line.controlAccountId) ??
-      { budgetValue: 0, earnedValue: 0, verifiedEarnedValue: 0 };
+      { budgetValue: 0, earnedValue: 0, verifiedEarnedValue: 0, uncertifiedValue: 0 };
     bucket.budgetValue = round2(bucket.budgetValue + line.budgetValue);
     bucket.earnedValue = round2(bucket.earnedValue + line.earnedValue);
     bucket.verifiedEarnedValue = round2(bucket.verifiedEarnedValue + line.verifiedEarnedValue);
+    bucket.uncertifiedValue = round2(bucket.uncertifiedValue + line.uncertifiedValue);
     byControlAccount.set(line.controlAccountId, bucket);
   }
 

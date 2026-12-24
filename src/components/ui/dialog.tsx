@@ -6,6 +6,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { AppWindow, Maximize2, Minimize2, Minus, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useUiText } from '@/hooks/use-company-profile'
+import { useReturnFocus } from '@/hooks/use-return-focus'
 import { useDialogPreferences } from '@/components/theme/ThemeProvider'
 
 const Dialog = DialogPrimitive.Root
@@ -160,7 +161,8 @@ function WindowLifecycle({ onOpen, onClose }: { onOpen: () => void; onClose: () 
 const DialogWindow = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, size, windowControls, minimisable = true, windowTitle, onEscapeKeyDown, onInteractOutside, onFocusCapture, ...props }, ref) => {
+>(({ className, children, size, windowControls, minimisable = true, windowTitle, onEscapeKeyDown, onInteractOutside, onFocusCapture, onCloseAutoFocus, ...props }, ref) => {
+  const returnFocus = useReturnFocus(onCloseAutoFocus)
   const closeLabel = useUiText()('close', 'Close')
   const prefs = useDialogPreferences()
   const controls = windowControls ?? prefs.controls
@@ -249,6 +251,7 @@ const DialogWindow = React.forwardRef<
           if (contentRef.current?.contains(target) && !target.closest('[data-slot="dialog-window-controls"]')) lastFocus.current = target
           onFocusCapture?.(event)
         }}
+        onCloseAutoFocus={returnFocus}
         {...props}
       >
         <WindowLifecycle

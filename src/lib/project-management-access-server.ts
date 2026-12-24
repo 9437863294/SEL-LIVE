@@ -207,6 +207,11 @@ export interface SavePmAccessInput {
   userId: unknown;
   entries: unknown;
   reason?: unknown;
+  /**
+   * The entries the editor started from. When they are no longer what is stored, the save is
+   * refused (409) instead of undoing somebody else's change. Left out, nothing is compared.
+   */
+  expected?: unknown;
 }
 
 export interface SavePmAccessResult {
@@ -229,6 +234,7 @@ export async function savePmAccess(
   const entries = cleanEntries(input.entries);
   const errors = validatePmAccessEntries(entries);
   if (errors.length) throw new AccessDeniedError(errors.join(' '), 400);
+  const expected = input.expected === undefined ? null : cleanEntries(input.expected);
 
   const firestore = getFirebaseAdminFirestore();
   const userSnapshot = await firestore.collection('users').doc(userId).get();
@@ -254,6 +260,15 @@ export async function savePmAccess(
       grantSnapshot.exists ? (grantSnapshot.data() as Record<string, unknown>) : null,
     );
     const before = readPmAccessEntries(current);
+    if (expected) {
+      const since = diffPmAccess(expected, before);
+      if (since.added.length || since.removed.length) {
+        throw new AccessDeniedError(
+          "This person's access has been changed since you opened it. Nothing was saved: reload the page, then make your changes again.",
+          409,
+        );
+      }
+    }
     const diff = diffPmAccess(before, entries);
     if (diff.removed.length && !text(input.reason).trim()) {
       throw new AccessDeniedError('Say why access is being removed.', 400);

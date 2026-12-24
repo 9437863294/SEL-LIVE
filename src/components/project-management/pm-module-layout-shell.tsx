@@ -2,14 +2,15 @@
 
 /**
  * A Project Management sub-module's own sidebar — Indent, RFQ, Purchase Orders, Manufacturing
- * Clearance, Inspections, Survey, MDCC, Dispatch Instructions, GRN, BOQ, Civil and Erection — the
- * way Daily Progress, Tower Progress, JMC and MVAC already have theirs.
+ * Clearance, Inspections, Survey, MDCC, Dispatch Instructions, GRN, BOQ and Project Controls — the
+ * way Daily Progress, Tower Progress, JMC and MVAC already have theirs. Supply, Civil and Erection
+ * have none (the user, 2026-12-24): their dashboards' tiles open the pages.
  *
  * The user's call (2026-12-16): no sidebar for Project Management as a whole; each sub-module gets
  * one listing its own pages instead of a hub of link cards — its dashboard, New, its register (and
  * the register's views, where they are pages of their own), one entry per configured approval
- * stage, the pages it works with, Settings and its approval workflow. Each sub-module's
- * `layout.tsx` mounts this with its key.
+ * stage, the pages it works with, and Settings (one entry: what is a card on the Settings page is
+ * not listed here as well). Each sub-module's `layout.tsx` mounts this with its key.
  *
  * Every entry answers to its own right, checked on the open project; links carry the project
  * (`?project=`). Pages render inside `PmInModuleShell`, so the PM kit drops its padding
@@ -19,15 +20,14 @@
  * `[data-pm-shell]` in `styles/module-shell.css`.
  */
 
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeft,
-  Building2,
   Calculator,
   CalendarClock,
-  CalendarDays,
   ClipboardCheck,
   ClipboardList,
   Compass,
@@ -37,26 +37,29 @@ import {
   FilePlus2,
   FileSearch,
   FileText,
+  Flag,
   GitMerge,
   GitPullRequestArrow,
   HardHat,
   Layers,
   LayoutDashboard,
+  LineChart,
   ListChecks,
   ListPlus,
   ListTree,
   PackageCheck,
+  MessageSquareWarning,
   PenLine,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
   ShoppingCart,
   Truck,
   UploadCloud,
-  Workflow,
   type LucideIcon,
 } from "lucide-react";
-import { doc, getDoc } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { WorkflowStep } from "@/lib/types";
+import { PmModuleDenied } from "@/components/project-management/pm-module-denied";
+import { useStageLinks, type StageWorkflow } from "@/components/project-management/workflow-stage-links";
 import { permissionModules } from "@/lib/permissions";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { PmProjectScopeContext } from "@/hooks/pm-project-scope-context";
@@ -80,12 +83,6 @@ import {
   INSPECTION_RESULT_WORKFLOW_DOC_ID,
 } from "@/lib/project-management-inspection-workflow";
 import { DEFAULT_SURVEY_STEPS, SURVEY_WORKFLOW_DOC_ID } from "@/lib/project-management-survey-workflow";
-import { DPR_BASE_PATH, DPR_PERMISSION_RESOURCE } from "@/lib/project-management-dpr";
-import { PM_JMC_BASE_PATH, PM_JMC_PERMISSION_RESOURCE } from "@/lib/jmc-module";
-import {
-  TOWER_PROGRESS_BASE_PATH,
-  TOWER_PROGRESS_PERMISSION_RESOURCE,
-} from "@/lib/project-management-tower-progress";
 
 const MODULE = "Project Management";
 const BASE = "/project-management";
@@ -95,6 +92,8 @@ const BASE = "/project-management";
 interface SubmodulePage {
   id: string;
   label: string;
+  /** What the phone's bar calls it, where the label would be cut. */
+  shortLabel?: string;
   /** Under the sub-module's own path (`new`), or a full path from the site root (`/project-management/jmc`). */
   path: string;
   icon: LucideIcon;
@@ -120,15 +119,13 @@ interface Submodule {
   alsoOpenedBy?: string[];
   pages: SubmodulePage[];
   /** The approval workflow whose stages are listed, if the sub-module has one. */
-  workflow?: { docId: string; defaults: WorkflowStep[] };
+  workflow?: StageWorkflow;
   /** Pages after the stages (Survey's Reports). */
   trailing?: SubmodulePage[];
   /** Pages of other sub-modules this one works with, under "Related". */
   related?: SubmodulePage[];
-  /** The sub-module's own Settings hub (and its approval workflow, when it has one). */
+  /** The sub-module's own Settings hub. */
   settings?: boolean;
-  /** Paths under the sub-module that bring their own sidebar (Erection's Tower Progress). */
-  ownShells?: string[];
 }
 
 const slugify = (text: string) =>
@@ -139,25 +136,6 @@ const slugify = (text: string) =>
     .replace(/--+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-const dailyProgress = (scope: string): SubmodulePage => ({
-  id: "dpr",
-  label: "Daily Progress",
-  path: DPR_BASE_PATH,
-  icon: CalendarDays,
-  action: "View",
-  resource: DPR_PERMISSION_RESOURCE,
-  query: { scope },
-});
-
-const jmc: SubmodulePage = {
-  id: "jmc",
-  label: "JMC",
-  path: PM_JMC_BASE_PATH,
-  icon: FileCheck2,
-  action: "View",
-  resource: PM_JMC_PERMISSION_RESOURCE,
-};
-
 export const PM_SUBMODULES = {
   indent: {
     title: "Indent",
@@ -166,14 +144,15 @@ export const PM_SUBMODULES = {
     segment: "indent",
     resource: "Indent",
     pages: [
-      { id: "new", label: "New indent", path: "new", icon: FilePlus2, action: "Add" },
-      { id: "register", label: "Indent register", path: "register", icon: ListChecks, action: "View" },
+      { id: "new", label: "New indent", shortLabel: "New", path: "new", icon: FilePlus2, action: "Add" },
+      { id: "register", label: "Indent register", shortLabel: "Register", path: "register", icon: ListChecks, action: "View" },
     ],
     workflow: { docId: INDENT_WORKFLOW_DOC_ID, defaults: DEFAULT_INDENT_STEPS },
     related: [
       {
         id: "requirement-planner",
         label: "Requirement planner",
+        shortLabel: "Planner",
         path: `${BASE}/requirement-planner`,
         icon: CalendarClock,
         action: "View",
@@ -189,8 +168,8 @@ export const PM_SUBMODULES = {
     segment: "rfq",
     resource: "RFQ",
     pages: [
-      { id: "new", label: "New RFQ", path: "new", icon: FilePlus2, action: "Add" },
-      { id: "register", label: "RFQ register", path: "register", icon: FileSearch, action: "View" },
+      { id: "new", label: "New RFQ", shortLabel: "New", path: "new", icon: FilePlus2, action: "Add" },
+      { id: "register", label: "RFQ register", shortLabel: "Register", path: "register", icon: FileSearch, action: "View" },
     ],
     workflow: { docId: RFQ_AWARD_WORKFLOW_DOC_ID, defaults: DEFAULT_RFQ_AWARD_STEPS },
     settings: true,
@@ -202,8 +181,8 @@ export const PM_SUBMODULES = {
     segment: "purchase-orders",
     resource: "Purchase Orders",
     pages: [
-      { id: "new", label: "New PO", path: "new", icon: FilePlus2, action: "Add" },
-      { id: "register", label: "PO register", path: "register", icon: ShoppingCart, action: "View" },
+      { id: "new", label: "New PO", shortLabel: "New", path: "new", icon: FilePlus2, action: "Add" },
+      { id: "register", label: "PO register", shortLabel: "Register", path: "register", icon: ShoppingCart, action: "View" },
     ],
     workflow: { docId: PO_ISSUE_WORKFLOW_DOC_ID, defaults: DEFAULT_PO_ISSUE_STEPS },
     settings: true,
@@ -215,8 +194,8 @@ export const PM_SUBMODULES = {
     segment: "manufacturing-clearance",
     resource: "Manufacturing Clearance",
     pages: [
-      { id: "new", label: "New MC", path: "new", icon: FilePlus2, action: "Add" },
-      { id: "register", label: "MC register", path: "documents", icon: Factory, action: "View" },
+      { id: "new", label: "New MC", shortLabel: "New", path: "new", icon: FilePlus2, action: "Add" },
+      { id: "register", label: "MC register", shortLabel: "Register", path: "documents", icon: Factory, action: "View" },
     ],
     workflow: { docId: MC_CLEARANCE_WORKFLOW_DOC_ID, defaults: DEFAULT_MC_CLEARANCE_STEPS },
     settings: true,
@@ -228,14 +207,15 @@ export const PM_SUBMODULES = {
     segment: "inspections",
     resource: "Inspections",
     pages: [
-      { id: "new", label: "New call", path: "new", icon: FilePlus2, action: "Request" },
-      { id: "register", label: "Inspection register", path: "calls", icon: ClipboardCheck, action: "View" },
+      { id: "new", label: "New call", shortLabel: "New", path: "new", icon: FilePlus2, action: "Request" },
+      { id: "register", label: "Inspection register", shortLabel: "Register", path: "calls", icon: ClipboardCheck, action: "View" },
     ],
     workflow: { docId: INSPECTION_RESULT_WORKFLOW_DOC_ID, defaults: DEFAULT_INSPECTION_RESULT_STEPS },
     related: [
       {
         id: "inspection-reports",
         label: "Inspection reports",
+        shortLabel: "Reports",
         path: `${BASE}/documents`,
         icon: FileText,
         action: "View",
@@ -252,8 +232,8 @@ export const PM_SUBMODULES = {
     segment: "survey",
     resource: "Survey",
     pages: [
-      { id: "record", label: "Record survey", path: "record", icon: PenLine, action: "Record" },
-      { id: "register", label: "Survey register", path: "log", icon: ListChecks, action: "View" },
+      { id: "record", label: "Record survey", shortLabel: "Record", path: "record", icon: PenLine, action: "Record" },
+      { id: "register", label: "Survey register", shortLabel: "Register", path: "log", icon: ListChecks, action: "View" },
     ],
     workflow: { docId: SURVEY_WORKFLOW_DOC_ID, defaults: DEFAULT_SURVEY_STEPS },
     trailing: [{ id: "reports", label: "Reports", path: "reports", icon: FileBarChart2, action: "View Reports" }],
@@ -266,8 +246,8 @@ export const PM_SUBMODULES = {
     segment: "mdcc",
     resource: "MDCC",
     pages: [
-      { id: "new", label: "New MDCC", path: "new", icon: FilePlus2, action: "Request" },
-      { id: "register", label: "MDCC register", path: "documents", icon: FileCheck2, action: "View" },
+      { id: "new", label: "New MDCC", shortLabel: "New", path: "new", icon: FilePlus2, action: "Request" },
+      { id: "register", label: "MDCC register", shortLabel: "Register", path: "documents", icon: FileCheck2, action: "View" },
     ],
   },
   "dispatch-instructions": {
@@ -277,8 +257,8 @@ export const PM_SUBMODULES = {
     segment: "dispatch-instructions",
     resource: "Dispatch Instructions",
     pages: [
-      { id: "new", label: "New instruction", path: "new", icon: FilePlus2, action: "Issue" },
-      { id: "register", label: "DI register", path: "documents", icon: Truck, action: "View" },
+      { id: "new", label: "New instruction", shortLabel: "New", path: "new", icon: FilePlus2, action: "Issue" },
+      { id: "register", label: "DI register", shortLabel: "Register", path: "documents", icon: Truck, action: "View" },
     ],
   },
   grn: {
@@ -288,8 +268,8 @@ export const PM_SUBMODULES = {
     segment: "grn",
     resource: "GRN",
     pages: [
-      { id: "new", label: "New GRN", path: "new", icon: FilePlus2, action: "Record" },
-      { id: "register", label: "GRN register", path: "documents", icon: PackageCheck, action: "View" },
+      { id: "new", label: "New GRN", shortLabel: "New", path: "new", icon: FilePlus2, action: "Record" },
+      { id: "register", label: "GRN register", shortLabel: "Register", path: "documents", icon: PackageCheck, action: "View" },
     ],
   },
   boq: {
@@ -300,97 +280,68 @@ export const PM_SUBMODULES = {
     resource: "BOQ",
     alsoOpenedBy: [`${MODULE}.Variation Orders`],
     pages: [
-      { id: "costing", label: "BOQ costing", path: "costing", icon: Calculator, action: "View" },
+      { id: "costing", label: "BOQ costing", shortLabel: "Costing", path: "costing", icon: Calculator, action: "View" },
       {
         id: "operational",
         label: "Operational BOQ",
+        shortLabel: "Tracking",
         path: "operational",
         icon: Layers,
         action: "View",
         pathFromProject: (projectName) => (projectName ? `operational/${slugify(projectName)}` : "operational"),
       },
-      { id: "breakdown", label: "Work breakdown", path: "breakdown", icon: ListTree, action: "Break Down" },
+      { id: "breakdown", label: "Work breakdown", shortLabel: "WBS", path: "breakdown", icon: ListTree, action: "Break Down" },
       {
         id: "variation-orders",
         label: "Variation orders",
+        shortLabel: "Variations",
         path: "variation-orders",
         icon: GitPullRequestArrow,
         action: "View",
         resource: `${MODULE}.Variation Orders`,
       },
-      { id: "import", label: "Import BOQ", path: "import", icon: UploadCloud, action: "Import" },
-      { id: "add", label: "Add BOQ items", path: "add", icon: ListPlus, action: "Add Manual" },
+      { id: "import", label: "Import BOQ", shortLabel: "Import", path: "import", icon: UploadCloud, action: "Import" },
+      { id: "add", label: "Add BOQ items", shortLabel: "Add items", path: "add", icon: ListPlus, action: "Add Manual" },
     ],
   },
-  civil: {
-    title: "Civil",
-    icon: Building2,
-    tone: "stone",
-    segment: "civil",
-    resource: "Civil",
-    pages: [{ id: "boq", label: "Civil BOQ", path: "boq", icon: ClipboardList, action: "View" }],
-    related: [dailyProgress("Civil"), jmc],
-  },
-  erection: {
-    title: "Erection",
-    icon: HardHat,
-    tone: "orange",
-    segment: "erection",
-    resource: "Erection",
-    alsoOpenedBy: [TOWER_PROGRESS_PERMISSION_RESOURCE],
+  controls: {
+    title: "Project Controls",
+    icon: ShieldCheck,
+    tone: "violet",
+    segment: "controls",
+    resource: "Project Controls",
+    alsoOpenedBy: [`${MODULE}.Baselines`, `${MODULE}.EVM`],
     pages: [
-      { id: "boq", label: "Erection BOQ", path: "boq", icon: ClipboardList, action: "View" },
-      { id: "work-packages", label: "Work packages", path: "work-packages", icon: Layers, action: "View" },
+      { id: "risks", label: "Risks", path: "risks", icon: AlertTriangle, action: "View" },
+      { id: "issues", label: "Issues", path: "issues", icon: MessageSquareWarning, action: "View" },
+      { id: "ncr", label: "Non-conformances", shortLabel: "NCRs", path: "ncr", icon: ShieldAlert, action: "View" },
+      { id: "safety", label: "Safety", path: "safety", icon: HardHat, action: "View" },
+      { id: "milestones", label: "Milestones", path: "milestones", icon: Flag, action: "View" },
+    ],
+    trailing: [
       {
-        id: "tower-progress",
-        label: "Tower Progress",
-        path: TOWER_PROGRESS_BASE_PATH,
-        icon: HardHat,
+        id: "baseline",
+        label: "Baseline",
+        path: "baseline",
+        icon: Layers,
         action: "View",
-        resource: TOWER_PROGRESS_PERMISSION_RESOURCE,
+        resource: `${MODULE}.Baselines`,
+      },
+      {
+        id: "earned-value",
+        label: "Earned value",
+        shortLabel: "EVM",
+        path: "earned-value",
+        icon: LineChart,
+        action: "View",
+        resource: `${MODULE}.EVM`,
       },
     ],
-    related: [dailyProgress("Erection"), jmc],
-    ownShells: [TOWER_PROGRESS_BASE_PATH],
+    settings: true,
   },
 } satisfies Record<string, Submodule>;
 
 export type PmSubmoduleKey = keyof typeof PM_SUBMODULES;
-
-/* ── Approval stages ────────────────────────────────────────────────────────────────────────── */
-
-type StageLink = { id: string; name: string };
-
-/** Workflow doc id → its stages. Read once per session, when the sub-module is first opened. */
-const stageCache = new Map<string, StageLink[]>();
-
-const toStages = (steps: unknown): StageLink[] =>
-  (Array.isArray(steps) ? (steps as WorkflowStep[]) : [])
-    .filter((step) => step && step.name)
-    .map((step, index) => ({ id: String(step.id || index + 1), name: String(step.name) }));
-
-function useWorkflowStages(workflow: Submodule["workflow"]): StageLink[] {
-  const [, setLoaded] = useState(0);
-  useEffect(() => {
-    if (!workflow || stageCache.has(workflow.docId)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const snapshot = await getDoc(doc(db, "workflows", workflow.docId));
-        // A workflow never saved runs on its defaults; one saved without stages has none (as the hubs read it).
-        stageCache.set(workflow.docId, toStages(snapshot.exists() ? snapshot.data()?.steps : workflow.defaults));
-      } catch (error) {
-        console.error("Could not load the approval stages for the sidebar:", error);
-        stageCache.set(workflow.docId, []);
-      }
-      if (!cancelled) setLoaded((count) => count + 1);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [workflow]);
-  return workflow ? stageCache.get(workflow.docId) ?? [] : [];
-}
 
 /* ── The open screen's rail ─────────────────────────────────────────────────────────────────── */
 
@@ -474,7 +425,7 @@ export function PmSubmoduleShell({ submodule: key, children }: { submodule: PmSu
   const scope = useContext(PmProjectScopeContext);
   const pathname = usePathname() ?? "";
   const { can, isLoading } = useAuthorization();
-  const stages = useWorkflowStages(config.workflow);
+  const stages = useStageLinks(config.workflow);
   // The open screen's own views and links (its `PmSidebar`), drawn here instead of on the page.
   const [rail, setRail] = useState<PmHostedRail | null>(null);
 
@@ -498,6 +449,7 @@ export function PmSubmoduleShell({ submodule: key, children }: { submodule: PmSu
       return {
         id: entry.id,
         label: entry.label,
+        shortLabel: entry.shortLabel,
         href: href(path, entry.query),
         icon: entry.icon,
         tone: config.tone,
@@ -533,23 +485,17 @@ export function PmSubmoduleShell({ submodule: key, children }: { submodule: PmSu
     if (config.trailing?.length) list.push({ id: "more", items: config.trailing.map(page) });
     if (config.related?.length) list.push({ id: "related", label: "Related", items: config.related.map(page) });
     if (config.settings) {
-      const canViewSettings = can("View Settings", resource);
       list.push({
         id: "setup",
         items: [
-          { id: "settings", label: "Settings", href: href("settings"), icon: Settings, tone: "slate", visible: canViewSettings },
-          ...(config.workflow
-            ? [
-                {
-                  id: "workflow",
-                  label: "Approval workflow",
-                  href: href("settings/workflow-configuration"),
-                  icon: Workflow,
-                  tone: "slate" as const,
-                  visible: canViewSettings,
-                },
-              ]
-            : []),
+          {
+            id: "settings",
+            label: "Settings",
+            href: href("settings"),
+            icon: Settings,
+            tone: "slate",
+            visible: can("View Settings", resource),
+          },
         ],
       });
     }
@@ -563,10 +509,7 @@ export function PmSubmoduleShell({ submodule: key, children }: { submodule: PmSu
     return actions.some((action) => can(action, name));
   });
 
-  // A page that brings its own sidebar (Tower Progress) renders alone, without this one around it.
-  if (config.ownShells?.some((shell) => pathname === shell || pathname.startsWith(`${shell}/`))) {
-    return <>{children}</>;
-  }
+  if (!isLoading && !allowed) return <PmModuleDenied title={config.title} icon={config.icon} />;
 
   return (
     <div data-pm-shell="">

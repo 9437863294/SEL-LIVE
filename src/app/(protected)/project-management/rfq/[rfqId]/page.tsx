@@ -1,966 +1,1224 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+/**
+ * One RFQ, from asking the vendors to ordering: who was asked and who has quoted, the quotes side by
+ * side, and the award.
+ *
+ * An award goes for approval first, and a draft purchase order is made when the last stage approves.
+ * An RFQ from before that workflow, or a company without stages, orders at once. Either way the
+ * confirmation says which it will be.
+ *
+ * One that nobody needs any more is closed with a reason. The page then says so and only shows what
+ * was quoted and awarded.
+ */
+
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import {
-  ArrowLeft,
-  CheckCircle2,
+  AlertTriangle,
+  Ban,
+  ChevronDown,
+  ChevronRight,
   FileSearch,
-  Loader2,
+  FileX2,
+  MoreHorizontal,
   Pencil,
-  Save,
+  Printer,
   Send,
-  ShieldAlert,
+  SquarePen,
   Trophy,
+  Users,
+  WandSparkles,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
 import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  serverTimestamp,
-  setDoc,
-} from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { Button } from "@/components/ui/button";
+  approvalResolvers,
+  assigneeNames,
+  handover,
+  personLine,
+} from "@/components/indent/approval-support";
+import { RegisterSkeleton } from "@/components/indent/register-skeleton";
+import { ACTIONS_COLUMN, CELL_LINK, ROW_DETAILS_FRAME } from "@/components/indent/table-parts";
+import { useProjectData } from "@/components/indent/use-project-data";
+import { WorkbookExportButton } from "@/components/indent/workbook-export-button";
+import { DprStat, DprStatStrip } from "@/components/project-management/dpr/reports-parts";
+import { PmLoadError, PmStateCard } from "@/components/project-management/pm-page-states";
 import {
-  PM_DIALOG,
   PmContent,
   PmDataList,
-  PmSectionHead,
+  PmEmptyState,
   PmShell,
   type PmListColumn,
 } from "@/components/project-management/pm-shell";
-import { cn } from "@/lib/utils";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  RFQ_COLLECTION,
-  RFQ_PERMISSION_RESOURCE,
-  RFQ_QUOTES_SUBCOLLECTION,
-  computeCashOutflow,
-  computeLandedCost,
-  formatCurrency,
-  formatDate,
-  formatQuantity,
-  toNumber,
-  type Rfq,
-  type RfqItem,
-  type RfqQuote,
-  type RfqStatus,
-} from "@/lib/rfq";
-import { VENDOR_COLLECTIONS } from "@/lib/vendor-management";
-import { useAuth } from "@/components/auth/AuthProvider";
-import type { WorkflowStep } from "@/lib/types";
-import { getAssigneeForStep, calculateDeadline } from "@/lib/workflow-utils";
-import {
-  createPurchaseOrdersForAwards,
-  type AwardGroup,
-} from "@/lib/project-management-rfq-awards";
-import { requestRfqAwardApproval } from "@/lib/project-management-rfq-award-entries";
-import {
-  DEFAULT_RFQ_AWARD_STEPS,
-  RFQ_AWARD_WORKFLOW_DOC_ID,
-  rfqAwardRequiresApproval,
-  type RfqLike,
-} from "@/lib/project-management-rfq-workflow";
-import { PageHeader } from "@/components/shared/page-header";
-import { TableCard } from "@/components/shared/table-card";
-import { StatusBadge } from "@/components/shared/status-badge";
 import { pmStatusTone } from "@/components/project-management/pm-status-tones";
-import { todayIso } from "@/lib/iso-date";
+import { useUnsavedGuard } from "@/components/project-management/use-unsaved-guard";
+import { AwardCell } from "@/components/rfq/award-cell";
+import { AwardDetails } from "@/components/rfq/award-details";
+import { AwardDialog, type AwardToConfirm } from "@/components/rfq/award-dialog";
+import { CloseRfqDialog } from "@/components/rfq/close-rfq-dialog";
+import {
+  loadAwardSteps,
+  loadRfq,
+  loadVendorContacts,
+  type RfqWithQuotes,
+  type VendorContact,
+} from "@/components/rfq/load-rfqs";
+import { QuoteComparison, type ComparisonShows } from "@/components/rfq/quote-comparison";
+import { QuoteDialog } from "@/components/rfq/quote-dialog";
+import { RfqAccessDenied, RfqProjectNotFound } from "@/components/rfq/rfq-page-shell";
+import { SendRfqDialog, type RfqSent } from "@/components/rfq/send-rfq-dialog";
+import { useProjectManagementRfqContext } from "@/components/rfq/use-rfq-host-context";
+import { PageHeader, SectionHeader } from "@/components/shared/page-header";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useToast } from "@/hooks/use-toast";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { logUserActivity } from "@/lib/activity-logger";
+import { formatIsoDate, todayIso } from "@/lib/iso-date";
+import { PO_PERMISSION_RESOURCE } from "@/lib/project-management-po-workflow";
+import { requestRfqAwardApproval } from "@/lib/project-management-rfq-award-entries";
+import { createPurchaseOrderForAward, type AwardGroup } from "@/lib/project-management-rfq-awards";
+import { canCloseRfq, isRfqEnded, itemsWithoutOrder, wentToVendors } from "@/lib/project-management-rfq-closing";
+import {
+  awardGroups,
+  checkAward,
+  lowestChoices,
+  vendorChoices,
+  type AwardChoices,
+  type ComparisonVendor,
+} from "@/lib/project-management-rfq-comparison";
+import { saveQuote } from "@/lib/project-management-rfq-entries";
+import {
+  awardedItems,
+  awardedValue,
+  awardsWithoutOrder,
+  isAwardInApproval,
+  purchaseOrdersOf,
+  quoteTimeLeft,
+  rfqItemRef,
+} from "@/lib/project-management-rfq-register";
+import { awardCautions, comparisonTerms, rankLabel } from "@/lib/project-management-rfq-terms";
+import {
+  RFQ_ACTIVITY_MODULE,
+  RFQ_PERMISSION_RESOURCE,
+  isTerminalRfqAwardStatus,
+  rfqAwardRequiresApproval,
+  type RfqAwardApproval,
+} from "@/lib/project-management-rfq-workflow";
+import { comparisonSheets } from "@/lib/project-management-rfq-workbook";
+import { endedLine, formatMoment } from "@/lib/project-management-supply-deadline";
+import { formatRate, formatRupees } from "@/lib/project-management-supply-money";
+import { formatQuantity } from "@/lib/quantity-format";
+import type { RfqItem, RfqQuote } from "@/lib/rfq";
+import type { WorkflowStep } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-type ProjectMapping = {
+interface DetailData {
+  /** Null when the RFQ no longer exists. */
+  found: RfqWithQuotes | null;
+  steps: WorkflowStep[];
+  today: string;
+}
+
+async function loadDetail(projectId: string, rfqId: string): Promise<DetailData> {
+  const [found, steps] = await Promise.all([loadRfq(projectId, rfqId), loadAwardSteps()]);
+  return { found, steps, today: todayIso() };
+}
+
+interface VendorRow {
   id: string;
-  projectName: string;
-  globalProjectId: string;
-  globalProjectName: string;
-};
+  name: string;
+  quote: RfqQuote | undefined;
+  /** Its place in the comparison, once its quote is in. */
+  compared: ComparisonVendor | undefined;
+  contact: VendorContact | undefined;
+}
 
-type QuoteForm = {
-  submittedDate: string;
-  paymentTerms: string;
-  deliveryTime: string;
-  validityDate: string;
-  remarks: string;
-  rates: Record<string, string>;
-  discountAmount: string;
-  packingForwardingAmount: string;
-  freightAmount: string;
-  insuranceAmount: string;
-  gstPct: string;
-};
+interface OrderRow {
+  id: string;
+  poNumber: string;
+  status: string;
+  vendorName: string;
+  itemCount: number;
+  amount: number;
+}
 
-const emptyQuoteForm = (rfqItems: RfqItem[]): QuoteForm => ({
-  submittedDate: "",
-  paymentTerms: "",
-  deliveryTime: "",
-  validityDate: "",
-  remarks: "",
-  rates: Object.fromEntries(rfqItems.map((item) => [item.rfqItemId, ""])),
-  discountAmount: "",
-  packingForwardingAmount: "",
-  freightAmount: "",
-  insuranceAmount: "",
-  gstPct: "",
-});
+type ItemRow = RfqItem & { id: string };
 
+const NO_CHOICES: AwardChoices = {};
+
+/** A dialog that is asked for by a click: the number makes each time a new one. */
+type Asked =
+  | { id: number; kind: "send"; isAgain: boolean; vendors: Array<{ id: string; name: string }> }
+  | { id: number; kind: "quote"; vendor: VendorRow }
+  | { id: number; kind: "award"; awards: AwardToConfirm[] }
+  | { id: number; kind: "close" };
 
 export default function RfqDetailPage() {
-  const { rfqId } = useParams() as { rfqId: string };
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
+  const rfqId = String(useParams()?.rfqId ?? "");
+  const search = useSearchParams();
+  const mappingId = search?.get("project") ?? "";
+  // A fresh page for each RFQ: the vendors chosen on one mean nothing on another.
+  return (
+    <RfqDetail
+      key={`${mappingId}/${rfqId}`}
+      mappingId={mappingId}
+      rfqId={rfqId}
+      // From "Save and send" on the new RFQ: the draft opens with the question who gets it.
+      opensToSend={search?.get("send") === "1"}
+    />
+  );
+}
+
+function RfqDetail({ mappingId, rfqId, opensToSend }: { mappingId: string; rfqId: string; opensToSend: boolean }) {
   const { toast } = useToast();
+  const { user, users } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { user } = useAuth();
+  const { context, notFound, failed, retry, projectName, globalProjectName } =
+    useProjectManagementRfqContext(mappingId);
+  const back = useBackNavigation(context.rfqHref("register"), { fallbackLabel: "Back to the RFQ register" });
 
   const canView = can("View", RFQ_PERMISSION_RESOURCE);
   const canSend = can("Send", RFQ_PERMISSION_RESOURCE);
   const canEnterQuote = can("Enter Quote", RFQ_PERMISSION_RESOURCE);
   const canAward = can("Award", RFQ_PERMISSION_RESOURCE);
+  const canClose = canAward || can("Delete", RFQ_PERMISSION_RESOURCE);
+  const canOpenOrders = can("View", PO_PERMISSION_RESOURCE);
+  const projectId = context.globalProjectId;
 
-  const [mapping, setMapping] = useState<ProjectMapping | null>(null);
-  const [rfq, setRfq] = useState<Rfq | null>(null);
-  const [quotes, setQuotes] = useState<RfqQuote[]>([]);
-  const [budgetPriceByBoqItemId, setBudgetPriceByBoqItemId] = useState<Map<string, number>>(new Map());
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSending, setIsSending] = useState(false);
-  const [isSavingQuote, setIsSavingQuote] = useState(false);
-  const [isAwarding, setIsAwarding] = useState(false);
+  const { data, error, isReloading, loadedAt, reload } = useProjectData(
+    !isAuthLoading && canView && projectId ? `${projectId}/${rfqId}` : "",
+    () => loadDetail(projectId, rfqId),
+  );
+  const found = data?.found ?? null;
+  const rfq = found?.rfq;
+  const comparison = found?.comparison;
+  const isEnded = isRfqEnded(rfq?.status);
 
-  const [quoteDialogVendorId, setQuoteDialogVendorId] = useState<string | null>(null);
-  const [quoteForm, setQuoteForm] = useState<QuoteForm>(emptyQuoteForm([]));
-  const [awardSelections, setAwardSelections] = useState<Record<string, string>>({});
-  /** Award approval stages, if this project has configured any. */
-  const [awardSteps, setAwardSteps] = useState<WorkflowStep[]>([]);
-
-  const loadRfq = useCallback(async () => {
-    if (!mappingId || !rfqId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const mappingSnapshot = await getDoc(doc(db, "projectManagementProjects", mappingId));
-      if (!mappingSnapshot.exists()) throw new Error("Project mapping not found");
-      const mappingData = { id: mappingSnapshot.id, ...mappingSnapshot.data() } as ProjectMapping;
-      if (!mappingData.globalProjectId) throw new Error("Global project is not mapped");
-      setMapping(mappingData);
-
-      const rfqSnapshot = await getDoc(doc(db, "projects", mappingData.globalProjectId, RFQ_COLLECTION, rfqId));
-      if (!rfqSnapshot.exists()) {
-        setRfq(null);
-        return;
-      }
-      const rfqData = { id: rfqSnapshot.id, ...rfqSnapshot.data() } as Rfq;
-      setRfq(rfqData);
-
-      const [quotesSnapshot, boqSnapshot, workflowSnapshot] = await Promise.all([
-        getDocs(collection(db, "projects", mappingData.globalProjectId, RFQ_COLLECTION, rfqId, RFQ_QUOTES_SUBCOLLECTION)),
-        getDocs(collection(db, "projects", mappingData.globalProjectId, "boqItems")),
-        getDoc(doc(db, "workflows", RFQ_AWARD_WORKFLOW_DOC_ID)),
-      ]);
-      setQuotes(quotesSnapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as RfqQuote));
-
-      const rawAwardSteps = workflowSnapshot.exists()
-        ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-        : DEFAULT_RFQ_AWARD_STEPS;
-      setAwardSteps(
-        (Array.isArray(rawAwardSteps) ? rawAwardSteps : [])
-          .filter((step) => step && step.name)
-          .map((step, index) => ({ ...step, id: String(step.id || index + 1) })),
-      );
-      setBudgetPriceByBoqItemId(
-        new Map(boqSnapshot.docs.map((d) => [d.id, toNumber((d.data() as Record<string, unknown>)["Budget Price"])])),
-      );
-
-      setAwardSelections(
-        Object.fromEntries(rfqData.items.map((item) => [item.rfqItemId, item.awardedVendorId ?? ""])),
-      );
-    } catch (error) {
-      console.error("Failed to load RFQ:", error);
-      toast({ title: "Unable to load RFQ", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [mappingId, rfqId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || !canView) {
-      setIsLoading(false);
-      return;
-    }
-    void loadRfq();
-  }, [canView, isAuthLoading, loadRfq]);
-
-  const receivedQuotes = useMemo(() => quotes.filter((q) => q.status === "Received"), [quotes]);
-
-  const bestRatePerItem = useMemo(() => {
-    const map = new Map<string, number>();
-    if (!rfq) return map;
-    rfq.items.forEach((item) => {
-      const rates = receivedQuotes
-        .map((q) => q.items.find((qi) => qi.rfqItemId === item.rfqItemId)?.rate)
-        .filter((rate): rate is number => typeof rate === "number");
-      if (rates.length) map.set(item.rfqItemId, Math.min(...rates));
-    });
-    return map;
-  }, [rfq, receivedQuotes]);
-
-  // What this package would cost at BOQ rates — the benchmark a normalised quote is judged
-  // against, shown alongside every vendor so a rate escalation is visible before award.
-  const boqBenchmarkValue = useMemo(() => {
-    if (!rfq) return 0;
-    return rfq.items.reduce((sum, item) => sum + item.qty * (budgetPriceByBoqItemId.get(item.boqItemId) ?? 0), 0);
-  }, [rfq, budgetPriceByBoqItemId]);
-
-  const landedCostByVendor = useMemo(() => {
-    const map = new Map<string, number>();
-    receivedQuotes.forEach((quote) => map.set(quote.vendorId, quote.landedCost ?? computeLandedCost(quote)));
-    return map;
-  }, [receivedQuotes]);
-
-  const bestLandedCost = useMemo(() => {
-    const values = Array.from(landedCostByVendor.values());
-    return values.length ? Math.min(...values) : undefined;
-  }, [landedCostByVendor]);
-
-  const handleSendToVendors = async () => {
-    if (!mapping || !rfq) return;
-    setIsSending(true);
-    try {
-      const vendorsForEmail = await Promise.all(
-        rfq.vendorIds.map(async (vendorId, index) => {
-          const vendorSnapshot = await getDoc(doc(db, VENDOR_COLLECTIONS.vendors, vendorId));
-          return {
-            vendorId,
-            name: rfq.vendorNames?.[index] ?? vendorSnapshot.data()?.vendorName ?? "Vendor",
-            email: vendorSnapshot.data()?.email as string | undefined,
-          };
-        }),
-      );
-
-      const response = await fetch("/api/rfq/send", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          // The route sends company-letterhead mail, so it checks who is asking.
-          Authorization: `Bearer ${await auth.currentUser?.getIdToken()}`,
-        },
-        body: JSON.stringify({
-          rfqNumber: rfq.rfqNumber,
-          rfqDate: rfq.rfqDate,
-          dueDate: rfq.dueDate,
-          projectName: mapping.globalProjectName,
-          // RFQ Send is checked on this project, so a per-project grant counts.
-          globalProjectId: mapping.globalProjectId,
-          remarks: rfq.remarks,
-          items: rfq.items.map((item) => ({ description: item.description, unit: item.unit, qty: item.qty })),
-          vendors: vendorsForEmail,
-        }),
-      });
-      const result = await response.json();
-      const succeeded = (result.results ?? []).filter((r: { success: boolean }) => r.success).length;
-
-      await setDoc(
-        doc(db, "projects", mapping.globalProjectId, RFQ_COLLECTION, rfq.id),
-        { status: "Sent" satisfies RfqStatus, updatedAt: serverTimestamp() },
-        { merge: true },
-      );
-      toast({ title: "RFQ sent", description: `Emailed ${succeeded} of ${vendorsForEmail.length} vendor(s).` });
-      await loadRfq();
-    } catch (error) {
-      console.error("Failed to send RFQ:", error);
-      toast({ title: "Unable to send RFQ", variant: "destructive" });
-    } finally {
-      setIsSending(false);
-    }
-  };
-
-  const openQuoteDialog = (vendorId: string) => {
-    if (!rfq) return;
-    const existing = quotes.find((q) => q.vendorId === vendorId);
-    if (existing && existing.status === "Received") {
-      setQuoteForm({
-        submittedDate: existing.submittedDate ?? "",
-        paymentTerms: existing.paymentTerms ?? "",
-        deliveryTime: existing.deliveryTime ?? "",
-        validityDate: existing.validityDate ?? "",
-        remarks: existing.remarks ?? "",
-        rates: Object.fromEntries(
-          rfq.items.map((item) => [
-            item.rfqItemId,
-            String(existing.items.find((qi) => qi.rfqItemId === item.rfqItemId)?.rate ?? ""),
-          ]),
-        ),
-        discountAmount: existing.discountAmount != null ? String(existing.discountAmount) : "",
-        packingForwardingAmount: existing.packingForwardingAmount != null ? String(existing.packingForwardingAmount) : "",
-        freightAmount: existing.freightAmount != null ? String(existing.freightAmount) : "",
-        insuranceAmount: existing.insuranceAmount != null ? String(existing.insuranceAmount) : "",
-        gstPct: existing.gstPct != null ? String(existing.gstPct) : "",
-      });
-    } else {
-      setQuoteForm({ ...emptyQuoteForm(rfq.items), submittedDate: todayIso() });
-    }
-    setQuoteDialogVendorId(vendorId);
-  };
-
-  const quoteFormPreview = useMemo(() => {
-    const basicTotal = rfq
-      ? rfq.items.reduce((sum, item) => sum + toNumber(quoteForm.rates[item.rfqItemId]) * item.qty, 0)
-      : 0;
-    const landedCost = computeLandedCost({
-      totalAmount: basicTotal,
-      discountAmount: toNumber(quoteForm.discountAmount),
-      packingForwardingAmount: toNumber(quoteForm.packingForwardingAmount),
-      freightAmount: toNumber(quoteForm.freightAmount),
-      insuranceAmount: toNumber(quoteForm.insuranceAmount),
-    });
-    const cashOutflowInclGst = computeCashOutflow(landedCost, toNumber(quoteForm.gstPct));
-    return { basicTotal, landedCost, cashOutflowInclGst };
-  }, [rfq, quoteForm]);
-
-  const handleSaveQuote = async () => {
-    if (!mapping || !rfq || !quoteDialogVendorId) return;
-    const vendorName = quotes.find((q) => q.vendorId === quoteDialogVendorId)?.vendorName
-      ?? rfq.vendorNames[rfq.vendorIds.indexOf(quoteDialogVendorId)]
-      ?? "Vendor";
-
-    const items = rfq.items.map((item) => {
-      const rate = toNumber(quoteForm.rates[item.rfqItemId]);
-      return { rfqItemId: item.rfqItemId, rate, amount: Math.round(rate * item.qty * 100) / 100 };
-    });
-    const totalAmount = items.reduce((sum, item) => sum + item.amount, 0);
-
-    if (!items.some((item) => item.rate > 0)) {
-      toast({ title: "Enter at least one item rate", variant: "destructive" });
-      return;
-    }
-
-    const discountAmount = toNumber(quoteForm.discountAmount);
-    const packingForwardingAmount = toNumber(quoteForm.packingForwardingAmount);
-    const freightAmount = toNumber(quoteForm.freightAmount);
-    const insuranceAmount = toNumber(quoteForm.insuranceAmount);
-    const gstPct = toNumber(quoteForm.gstPct);
-    const landedCost = computeLandedCost({ totalAmount, discountAmount, packingForwardingAmount, freightAmount, insuranceAmount });
-    const cashOutflowInclGst = computeCashOutflow(landedCost, gstPct);
-
-    setIsSavingQuote(true);
-    try {
-      await setDoc(
-        doc(db, "projects", mapping.globalProjectId, RFQ_COLLECTION, rfq.id, RFQ_QUOTES_SUBCOLLECTION, quoteDialogVendorId),
-        {
-          vendorId: quoteDialogVendorId,
-          vendorName,
-          status: "Received",
-          submittedDate: quoteForm.submittedDate,
-          paymentTerms: quoteForm.paymentTerms.trim(),
-          deliveryTime: quoteForm.deliveryTime.trim(),
-          validityDate: quoteForm.validityDate,
-          remarks: quoteForm.remarks.trim(),
-          items,
-          totalAmount,
-          discountAmount,
-          packingForwardingAmount,
-          freightAmount,
-          insuranceAmount,
-          gstPct,
-          landedCost,
-          cashOutflowInclGst,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-      toast({ title: "Quote saved" });
-      setQuoteDialogVendorId(null);
-      await loadRfq();
-    } catch (error) {
-      console.error("Failed to save quote:", error);
-      toast({ title: "Unable to save quote", variant: "destructive" });
-    } finally {
-      setIsSavingQuote(false);
-    }
-  };
-
-  const handleConfirmAwards = async () => {
-    if (!mapping || !rfq) return;
-
-    const itemsToProcess = rfq.items.filter((item) => {
-      const selectedVendorId = awardSelections[item.rfqItemId];
-      return selectedVendorId && !item.poId;
-    });
-    if (!itemsToProcess.length) {
-      toast({ title: "No new item awards to confirm", variant: "destructive" });
-      return;
-    }
-
-    setIsAwarding(true);
-    try {
-      const byVendor = new Map<string, RfqItem[]>();
-      itemsToProcess.forEach((item) => {
-        const vendorId = awardSelections[item.rfqItemId];
-        byVendor.set(vendorId, [...(byVendor.get(vendorId) ?? []), item]);
-      });
-
-      // Build each vendor's award once, with rates resolved from their quote. The same shape feeds
-      // both paths below, so an approved award produces exactly the PO a direct award would.
-      const groups: AwardGroup[] = [];
-      for (const [vendorId, items] of byVendor.entries()) {
-        const quote = quotes.find((q) => q.vendorId === vendorId);
-        if (!quote) continue;
-        groups.push({
-          vendorId,
-          vendorName: quote.vendorName,
-          items: items.map((item) => {
-            const quoteItem = quote.items.find((qi) => qi.rfqItemId === item.rfqItemId);
-            const rate = quoteItem?.rate ?? 0;
-            return {
-              rfqItemId: item.rfqItemId,
-              description: item.description,
-              unit: item.unit,
-              qty: item.qty,
-              rate,
-              amount: Math.round(rate * item.qty * 100) / 100,
-              sourceIndentId: item.sourceIndentId,
-              sourceIndentNumber: item.sourceIndentNumber,
-              boqItemId: item.boqItemId,
-            };
-          }),
-        });
-      }
-
-      if (!rfqAwardRequiresApproval(rfq as RfqLike, awardSteps)) {
-        // Legacy RFQ, or no workflow configured — award directly, as this screen always did.
-        const { poCount, itemCount } = await createPurchaseOrdersForAwards({
-          globalProjectId: mapping.globalProjectId,
-          projectMappingId: mapping.id,
-          projectManagementProjectName: mapping.projectName,
-          globalProjectName: mapping.globalProjectName,
-          rfq: { id: rfq.id, rfqNumber: rfq.rfqNumber, rfqDate: rfq.rfqDate },
-          groups,
-        });
-        toast({ title: `Awarded ${itemCount} item(s) across ${poCount} purchase order(s)` });
-        await loadRfq();
-        return;
-      }
-
-      if (!user) throw new Error("You must be signed in to request an award approval.");
-
-      // One approval request per vendor: they are separate decisions, and a reviewer may well
-      // approve one vendor's award and send another back.
-      for (const group of groups) {
-        const groupTotal = group.items.reduce((sum, item) => sum + item.amount, 0);
-        await requestRfqAwardApproval({
-          globalProjectId: mapping.globalProjectId,
-          mappingId,
-          rfq: { id: rfq.id, rfqNumber: rfq.rfqNumber, rfqDate: rfq.rfqDate },
-          vendorId: group.vendorId,
-          vendorName: group.vendorName,
-          items: group.items.map((item) => ({
-            rfqItemId: item.rfqItemId,
-            boqItemId: item.boqItemId,
-            boqSlNo:
-              rfq.items.find((rfqItem) => rfqItem.rfqItemId === item.rfqItemId)?.boqSlNo ?? "",
-            description: item.description,
-            unit: item.unit,
-            qty: item.qty,
-            rate: item.rate,
-            amount: item.amount,
-            sourceIndentId: item.sourceIndentId,
-            sourceIndentNumber: item.sourceIndentNumber,
-          })),
-          // Snapshotted so a reviewer can see whether this was the cheapest option without
-          // re-opening the RFQ and re-deriving it.
-          lowestLandedCost: bestLandedCost,
-          steps: awardSteps,
-          requestedBy: { id: user.id, name: user.name },
-          resolveAssignees: (step) =>
-            getAssigneeForStep(step, {
-              projectId: mapping.globalProjectId,
-              departmentId: "",
-              amount: groupTotal,
-            }),
-          resolveDeadline: async (step) => {
-            try {
-              return await calculateDeadline(new Date(), step.tat);
-            } catch {
-              return null;
-            }
-          },
-        });
-      }
-
-      toast({
-        title: `${groups.length} award request${groups.length === 1 ? "" : "s"} sent for approval`,
-        description: `Routed to ${awardSteps[0]?.name ?? "review"}. The purchase order is raised once approved.`,
-      });
-      await loadRfq();
-    } catch (error) {
-      console.error("Failed to confirm awards:", error);
-      toast({
-        title: "Unable to confirm awards",
-        description: error instanceof Error ? error.message : undefined,
-        variant: "destructive",
-      });
-    } finally {
-      setIsAwarding(false);
-    }
-  };
-
-  const generatedPoIds = useMemo(
-    () => Array.from(new Set((rfq?.items ?? []).map((item) => item.poId).filter((id): id is string => Boolean(id)))),
-    [rfq],
+  const invited = useMemo(() => {
+    if (!found) return [];
+    const names = new Map(found.quotes.map((quote) => [quote.vendorId, quote.vendorName]));
+    const ids = new Set([...found.rfq.vendorIds, ...found.quotes.map((quote) => quote.vendorId)]);
+    return [...ids].map((id, index) => ({
+      id,
+      name: names.get(id) || found.rfq.vendorNames[index] || "Vendor",
+    }));
+  }, [found]);
+  // Only to help reach the vendors: without vendor rights the page is the same, less the contacts.
+  const { data: contacts } = useProjectData(invited.map((vendor) => vendor.id).join(","), () =>
+    loadVendorContacts(invited),
   );
 
-  if (isAuthLoading || isLoading) {
+  const [shows, setShows] = useState<ComparisonShows>("rate");
+  const [picked, setPicked] = useState<AwardChoices>(NO_CHOICES);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set());
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const nextId = (asked?.id ?? 0) + 1;
+
+  /** Requests on their way through approval, by RFQ item. */
+  const waitingFor = useMemo(() => {
+    const byItem = new Map<string, RfqAwardApproval>();
+    for (const award of found?.awards.filter(isAwardInApproval) ?? []) {
+      award.items.forEach((item) => byItem.set(item.rfqItemId, award));
+    }
+    return byItem;
+  }, [found]);
+
+  /** The choices that can still be made: not for an item ordered since, nor a vendor whose rate has gone. */
+  const chosen = useMemo(() => {
+    const result: Record<string, string> = {};
+    for (const line of comparison?.lines ?? []) {
+      if (line.item.poId) continue;
+      const vendorId = picked[line.item.rfqItemId] ?? line.item.awardedVendorId ?? "";
+      const position = comparison?.vendors.findIndex((vendor) => vendor.vendorId === vendorId) ?? -1;
+      if (line.cells[position]) result[line.item.rfqItemId] = vendorId;
+    }
+    return result;
+  }, [comparison, picked]);
+  const groups = useMemo(
+    () => (found ? awardGroups(found.rfq.items, found.quotes, chosen) : []),
+    [found, chosen],
+  );
+  const chosenItems = groups.reduce((sum, group) => sum + group.items.length, 0);
+  const chosenValue = groups.reduce(
+    (sum, group) => sum + group.items.reduce((total, item) => total + item.amount, 0),
+    0,
+  );
+  useUnsavedGuard(Object.keys(picked).length > 0 && chosenItems > 0 && !isEnded);
+
+  const terms = useMemo(
+    () => (comparison && data ? comparisonTerms(comparison, data.today) : []),
+    [comparison, data],
+  );
+
+  const log = (action: string, details: Record<string, unknown>) => {
+    if (!user || !rfq) return;
+    void logUserActivity({
+      userId: user.id,
+      userName: user.name,
+      userEmail: user.email,
+      module: RFQ_ACTIVITY_MODULE,
+      action,
+      recordId: rfq.id,
+      recordRef: rfq.rfqNumber,
+      details: { project: projectName, rfqNumber: rfq.rfqNumber, ...details },
+    });
+  };
+
+  if (!isAuthLoading && !canView) {
+    return <RfqAccessDenied description="You do not have permission to view RFQs. Ask an administrator to give you access." />;
+  }
+  if (notFound && !failed) {
+    return <RfqProjectNotFound description="Choose a project to see its RFQs." href="/project-management" />;
+  }
+
+  const header = (actions?: React.ReactNode) => (
+    <PageHeader
+      sticky
+      title={rfq?.rfqNumber ?? "RFQ"}
+      icon={FileSearch}
+      breadcrumbs={[
+        { label: projectName || "Project", href: `/project-management?project=${encodeURIComponent(mappingId)}` },
+        { label: "RFQ", href: context.rfqHref() },
+      ]}
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+      badge={rfq ? <StatusBadge status={rfq.status} tone={pmStatusTone(rfq.status)} /> : undefined}
+      actions={actions}
+    />
+  );
+
+  const loadError =
+    failed || error ? (
+      <PmLoadError
+        message={`The RFQ could not be ${data ? "refreshed" : "loaded"}. ${error || "Check the internet and try again."}`}
+        onRetry={failed ? retry : reload}
+        retrying={isReloading}
+      />
+    ) : null;
+
+  if (!data || !found || !rfq || !comparison) {
     return (
-      <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
-        <Skeleton className="h-9 w-64" />
-        <Skeleton className="h-64 w-full" />
-      </main>
+      <PmShell>
+        {header()}
+        <PmContent className="space-y-4">
+          {loadError}
+          {data ? (
+            <PmStateCard
+              icon={FileX2}
+              title="This RFQ does not exist"
+              text="It may have been deleted, or the link belongs to another project."
+              action={
+                <Button asChild>
+                  <Link href={context.rfqHref("register")}>Open the register</Link>
+                </Button>
+              }
+            />
+          ) : loadError ? null : (
+            <RegisterSkeleton rows={5} />
+          )}
+        </PmContent>
+      </PmShell>
     );
   }
 
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view RFQs.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
+  const { quotes, awards, orders } = found;
+  const { steps, today } = data;
+  const needsApproval = rfqAwardRequiresApproval(rfq, steps);
+  const firstStage = needsApproval ? (steps[0]?.name ?? "") : "";
+  const open = itemsWithoutOrder(rfq.items);
+  const lowest = comparison.vendors.find((vendor) => vendor.rank === 1);
+  const timeLeft = comparison.awaiting.length ? quoteTimeLeft(rfq, today) : null;
+  const indentsOf = (items: readonly RfqItem[]) => [
+    ...new Set(items.map((item) => item.sourceIndentId).filter(Boolean)),
+  ];
+  const indentCount = indentsOf(rfq.items).length;
+  const openIndents = indentsOf(open);
+  /** Nobody is waited for any more once it has ended, or everything on it is ordered. */
+  const isQuoting = !isEnded && open.length > 0;
+  const orderHref = (poId: string) =>
+    `/project-management/purchase-orders/${encodeURIComponent(poId)}?project=${encodeURIComponent(mappingId)}`;
+  const printHref = (sheet: "enquiry" | "comparison") => `${context.rfqHref(`${rfq.id}/print`)}&sheet=${sheet}`;
 
-  if (!rfq || !mapping) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>RFQ not found</CardTitle>
-            <CardDescription>This RFQ may have been deleted, or the project link is invalid.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button asChild><Link href={`/project-management/rfq?project=${encodeURIComponent(mappingId)}`}>Back to RFQs</Link></Button>
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
+  const vendorRows: VendorRow[] = invited.map((vendor) => ({
+    ...vendor,
+    quote: quotes.find((quote) => quote.vendorId === vendor.id),
+    compared: comparison.vendors.find((entry) => entry.vendorId === vendor.id),
+    contact: contacts?.find((contact) => contact.id === vendor.id),
+  }));
+  const orderRows: OrderRow[] = purchaseOrdersOf(rfq).map(({ poId, ...order }) => ({
+    ...order,
+    id: poId,
+    poNumber: orders.get(poId)?.poNumber || "Purchase order",
+    status: orders.get(poId)?.status ?? "",
+  }));
 
-  const itemColumns: PmListColumn<RfqItem & { id: string }>[] = [
-    { header: "BOQ SL No", cell: (item) => item.boqSlNo || "—" },
+  const withoutOrder = awardsWithoutOrder(awards, [rfq]);
+  const sentBack = isEnded ? [] : awards.filter((award) => award.status === "Needs Correction");
+
+  const choose = (rfqItemId: string, vendorId: string) =>
+    setPicked((current) => ({ ...current, [rfqItemId]: vendorId }));
+  /** Fills in every open item at once, leaving alone the ones already waiting for approval. */
+  const chooseAll = (choices: AwardChoices) =>
+    setPicked(
+      Object.fromEntries(
+        open.map(({ rfqItemId }) => [rfqItemId, waitingFor.has(rfqItemId) ? "" : (choices[rfqItemId] ?? "")]),
+      ),
+    );
+
+  const askToAward = () => {
+    const toConfirm = groups.map((group): AwardToConfirm => {
+      const waiting = group.items.filter((item) => waitingFor.has(item.rfqItemId)).length;
+      const warnings = awardCautions({ vendorId: group.vendorId, items: group.items, quotes, today });
+      if (waiting) {
+        warnings.push(
+          `${waiting === 1 ? "1 item is" : `${waiting} items are`} already waiting for approval in another request. Only the one approved first gets a purchase order.`,
+        );
+      }
+      return { group, warnings, isAboveLowest: checkAward(group.items, quotes).itemsAboveLowest > 0 };
+    });
+    setAsked({ id: nextId, kind: "award", awards: toConfirm });
+  };
+
+  const award = async (group: AwardGroup, note: string) => {
+    if (!user) throw new Error("You have been signed out. Sign in again, then retry.");
+    const amount = group.items.reduce((sum, item) => sum + item.amount, 0);
+    const reference = { id: rfq.id, rfqNumber: rfq.rfqNumber, rfqDate: rfq.rfqDate };
+    const actor = { id: user.id, name: user.name ?? "" };
+    if (needsApproval) {
+      const slNoOf = new Map(rfq.items.map((item) => [item.rfqItemId, item.boqSlNo]));
+      const resolvers = approvalResolvers(projectId, amount);
+      await requestRfqAwardApproval({
+        globalProjectId: projectId,
+        mappingId,
+        rfq: reference,
+        vendorId: group.vendorId,
+        vendorName: group.vendorName,
+        items: group.items.map((item) => ({ ...item, boqSlNo: slNoOf.get(item.rfqItemId) ?? "" })),
+        quoteTerms: group.terms,
+        // Kept with the request, so a reviewer can see it without the quotes as they were.
+        lowestLandedCost: comparison.lowestLandedCost ?? undefined,
+        note,
+        steps,
+        requestedBy: actor,
+        ...resolvers,
+      });
+      const next = handover(firstStage, resolvers.assigned(), users);
+      toast({
+        title: next.hasNobody ? "Sent, but nobody is set to approve it" : "Award sent for approval",
+        description: `${group.vendorName}: ${next.text}`,
+        variant: next.hasNobody ? "destructive" : undefined,
+      });
+    } else {
+      const order = await createPurchaseOrderForAward({
+        globalProjectId: projectId,
+        projectMappingId: mappingId,
+        projectManagementProjectName: projectName,
+        globalProjectName,
+        rfq: reference,
+        group,
+        actor,
+      });
+      toast({ title: "Draft purchase order created", description: `${order.poNumber} for ${group.vendorName}.` });
+    }
+    log(needsApproval ? "Request RFQ Award Approval" : "Award RFQ", {
+      vendor: group.vendorName,
+      items: group.items.length,
+      totalAmount: amount,
+    });
+    const done = new Set(group.items.map((item) => item.rfqItemId));
+    setPicked((current) => Object.fromEntries(Object.entries(current).filter(([rfqItemId]) => !done.has(rfqItemId))));
+  };
+
+  const finishSending = (outcome: RfqSent) => {
+    toast({
+      title: outcome.title,
+      description: outcome.description,
+      variant: outcome.needsAttention ? "destructive" : undefined,
+    });
+    log("Send RFQ", { vendorsEmailed: outcome.emailed });
+    reload();
+  };
+
+  const toggle = (id: string) =>
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const vendorColumns: PmListColumn<VendorRow>[] = [
     {
-      header: "Description",
-      className: "max-w-sm truncate",
+      header: "Vendor",
       mobile: "title",
-      cell: (item) => <span title={item.description}>{item.description}</span>,
+      className: "min-w-[12rem]",
+      cell: (vendor) => <span className="break-words font-medium">{vendor.name}</span>,
     },
-    { header: "Qty", cell: (item) => <>{formatQuantity(item.qty)} {item.unit}</> },
-    { header: "Source Indent", cell: (item) => item.sourceIndentNumber },
     {
-      header: "Awarded To",
-      // A sub-line under the description on a phone: vendor and amount do not fit a half-width
-      // detail cell without truncating.
-      mobile: "title",
-      cell: (item) =>
-        item.awardedVendorName ? (
-          <span className="inline-flex items-center gap-1 text-emerald-700">
-            <Trophy className="h-3.5 w-3.5 shrink-0" /> {item.awardedVendorName} · {formatCurrency(item.awardedAmount ?? 0)}
-          </span>
-        ) : "—",
+      header: "Quote",
+      mobile: "aside",
+      cell: (vendor) =>
+        vendor.compared ? (
+          <StatusBadge tone="success">Received</StatusBadge>
+        ) : !wentToVendors(rfq) ? (
+          <StatusBadge tone="neutral">{isEnded ? "Not asked" : "Not asked yet"}</StatusBadge>
+        ) : !isQuoting ? (
+          <StatusBadge tone="neutral">No quote</StatusBadge>
+        ) : timeLeft?.isLate ? (
+          <StatusBadge tone="danger">Late</StatusBadge>
+        ) : (
+          <StatusBadge tone="warning">Waiting</StatusBadge>
+        ),
     },
+    {
+      header: "Position",
+      className: "whitespace-nowrap",
+      cell: (vendor) => (vendor.compared ? rankLabel(comparison, vendor.compared) : "—"),
+    },
+    {
+      header: "Landed cost",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (vendor) => (vendor.compared ? formatRupees(vendor.compared.landedCost) : "—"),
+    },
+    {
+      header: "Quote date",
+      className: "hidden whitespace-nowrap xl:table-cell",
+      cell: (vendor) => (vendor.compared ? formatIsoDate(vendor.quote?.submittedDate) : "—"),
+    },
+    {
+      header: "Contact",
+      className: "hidden 2xl:table-cell",
+      cell: (vendor) => vendor.contact?.contactPerson || "—",
+    },
+    {
+      header: "Phone",
+      className: "hidden whitespace-nowrap 2xl:table-cell",
+      cell: (vendor) =>
+        vendor.contact?.phone ? (
+          <a href={`tel:${vendor.contact.phone.replace(/[^\d+]/g, "")}`} className="text-primary hover:underline">
+            {vendor.contact.phone}
+          </a>
+        ) : (
+          "—"
+        ),
+    },
+    {
+      header: "Email",
+      className: "hidden xl:table-cell",
+      cell: (vendor) =>
+        vendor.contact?.email ? (
+          <a
+            href={`mailto:${vendor.contact.email}`}
+            className="block max-w-[11rem] truncate text-primary hover:underline"
+            title={vendor.contact.email}
+          >
+            {vendor.contact.email}
+          </a>
+        ) : (
+          "—"
+        ),
+    },
+    ...(canEnterQuote && !isEnded
+      ? [
+          {
+            header: "Actions",
+            className: ACTIONS_COLUMN,
+            mobile: "footer" as const,
+            cell: (vendor: VendorRow) => (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="sm:h-8"
+                aria-label={`${vendor.compared ? "Edit" : "Enter"} the quote from ${vendor.name}`}
+                onClick={() => setAsked({ id: nextId, kind: "quote", vendor })}
+              >
+                {vendor.compared ? (
+                  <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <SquarePen className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {vendor.compared ? "Edit quote" : "Enter quote"}
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ];
 
-  // Rate-entry rows of the quote dialog — the item as the headline, the rate input as a detail.
-  const quoteItemColumns: PmListColumn<RfqItem & { id: string }>[] = [
+  const itemColumns: PmListColumn<ItemRow>[] = [
+    { header: "BOQ SL No", className: "whitespace-nowrap", cell: (item) => rfqItemRef(item) },
     {
-      header: "Item",
-      className: "max-w-xs truncate",
+      header: "Description",
       mobile: "title",
-      cell: (item) => <span title={item.description}>{item.description}</span>,
-    },
-    { header: "Qty", className: "whitespace-nowrap", cell: (item) => <>{formatQuantity(item.qty)} {item.unit}</> },
-    {
-      header: "Rate",
+      className: "min-w-[11rem]",
       cell: (item) => (
-        <Input
-          className="w-full sm:w-28"
-          type="number"
-          min="0"
-          step="0.01"
-          value={quoteForm.rates[item.rfqItemId] ?? ""}
-          onChange={(e) => setQuoteForm((c) => ({ ...c, rates: { ...c.rates, [item.rfqItemId]: e.target.value } }))}
-        />
+        <span className="break-words sm:line-clamp-2" title={item.description}>
+          {item.description || "—"}
+        </span>
       ),
     },
     {
-      header: "Amount",
+      header: "Quantity",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (item) => formatQuantity(item.qty),
+    },
+    { header: "Unit", cell: (item) => item.unit || "—" },
+    {
+      header: "Indent",
       className: "whitespace-nowrap",
-      cell: (item) => formatCurrency(Math.round(toNumber(quoteForm.rates[item.rfqItemId]) * item.qty * 100) / 100),
+      cell: (item) => item.sourceIndentNumber || "—",
+    },
+    {
+      header: "Award",
+      mobile: "aside",
+      cell: (item) =>
+        item.poId ? (
+          <StatusBadge tone="success">Awarded</StatusBadge>
+        ) : waitingFor.has(item.rfqItemId) ? (
+          <StatusBadge tone="warning">In approval</StatusBadge>
+        ) : (
+          <StatusBadge tone="neutral">Not awarded</StatusBadge>
+        ),
+    },
+    {
+      header: "Vendor",
+      cell: (item) => {
+        const name = item.poId ? item.awardedVendorName : waitingFor.get(item.rfqItemId)?.vendorName;
+        return (
+          <span className="block max-w-[10rem] truncate" title={name}>
+            {name || "—"}
+          </span>
+        );
+      },
+    },
+    {
+      header: "Rate",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (item) => (item.poId ? formatRate(item.awardedRate) : "—"),
+    },
+    {
+      header: "Value",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (item) => (item.poId ? formatRupees(item.awardedAmount) : "—"),
     },
   ];
 
-  // The comparison matrix scrolls sideways on a phone with the item column pinned; the sticky
-  // cells need an opaque fill.
-  const stickyItemCell = "sticky left-0 z-10 bg-card";
+  const orderColumns: PmListColumn<OrderRow>[] = [
+    {
+      header: "PO No.",
+      mobile: "title",
+      className: "whitespace-nowrap",
+      cell: (order) =>
+        canOpenOrders ? (
+          <Link href={orderHref(order.id)} className={`${CELL_LINK} font-medium`}>
+            {order.poNumber}
+          </Link>
+        ) : (
+          <span className="font-medium">{order.poNumber}</span>
+        ),
+    },
+    { header: "Vendor", cell: (order) => order.vendorName },
+    {
+      header: "Items",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (order) => order.itemCount.toLocaleString("en-IN"),
+    },
+    {
+      header: "Value",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (order) => formatRupees(order.amount),
+    },
+    {
+      header: "Status",
+      mobile: "aside",
+      cell: (order) =>
+        order.status ? <StatusBadge status={order.status} tone={pmStatusTone(order.status)} /> : "—",
+    },
+  ];
+
+  const requestColumns: PmListColumn<RfqAwardApproval>[] = [
+    {
+      header: "Items",
+      className: "w-16",
+      // On a phone the card's own "Show items" button does this.
+      mobile: "omit",
+      cell: (request) => {
+        const isOpen = expandedIds.has(request.id);
+        const Chevron = isOpen ? ChevronDown : ChevronRight;
+        return (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 gap-1 px-2 tabular-nums"
+            aria-expanded={isOpen}
+            aria-label={`${isOpen ? "Hide" : "Show"} the items and history of the award to ${request.vendorName}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggle(request.id);
+            }}
+          >
+            <Chevron className="h-4 w-4" aria-hidden="true" />
+            {request.items.length}
+          </Button>
+        );
+      },
+    },
+    {
+      header: "Vendor",
+      mobile: "title",
+      className: "min-w-[11rem]",
+      cell: (request) => <span className="break-words font-medium">{request.vendorName}</span>,
+    },
+    {
+      header: "Value",
+      align: "right",
+      className: "whitespace-nowrap tabular-nums",
+      cell: (request) => formatRupees(request.totalAmount),
+    },
+    {
+      header: "Status",
+      mobile: "aside",
+      cell: (request) => <StatusBadge status={request.status} tone={pmStatusTone(request.status)} />,
+    },
+    {
+      header: "Stage",
+      className: "whitespace-nowrap",
+      cell: (request) => {
+        const step = isTerminalRfqAwardStatus(request.status) ? undefined : steps[request.currentStepIndex];
+        return step ? (
+          <Link
+            href={context.rfqHref(`stage/${step.id}`)}
+            className={CELL_LINK}
+            onClick={(event) => event.stopPropagation()}
+          >
+            {step.name}
+          </Link>
+        ) : (
+          "—"
+        );
+      },
+    },
+    {
+      header: "With",
+      cell: (request) => {
+        if (isTerminalRfqAwardStatus(request.status)) return "—";
+        const names = users.length ? assigneeNames(request.assignees, users) : "";
+        const lines = users
+          .filter((person) => request.assignees.includes(person.id))
+          .map(personLine)
+          .join("\n");
+        return request.assignees.length ? (
+          <span className="block max-w-[12rem] truncate" title={lines || undefined}>
+            {names || "Somebody else"}
+          </span>
+        ) : (
+          <span className="font-medium text-amber-800">Nobody set</span>
+        );
+      },
+    },
+    { header: "Requested by", cell: (request) => request.requestedByName || "—" },
+    {
+      header: "Requested on",
+      className: "hidden whitespace-nowrap xl:table-cell",
+      cell: (request) => formatMoment(request.createdAt),
+    },
+    {
+      header: "Details",
+      // Only for the phone's cards: the table opens a row from its first column.
+      className: "hidden",
+      mobile: "footer",
+      cell: (request) => {
+        const isOpen = expandedIds.has(request.id);
+        return (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded={isOpen}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggle(request.id);
+            }}
+          >
+            {isOpen ? "Hide items" : `Show items (${request.items.length})`}
+          </Button>
+        );
+      },
+    },
+  ];
+
+  const canChoose = canAward && isQuoting && comparison.vendors.length > 0;
 
   return (
-    // No sidebar: a single record's detail has no views to switch between.
     <PmShell>
-      <PageHeader sticky
-        title={rfq.rfqNumber}
-        breadcrumbs={[
-          { label: mapping.projectName, href: `/project-management?project=${encodeURIComponent(mappingId)}` },
-          { label: "RFQ", href: `/project-management/rfq?project=${encodeURIComponent(mappingId)}` },
-        ]}
-        backHref={`/project-management/rfq?project=${encodeURIComponent(mappingId)}`}
-        backLabel="Back to RFQs"
-        actions={
-          <>
-            <StatusBadge status={rfq.status} tone={pmStatusTone(rfq.status)} />
-            {rfq.status === "Draft" && canSend && (
-              <Button size="sm" onClick={() => void handleSendToVendors()} disabled={isSending}>
-                {isSending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
-                Send to vendors
-              </Button>
-            )}
-          </>
-        }
-      />
+      {header(
+        <>
+          <Button asChild variant="outline" size="sm">
+            <Link href={printHref("enquiry")} target="_blank">
+              <Printer className="mr-2 h-4 w-4" aria-hidden="true" />
+              {/* Short on a phone, so that the buttons share a line. */}
+              <span className="sm:hidden">Print</span>
+              <span className="hidden sm:inline">Print enquiry</span>
+            </Link>
+          </Button>
+          {canSend && rfq.status === "Draft" ? (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setAsked({ id: nextId, kind: "send", isAgain: false, vendors: invited })}
+            >
+              <Send className="mr-2 h-4 w-4" aria-hidden="true" />
+              Send to vendors
+            </Button>
+          ) : canSend && rfq.status === "Sent" && comparison.awaiting.length ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setAsked({
+                  id: nextId,
+                  kind: "send",
+                  isAgain: true,
+                  vendors: comparison.awaiting.map(({ vendorId, vendorName }) => ({ id: vendorId, name: vendorName })),
+                })
+              }
+            >
+              <Send className="mr-2 h-4 w-4" aria-hidden="true" />
+              Remind vendors
+            </Button>
+          ) : null}
+          {canClose && canCloseRfq(rfq) ? (
+            // Not modal: its choice opens a dialog, which must not find the page still switched off.
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-[var(--control-h-sm,2.25rem)] w-[var(--control-h-sm,2.25rem)] sm:w-auto sm:px-3"
+                  aria-label="More actions"
+                >
+                  <MoreHorizontal className="h-4 w-4 sm:mr-2" aria-hidden="true" />
+                  <span className="hidden sm:inline">More</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="[&>[role=menuitem]]:min-h-10">
+                <DropdownMenuItem className="text-rose-700" onSelect={() => setAsked({ id: nextId, kind: "close" })}>
+                  <Ban className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Close RFQ
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+        </>,
+      )}
 
-      <PmContent className="space-y-4">
-        {/* The due date and the item/indent counts were split between a header subtitle and a card
-            description; both are figures, so both belong on the heading line. */}
-        <PmSectionHead
-          title="Items"
-          stats={[
-            { label: rfq.items.length === 1 ? "item" : "items", value: String(rfq.items.length) },
-            {
-              label: "source indents",
-              value: String(new Set(rfq.items.map((i) => i.sourceIndentId)).size),
-            },
-            { label: "due", value: formatDate(rfq.dueDate) },
-          ]}
-        />
+      <PmContent className="space-y-5">
+        {loadError}
 
-      <PmDataList
-        rows={rfq.items.map((item) => ({ ...item, id: item.rfqItemId }))}
-        columns={itemColumns}
-      />
+        {isEnded ? (
+          <Notice
+            tone="ended"
+            action={
+              open.length && can("Add", RFQ_PERMISSION_RESOURCE) ? (
+                <Button asChild variant="outline" size="sm" className="bg-card">
+                  <Link
+                    href={
+                      openIndents.length === 1
+                        ? `${context.rfqHref("new")}&indent=${encodeURIComponent(openIndents[0])}`
+                        : context.rfqHref("new")
+                    }
+                  >
+                    New RFQ
+                  </Link>
+                </Button>
+              ) : null
+            }
+          >
+            <span className="font-medium">
+              {endedLine(rfq.status, rfq.closedByName, rfq.closedAt)}
+              {rfq.closedReason ? ": " : ""}
+            </span>
+            <span className="whitespace-pre-wrap">{rfq.closedReason}</span>
+            {open.length ? (
+              <span className="mt-0.5 block">
+                {open.length === 1 ? "1 item" : `${open.length} items`} without an order can go on another RFQ.
+              </span>
+            ) : null}
+          </Notice>
+        ) : null}
+        {withoutOrder.map((request) => (
+          <Notice
+            key={request.id}
+            action={
+              can("Add", PO_PERMISSION_RESOURCE) ? (
+                <Button asChild variant="outline" size="sm" className="bg-card">
+                  <Link href={`/project-management/purchase-orders/new?project=${encodeURIComponent(mappingId)}`}>
+                    New purchase order
+                  </Link>
+                </Button>
+              ) : null
+            }
+          >
+            The award to {request.vendorName} is approved, but no purchase order was made for it. Raise one and choose
+            its items under “From RFQ quotes”.
+          </Notice>
+        ))}
+        {sentBack.map((request) => {
+          const last = [...request.actionLogs].reverse().find((entry) => entry.action === "Needs Correction");
+          return (
+            <Notice key={request.id}>
+              {last?.userName || "A reviewer"} sent back the award to {request.vendorName}
+              {last?.comment ? `: “${last.comment}”` : ". No comment was left; ask what should change."} Choose again
+              below and send a new request.
+            </Notice>
+          );
+        })}
 
-      <Card className="max-sm:[--card-pad:1rem]">
-        <CardHeader>
-          <CardTitle className="text-xl sm:text-2xl">Vendor Quotes</CardTitle>
-          <CardDescription>{receivedQuotes.length} of {rfq.vendorIds.length} vendor(s) have submitted a quote.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {quotes.map((quote) => (
-            <div key={quote.id} className="min-w-0 rounded-lg border p-3">
-              <div className="flex items-start justify-between gap-2 sm:items-center">
-                <p className="min-w-0 break-words font-medium">{quote.vendorName}</p>
-                <StatusBadge status={quote.status} tone={pmStatusTone(quote.status)} className="shrink-0" />
-              </div>
-              {quote.status === "Received" ? (
-                <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                  <p>Payment Terms: <span className="text-foreground">{quote.paymentTerms || "—"}</span></p>
-                  <p>Delivery Time: <span className="text-foreground">{quote.deliveryTime || "—"}</span></p>
-                  <p>Basic Total: <span className="text-foreground">{formatCurrency(quote.totalAmount)}</span></p>
-                  <p>Landed Cost: <span className="font-semibold text-foreground">{formatCurrency(quote.landedCost ?? computeLandedCost(quote))}</span></p>
-                </div>
+        <DprStatStrip label="RFQ figures" columns={6}>
+          <DprStat
+            label="Items"
+            value={rfq.items.length.toLocaleString("en-IN")}
+            detail={indentCount ? `from ${indentCount} indent${indentCount === 1 ? "" : "s"}` : "from no indent"}
+            accent="#7c3aed"
+          />
+          <DprStat
+            label="Quotes in"
+            value={`${comparison.vendors.length} of ${invited.length}`}
+            detail={
+              !comparison.awaiting.length
+                ? "every vendor has quoted"
+                : !wentToVendors(rfq)
+                  ? "not sent to its vendors"
+                  : `${isQuoting ? "waiting for " : ""}${
+                      comparison.awaiting.length === 1
+                        ? comparison.awaiting[0]?.vendorName
+                        : `${comparison.awaiting.length} vendors`
+                    }${isQuoting ? "" : " did not quote"}`
+            }
+            accent="#0284c7"
+          />
+          <DprStat
+            label="Quotes due"
+            value={formatIsoDate(rfq.dueDate)}
+            detail={
+              timeLeft ? (
+                <span className={timeLeft.isLate ? "font-medium text-rose-700" : undefined}>{timeLeft.text}</span>
+              ) : rfq.dueDate ? (
+                "last date to quote"
               ) : (
-                <p className="mt-2 text-xs text-muted-foreground">Awaiting quote submission.</p>
+                "no date set"
+              )
+            }
+            accent="#d97706"
+          />
+          <DprStat
+            label="Lowest landed cost"
+            value={lowest ? formatRupees(lowest.landedCost) : "—"}
+            detail={
+              lowest ? (
+                // A long name gives way, not what the figure leaves out.
+                <span className="flex" title={lowest.vendorName}>
+                  <span className="min-w-0 truncate">{lowest.vendorName}</span>
+                  <span className="shrink-0 whitespace-pre">, without GST</span>
+                </span>
+              ) : (
+                "no vendor has quoted every item"
+              )
+            }
+            accent="#059669"
+          />
+          <DprStat
+            label="At BOQ rates"
+            value={comparison.boq.pricedItems ? formatRupees(comparison.boq.value) : "—"}
+            detail={
+              comparison.boq.isComplete
+                ? "for the same items"
+                : comparison.boq.pricedItems
+                  ? `for ${comparison.boq.pricedItems} of ${rfq.items.length} items`
+                  : "the BOQ has no rates for these items"
+            }
+            accent="#64748b"
+          />
+          <DprStat
+            label="Awarded"
+            value={formatRupees(awardedValue(rfq))}
+            detail={`${awardedItems(rfq).length} of ${rfq.items.length} items`}
+            accent="#7c3aed"
+          />
+        </DprStatStrip>
+
+        <section>
+          <SectionHeader
+            title="Vendors"
+            descriptionAs="info"
+            description="Everybody asked to quote. Enter a quote as it comes in, or correct one: the comparison follows at once. An item left empty counts as not quoted."
+          />
+          <PmDataList
+            dense
+            rows={vendorRows}
+            columns={vendorColumns}
+            empty={
+              <PmEmptyState
+                icon={Users}
+                title="No vendors on this RFQ"
+                description="It was saved without any. Raise a new RFQ and choose who should quote."
+              />
+            }
+          />
+        </section>
+
+        {comparison.vendors.length ? (
+          <section>
+            <SectionHeader
+              title="Comparison"
+              descriptionAs="info"
+              description="Vendors are placed by landed cost, L1 being the lowest: rates less discount, plus packing, freight and insurance, without GST. Only a vendor who quoted every item gets a place, because a part quote is cheaper only by leaving something out."
+              actions={
+                <>
+                  <div role="group" aria-label="Show" className="inline-flex rounded-md border border-border p-0.5">
+                    {(["rate", "amount"] as const).map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={shows === value}
+                        onClick={() => setShows(value)}
+                        className={cn(
+                          "h-9 rounded px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-7",
+                          shows === value
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {value === "rate" ? "Rates" : "Amounts"}
+                      </button>
+                    ))}
+                  </div>
+                  <Button asChild variant="outline" size="sm">
+                    <Link href={`${printHref("comparison")}&shows=${shows}`} target="_blank">
+                      <Printer className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Print
+                    </Link>
+                  </Button>
+                  <WorkbookExportButton
+                    filename={`${rfq.rfqNumber}-comparison`}
+                    build={() => comparisonSheets(comparison)}
+                  />
+                </>
+              }
+            />
+            <QuoteComparison
+              comparison={comparison}
+              terms={terms}
+              shows={shows}
+              chosen={chosen}
+              awardCell={(line) => (
+                <AwardCell
+                  line={line}
+                  vendors={comparison.vendors}
+                  choice={chosen[line.item.rfqItemId] ?? ""}
+                  waiting={waitingFor.get(line.item.rfqItemId)}
+                  canAward={canAward && !isEnded}
+                  disabled={isReloading}
+                  onChoose={(vendorId) => choose(line.item.rfqItemId, vendorId)}
+                />
               )}
-              {canEnterQuote && (
-                <Button variant="outline" size="sm" className="mt-3 w-full" onClick={() => openQuoteDialog(quote.vendorId)}>
-                  <Pencil className="mr-2 h-3.5 w-3.5" /> {quote.status === "Received" ? "Edit Quote" : "Enter Quote"}
-                </Button>
-              )}
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-
-      {receivedQuotes.length > 0 && (
-        <TableCard
-          title="Compare Quotes"
-          description={
-            <>
-              Lowest rate per item, and lowest overall landed cost, are highlighted. BOQ benchmark for this package:{" "}
-              <span className="font-semibold text-foreground">{formatCurrency(boqBenchmarkValue)}</span>. Choose an
-              award for each item, then confirm.
-            </>
-          }
-          // Natural height: the pinned item column and a pinned header would overlap in one scroller.
-          scroll="natural"
-          footer={
-            canAward ? (
-              <div className="flex flex-col items-stretch gap-1 sm:items-end">
-                {rfqAwardRequiresApproval(rfq as RfqLike, awardSteps) && (
-                  <p className="text-xs text-muted-foreground">
-                    Awards go to {awardSteps[0]?.name} for approval. The purchase order is raised
-                    once approved.
-                  </p>
-                )}
-                <Button onClick={() => void handleConfirmAwards()} disabled={isAwarding}>
-                  {isAwarding ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trophy className="mr-2 h-4 w-4" />}
-                  {rfqAwardRequiresApproval(rfq as RfqLike, awardSteps)
-                    ? "Submit Awards for Approval"
-                    : "Confirm Awards"}
-                </Button>
-              </div>
-            ) : undefined
-          }
-        >
-          <p className="px-4 py-2 text-xs text-muted-foreground sm:hidden">Swipe sideways to see all columns</p>
-          {/* The vendors are the columns, so this stays a table — scrolling sideways inside its
-              own container with the item column pinned. */}
-          <Table>
-            <TableHeader>
-              <TableRow>
-                {/* Pinned cells need an opaque fill; the header's matches its band. */}
-                <TableHead className="sticky left-0 z-10 min-w-[160px] bg-slate-100 sm:min-w-[200px]">Item</TableHead>
-                {receivedQuotes.map((quote) => (
-                  <TableHead key={quote.vendorId} className="min-w-[120px] text-right">{quote.vendorName}</TableHead>
-                ))}
-                <TableHead className="min-w-[200px]">Award To</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rfq.items.map((item) => {
-                const bestRate = bestRatePerItem.get(item.rfqItemId);
-                const vendorsForItem = receivedQuotes.filter((q) => q.items.some((qi) => qi.rfqItemId === item.rfqItemId && qi.rate > 0));
-                return (
-                  <TableRow key={item.rfqItemId}>
-                    {/* Wraps on a phone, where a truncated description in a pinned 160px
-                        column would leave nothing readable. */}
-                    <TableCell className={cn(stickyItemCell, "max-w-[160px] break-words sm:max-w-xs sm:truncate")} title={item.description}>{item.description}</TableCell>
-                    {receivedQuotes.map((quote) => {
-                      const rate = quote.items.find((qi) => qi.rfqItemId === item.rfqItemId)?.rate;
-                      const isBest = typeof rate === "number" && rate > 0 && rate === bestRate;
-                      return (
-                        <TableCell key={quote.vendorId} className={`text-right whitespace-nowrap ${isBest ? "bg-emerald-50 font-semibold text-emerald-700" : ""}`}>
-                          {typeof rate === "number" && rate > 0 ? formatCurrency(rate) : "—"}
-                        </TableCell>
-                      );
-                    })}
-                    <TableCell>
-                      {item.poId ? (
-                        <span className="text-xs text-muted-foreground">Already in PO</span>
-                      ) : (
-                        <Select
-                          value={awardSelections[item.rfqItemId] ?? ""}
-                          onValueChange={(value) => setAwardSelections((current) => ({ ...current, [item.rfqItemId]: value }))}
-                          disabled={!canAward}
-                        >
-                          <SelectTrigger className="h-9 sm:h-8"><SelectValue placeholder="Not awarded" /></SelectTrigger>
-                          <SelectContent>
-                            {vendorsForItem.map((quote) => (
-                              <SelectItem key={quote.vendorId} value={quote.vendorId}>{quote.vendorName}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-              <TableRow>
-                <TableCell className={cn(stickyItemCell, "font-medium")}>Payment Terms</TableCell>
-                {receivedQuotes.map((quote) => (
-                  <TableCell key={quote.vendorId} colSpan={1} className="text-right">{quote.paymentTerms || "—"}</TableCell>
-                ))}
-                <TableCell />
-              </TableRow>
-              <TableRow>
-                <TableCell className={cn(stickyItemCell, "font-medium")}>Delivery Time</TableCell>
-                {receivedQuotes.map((quote) => (
-                  <TableCell key={quote.vendorId} className="text-right">{quote.deliveryTime || "—"}</TableCell>
-                ))}
-                <TableCell />
-              </TableRow>
-              <TableRow>
-                <TableCell className={cn(stickyItemCell, "font-medium")}>Basic Total</TableCell>
-                {receivedQuotes.map((quote) => (
-                  <TableCell key={quote.vendorId} className="text-right tabular-nums">{formatCurrency(quote.totalAmount)}</TableCell>
-                ))}
-                <TableCell />
-              </TableRow>
-              <TableRow>
-                <TableCell className={cn(stickyItemCell, "font-medium")}>Landed Cost (excl. GST)</TableCell>
-                {receivedQuotes.map((quote) => {
-                  const landedCost = landedCostByVendor.get(quote.vendorId) ?? quote.totalAmount;
-                  const isBest = typeof bestLandedCost === "number" && landedCost === bestLandedCost;
-                  const overBenchmark = boqBenchmarkValue > 0 && landedCost > boqBenchmarkValue;
-                  return (
-                    <TableCell
-                      key={quote.vendorId}
-                      className={`text-right tabular-nums font-semibold ${isBest ? "bg-emerald-50 text-emerald-700" : overBenchmark ? "text-amber-600" : ""}`}
-                    >
-                      {formatCurrency(landedCost)}
-                      {overBenchmark && <div className="text-[10px] font-normal text-amber-600">above BOQ rate</div>}
-                    </TableCell>
-                  );
-                })}
-                <TableCell />
-              </TableRow>
-              <TableRow>
-                <TableCell className={cn(stickyItemCell, "font-medium")}>Cash Outflow (incl. GST)</TableCell>
-                {receivedQuotes.map((quote) => {
-                  const landedCost = landedCostByVendor.get(quote.vendorId) ?? quote.totalAmount;
-                  const cashOutflow = quote.cashOutflowInclGst ?? computeCashOutflow(landedCost, quote.gstPct ?? 0);
-                  return (
-                    <TableCell key={quote.vendorId} className="text-right tabular-nums">
-                      {formatCurrency(cashOutflow)}
-                    </TableCell>
-                  );
-                })}
-                <TableCell />
-              </TableRow>
-            </TableBody>
-          </Table>
-        </TableCard>
-      )}
-
-      {generatedPoIds.length > 0 && (
-        <Card className="border-emerald-200 bg-emerald-50/50">
-          <CardContent className="flex flex-col gap-2 p-4">
-            <p className="flex items-center gap-2 text-sm font-medium text-emerald-800">
-              <CheckCircle2 className="h-4 w-4" /> {generatedPoIds.length} purchase order(s) generated from this RFQ
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {generatedPoIds.map((poId) => (
-                <Link key={poId} href={`/project-management/purchase-orders/${poId}?project=${encodeURIComponent(mappingId)}`} className="text-sm font-medium text-primary underline-offset-4 hover:underline">
-                  View Purchase Order →
-                </Link>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-      </PmContent>
-
-      <Dialog open={!!quoteDialogVendorId} onOpenChange={(open) => !open && setQuoteDialogVendorId(null)}>
-        <DialogContent className={cn(PM_DIALOG.content, "sm:max-h-[90dvh] sm:max-w-2xl sm:overflow-y-auto")}>
-          <DialogHeader className={PM_DIALOG.header}>
-            <DialogTitle>Enter Vendor Quote</DialogTitle>
-            <DialogDescription>Record the rates and terms this vendor quoted for the RFQ items.</DialogDescription>
-          </DialogHeader>
-          <div className={cn(PM_DIALOG.body, "space-y-4 py-2")}>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="submitted-date">Quote Submitted Date</Label>
-                <Input id="submitted-date" type="date" value={quoteForm.submittedDate} onChange={(e) => setQuoteForm((c) => ({ ...c, submittedDate: e.target.value }))} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="validity-date">Quote Valid Until</Label>
-                <Input id="validity-date" type="date" value={quoteForm.validityDate} onChange={(e) => setQuoteForm((c) => ({ ...c, validityDate: e.target.value }))} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="payment-terms">Payment Terms</Label>
-                <Input id="payment-terms" placeholder="e.g. 30 days credit" value={quoteForm.paymentTerms} onChange={(e) => setQuoteForm((c) => ({ ...c, paymentTerms: e.target.value }))} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="delivery-time">Delivery Time</Label>
-                <Input id="delivery-time" placeholder="e.g. 7 days" value={quoteForm.deliveryTime} onChange={(e) => setQuoteForm((c) => ({ ...c, deliveryTime: e.target.value }))} />
-              </div>
-            </div>
-
-            <PmDataList
-              rows={(rfq?.items ?? []).map((item) => ({ ...item, id: item.rfqItemId }))}
-              columns={quoteItemColumns}
             />
 
-            <div className="space-y-2 rounded-lg border p-3">
-              <p className="text-sm font-medium">Landed Cost Adjustments</p>
-              <p className="text-xs text-muted-foreground">
-                Quoted as one lump sum for this RFQ, not per line. GST is excluded from the comparable landed cost
-                (input credit is available) but shown separately as actual cash outflow.
-              </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <Label htmlFor="discount-amount">Discount (₹)</Label>
-                  <Input id="discount-amount" type="number" min="0" step="1" value={quoteForm.discountAmount} onChange={(e) => setQuoteForm((c) => ({ ...c, discountAmount: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="pf-amount">Packing & Forwarding (₹)</Label>
-                  <Input id="pf-amount" type="number" min="0" step="1" value={quoteForm.packingForwardingAmount} onChange={(e) => setQuoteForm((c) => ({ ...c, packingForwardingAmount: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="freight-amount">Freight (₹)</Label>
-                  <Input id="freight-amount" type="number" min="0" step="1" value={quoteForm.freightAmount} onChange={(e) => setQuoteForm((c) => ({ ...c, freightAmount: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="insurance-amount">Insurance (₹)</Label>
-                  <Input id="insurance-amount" type="number" min="0" step="1" value={quoteForm.insuranceAmount} onChange={(e) => setQuoteForm((c) => ({ ...c, insuranceAmount: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="gst-pct">GST (%)</Label>
-                  <Input id="gst-pct" type="number" min="0" step="0.5" value={quoteForm.gstPct} onChange={(e) => setQuoteForm((c) => ({ ...c, gstPct: e.target.value }))} />
+            {canChoose ? (
+              <div className="mt-3 flex flex-col gap-3 rounded-2xl border border-border/60 bg-card p-3.5 shadow-sm sm:px-4 lg:flex-row lg:items-center lg:justify-between">
+                <p className="min-w-0 text-sm" aria-live="polite">
+                  {chosenItems ? (
+                    <>
+                      <span className="font-semibold">
+                        {chosenItems} of {open.length} item{open.length === 1 ? "" : "s"} chosen
+                      </span>
+                      , {formatRupees(chosenValue)} from {groups.length} vendor{groups.length === 1 ? "" : "s"}
+                    </>
+                  ) : (
+                    "Choose a vendor for each item you want to award."
+                  )}
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                  {chosenItems ? (
+                    <Button type="button" variant="ghost" disabled={isReloading} onClick={() => chooseAll(NO_CHOICES)}>
+                      Clear choices
+                    </Button>
+                  ) : null}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" disabled={isReloading}>
+                        <WandSparkles className="mr-2 h-4 w-4" aria-hidden="true" />
+                        Fill in
+                        <ChevronDown className="ml-2 h-4 w-4" aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)]">
+                      <DropdownMenuItem onSelect={() => chooseAll(lowestChoices(comparison))}>
+                        The lowest rate for each item
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      {comparison.vendors.map((vendor) => (
+                        <DropdownMenuItem
+                          key={vendor.vendorId}
+                          onSelect={() => chooseAll(vendorChoices(comparison, vendor.vendorId))}
+                        >
+                          <span className="min-w-0 break-words">
+                            {vendor.isComplete ? "Everything" : "What it quoted"} to {vendor.vendorName}
+                          </span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button type="button" disabled={!chosenItems || isReloading} onClick={askToAward}>
+                    <Trophy className="mr-2 h-4 w-4" aria-hidden="true" />
+                    {needsApproval ? "Send for approval" : "Award"}
+                  </Button>
                 </div>
               </div>
-              <div className="mt-2 space-y-1 rounded-md bg-muted/40 p-2 text-sm">
-                <div className="flex justify-between"><span className="text-muted-foreground">Basic Total</span><span>{formatCurrency(quoteFormPreview.basicTotal)}</span></div>
-                <div className="flex justify-between font-semibold"><span>Landed Cost (excl. GST)</span><span>{formatCurrency(quoteFormPreview.landedCost)}</span></div>
-                <div className="flex justify-between text-xs text-muted-foreground"><span>Cash Outflow (incl. GST)</span><span>{formatCurrency(quoteFormPreview.cashOutflowInclGst)}</span></div>
-              </div>
-            </div>
+            ) : null}
+          </section>
+        ) : null}
 
-            <div className="space-y-2">
-              <Label htmlFor="quote-remarks">Remarks</Label>
-              <Textarea id="quote-remarks" placeholder="Optional" value={quoteForm.remarks} onChange={(e) => setQuoteForm((c) => ({ ...c, remarks: e.target.value }))} />
-            </div>
-          </div>
-          <DialogFooter className={PM_DIALOG.footer}>
-            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-            <Button onClick={() => void handleSaveQuote()} disabled={isSavingQuote}>
-              {isSavingQuote ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-              Save Quote
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        <section>
+          <SectionHeader
+            title="Items"
+            descriptionAs="info"
+            description="Each item goes on one purchase order. When the rest is no longer needed from these vendors, More › Close RFQ ends the RFQ with a reason and frees the items without an order for another RFQ. It needs the right RFQ › Award or RFQ › Delete."
+          />
+          <PmDataList dense rows={rfq.items.map((item) => ({ ...item, id: item.rfqItemId }))} columns={itemColumns} />
+        </section>
+
+        {awards.length ? (
+          <section>
+            <SectionHeader title="Award requests" />
+            <PmDataList
+              dense
+              className={ROW_DETAILS_FRAME}
+              rows={awards}
+              columns={requestColumns}
+              onRowClick={(request) => toggle(request.id)}
+              expandedIds={expandedIds}
+              renderExpanded={(request) => (
+                <AwardDetails award={request} rfqItems={rfq.items} quotes={quotes} users={users} now={loadedAt} />
+              )}
+            />
+          </section>
+        ) : null}
+
+        {orderRows.length ? (
+          <section>
+            <SectionHeader title="Purchase orders" />
+            <PmDataList dense rows={orderRows} columns={orderColumns} />
+          </section>
+        ) : null}
+
+        {rfq.remarks ? (
+          <section>
+            <SectionHeader title="Remarks" />
+            <p className="whitespace-pre-wrap break-words rounded-2xl border border-border/60 bg-card p-4 text-sm shadow-sm">
+              {rfq.remarks}
+            </p>
+          </section>
+        ) : null}
+      </PmContent>
+
+      {asked?.kind === "send" || (!asked && opensToSend && canSend && rfq.status === "Draft") ? (
+        <SendRfqDialog
+          key={asked?.id ?? 0}
+          rfq={rfq}
+          projectId={projectId}
+          projectName={globalProjectName || projectName}
+          vendors={asked?.vendors ?? invited}
+          isAgain={asked?.isAgain}
+          onSent={finishSending}
+          onFailed={reload}
+        />
+      ) : asked?.kind === "quote" ? (
+        <QuoteDialog
+          key={asked.id}
+          rfqNumber={rfq.rfqNumber}
+          vendorName={asked.vendor.name}
+          lines={comparison.lines}
+          quote={asked.vendor.quote}
+          onSave={async (input) => {
+            const vendor = { id: asked.vendor.id, name: asked.vendor.name };
+            try {
+              await saveQuote({ projectId, rfqId: rfq.id, vendor, items: rfq.items, input });
+            } catch (error) {
+              // Most likely a lost connection, but the RFQ may also have been closed meanwhile.
+              reload();
+              throw error;
+            }
+            log(asked.vendor.compared ? "Edit Vendor Quote" : "Enter Vendor Quote", { vendor: vendor.name });
+            toast({ title: "Quote saved", description: `The comparison now includes ${vendor.name}.` });
+            reload();
+          }}
+        />
+      ) : asked?.kind === "award" ? (
+        <AwardDialog
+          key={asked.id}
+          rfqNumber={rfq.rfqNumber}
+          awards={asked.awards}
+          firstStage={firstStage}
+          onAward={award}
+          // After a failure too: most likely somebody else ordered an item first.
+          onFinished={reload}
+        />
+      ) : asked?.kind === "close" ? (
+        <CloseRfqDialog
+          key={asked.id}
+          projectId={projectId}
+          projectName={projectName}
+          rfq={rfq}
+          rfqHref={context.rfqHref}
+          onDone={reload}
+        />
+      ) : null}
     </PmShell>
+  );
+}
+
+/** Something about this RFQ that waits for somebody to act, or that it has ended. */
+function Notice({
+  tone = "waiting",
+  action,
+  children,
+}: {
+  tone?: "waiting" | "ended";
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const Icon = tone === "ended" ? Ban : AlertTriangle;
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border px-4 py-3 text-sm",
+        tone === "ended" ? "border-slate-200 bg-slate-50 text-slate-700" : "border-amber-200 bg-amber-50 text-amber-900",
+      )}
+    >
+      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <p className="min-w-0 flex-1 basis-[14rem] break-words">{children}</p>
+      {action}
+    </div>
   );
 }

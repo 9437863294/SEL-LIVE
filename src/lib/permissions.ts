@@ -881,6 +881,16 @@ export const permissionModules = {
     Documents: ["View", "Add", "Delete"],
     // The module's Reports screen: the control tower across BOQ, MDL, procurement and the gates.
     Reports: ["View"],
+    // Risks, issues, non-conformances, safety events and milestones (see
+    // src/lib/project-management-controls.ts). "Close" ends a record or reopens one, kept apart from
+    // "Edit" so whoever raises a non-conformance is not automatically the one who signs it off.
+    "Project Controls": ["View", "Add", "Edit", "Close", "Delete", "Export", "View Settings", "Edit Settings"],
+    // The plan earned value is measured against (src/lib/project-control-baseline.ts). "Approve" makes
+    // a draft the project's plan and supersedes the one before it.
+    Baselines: ["View", "Create", "Approve", "Delete"],
+    // Earned value: planned, earned and actual cost against the approved baseline. "Record Cost"
+    // enters what a month actually cost, which nothing else in the app knows.
+    EVM: ["View", "Record Cost"],
     Settings: ["View", "Edit", "Manage Field Control"],
     // Settings › Access: who can do what in Project Management, on all projects or on chosen ones
     // (see src/lib/project-management-access.ts). "Manage" changes other people's Project

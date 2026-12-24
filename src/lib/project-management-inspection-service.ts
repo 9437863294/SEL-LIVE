@@ -21,15 +21,41 @@
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
+  query,
   runTransaction,
   serverTimestamp,
+  where,
   writeBatch,
+  type DocumentReference,
+  type Transaction,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import {
+  decisionWorkflowFrom,
+  decisionWorkflowRef,
+  isOnRecord,
+  openRequestIn,
+  settledFields,
+  trailEntry,
+} from "@/lib/project-management-decision-requests";
+import {
+  actRefusal,
+  isSentBack,
+  type RequestVersion,
+} from "@/lib/project-management-decision-stages";
+import {
+  DEFAULT_INSPECTION_RESULT_STEPS,
+  INSPECTION_RESULT_APPROVAL_COLLECTION,
+  INSPECTION_RESULT_WORKFLOW_DOC_ID,
+  RECORDED_ON_REGISTER,
+  type InspectionResultApproval,
+} from "@/lib/project-management-inspection-workflow";
+import { stampMillis } from "@/lib/project-management-mc-register";
 import { toNumber } from "@/lib/purchase-orders";
 import { INSPECTION_COLLECTION, type PunchItem } from "@/lib/supply-gates";
+import type { ActionLog } from "@/lib/types";
+import { stableText } from "@/lib/workflow-editor";
 import {
   MC_PO_LINE_BALANCE_COLLECTION,
   mcPoLineBalanceId,
@@ -45,14 +71,18 @@ import {
   generateInspectionCallNumber,
   inspectionPoLineBalanceId,
   inspectionPoLineKey,
+  isDecidedInspectionItem,
   rebuildInspectionPoLineBalance,
   rejectedQtyOf,
   resultStatusFor,
+  settleInspectionCalls,
   type InspectablePoLine,
   type InspectionCall,
   type InspectionCallItem,
+  type InspectionCallStatus,
   type InspectionLedger,
   type InspectionPoLineBalance,
+  type InspectionRework,
 } from "@/lib/project-management-inspection-quantity";
 
 /** Thrown when the atomic re-check refuses an offer. Carries the user-facing message. */
@@ -116,10 +146,11 @@ export async function loadInspectionWorkspace(
       // The ceiling. Approved MC quantity only — a submitted-but-undecided clearance is not a
       // licence to manufacture, so it is not a licence to offer for inspection either.
       mcApprovedQty: mcLedger?.approvedQty ?? 0,
+      rate: line.rate,
     };
   });
 
-  const calls = callSnapshot.docs.map(
+  const stored = callSnapshot.docs.map(
     (entry) => ({ id: entry.id, ...entry.data() }) as InspectionCall,
   );
   const items = itemSnapshot.docs.map(
@@ -128,9 +159,9 @@ export async function loadInspectionWorkspace(
 
   return {
     poLines,
-    calls,
+    calls: settleInspectionCalls(stored, items),
     items,
-    ledgers: buildInspectionLedgers(poLines, items, calls, options),
+    ledgers: buildInspectionLedgers(poLines, items, stored, options),
     vendorByPoId: mc.vendorByPoId,
     boqSlNoByBoqItemId: mc.boqSlNoByBoqItemId,
   };
@@ -154,6 +185,7 @@ export async function loadInspectionWorkspace(
  *   accepted, punch open      → Passed with Punch Items
  *   accepted, nothing open    → Passed
  *   decided with none accepted→ Failed
+ *   every call cancelled      → Not Requested, for a record this projection made
  *
  * One-directional and idempotent, as with `syncMcGateRecords`.
  */
@@ -186,19 +218,25 @@ export async function syncInspectionGateRecords(globalProjectId: string): Promis
     pendingCount: number;
     decidedCount: number;
     punchItems: PunchItem[];
-    inspectionDate?: string;
-    inspectorName?: string;
+    /** Of the latest inspection, whichever call it was on. */
+    inspectionDate: string;
+    inspectorName: string;
   };
   const byBoqItemId = new Map<string, Rolled>();
+  /** The BOQ items a live call speaks for, even where its order line is no longer to be found. */
+  const liveBoqItemIds = new Set<string>();
 
   for (const item of items) {
-    const boqItemId = boqItemIdByPoLine.get(inspectionPoLineKey(item.poId, item.poLineId));
-    if (!boqItemId) continue;
     const call = callsById.get(item.callId);
-    // A cancelled call, or a cancelled line, authorises nothing.
+    // A cancelled call, or a cancelled line, authorises nothing. A call of which only the rest was
+    // cancelled reads "Completed" here, and the lines that have their result count.
     if (!call || call.status === "Cancelled" || item.status === "Cancelled") continue;
     // A draft has not been offered to anyone yet.
     if (call.status === "Draft") continue;
+    if (item.boqItemId) liveBoqItemIds.add(item.boqItemId);
+    const boqItemId = boqItemIdByPoLine.get(inspectionPoLineKey(item.poId, item.poLineId));
+    if (!boqItemId) continue;
+    liveBoqItemIds.add(boqItemId);
 
     const rolled =
       byBoqItemId.get(boqItemId) ??
@@ -209,16 +247,25 @@ export async function syncInspectionGateRecords(globalProjectId: string): Promis
         pendingCount: 0,
         decidedCount: 0,
         punchItems: [] as PunchItem[],
+        inspectionDate: "",
+        inspectorName: "",
       };
 
     rolled.offeredQty += toNumber(item.offeredQty);
     rolled.acceptedQty += toNumber(item.acceptedQty);
     rolled.rejectedQty += rejectedQtyOf(item);
-    if (item.status === "Pending") rolled.pendingCount += 1;
-    else rolled.decidedCount += 1;
+    if (item.status === "Pending") {
+      rolled.pendingCount += 1;
+    } else {
+      rolled.decidedCount += 1;
+      // The calls come in no order, so the date decides which inspection was the last.
+      const inspectedOn = item.inspectionDate || call.inspectionDate || "";
+      if (inspectedOn && inspectedOn >= rolled.inspectionDate) {
+        rolled.inspectionDate = inspectedOn;
+        rolled.inspectorName = call.inspectorName ?? "";
+      }
+    }
     if (item.punchItems?.length) rolled.punchItems.push(...item.punchItems);
-    if (call.inspectionDate) rolled.inspectionDate = call.inspectionDate;
-    if (call.inspectorName) rolled.inspectorName = call.inspectorName;
 
     byBoqItemId.set(boqItemId, rolled);
   }
@@ -259,26 +306,47 @@ export async function syncInspectionGateRecords(globalProjectId: string): Promis
       qtyAccepted: rolled.acceptedQty,
       qtyRejected: rolled.rejectedQty,
       source: INSPECTION_GATE_SOURCE_CALL,
-      updatedAt: serverTimestamp(),
     };
-    // Never write undefined, and never write an empty punch array over a real one.
-    if (rolled.punchItems.length) payload.punchItems = rolled.punchItems;
-    if (rolled.inspectionDate) payload.inspectionDate = rolled.inspectionDate;
-    if (rolled.inspectorName) payload.inspectorName = rolled.inspectorName;
+    // Points that belonged to a call cancelled since go with it.
+    if (rolled.punchItems.length || (existing?.punchItems as PunchItem[] | undefined)?.length) {
+      payload.punchItems = rolled.punchItems;
+    }
+    if (rolled.inspectionDate) {
+      payload.inspectionDate = rolled.inspectionDate;
+      payload.inspectorName = rolled.inspectorName;
+    }
 
     // Skip a write that would change nothing, so the count means something.
-    if (
-      existing &&
-      existing.status === status &&
-      toNumber(existing.qtyAccepted) === rolled.acceptedQty &&
-      toNumber(existing.qtyOffered) === rolled.offeredQty
-    ) {
+    if (existing && Object.entries(payload).every(([key, value]) => stableText(existing[key]) === stableText(value))) {
       continue;
     }
 
-    batch.set(doc(db, "projects", globalProjectId, INSPECTION_COLLECTION, boqItemId), payload, {
-      merge: true,
-    });
+    batch.set(
+      doc(db, "projects", globalProjectId, INSPECTION_COLLECTION, boqItemId),
+      { ...payload, updatedAt: serverTimestamp() },
+      { merge: true },
+    );
+    written += 1;
+  }
+
+  // Every call that offered the item was cancelled, so it is back where it was before the first one.
+  for (const [boqItemId, existing] of existingById) {
+    if (existing.source !== INSPECTION_GATE_SOURCE_CALL || liveBoqItemIds.has(boqItemId)) continue;
+    if (existing.status === "Not Requested") continue;
+    batch.set(
+      doc(db, "projects", globalProjectId, INSPECTION_COLLECTION, boqItemId),
+      {
+        status: "Not Requested",
+        qtyOffered: 0,
+        qtyAccepted: 0,
+        qtyRejected: 0,
+        punchItems: [],
+        inspectionDate: "",
+        inspectorName: "",
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
     written += 1;
   }
 
@@ -295,6 +363,8 @@ export interface InspectionDraftLine {
   unit: string;
   offeredQty: number;
   remarks?: string;
+  /** The rejected quantity this offers again, when it does. */
+  rework?: InspectionRework;
 }
 
 export interface CreateInspectionCallParams {
@@ -310,11 +380,87 @@ export interface CreateInspectionCallParams {
   clearedQtyByLineKey: ReadonlyMap<string, number>;
   /** Draft holds nothing; Called reserves the offered quantity. */
   submit: boolean;
+  /**
+   * The draft being finished, as it was opened. It stays the same document: its lines are replaced,
+   * and nothing is saved when somebody else has changed, raised or deleted it since.
+   */
+  draft?: { callId: string; updatedAt?: unknown };
   actor: InspectionActor;
 }
 
+const callRefOf = (globalProjectId: string, callId: string) =>
+  doc(db, "projects", globalProjectId, INSPECTION_CALL_COLLECTION, callId);
+const itemRefOf = (globalProjectId: string, itemId: string) =>
+  doc(db, "projects", globalProjectId, INSPECTION_CALL_ITEM_COLLECTION, itemId);
+export const resultRequestRef = (globalProjectId: string, requestId: string) =>
+  doc(db, "projects", globalProjectId, INSPECTION_RESULT_APPROVAL_COLLECTION, requestId);
+const balanceRefOf = (globalProjectId: string, line: { poId: string; poLineId: string }) =>
+  doc(
+    db,
+    "projects",
+    globalProjectId,
+    INSPECTION_PO_LINE_BALANCE_COLLECTION,
+    inspectionPoLineBalanceId(line.poId, line.poLineId),
+  );
+
+/** The lines a call has now, to be read again in a transaction, which cannot run this query itself. */
+export const callLineRefs = async (globalProjectId: string, callId: string): Promise<DocumentReference[]> =>
+  (
+    await getDocs(
+      query(projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION), where("callId", "==", callId)),
+    )
+  ).docs.map((entry) => entry.ref);
+
+/** The lines of a call that have not been cancelled, as they are at this moment. */
+export async function readCallLines(
+  transaction: Transaction,
+  refs: readonly DocumentReference[],
+): Promise<InspectionCallItem[]> {
+  const snapshots = await Promise.all(refs.map((ref) => transaction.get(ref)));
+  return snapshots
+    .filter((snapshot) => snapshot.exists())
+    .map((snapshot) => ({ id: snapshot.id, ...snapshot.data() }) as InspectionCallItem)
+    .filter((item) => item.status !== "Cancelled");
+}
+
+/** The approvals that lines are waiting in, as far as they are still open. */
+async function openRequestsOf(
+  transaction: Transaction,
+  globalProjectId: string,
+  lines: readonly InspectionCallItem[],
+): Promise<Array<InspectionResultApproval & { id: string }>> {
+  const ids = [...new Set(lines.flatMap((line) => line.approvalId || []))];
+  const snapshots = await Promise.all(ids.map((id) => transaction.get(resultRequestRef(globalProjectId, id))));
+  return snapshots.flatMap((snapshot) => {
+    const request = openRequestIn<InspectionResultApproval>(snapshot);
+    return request ? [{ ...request, id: snapshot.id }] : [];
+  });
+}
+
+/** The draft as it is now. Fails unless it is still the one that was opened. */
+async function readDraft(
+  transaction: Transaction,
+  globalProjectId: string,
+  { callId, updatedAt }: { callId: string; updatedAt?: unknown },
+): Promise<InspectionCall> {
+  const live = (await transaction.get(callRefOf(globalProjectId, callId))).data() as InspectionCall | undefined;
+  if (!live) {
+    throw new Error("This draft has been deleted, so there is nothing to finish. Raise a new call instead.");
+  }
+  if (live.status !== "Draft") {
+    throw new Error("This draft has already been raised. Open the register to see it.");
+  }
+  if (stampMillis(live.updatedAt) !== stampMillis(updatedAt)) {
+    throw new Error(
+      `${live.updatedByName ? `${live.updatedByName} has` : "Somebody has"} changed this draft since you opened it. Open it again from the register to go on from there.`,
+    );
+  }
+  return live;
+}
+
 /**
- * Raises an inspection call, reserving its offered quantity atomically when it is called.
+ * Raises an inspection call or finishes a draft of one, reserving its offered quantity atomically
+ * when it is called.
  *
  * All-or-nothing on submit, as with MC: a partially-reserved call is a document the inspector
  * cannot work from.
@@ -330,39 +476,50 @@ export async function createInspectionCall({
   lines,
   clearedQtyByLineKey,
   submit,
+  draft,
   actor,
 }: CreateInspectionCallParams): Promise<{ callId: string; callNumber: string }> {
-  const callRef = doc(projectPath(globalProjectId, INSPECTION_CALL_COLLECTION));
+  const itemCollection = projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION);
+  const callRef = draft
+    ? callRefOf(globalProjectId, draft.callId)
+    : doc(projectPath(globalProjectId, INSPECTION_CALL_COLLECTION));
+  // The number carries the date, so a draft's follows the date until the call is raised.
   const callNumber = generateInspectionCallNumber(callDate, callRef.id);
+  // Whoever changes a draft's lines changes the draft with them, which `readDraft` notices.
+  const replaced = draft ? await callLineRefs(globalProjectId, draft.callId) : [];
+  const itemRefs = lines.map(() => doc(itemCollection));
 
-  const callPayload: Record<string, unknown> = {
-    callNumber,
-    globalProjectId,
-    vendorId,
-    vendorName,
-    callDate,
-    status: submit ? "Called" : "Draft",
-    revision: 0,
-    createdAt: serverTimestamp(),
-    createdBy: actor.id,
-    createdByName: actor.name,
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.id,
-    updatedByName: actor.name,
+  const callPayload = (live: InspectionCall | null): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      callNumber,
+      globalProjectId,
+      vendorId,
+      vendorName,
+      callDate,
+      status: submit ? "Called" : "Draft",
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.id,
+      updatedByName: actor.name,
+    };
+    if (!live) {
+      payload.revision = 0;
+      payload.createdAt = serverTimestamp();
+      payload.createdBy = actor.id;
+      payload.createdByName = actor.name;
+    }
+    // Never write undefined — a null reads back as a value and defeats the tolerant readers. What a
+    // draft had and no longer has is emptied.
+    for (const [key, value] of Object.entries({ inspectorName, agency, remarks })) {
+      const text = value?.trim() ?? "";
+      if (text || live?.[key as "remarks"]) payload[key] = text;
+    }
+    if (submit) {
+      payload.calledAt = serverTimestamp();
+      payload.calledBy = actor.id;
+      payload.calledByName = actor.name;
+    }
+    return payload;
   };
-  // Never write undefined — a null reads back as a value and defeats the tolerant readers.
-  if (inspectorName?.trim()) callPayload.inspectorName = inspectorName.trim();
-  if (agency?.trim()) callPayload.agency = agency.trim();
-  if (remarks?.trim()) callPayload.remarks = remarks.trim();
-  if (submit) {
-    callPayload.calledAt = serverTimestamp();
-    callPayload.calledBy = actor.id;
-    callPayload.calledByName = actor.name;
-  }
-
-  const itemRefs = lines.map(() =>
-    doc(projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION)),
-  );
   const itemPayload = (line: InspectionDraftLine): Record<string, unknown> => {
     const payload: Record<string, unknown> = {
       callId: callRef.id,
@@ -377,27 +534,16 @@ export async function createInspectionCall({
     };
     if (line.boqItemId) payload.boqItemId = line.boqItemId;
     if (line.remarks?.trim()) payload.remarks = line.remarks.trim();
+    if (line.rework) payload.rework = { ...line.rework };
     return payload;
   };
 
-  if (!submit) {
-    const batch = writeBatch(db);
-    batch.set(callRef, callPayload);
-    lines.forEach((line, index) => batch.set(itemRefs[index], itemPayload(line)));
-    await batch.commit();
-    return { callId: callRef.id, callNumber };
-  }
-
   await runTransaction(db, async (transaction) => {
-    const balanceRefs = lines.map((line) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        INSPECTION_PO_LINE_BALANCE_COLLECTION,
-        inspectionPoLineBalanceId(line.poId, line.poLineId),
-      ),
-    );
+    // Its lines are there already: a first try was saved, and only the answer to it was lost.
+    if (itemRefs.length && (await transaction.get(itemRefs[0])).exists()) return;
+    const live = draft ? await readDraft(transaction, globalProjectId, draft) : null;
+
+    const balanceRefs = submit ? lines.map((line) => balanceRefOf(globalProjectId, line)) : [];
     /**
      * MC's own guard document, read here so the *ceiling* is atomic too and not just the
      * consumption.
@@ -407,19 +553,24 @@ export async function createInspectionCall({
      * the two is used. Both guards are keyed `${poId}__${poLineId}`, which is what makes this a
      * document read rather than a query.
      */
-    const mcBalanceRefs = lines.map((line) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        MC_PO_LINE_BALANCE_COLLECTION,
-        mcPoLineBalanceId(line.poId, line.poLineId),
-      ),
-    );
+    const mcBalanceRefs = submit
+      ? lines.map((line) =>
+          doc(
+            db,
+            "projects",
+            globalProjectId,
+            MC_PO_LINE_BALANCE_COLLECTION,
+            mcPoLineBalanceId(line.poId, line.poLineId),
+          ),
+        )
+      : [];
     const [balanceSnapshots, mcBalanceSnapshots] = await Promise.all([
       Promise.all(balanceRefs.map((ref) => transaction.get(ref))),
       Promise.all(mcBalanceRefs.map((ref) => transaction.get(ref))),
     ]);
+    const balances = balanceSnapshots.map((snapshot) =>
+      snapshot.exists() ? (snapshot.data() as InspectionPoLineBalance) : null,
+    );
 
     /** The binding ceiling for a line, at commit time. */
     const clearedQtyAt = (index: number, line: InspectionDraftLine): number => {
@@ -431,9 +582,8 @@ export async function createInspectionCall({
 
     // Check every line before writing anything, so the refusal names the real problem rather
     // than whichever line happened to be reached first.
-    lines.forEach((line, index) => {
-      const snapshot = balanceSnapshots[index];
-      const balance = snapshot.exists() ? (snapshot.data() as InspectionPoLineBalance) : null;
+    balances.forEach((balance, index) => {
+      const line = lines[index];
       const check = checkBalanceForOffer(line.offeredQty, clearedQtyAt(index, line), balance);
       if (!check.ok) {
         throw new Error(
@@ -442,20 +592,19 @@ export async function createInspectionCall({
       }
     });
 
-    transaction.set(callRef, callPayload);
-    lines.forEach((line, index) => {
-      transaction.set(itemRefs[index], itemPayload(line));
+    transaction.set(callRef, callPayload(live), { merge: true });
+    replaced.forEach((ref) => transaction.delete(ref));
+    lines.forEach((line, index) => transaction.set(itemRefs[index], itemPayload(line)));
 
-      const snapshot = balanceSnapshots[index];
-      const existing = snapshot.exists() ? (snapshot.data() as InspectionPoLineBalance) : null;
-      const clearedQty = clearedQtyAt(index, line);
+    balances.forEach((existing, index) => {
+      const line = lines[index];
       transaction.set(
         balanceRefs[index],
         {
           poId: line.poId,
           poLineId: line.poLineId,
           poNumber: line.poNumber,
-          clearedQty,
+          clearedQty: clearedQtyAt(index, line),
           acceptedQty: existing ? toNumber(existing.acceptedQty) : 0,
           offeredPendingQty:
             (existing ? toNumber(existing.offeredPendingQty) : 0) + line.offeredQty,
@@ -468,7 +617,7 @@ export async function createInspectionCall({
 
   // Raising a call puts the item's gate into "Requested". Only on submit — a draft has been
   // offered to nobody.
-  await syncInspectionGateRecords(globalProjectId);
+  if (submit) await syncInspectionGateRecords(globalProjectId);
 
   return { callId: callRef.id, callNumber };
 }
@@ -482,6 +631,22 @@ export interface InspectionResultLine {
   remarks?: string;
 }
 
+/** The last approval of a result that went through the stages. */
+export interface InspectionStageDecision {
+  requestId: string;
+  /** The request as the person acting had it on screen. */
+  seen: RequestVersion;
+  /** The action, as it goes on the request's trail. */
+  entry: ActionLog;
+  /** What it makes of the request, that line of the trail included. */
+  update: Record<string, unknown>;
+}
+
+const takenText = (lines: number): string =>
+  lines === 1
+    ? "One line of this call has got its result, or was cancelled, while this was open. Reload the page to see how the call stands."
+    : `${lines} lines of this call have got their result, or were cancelled, while this was open. Reload the page to see how the call stands.`;
+
 /**
  * Records the inspection result for a whole call.
  *
@@ -491,6 +656,10 @@ export interface InspectionResultLine {
  *
  * The item status is derived from the accepted quantity by `resultStatusFor`, never passed in, so
  * "Passed" with nothing accepted cannot be recorded.
+ *
+ * A result in the approval stages is recorded by this same function: `stage` is the approval that
+ * settles it. Without it, the lines of an open approval are refused, unless every stage has been
+ * taken away since, when nobody else is left to decide them.
  */
 export async function recordInspectionResult({
   globalProjectId,
@@ -499,6 +668,7 @@ export async function recordInspectionResult({
   inspectorName,
   results,
   actor,
+  stage,
 }: {
   globalProjectId: string;
   callId: string;
@@ -506,15 +676,24 @@ export async function recordInspectionResult({
   inspectorName?: string;
   results: readonly InspectionResultLine[];
   actor: InspectionActor;
+  stage?: InspectionStageDecision;
 }): Promise<void> {
-  const callRef = doc(db, "projects", globalProjectId, INSPECTION_CALL_COLLECTION, callId);
-  const itemSnapshot = await getDocs(projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION));
-  const own = itemSnapshot.docs
-    .map((entry) => ({ id: entry.id, ...entry.data() }) as InspectionCallItem)
-    .filter((item) => item.callId === callId && item.status !== "Cancelled");
+  const callRef = callRefOf(globalProjectId, callId);
+  const lineRefs = await callLineRefs(globalProjectId, callId);
   const resultByItemId = new Map(results.map((result) => [result.itemId, result]));
+  /** A balance document was gone, so there was nothing to move the quantity on. */
+  let isBalanceLost = false;
 
   await runTransaction(db, async (transaction) => {
+    isBalanceLost = false;
+    if (stage) {
+      const now = (await transaction.get(resultRequestRef(globalProjectId, stage.requestId))).data() as
+        | InspectionResultApproval
+        | undefined;
+      if (isOnRecord(now, stage.entry)) return;
+      const refusal = actRefusal(now, stage.seen, actor.id);
+      if (refusal) throw new Error(refusal);
+    }
     const callDoc = await transaction.get(callRef);
     if (!callDoc.exists()) throw new Error("This inspection call no longer exists.");
     const call = callDoc.data() as InspectionCall;
@@ -527,16 +706,27 @@ export async function recordInspectionResult({
       );
     }
 
+    // Read again here: two people recording different lines at once must each see the other's.
+    const own = await readCallLines(transaction, lineRefs);
     const decided = own.filter((item) => resultByItemId.has(item.id) && item.status === "Pending");
-    const balanceRefs = decided.map((item) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        INSPECTION_PO_LINE_BALANCE_COLLECTION,
-        inspectionPoLineBalanceId(item.poId, item.poLineId),
-      ),
-    );
+    const taken = resultByItemId.size - decided.length;
+    if (taken) throw new Error(takenText(taken));
+
+    const requests = await openRequestsOf(transaction, globalProjectId, decided);
+    const others = requests.filter((request) => request.id !== stage?.requestId);
+    const waiting = others.find((request) => !isSentBack(request));
+    if (waiting || (others.length && results.some((result) => toNumber(result.acceptedQty) > 0))) {
+      const workflow = await transaction.get(decisionWorkflowRef(INSPECTION_RESULT_WORKFLOW_DOC_ID));
+      if (decisionWorkflowFrom(workflow.data(), DEFAULT_INSPECTION_RESULT_STEPS).steps.length) {
+        throw new Error(
+          waiting
+            ? `The result of these lines is in approval, at ${waiting.currentStepName || "one of its stages"}. It is decided there, not on the register.`
+            : "The result of these lines came back from its approval. Correct it and send it again.",
+        );
+      }
+    }
+
+    const balanceRefs = decided.map((item) => balanceRefOf(globalProjectId, item));
     const balanceSnapshots = await Promise.all(balanceRefs.map((ref) => transaction.get(ref)));
 
     decided.forEach((item, index) => {
@@ -557,14 +747,14 @@ export async function recordInspectionResult({
       if (punchItems.length) itemUpdate.punchItems = punchItems;
       if (result.serials?.length) itemUpdate.serials = result.serials;
       if (result.remarks?.trim()) itemUpdate.remarks = result.remarks.trim();
-      transaction.set(
-        doc(db, "projects", globalProjectId, INSPECTION_CALL_ITEM_COLLECTION, item.id),
-        itemUpdate,
-        { merge: true },
-      );
+      if (item.approvalId && item.approvalId !== stage?.requestId) itemUpdate.approvalId = "";
+      transaction.set(itemRefOf(globalProjectId, item.id), itemUpdate, { merge: true });
 
       const snapshot = balanceSnapshots[index];
-      if (!snapshot.exists()) return;
+      if (!snapshot.exists()) {
+        isBalanceLost = true;
+        return;
+      }
       const balance = snapshot.data() as InspectionPoLineBalance;
       transaction.set(
         balanceRefs[index],
@@ -581,12 +771,10 @@ export async function recordInspectionResult({
     // The call's own status follows its items: every line decided means Completed, some means
     // Partially Inspected. Computed here from what this write is about to produce.
     const decidedIds = new Set(decided.map((item) => item.id));
-    const stillPending = own.filter(
-      (item) => item.status === "Pending" && !decidedIds.has(item.id),
-    ).length;
+    const stillPending = own.filter((item) => item.status === "Pending" && !decidedIds.has(item.id));
 
     const callUpdate: Record<string, unknown> = {
-      status: stillPending > 0 ? "Partially Inspected" : "Completed",
+      status: stillPending.length > 0 ? "Partially Inspected" : "Completed",
       inspectionDate,
       updatedAt: serverTimestamp(),
       updatedBy: actor.id,
@@ -594,31 +782,60 @@ export async function recordInspectionResult({
     };
     if (inspectorName?.trim()) callUpdate.inspectorName = inspectorName.trim();
     transaction.set(callRef, callUpdate, { merge: true });
+
+    if (stage) {
+      transaction.update(resultRequestRef(globalProjectId, stage.requestId), {
+        ...stage.update,
+        recordedAt: serverTimestamp(),
+      });
+    }
+    // Recorded past an approval that had come back, or that has no stage left: it is over, and the
+    // lines it held besides these wait for their own result.
+    for (const request of others) {
+      transaction.update(
+        resultRequestRef(globalProjectId, request.id),
+        settledFields("Withdrawn", trailEntry(RECORDED_ON_REGISTER, actor, "Draft")),
+      );
+    }
+    const closed = new Set(others.map((request) => request.id));
+    for (const item of stillPending) {
+      if (!item.approvalId || !closed.has(item.approvalId)) continue;
+      transaction.set(itemRefOf(globalProjectId, item.id), { approvalId: "" }, { merge: true });
+    }
   });
 
   // Outside the transaction because it reads the whole ledger, which a client transaction cannot
   // query. Idempotent, so a failure here leaves the result intact and is repaired by re-running
-  // it — which is what the register's Sync gates action does.
+  // it — which is what the register's Rebuild balances does.
+  if (isBalanceLost) await rebuildInspectionPoLineBalances(globalProjectId);
   await syncInspectionGateRecords(globalProjectId);
 }
 
-/** Cancels a live call, releasing every offered quantity it was holding. */
+/**
+ * Cancels what is still open on a live call and releases the quantity it was holding.
+ *
+ * A line with a result keeps it, and what was accepted stays counted: the call then reads
+ * "Completed", with who cancelled the rest and why. A result still in approval has not been
+ * recorded, so it goes with its lines and the approval is closed.
+ */
 export async function cancelInspectionCall({
   globalProjectId,
   callId,
+  reason = "",
   actor,
 }: {
   globalProjectId: string;
   callId: string;
+  reason?: string;
   actor: InspectionActor;
-}): Promise<void> {
-  const callRef = doc(db, "projects", globalProjectId, INSPECTION_CALL_COLLECTION, callId);
-  const itemSnapshot = await getDocs(projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION));
-  const pending = itemSnapshot.docs
-    .map((entry) => ({ id: entry.id, ...entry.data() }) as InspectionCallItem)
-    .filter((item) => item.callId === callId && item.status === "Pending");
+}): Promise<{ status: InspectionCallStatus }> {
+  const callRef = callRefOf(globalProjectId, callId);
+  const lineRefs = await callLineRefs(globalProjectId, callId);
+  let isBalanceLost = false;
+  let status: InspectionCallStatus = "Cancelled";
 
   await runTransaction(db, async (transaction) => {
+    isBalanceLost = false;
     const callDoc = await transaction.get(callRef);
     if (!callDoc.exists()) throw new Error("This inspection call no longer exists.");
     const call = callDoc.data() as InspectionCall;
@@ -626,26 +843,28 @@ export async function cancelInspectionCall({
     if (call.status === "Completed") {
       throw new Error("A completed inspection cannot be cancelled. Raise a fresh call instead.");
     }
+    if (call.status === "Draft") {
+      throw new Error("A draft offers nothing yet, so there is nothing to cancel. Delete it instead.");
+    }
 
-    const balanceRefs = pending.map((item) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        INSPECTION_PO_LINE_BALANCE_COLLECTION,
-        inspectionPoLineBalanceId(item.poId, item.poLineId),
-      ),
-    );
+    const own = await readCallLines(transaction, lineRefs);
+    const pending = own.filter((item) => item.status === "Pending");
+    status = own.some(isDecidedInspectionItem) ? "Completed" : "Cancelled";
+    const requests = await openRequestsOf(transaction, globalProjectId, pending);
+    const balanceRefs = pending.map((item) => balanceRefOf(globalProjectId, item));
     const balanceSnapshots = await Promise.all(balanceRefs.map((ref) => transaction.get(ref)));
 
     pending.forEach((item, index) => {
       transaction.set(
-        doc(db, "projects", globalProjectId, INSPECTION_CALL_ITEM_COLLECTION, item.id),
+        itemRefOf(globalProjectId, item.id),
         { status: "Cancelled", updatedAt: serverTimestamp() },
         { merge: true },
       );
       const snapshot = balanceSnapshots[index];
-      if (!snapshot.exists()) return;
+      if (!snapshot.exists()) {
+        isBalanceLost = true;
+        return;
+      }
       const balance = snapshot.data() as InspectionPoLineBalance;
       transaction.set(
         balanceRefs[index],
@@ -663,17 +882,29 @@ export async function cancelInspectionCall({
     transaction.set(
       callRef,
       {
-        status: "Cancelled",
+        status,
+        cancelledAt: serverTimestamp(),
+        cancelledBy: actor.id,
+        cancelledByName: actor.name,
+        ...(reason.trim() ? { cancelRemarks: reason.trim() } : {}),
         updatedAt: serverTimestamp(),
         updatedBy: actor.id,
         updatedByName: actor.name,
       },
       { merge: true },
     );
+    for (const request of requests) {
+      transaction.update(
+        resultRequestRef(globalProjectId, request.id),
+        settledFields("Withdrawn", trailEntry("Cancelled", actor, "Draft", reason)),
+      );
+    }
   });
 
   // Cancelling withdraws the offer, so the gate has to fall back to whatever other calls say.
+  if (isBalanceLost) await rebuildInspectionPoLineBalances(globalProjectId);
   await syncInspectionGateRecords(globalProjectId);
+  return { status };
 }
 
 /** Deletes a draft call and its lines. Drafts hold no quantity, so no guard changes. */
@@ -681,20 +912,17 @@ export async function deleteInspectionDraft(
   globalProjectId: string,
   callId: string,
 ): Promise<void> {
-  const callRef = doc(db, "projects", globalProjectId, INSPECTION_CALL_COLLECTION, callId);
-  const callDoc = await getDoc(callRef);
-  if (!callDoc.exists()) return;
-  if ((callDoc.data() as InspectionCall).status !== "Draft") {
-    throw new Error("Only a draft call can be deleted. Cancel it instead.");
-  }
-
-  const itemSnapshot = await getDocs(projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION));
-  const batch = writeBatch(db);
-  itemSnapshot.docs
-    .filter((entry) => (entry.data() as InspectionCallItem).callId === callId)
-    .forEach((entry) => batch.delete(entry.ref));
-  batch.delete(callRef);
-  await batch.commit();
+  const callRef = callRefOf(globalProjectId, callId);
+  const lineRefs = await callLineRefs(globalProjectId, callId);
+  await runTransaction(db, async (transaction) => {
+    const call = (await transaction.get(callRef)).data() as InspectionCall | undefined;
+    if (!call) return;
+    if (call.status !== "Draft") {
+      throw new Error("Only a draft call can be deleted. Cancel it instead.");
+    }
+    lineRefs.forEach((ref) => transaction.delete(ref));
+    transaction.delete(callRef);
+  });
 }
 
 /**

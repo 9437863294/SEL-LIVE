@@ -138,6 +138,87 @@ test('removing rights needs a reason', async () => {
   assert.deepEqual(result, { added: 0, removed: 2 });
 });
 
+/* What is stored when the editor opens, and what somebody else then makes of it. */
+const opened = [{ scope: 'projects', projectIds: ['P1', 'P2'], permissions: { [BOQ]: ['View'] } }];
+const wanted = [{ scope: 'projects', projectIds: ['P1', 'P2'], permissions: { [BOQ]: ['View', 'Edit'] } }];
+const theirs = [{ scope: 'all', permissions: { [BOQ]: ['Export'] } }];
+const isMoved = (error) => error.status === 409 && /reload/.test(error.message);
+const everythingIn = (db) => JSON.stringify([...db._store.entries()]);
+
+test('a save is refused, and writes nothing, when the access is no longer what the editor opened with', async () => {
+  const db = seed();
+  await savePmAccess(admin(), { userId: 'u1', entries: opened });
+  await savePmAccess(admin(), { userId: 'u1', entries: theirs, reason: 'Moved to the office' });
+  const before = everythingIn(db);
+  globalThis.__synced = [];
+
+  await assert.rejects(savePmAccess(admin(), { userId: 'u1', entries: wanted, expected: opened }), isMoved);
+  // Somebody who had nothing when the editor opened, and has something now.
+  await assert.rejects(savePmAccess(admin(), { userId: 'u1', entries: wanted, expected: [] }), isMoved);
+  // It is said before anything about the reason for a removal this person never asked for.
+  await assert.rejects(savePmAccess(admin(), { userId: 'u1', entries: [], expected: opened }), isMoved);
+  assert.equal(everythingIn(db), before);
+  assert.deepEqual(globalThis.__synced, []);
+});
+
+test('the comparison is made inside the transaction, so a change just before it counts', async () => {
+  const db = seed();
+  await savePmAccess(admin(), { userId: 'u1', entries: opened });
+  const run = db.runTransaction.bind(db);
+  db.runTransaction = async (work) => {
+    db.runTransaction = run;
+    await savePmAccess(admin(), { userId: 'u1', entries: theirs, reason: 'Moved to the office' });
+    return run(work);
+  };
+  await assert.rejects(savePmAccess(admin(), { userId: 'u1', entries: wanted, expected: opened }), isMoved);
+  assert.deepEqual(db.read('accessGrants', 'u1').directPermissions.at(-1).actions, ['Export']);
+});
+
+test('a save goes through when the access is still what the editor opened with', async () => {
+  const db = seed();
+  // u1 holds rights outside the module: those are no part of the comparison.
+  assert.deepEqual(await savePmAccess(admin(), { userId: 'u1', entries: opened, expected: [] }), { added: 2, removed: 0 });
+  // The same rights, grouped and ordered differently.
+  const regrouped = [
+    { scope: 'projects', projectIds: ['P2'], permissions: { [BOQ]: ['View'] } },
+    { scope: 'projects', projectIds: ['P1'], permissions: { [BOQ]: ['View'] } },
+  ];
+  assert.deepEqual(await savePmAccess(admin(), { userId: 'u1', entries: wanted, expected: regrouped }), { added: 2, removed: 0 });
+  // As the register hands them to the editor, which is what it sends back.
+  const { people } = await loadPmAccessRegister(admin());
+  const { entries } = people.find((person) => person.userId === 'u1');
+  assert.deepEqual(await savePmAccess(admin(), { userId: 'u1', entries, expected: entries }), { added: 0, removed: 0 });
+  await assert.rejects(savePmAccess(admin(), { userId: 'u1', entries: [], expected: entries }), /why/i);
+  assert.deepEqual(
+    await savePmAccess(admin(), { userId: 'u1', entries: [], expected: entries, reason: 'Left the site' }),
+    { added: 0, removed: 4 },
+  );
+  assert.deepEqual(db.read('accessGrants', 'u1').projectAccess[0].permissions, {
+    'Store & Stock Management.Projects': ['View BOQ'],
+  });
+});
+
+test('a stored right the module no longer has does not stand in the way of taking it off', async () => {
+  const db = seed();
+  const retired = [{ scope: 'all', permissions: { [BOQ]: ['View'], 'Project Management.Old Screen': ['View'] } }];
+  db.seed('accessGrants', 'u1', {
+    userId: 'u1',
+    directPermissions: Object.entries(retired[0].permissions).map(([resource, actions]) => ({ resource, actions })),
+  });
+  const entries = [{ scope: 'all', permissions: { [BOQ]: ['View'] } }];
+  assert.deepEqual(
+    await savePmAccess(admin(), { userId: 'u1', entries, expected: retired, reason: 'No longer used' }),
+    { added: 0, removed: 1 },
+  );
+});
+
+test('without the entries it opened with, a save replaces whatever is stored', async () => {
+  const db = seed();
+  await savePmAccess(admin(), { userId: 'u1', entries: theirs });
+  assert.deepEqual(await savePmAccess(admin(), { userId: 'u1', entries: opened, reason: 'Back on site' }), { added: 2, removed: 1 });
+  assert.equal(db.read('accessGrants', 'u1').directPermissions.length, 1);
+});
+
 test('nobody changes their own access', async () => {
   seed();
   await assert.rejects(

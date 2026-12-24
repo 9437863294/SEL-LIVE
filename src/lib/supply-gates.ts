@@ -61,6 +61,8 @@ export interface PunchItem {
   closedDate?: string;
   closedBy?: string;
   closedByName?: string;
+  /** What was done about it, written by whoever closed it. */
+  closingRemark?: string;
 }
 
 // "Requested" is the state that actually costs money — fully manufactured, inspected material

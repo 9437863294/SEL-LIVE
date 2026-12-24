@@ -126,3 +126,12 @@ test('the register export: a row per item and sub-drawing, with its purchase ord
   assert.ok(sheet.columns.some((column) => column.header === 'R0 submitted'));
   assert.equal(sheet.columns.some((column) => column.header === 'R1 submitted'), false);
 });
+
+test('a drawing that needed more than four rounds: in the figures, and on the export', () => {
+  const revisions = ['R0', 'R1', 'R2', 'R3', 'R4', 'R5'].map((round, i) => ({ round, submissionDate: `2026-0${i + 1}-10`, status: i < 5 ? 'Rejected' : 'Under Review' }));
+  const row = { item: { id: 'b1', Description: 'item a' }, drawing: drawing({ status: 'In Progress', revisions }) };
+  const item = toDrawingItem(row, 0, 'p1');
+  assert.deepEqual(dashboardStats([item], TODAY).outcomes.map(({ round }) => round), ['R0', 'R1', 'R2', 'R3', 'R4', 'R5']);
+  const sheet = pmRegisterSheet([{ row, item, poNumbers: [] }], 'Project T', TODAY);
+  assert.deepEqual([sheet.columns.some(({ header }) => header === 'R5 submitted'), sheet.rows[0].R5st], [true, 'Under Review']);
+});

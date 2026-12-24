@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * The JMC dashboard's analytics charts: the certification pipeline, measured against certified by
- * scope, open certificates by age, and the average days each stage takes.
+ * The JMC dashboard's analytics charts: where the value is held, JMC value against certified value by
+ * scope, open JMCs by age, and the average days each stage takes.
  *
  * They replace the dashboard's run of stage cards and its list of recent certificates (the user,
  * 2026-12-03: "jmc dashboard should show dashboard not just links and cards"). Each is a card of its
@@ -12,8 +12,8 @@
  * The look is module-dashboard-charts.tsx's — the same card, title and validated blue / teal pair,
  * re-stepped for the dark surface — and every chart keeps to one value axis. The `--chart-N` tokens
  * are deliberately not used: they are defined for the dark theme only and come out invisible on the
- * light default. Horizontal charts grow with their bar count so labels never overlap; long names are
- * shortened on the axis and given in full in the tooltip.
+ * light default. Horizontal charts grow with their bar count so labels never overlap; long names take
+ * two lines on the axis, are shortened after that, and are given in full in the tooltip.
  */
 
 import type { ReactNode } from "react";
@@ -35,6 +35,7 @@ import { InfoTip } from "@/components/shared/info-tip";
 import { useTheme } from "@/components/theme/ThemeProvider";
 import {
   formatJmcAmount,
+  shortJmcAmount,
   type JmcAgeingBucket,
   type JmcAnalytics,
   type JmcPipelineBar,
@@ -50,29 +51,31 @@ const SERIES = {
 
 const AXIS_TICK = { fontSize: 11, fill: chartChrome.axis };
 
-/** The vertical chart's fixed height — the same as the trend charts beside it. */
-const VERTICAL_HEIGHT = 200;
+/** A chart's height: the trend charts' own, and what a horizontal chart starts from. */
+const CHART_HEIGHT = 200;
 /** Room for the value axis under a horizontal chart. */
 const AXIS_ROOM = 32;
-/** Category axis width; names longer than CATEGORY_CHARS are shortened on it. */
+/** Category axis width; names longer than CATEGORY_CHARS, two lines of it, are shortened. */
 const CATEGORY_WIDTH = 112;
-const CATEGORY_CHARS = 17;
+const CATEGORY_CHARS = 32;
 
-/** A horizontal chart's height: a row per bar, never shorter than `min`. */
-const heightFor = (rows: number, rowPx: number, min: number) =>
-  Math.max(min, rows * rowPx + AXIS_ROOM);
+/** A horizontal chart's height: a row per bar, never shorter than the chart beside it. */
+const heightFor = (rows: number, rowPx: number) => Math.max(CHART_HEIGHT, rows * rowPx + AXIS_ROOM);
 
 const truncate = (text: string, max = CATEGORY_CHARS) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/** Kept on one line: recharts breaks a bar's label at a space once the bar is shorter than it. */
+const unbroken = (text: string) => text.replaceAll(" ", "\u00a0");
+
 /** "0–7 days" → "0–7", "Over 90 days" → "90+": the axis says "days" once, under the chart. */
 const shortAge = (label: string) =>
   label.replace(/^Over (\d+) days?$/i, "$1+").replace(/ days?$/i, "");
 
 const formatDays = (days: number | null) =>
-  days === null ? "—" : `${days.toLocaleString("en-IN", { maximumFractionDigits: 1 })} d`;
+  days === null ? "—" : `${days.toLocaleString("en-IN", { maximumFractionDigits: 1 })} ${days === 1 ? "day" : "days"}`;
 
 function useSeries() {
   const { resolvedMode } = useTheme();
@@ -92,12 +95,12 @@ function ChartCard({
   children: ReactNode;
 }) {
   return (
-    <Card className="min-w-0 border-border/60">
+    <Card className="min-w-0 rounded-2xl border-border/60 shadow-sm">
       <CardContent className="p-4">
         <div className="mb-2 flex min-w-0 items-center gap-1.5">
-          <p className="min-w-0 truncate text-sm font-extrabold" title={title}>
+          <h2 className="min-w-0 truncate text-sm font-extrabold" title={title}>
             {title}
-          </p>
+          </h2>
           {info ? <InfoTip label={`About ${title}`}>{info}</InfoTip> : null}
         </div>
         {children}
@@ -106,11 +109,11 @@ function ChartCard({
   );
 }
 
-function EmptyChart({ note, height }: { note: string; height: number }) {
+function EmptyChart({ note }: { note: string }) {
   return (
     <div
       className="grid place-items-center px-4 text-center text-sm font-semibold text-muted-foreground"
-      style={{ height }}
+      style={{ height: CHART_HEIGHT }}
     >
       {note}
     </div>
@@ -154,23 +157,23 @@ function TooltipBox({ title, rows, note }: { title: string; rows: TooltipRow[]; 
 const hovered = <T,>(active: boolean | undefined, payload: unknown): T | undefined =>
   active && Array.isArray(payload) ? ((payload[0] as { payload?: T } | undefined)?.payload ?? undefined) : undefined;
 
-/* ── 1 · Certification pipeline ─────────────────────────────────────────────────────────────── */
+/* ── 1 · Where the value is held ────────────────────────────────────────────────────────────── */
 
 export function JmcPipelineChart({ pipeline }: { pipeline: readonly JmcPipelineBar[] }) {
   const series = useSeries();
-  const data = pipeline.map((bar) => ({ ...bar, countLabel: plural(bar.count, "JMC") }));
-  const height = heightFor(data.length, 40, 160);
+  const data = pipeline.map((bar) => ({ ...bar, countLabel: unbroken(plural(bar.count, "JMC")) }));
+  const height = heightFor(data.length, 40);
   const nothingRaised = data.every((bar) => bar.count === 0);
 
   return (
     <ChartCard
-      title="Certification pipeline"
-      info="What is waiting at each stage of the JMC workflow, by value, and what has cleared every stage. Rejected certificates are left out."
+      title="JMC value by stage"
+      info="What waits at each approval stage, and what has passed every one of them. Rejected JMCs are left out."
     >
       {data.length === 0 ? (
-        <EmptyChart note="No workflow stages configured" height={160} />
+        <EmptyChart note="No approval stage is set up" />
       ) : nothingRaised ? (
-        <EmptyChart note="Nothing raised yet" height={160} />
+        <EmptyChart note="Nothing raised yet" />
       ) : (
         <div className="w-full" style={{ height }}>
           <ResponsiveContainer width="100%" height="100%">
@@ -186,7 +189,7 @@ export function JmcPipelineChart({ pipeline }: { pipeline: readonly JmcPipelineB
                 type="number"
                 tick={AXIS_TICK}
                 stroke={chartChrome.axis}
-                tickFormatter={(value: number) => formatJmcAmount(Number(value))}
+                tickFormatter={(value: number) => shortJmcAmount(Number(value))}
                 minTickGap={12}
               />
               <YAxis
@@ -208,11 +211,11 @@ export function JmcPipelineChart({ pipeline }: { pipeline: readonly JmcPipelineB
                       title={bar.label}
                       rows={[
                         {
-                          label: bar.kind === "done" ? "Through every stage" : "Waiting here",
+                          label: bar.kind === "done" ? "Completed" : "Waiting here",
                           value: plural(bar.count, "JMC"),
                           color: bar.kind === "done" ? series.teal : series.blue,
                         },
-                        { label: "Value", value: formatJmcAmount(bar.value) },
+                        { label: "JMC value", value: formatJmcAmount(bar.value) },
                       ]}
                     />
                   );
@@ -232,7 +235,7 @@ export function JmcPipelineChart({ pipeline }: { pipeline: readonly JmcPipelineB
   );
 }
 
-/* ── 2 · Measured vs certified by scope ─────────────────────────────────────────────────────── */
+/* ── 2 · JMC value against certified value, by scope ────────────────────────────────────────── */
 
 export function JmcScopeChart({
   byScope,
@@ -242,18 +245,17 @@ export function JmcScopeChart({
   scopeField: JmcAnalytics["scopeField"];
 }) {
   const series = useSeries();
-  const title = `Measured vs certified by ${scopeField}`;
   const data = byScope.map((scope) => ({ ...scope }));
-  const height = heightFor(data.length, 52, 180);
+  const height = heightFor(data.length, 52);
   const nothingMeasured = data.every((scope) => scope.measured === 0 && scope.certified === 0);
 
   return (
     <ChartCard
-      title={title}
-      info={`The value measured on JMC lines in each ${scopeField}, against what has been certified. Rejected certificates are left out.`}
+      title={`JMC value and certified value, by ${scopeField}`}
+      info={`What the site measured in each ${scopeField}, beside what the client certified of it. Rejected JMCs are left out.`}
     >
       {data.length === 0 || nothingMeasured ? (
-        <EmptyChart note="Nothing measured yet" height={180} />
+        <EmptyChart note="Nothing measured yet" />
       ) : (
         <div className="w-full" style={{ height }}>
           <ResponsiveContainer width="100%" height="100%">
@@ -270,7 +272,7 @@ export function JmcScopeChart({
                 type="number"
                 tick={AXIS_TICK}
                 stroke={chartChrome.axis}
-                tickFormatter={(value: number) => formatJmcAmount(Number(value))}
+                tickFormatter={(value: number) => shortJmcAmount(Number(value))}
                 minTickGap={12}
               />
               <YAxis
@@ -295,11 +297,11 @@ export function JmcScopeChart({
                     <TooltipBox
                       title={scope.label}
                       rows={[
-                        { label: "Measured", value: formatJmcAmount(scope.measured), color: series.blue },
-                        { label: "Certified", value: formatJmcAmount(scope.certified), color: series.teal },
-                        { label: "Certified share", value: share },
+                        { label: "JMC value", value: formatJmcAmount(scope.measured), color: series.blue },
+                        { label: "Certified value", value: formatJmcAmount(scope.certified), color: series.teal },
+                        { label: "Certified", value: share },
                       ]}
-                      note={`On ${plural(scope.count, "certificate")}`}
+                      note={`On ${plural(scope.count, "JMC")}`}
                     />
                   );
                 }}
@@ -313,8 +315,8 @@ export function JmcScopeChart({
                 wrapperStyle={{ fontSize: 12 }}
                 formatter={(value: string) => <span className="text-foreground">{value}</span>}
               />
-              <Bar dataKey="measured" name="Measured" fill={series.blue} radius={[0, 4, 4, 0]} />
-              <Bar dataKey="certified" name="Certified" fill={series.teal} radius={[0, 4, 4, 0]} />
+              <Bar dataKey="measured" name="JMC value" fill={series.blue} radius={[0, 4, 4, 0]} />
+              <Bar dataKey="certified" name="Certified value" fill={series.teal} radius={[0, 4, 4, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -323,7 +325,7 @@ export function JmcScopeChart({
   );
 }
 
-/* ── 3 · Open certificates by age ───────────────────────────────────────────────────────────── */
+/* ── 3 · Open JMCs by age ───────────────────────────────────────────────────────────────────── */
 
 export function JmcAgeingChart({ ageing }: { ageing: readonly JmcAgeingBucket[] }) {
   const series = useSeries();
@@ -332,14 +334,14 @@ export function JmcAgeingChart({ ageing }: { ageing: readonly JmcAgeingBucket[] 
 
   return (
     <ChartCard
-      title="Open certificates by age"
-      info="Certificates still in the workflow, by how many days ago they were raised. Rejected certificates are left out."
+      title="Open JMCs by age"
+      info="JMCs still in the workflow, by how many days ago they were raised."
     >
       {data.length === 0 || nothingWaiting ? (
-        <EmptyChart note="Nothing waiting" height={VERTICAL_HEIGHT} />
+        <EmptyChart note="Nothing is waiting" />
       ) : (
         <>
-          <div className="w-full" style={{ height: VERTICAL_HEIGHT }}>
+          <div className="w-full" style={{ height: CHART_HEIGHT }}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={data}
@@ -364,7 +366,7 @@ export function JmcAgeingChart({ ageing }: { ageing: readonly JmcAgeingBucket[] 
                         title={bucket.label}
                         rows={[
                           { label: "Waiting", value: plural(bucket.count, "JMC"), color: series.blue },
-                          { label: "Value", value: formatJmcAmount(bucket.value) },
+                          { label: "JMC value", value: formatJmcAmount(bucket.value) },
                         ]}
                       />
                     );
@@ -388,20 +390,20 @@ export function JmcStageTimeChart({ stageTimes }: { stageTimes: readonly JmcStag
   const data = stageTimes.map((stage) => ({
     ...stage,
     // A step nobody has cleared draws no bar (zero length, so recharts never meets a null width);
-    // its label and its tooltip say "—" rather than "0 d".
+    // its label and its tooltip say "—" rather than "0 days".
     days: stage.averageDays ?? 0,
-    daysLabel: formatDays(stage.averageDays),
+    daysLabel: unbroken(formatDays(stage.averageDays)),
   }));
-  const height = heightFor(data.length, 40, 160);
+  const height = heightFor(data.length, 40);
   const anySample = data.some((stage) => stage.averageDays !== null);
 
   return (
     <ChartCard
       title="Average days at each stage"
-      info="For the certificates that have cleared a stage: the mean number of days from reaching it to clearing it. A slow stage is where certificates queue."
+      info="From a JMC reaching the stage to its approval there, over the JMCs approved there so far."
     >
       {data.length === 0 || !anySample ? (
-        <EmptyChart note="No certificate has cleared a stage yet" height={160} />
+        <EmptyChart note="No JMC has been approved at a stage yet" />
       ) : (
         <div className="w-full" style={{ height }}>
           <ResponsiveContainer width="100%" height="100%">
@@ -417,7 +419,8 @@ export function JmcStageTimeChart({ stageTimes }: { stageTimes: readonly JmcStag
                 type="number"
                 tick={AXIS_TICK}
                 stroke={chartChrome.axis}
-                tickFormatter={(value: number) => `${Number(value).toLocaleString("en-IN", { maximumFractionDigits: 1 })} d`}
+                // Whole days: 0.75 of a day would be written 0.8, and sit in the wrong place.
+                allowDecimals={false}
                 minTickGap={12}
               />
               <YAxis
@@ -438,7 +441,7 @@ export function JmcStageTimeChart({ stageTimes }: { stageTimes: readonly JmcStag
                     <TooltipBox
                       title={stage.name}
                       rows={[{ label: "Average", value: formatDays(stage.averageDays), color: series.blue }]}
-                      note={`Cleared by ${plural(stage.cleared, "JMC")} · ${stage.waiting} waiting`}
+                      note={`Over ${plural(stage.cleared, "JMC")} approved here. ${stage.waiting} waiting now.`}
                     />
                   );
                 }}

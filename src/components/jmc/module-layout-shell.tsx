@@ -28,6 +28,7 @@ import {
   useJmcRegister,
   type JmcTabKey,
 } from "@/components/jmc/jmc-shell";
+import { PmModuleDenied } from "@/components/project-management/pm-module-denied";
 import {
   ModuleShell,
   type ModuleNavGroup,
@@ -87,6 +88,7 @@ function JmcModuleFrame({
         id: "records",
         label: "Records",
         items: [
+          item("entry", { visible: allowed.create }),
           item("log", { visible: allowed.log }),
           item("reports", { visible: allowed.reports }),
         ],
@@ -102,7 +104,10 @@ function JmcModuleFrame({
       icon: LayoutDashboard,
       exact: true,
     },
-    { href: jmcTabHref("log", mappingId), label: "Log", icon: tabFor("log").icon },
+    // The same rights as the sidebar's entries: a tab that opens on "Access denied" is no use.
+    ...(allowed.log
+      ? [{ href: jmcTabHref("log", mappingId), label: "Log", icon: tabFor("log").icon } satisfies ModuleNavTab]
+      : []),
     ...(allowed.create
       ? [
           {
@@ -114,40 +119,50 @@ function JmcModuleFrame({
           } satisfies ModuleNavTab,
         ]
       : []),
-    { href: jmcTabHref("reports", mappingId), label: "Reports", icon: tabFor("reports").icon },
+    ...(allowed.reports
+      ? [
+          {
+            href: jmcTabHref("reports", mappingId),
+            label: "Reports",
+            icon: tabFor("reports").icon,
+          } satisfies ModuleNavTab,
+        ]
+      : []),
   ];
 
+  // Without the sidebar: every entry in it would be refused as well.
+  if (!isAuthLoading && !canView) return <PmModuleDenied title="JMC" icon={ClipboardList} />;
+
   return (
-    <ModuleShell
-      title="JMC"
-      subtitle={projectName || "Project Management"}
-      icon={ClipboardList}
-      groups={groups}
-      mobileTabs={mobileTabs}
-      gate={{
-        loading: isAuthLoading,
-        allowed: canView,
-        deniedMessage: "You do not have permission to access JMC management.",
-      }}
-      footer={
-        <Link
-          href={mappingId ? `/project-management/civil?project=${encodeURIComponent(mappingId)}` : "/project-management"}
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Back to Civil
-        </Link>
-      }
-    >
-      {children}
-    </ModuleShell>
+    // Drops the pages' own padding, which this shell's already gives (styles/module-shell.css).
+    <div data-pm-shell="">
+      <ModuleShell
+        title="JMC"
+        subtitle={projectName || "Project Management"}
+        icon={ClipboardList}
+        groups={groups}
+        mobileTabs={mobileTabs}
+        gate={{ loading: isAuthLoading, allowed: canView }}
+        footer={
+          <Link
+            href={mappingId ? `/project-management/civil?project=${encodeURIComponent(mappingId)}` : "/project-management"}
+            className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back to Civil
+          </Link>
+        }
+      >
+        {children}
+      </ModuleShell>
+    </div>
   );
 }
 
 export default function JmcModuleLayoutShell({ children }: { children: ReactNode }) {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get("project") ?? "";
-  const { context, projectName } = useProjectManagementJmcContext(mappingId);
+  const { context, projectName, isResolving } = useProjectManagementJmcContext(mappingId);
   const { can, isLoading } = useAuthorization();
 
   const check = (action: string) => {
@@ -168,8 +183,8 @@ export default function JmcModuleLayoutShell({ children }: { children: ReactNode
 
   return (
     <JmcRegisterProvider
-      mappingId={mappingId}
       globalProjectId={context.globalProjectId}
+      isResolving={isLoading || isResolving}
       canRead={canView}
       projectName={projectName}
     >

@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * The hub's right-hand rail: today on site, what needs attention, and the subcontractors holding
- * the work — the same three cards for Civil and Erection, worded for the scope.
+ * The hub's row of cards: today on site, what needs attention, and the subcontractors holding the
+ * work — the same three for Civil and Erection, worded for the scope. A row and not a column at the
+ * side: the hubs keep no side bars (the user, 2026-12-24).
  *
  * Every figure is handed in already built (useExecutionHubData); this file only lays them out.
  */
@@ -31,7 +32,7 @@ export function HubRail({
   const scopeWord = EXECUTION_HUB_THEMES[scope].title.toLowerCase();
 
   return (
-    <aside className="space-y-3.5 xl:sticky xl:top-20">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] gap-3.5">
       {/* ── Today on site ─────────────────────────────────────────────────────────────────── */}
       <Card className="border-border/60">
         <CardHeader className="p-4 pb-2">
@@ -183,6 +184,6 @@ export function HubRail({
           </CardContent>
         </Card>
       ) : null}
-    </aside>
+    </div>
   );
 }

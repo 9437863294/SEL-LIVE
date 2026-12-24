@@ -19,28 +19,50 @@
 
 import {
   collection,
+  deleteField,
   doc,
-  getDoc,
   getDocs,
-  runTransaction,
+  query,
   serverTimestamp,
-  writeBatch,
+  where,
+  type DocumentReference,
+  type QuerySnapshot,
+  type Transaction,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { runTransaction, writeBatch } from "@/lib/firestore-safe-writes";
 import { toNumber } from "@/lib/purchase-orders";
 import {
   DI_COLLECTION,
   GRN_COLLECTION,
   MDCC_COLLECTION,
   MVAC_COLLECTION,
-  computeDiPath,
-  computeGrnStatus,
   isInspectionRequired,
   type PunchItem,
 } from "@/lib/supply-gates";
 import { MC_PO_LINE_BALANCE_COLLECTION, mcPoLineBalanceId } from "@/lib/project-management-mc-quantity";
 import { loadInspectionWorkspace } from "@/lib/project-management-inspection-service";
-import { inspectionPoLineKey } from "@/lib/project-management-inspection-quantity";
+import {
+  INSPECTION_CALL_COLLECTION,
+  INSPECTION_CALL_ITEM_COLLECTION,
+  INSPECTION_PO_LINE_BALANCE_COLLECTION,
+  inspectionPoLineKey,
+  type InspectionCall,
+  type InspectionCallItem,
+} from "@/lib/project-management-inspection-quantity";
+import {
+  previousOutcomeOf,
+  sameBalance,
+  stageDrawingOn,
+  supplyBalanceMismatches,
+  takeBackProblem,
+  type SupplyBalanceMismatch,
+  type TakeBackFacts,
+} from "@/lib/project-management-supply-corrections";
+import {
+  supplyGateRecordChanges,
+  type SupplyGateRecordChange,
+} from "@/lib/project-management-supply-gate-records";
 import {
   SUPPLY_LEDGER_STAGES,
   buildSupplyLedgers,
@@ -48,11 +70,13 @@ import {
   checkSupplyBalance,
   deriveSupplyDocStatus,
   generateSupplyDocNumber,
+  isDecidedSupplyItem,
   resolveUpstreamQty,
+  settleSupplyDocs,
   supplyItemStatusFor,
   supplyPoLineKey,
-  supplyRejectedQtyOf,
   supplyStage,
+  supplyUpstreamSource,
   type SupplyDoc,
   type SupplyDocItem,
   type SupplyLedger,
@@ -62,11 +86,9 @@ import {
   type SupplyStageDefinition,
   type UpstreamSource,
 } from "@/lib/project-management-supply-ledger";
+import { openInspectionPoints, type OpenPointsByLine } from "@/lib/project-management-supply-points";
 
 export const SUPPLY_BALANCE_CONFLICT = "SUPPLY_BALANCE_CONFLICT";
-
-/** Marks a gate record as owned by the document projection rather than the old per-item screen. */
-export const SUPPLY_GATE_SOURCE_DOCUMENT = "supplyDocument";
 
 export interface SupplyActor {
   id: string;
@@ -87,10 +109,36 @@ export interface SupplyChain {
   boqSlNoByBoqItemId: Map<string, string>;
   /** PO lines whose BOQ item is explicitly flagged as not requiring inspection. */
   directPathLineKeys: Set<string>;
+  /** Critical and major points still open on a line's inspection calls; a line with none is absent. */
+  openPointsByLineKey: OpenPointsByLine;
 }
 
 const projectPath = (globalProjectId: string, name: string) =>
   collection(db, "projects", globalProjectId, name);
+
+const projectDoc = (globalProjectId: string, name: string, id: string) =>
+  doc(db, "projects", globalProjectId, name, id);
+
+const NO_SERVER = "The server could not be reached. Check the internet, then try again.";
+
+/**
+ * Refuses an answer that did not come from the server.
+ *
+ * Offline, the SDK answers a query from its own cache: an empty list, not an error. Taken as it is,
+ * that shows a register as if nothing had been raised, rebuilds balances to zero, or completes a
+ * document without an outcome on any of its lines.
+ */
+const requireServerAnswer = (...snapshots: readonly QuerySnapshot[]): void => {
+  if (snapshots.some((snapshot) => snapshot.metadata.fromCache)) throw new Error(NO_SERVER);
+};
+
+/**
+ * Offline, a plain write neither fails nor finishes: it waits for the connection, and the screen
+ * waits with it. (A transaction, or a read that has to come from the server, does fail.)
+ */
+export const requireConnection = (): void => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) throw new Error(NO_SERVER);
+};
 
 /** The old per-BOQ-item gate collection for each stage. */
 const GATE_COLLECTION: Record<SupplyLedgerStage, string> = {
@@ -118,6 +166,7 @@ export async function loadSupplyChain(
     ]),
     getDocs(projectPath(globalProjectId, "boqItems")),
   ]);
+  requireServerAnswer(...stageSnapshots);
 
   const boqSnapshot = stageSnapshots[stageSnapshots.length - 1];
   /** BOQ items explicitly flagged as not requiring inspection take the direct dispatch path. */
@@ -154,11 +203,12 @@ export async function loadSupplyChain(
   SUPPLY_LEDGER_STAGES.forEach((stage, index) => {
     const docSnapshot = stageSnapshots[index * 2];
     const itemSnapshot = stageSnapshots[index * 2 + 1];
-    const docs = docSnapshot.docs.map(
-      (entry) => ({ id: entry.id, stage, ...entry.data() }) as SupplyDoc,
-    );
     const items = itemSnapshot.docs.map(
       (entry) => ({ id: entry.id, stage, ...entry.data() }) as SupplyDocItem,
+    );
+    const docs = settleSupplyDocs(
+      docSnapshot.docs.map((entry) => ({ id: entry.id, stage, ...entry.data() }) as SupplyDoc),
+      items,
     );
 
     const poLines: SupplyPoLine[] = inspection.poLines.map((line) => {
@@ -199,8 +249,218 @@ export async function loadSupplyChain(
     vendorByPoId: inspection.vendorByPoId,
     boqSlNoByBoqItemId: inspection.boqSlNoByBoqItemId,
     directPathLineKeys,
+    openPointsByLineKey: openInspectionPoints(inspection.calls, inspection.items),
   };
 }
+
+/** The open inspection points as the server has them now. Throws when it cannot be reached. */
+export async function loadOpenInspectionPoints(globalProjectId: string): Promise<OpenPointsByLine> {
+  const [calls, items] = await Promise.all([
+    getDocs(projectPath(globalProjectId, INSPECTION_CALL_COLLECTION)),
+    getDocs(projectPath(globalProjectId, INSPECTION_CALL_ITEM_COLLECTION)),
+  ]);
+  requireServerAnswer(calls, items);
+  return openInspectionPoints(
+    calls.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InspectionCall),
+    items.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as InspectionCallItem),
+  );
+}
+
+/* ── What a save reads again in its own transaction ─────────────────────────────────────────── */
+
+/** The stored balance of the stage above, and the field in it that says what was passed on. */
+function balanceAbove(source: UpstreamSource): { collection: string; field: string } {
+  // MC's balance calls its output `approvedQty`; every other stage calls it `acceptedQty`.
+  if (source === "mc") return { collection: MC_PO_LINE_BALANCE_COLLECTION, field: "approvedQty" };
+  if (source === "inspection") {
+    return { collection: INSPECTION_PO_LINE_BALANCE_COLLECTION, field: "acceptedQty" };
+  }
+  return { collection: supplyStage(source).balanceCollection, field: "acceptedQty" };
+}
+
+async function readHeader(
+  transaction: Transaction,
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  docId: string,
+): Promise<{ ref: DocumentReference; header: SupplyDoc }> {
+  const { headerCollection, docNoun } = supplyStage(stage);
+  const ref = projectDoc(globalProjectId, headerCollection, docId);
+  const entry = await transaction.get(ref);
+  if (!entry.exists()) throw new Error(`This ${docNoun} no longer exists.`);
+  return { ref, header: { id: docId, stage, ...entry.data() } as SupplyDoc };
+}
+
+/**
+ * The lines a document has now, for the transaction that has just read its header.
+ *
+ * A transaction reads documents by id only, so a query finds the ids. Whatever adds or removes a line
+ * writes the header with it, so a change in between makes the transaction start over.
+ */
+async function readOwnItems(
+  transaction: Transaction,
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  docId: string,
+): Promise<SupplyDocItem[]> {
+  const found = await getDocs(
+    query(projectPath(globalProjectId, supplyStage(stage).itemCollection), where("docId", "==", docId)),
+  );
+  requireServerAnswer(found);
+  const entries = await Promise.all(found.docs.map((entry) => transaction.get(entry.ref)));
+  return entries.flatMap((entry) =>
+    entry.exists() ? [{ id: entry.id, stage, ...entry.data() } as SupplyDocItem] : [],
+  );
+}
+
+/** A purchase order line as a document's transaction finds it. */
+interface LineGuard {
+  ref: DocumentReference;
+  /** Its stored balance at this stage; null when nothing was ever raised on it. */
+  balance: SupplyPoLineBalance | null;
+  /** The most the line may take in all: the lower of what the screen showed and what is stored. */
+  ceilingQty: number;
+  /** The line skips inspection, by the BOQ item as it is now; not asked where it makes no difference. */
+  directPath?: boolean;
+}
+
+/**
+ * The balances a document's lines work against.
+ *
+ * Whether a line skips inspection decides which stage above its ceiling comes from: the manufacturing
+ * clearance or the MDCC. So the BOQ item is asked again here, and not the form.
+ */
+async function readLineGuards(
+  transaction: Transaction,
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  lines: readonly { poId: string; poLineId: string; boqItemId?: string }[],
+  upstreamQtyByLineKey: ReadonlyMap<string, number>,
+): Promise<LineGuard[]> {
+  const { balanceCollection } = supplyStage(stage);
+  const read = (name: string, id: string) => transaction.get(projectDoc(globalProjectId, name, id));
+
+  // A receipt and an acceptance follow what was sent, whichever way it was cleared.
+  const asksBoq = stage === "mdcc" || stage === "di";
+  const boqItemIds = asksBoq ? [...new Set(lines.flatMap((line) => line.boqItemId || []))] : [];
+  const boqItems = await Promise.all(boqItemIds.map((id) => read("boqItems", id)));
+  const direct = new Set(
+    boqItems
+      .filter((entry) => entry.exists() && !isInspectionRequired(entry.data()["Inspection Required"]))
+      .map((entry) => entry.id),
+  );
+
+  return Promise.all(
+    lines.map(async (line): Promise<LineGuard> => {
+      const directPath = asksBoq ? Boolean(line.boqItemId && direct.has(line.boqItemId)) : undefined;
+      const above = balanceAbove(supplyUpstreamSource(stage, { directPath }));
+      const id = mcPoLineBalanceId(line.poId, line.poLineId);
+      const [own, passedOn] = await Promise.all([read(balanceCollection, id), read(above.collection, id)]);
+      const atLoad = upstreamQtyByLineKey.get(supplyPoLineKey(line.poId, line.poLineId)) ?? 0;
+      return {
+        ref: own.ref,
+        balance: own.exists() ? (own.data() as SupplyPoLineBalance) : null,
+        ceilingQty: passedOn.exists() ? Math.min(atLoad, toNumber(passedOn.data()[above.field])) : atLoad,
+        directPath,
+      };
+    }),
+  );
+}
+
+/**
+ * The balances once a document holds its quantities. Every line is checked before anything is
+ * written, and one that does not fit refuses the whole document.
+ */
+function reservedBalances(
+  stage: SupplyLedgerStage,
+  lines: readonly SupplyDraftLine[],
+  guards: readonly LineGuard[],
+): Array<{ ref: DocumentReference; balance: SupplyPoLineBalance }> {
+  const byKey = new Map<string, { ref: DocumentReference; balance: SupplyPoLineBalance }>();
+  lines.forEach((line, index) => {
+    const { ref, balance: stored, ceilingQty, directPath } = guards[index];
+    const refuse = (reason: string): never => {
+      throw new Error(
+        `${SUPPLY_BALANCE_CONFLICT}: ${line.poNumber} · ${line.itemDescription} — ${reason}`,
+      );
+    };
+    if (directPath !== undefined && line.directPath !== undefined && line.directPath !== directPath) {
+      refuse("Whether this item needs inspection was changed on the BOQ in the meantime. Check its quantity again.");
+    }
+    const key = supplyPoLineKey(line.poId, line.poLineId);
+    // One order line given twice on a document counts twice.
+    const balance = byKey.get(key)?.balance ?? stored;
+    const check = checkSupplyBalance(stage, line.presentedQty, ceilingQty, balance, { directPath });
+    if (!check.ok) refuse(check.message ?? "");
+    byKey.set(key, {
+      ref,
+      balance: {
+        poId: line.poId,
+        poLineId: line.poLineId,
+        poNumber: line.poNumber,
+        upstreamQty: ceilingQty,
+        acceptedQty: toNumber(balance?.acceptedQty),
+        inFlightQty: toNumber(balance?.inFlightQty) + line.presentedQty,
+        updatedAt: serverTimestamp(),
+      },
+    });
+  });
+  return [...byKey.values()];
+}
+
+/** The stored balances of a document's lines, moved line by line and written once. */
+async function openBalances(
+  transaction: Transaction,
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  items: readonly SupplyDocItem[],
+) {
+  const idOf = (item: SupplyDocItem) => mcPoLineBalanceId(item.poId, item.poLineId);
+  const entries = await Promise.all(
+    [...new Set(items.map(idOf))].map((id) =>
+      transaction.get(projectDoc(globalProjectId, supplyStage(stage).balanceCollection, id)),
+    ),
+  );
+  // A line with no stored balance gets none here: only the whole ledger can say what it should be,
+  // which is what "Check balances" does.
+  const byId = new Map(
+    entries.flatMap((entry) => {
+      const stored = entry.data();
+      return stored
+        ? [
+            [
+              entry.id,
+              {
+                ref: entry.ref,
+                acceptedQty: toNumber(stored.acceptedQty),
+                inFlightQty: toNumber(stored.inFlightQty),
+              },
+            ] as [string, { ref: typeof entry.ref; acceptedQty: number; inFlightQty: number }],
+          ]
+        : [];
+    }),
+  );
+  return {
+    move(item: SupplyDocItem, { accepted = 0, inFlight = 0 }: { accepted?: number; inFlight?: number }) {
+      const balance = byId.get(idOf(item));
+      if (!balance) return;
+      // Floored at zero: a balance that has drifted must not be driven negative.
+      balance.acceptedQty = Math.max(0, balance.acceptedQty + accepted);
+      balance.inFlightQty = Math.max(0, balance.inFlightQty + inFlight);
+    },
+    write() {
+      for (const { ref, acceptedQty, inFlightQty } of byId.values()) {
+        transaction.set(ref, { acceptedQty, inFlightQty, updatedAt: serverTimestamp() }, { merge: true });
+      }
+    },
+  };
+}
+
+const changedBy = (actor: SupplyActor) => ({
+  updatedAt: serverTimestamp(),
+  updatedBy: actor.id,
+  updatedByName: actor.name,
+});
 
 export interface SupplyDraftLine {
   /**
@@ -218,6 +478,11 @@ export interface SupplyDraftLine {
   unit: string;
   presentedQty: number;
   remarks?: string;
+  /**
+   * What the form took the line for: one that skips inspection, or one that does not. The save
+   * refuses the line when the BOQ says otherwise by then. Not stored.
+   */
+  directPath?: boolean;
 }
 
 /**
@@ -265,6 +530,7 @@ export async function createSupplyDoc({
    */
   docFields?: Record<string, unknown>;
 }): Promise<{ docId: string; docNumber: string }> {
+  requireConnection();
   const definition = supplyStage(stage);
   const docRef = doc(projectPath(globalProjectId, definition.headerCollection));
   const docNumber = generateSupplyDocNumber(stage, docDate, docRef.id);
@@ -320,126 +586,43 @@ export async function createSupplyDoc({
     return { docId: docRef.id, docNumber };
   }
 
-  /** The upstream guard to read for a ceiling, where one exists as a document. */
-  const upstreamBalanceCollection =
-    definition.upstream === "mc"
-      ? MC_PO_LINE_BALANCE_COLLECTION
-      : definition.upstream === "inspection"
-        ? "inspectionPoLineBalances"
-        : supplyStage(definition.upstream as SupplyLedgerStage).balanceCollection;
-  /** MC's guard stores its output as `approvedQty`; every other stage as `acceptedQty`. */
-  const upstreamField = definition.upstream === "mc" ? "approvedQty" : "acceptedQty";
-
   await runTransaction(db, async (transaction) => {
-    const balanceRefs = lines.map((line) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        definition.balanceCollection,
-        mcPoLineBalanceId(line.poId, line.poLineId),
-      ),
-    );
-    const upstreamRefs = lines.map((line) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        upstreamBalanceCollection,
-        mcPoLineBalanceId(line.poId, line.poLineId),
-      ),
-    );
-    const [balanceSnapshots, upstreamSnapshots] = await Promise.all([
-      Promise.all(balanceRefs.map((ref) => transaction.get(ref))),
-      Promise.all(upstreamRefs.map((ref) => transaction.get(ref))),
-    ]);
-
-    /** The binding ceiling at commit time: the lower of the form's figure and the guard's. */
-    const ceilingAt = (index: number, line: SupplyDraftLine): number => {
-      const atLoad = upstreamQtyByLineKey.get(supplyPoLineKey(line.poId, line.poLineId)) ?? 0;
-      const snapshot = upstreamSnapshots[index];
-      if (!snapshot.exists()) return atLoad;
-      const stored = toNumber((snapshot.data() as Record<string, unknown>)[upstreamField]);
-      return Math.min(atLoad, stored);
-    };
-
-    // Check every line before writing anything, so the refusal names the real problem rather
-    // than whichever line happened to be reached first.
-    lines.forEach((line, index) => {
-      const snapshot = balanceSnapshots[index];
-      const balance = snapshot.exists() ? (snapshot.data() as SupplyPoLineBalance) : null;
-      const check = checkSupplyBalance(stage, line.presentedQty, ceilingAt(index, line), balance);
-      if (!check.ok) {
-        throw new Error(
-          `${SUPPLY_BALANCE_CONFLICT}: ${line.poNumber} · ${line.itemDescription} — ${check.message}`,
-        );
-      }
-    });
-
+    const guards = await readLineGuards(transaction, globalProjectId, stage, lines, upstreamQtyByLineKey);
+    const reserved = reservedBalances(stage, lines, guards);
     transaction.set(docRef, docPayload);
-    lines.forEach((line, index) => {
-      transaction.set(itemRefs[index], itemPayload(line));
-      const snapshot = balanceSnapshots[index];
-      const existing = snapshot.exists() ? (snapshot.data() as SupplyPoLineBalance) : null;
-      transaction.set(
-        balanceRefs[index],
-        {
-          poId: line.poId,
-          poLineId: line.poLineId,
-          poNumber: line.poNumber,
-          upstreamQty: ceilingAt(index, line),
-          acceptedQty: existing ? toNumber(existing.acceptedQty) : 0,
-          inFlightQty: (existing ? toNumber(existing.inFlightQty) : 0) + line.presentedQty,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-    });
+    lines.forEach((line, index) => transaction.set(itemRefs[index], itemPayload(line)));
+    reserved.forEach(({ ref, balance }) => transaction.set(ref, balance, { merge: true }));
   });
 
-  await syncSupplyGateRecords(globalProjectId, stage);
+  await syncGatesAfterSave(globalProjectId, stage);
   return { docId: docRef.id, docNumber };
 }
-
-/**
- * The guard document a stage reads for its ceiling, and the field that holds it.
- *
- * MC's guard stores its output as `approvedQty`; every other stage as `acceptedQty`.
- */
-const upstreamGuardFor = (definition: SupplyStageDefinition) => ({
-  collection:
-    definition.upstream === "mc"
-      ? MC_PO_LINE_BALANCE_COLLECTION
-      : definition.upstream === "inspection"
-        ? "inspectionPoLineBalances"
-        : supplyStage(definition.upstream as SupplyLedgerStage).balanceCollection,
-  field: definition.upstream === "mc" ? "approvedQty" : "acceptedQty",
-});
 
 /**
  * What a draft's item documents should become.
  *
  * A line that carries an `itemId` is updated where it is; a new line gets a new document; an
  * item whose line has been taken off the form is deleted. Returned as a plan rather than
- * written here, so the caller can commit it in whichever way it needs — a batch for a save, a
- * transaction for a raise.
+ * written here, so the caller writes it in the transaction that has read the draft.
  */
 function planDraftItems(
   globalProjectId: string,
   definition: SupplyStageDefinition,
   docId: string,
   lines: readonly SupplyDraftLine[],
-  existingItemIds: readonly string[],
-  extra: Record<string, unknown> = {},
+  existing: readonly SupplyDocItem[],
 ) {
   const itemsCollection = definition.itemCollection;
+  const existingIds = new Set(existing.map((item) => item.id));
   const keptIds = new Set<string>();
 
   const writes = lines.map((line) => {
-    const ref = line.itemId
-      ? doc(db, "projects", globalProjectId, itemsCollection, line.itemId)
+    // A line somebody took off the draft in the meantime comes back as a new one.
+    const itemId = line.itemId && existingIds.has(line.itemId) ? line.itemId : undefined;
+    const ref = itemId
+      ? projectDoc(globalProjectId, itemsCollection, itemId)
       : doc(projectPath(globalProjectId, itemsCollection));
-    if (line.itemId) keptIds.add(line.itemId);
+    if (itemId) keptIds.add(itemId);
 
     const payload: Record<string, unknown> = {
       docId,
@@ -451,17 +634,16 @@ function planDraftItems(
       unit: line.unit,
       presentedQty: line.presentedQty,
       status: "Pending",
-      ...extra,
     };
     if (line.boqItemId) payload.boqItemId = line.boqItemId;
     if (line.remarks?.trim()) payload.remarks = line.remarks.trim();
-    if (!line.itemId) payload.createdAt = serverTimestamp();
+    if (!itemId) payload.createdAt = serverTimestamp();
     return { ref, payload };
   });
 
-  const deletes = existingItemIds
+  const deletes = [...existingIds]
     .filter((id) => !keptIds.has(id))
-    .map((id) => doc(db, "projects", globalProjectId, itemsCollection, id));
+    .map((id) => projectDoc(globalProjectId, itemsCollection, id));
 
   return { writes, deletes };
 }
@@ -497,31 +679,11 @@ const draftHeaderFields = (
   counterparty: counterparty?.trim() ?? "",
   meta: meta && Object.keys(meta).length ? meta : {},
   remarks: remarks?.trim() ?? "",
-  updatedAt: serverTimestamp(),
-  updatedBy: actor.id,
-  updatedByName: actor.name,
+  ...changedBy(actor),
 });
 
-/**
- * Saves changes to a draft, leaving it a draft.
- *
- * No balance is touched: a draft reserves nothing, which is the whole reason it can be edited at
- * all. The status is re-read first so an edit cannot land on a document somebody raised or
- * cancelled in another tab while this form was open.
- */
-export async function updateSupplyDraft({
-  globalProjectId,
-  stage,
-  docId,
-  docDate,
-  counterparty,
-  meta,
-  remarks,
-  lines,
-  existingItemIds,
-  actor,
-  docFields,
-}: {
+/** What the form knows of a draft it changes. */
+interface SupplyDraftChange {
   globalProjectId: string;
   stage: SupplyLedgerStage;
   docId: string;
@@ -530,42 +692,57 @@ export async function updateSupplyDraft({
   meta?: Record<string, unknown>;
   remarks?: string;
   lines: readonly SupplyDraftLine[];
-  /** Every item document currently under this draft, so removed lines can be cleared. */
-  existingItemIds: readonly string[];
+  /** The lines the form was opened with. The save reads them again, so they may be left out. */
+  existingItemIds?: readonly string[];
   actor: SupplyActor;
   /**
-   * Extra header fields. MVAC uses it for the vendor, which follows the lines: a draft whose
-   * lines now cross two vendors should say so while it is still a draft.
+   * Extra header fields. MVAC uses it for the vendor, which follows the lines — a draft whose lines
+   * now cross two vendors should say so while it is still a draft — and, when it is raised, for its
+   * workflow step, the assignees and the deadline.
    */
   docFields?: Record<string, unknown>;
-}): Promise<{ docNumber: string }> {
-  const definition = supplyStage(stage);
-  const docRef = doc(db, "projects", globalProjectId, definition.headerCollection, docId);
+}
 
-  const snapshot = await getDoc(docRef);
-  if (!snapshot.exists()) throw new Error(`This ${definition.docNoun} no longer exists.`);
-  const current = snapshot.data() as SupplyDoc;
-  if (!canEditSupplyDraft(current.status)) {
+/** The lines of a document that is still a draft; refuses one raised or cancelled in the meantime. */
+async function readDraft(
+  transaction: Transaction,
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  docId: string,
+  can: string,
+): Promise<{ ref: DocumentReference; items: SupplyDocItem[] }> {
+  const { ref, header } = await readHeader(transaction, globalProjectId, stage, docId);
+  if (!canEditSupplyDraft(header.status)) {
     throw new Error(
-      `${current.docNumber} is ${current.status.toLowerCase()} and can no longer be edited.`,
+      `${header.docNumber} is ${header.status.toLowerCase()} and can no longer be ${can}.`,
     );
   }
+  return { ref, items: await readOwnItems(transaction, globalProjectId, stage, docId) };
+}
 
-  const header = draftHeaderFields(stage, docId, { docDate, counterparty, meta, remarks, actor });
-  const { writes, deletes } = planDraftItems(
-    globalProjectId,
-    definition,
-    docId,
-    lines,
-    existingItemIds,
-  );
-
-  const batch = writeBatch(db);
-  batch.set(docRef, { ...header, ...(docFields ?? {}) }, { merge: true });
-  writes.forEach(({ ref, payload }) => batch.set(ref, payload, { merge: true }));
-  deletes.forEach((ref) => batch.delete(ref));
-  await batch.commit();
-
+/**
+ * Saves changes to a draft, leaving it a draft.
+ *
+ * No balance is touched: a draft reserves nothing, which is the whole reason it can be edited at
+ * all. Its status and its lines are read in the same transaction, so an edit cannot land on a
+ * document somebody raised in another tab while this form was open.
+ */
+export async function updateSupplyDraft({
+  globalProjectId,
+  stage,
+  docId,
+  lines,
+  docFields,
+  ...change
+}: SupplyDraftChange): Promise<{ docNumber: string }> {
+  const header = draftHeaderFields(stage, docId, change);
+  await runTransaction(db, async (transaction) => {
+    const { ref, items } = await readDraft(transaction, globalProjectId, stage, docId, "edited");
+    const { writes, deletes } = planDraftItems(globalProjectId, supplyStage(stage), docId, lines, items);
+    transaction.set(ref, { ...header, ...(docFields ?? {}) }, { merge: true });
+    writes.forEach((write) => transaction.set(write.ref, write.payload, { merge: true }));
+    deletes.forEach((gone) => transaction.delete(gone));
+  });
   return { docNumber: header.docNumber };
 }
 
@@ -581,128 +758,29 @@ export async function submitSupplyDraft({
   globalProjectId,
   stage,
   docId,
-  docDate,
-  counterparty,
-  meta,
-  remarks,
   lines,
-  existingItemIds,
   upstreamQtyByLineKey,
-  actor,
   docFields,
-}: {
-  globalProjectId: string;
-  stage: SupplyLedgerStage;
-  docId: string;
-  docDate: string;
-  counterparty?: string;
-  meta?: Record<string, unknown>;
-  remarks?: string;
-  lines: readonly SupplyDraftLine[];
-  existingItemIds: readonly string[];
+  ...change
+}: SupplyDraftChange & {
   upstreamQtyByLineKey: ReadonlyMap<string, number>;
-  actor: SupplyActor;
-  /** Extra header fields — MVAC's workflow step, its assignees and its deadline. */
-  docFields?: Record<string, unknown>;
 }): Promise<{ docNumber: string }> {
-  const definition = supplyStage(stage);
-  const docRef = doc(db, "projects", globalProjectId, definition.headerCollection, docId);
-  const guard = upstreamGuardFor(definition);
-  const header = draftHeaderFields(stage, docId, { docDate, counterparty, meta, remarks, actor });
-  const { writes, deletes } = planDraftItems(
-    globalProjectId,
-    definition,
-    docId,
-    lines,
-    existingItemIds,
-  );
-
+  const header = draftHeaderFields(stage, docId, change);
   await runTransaction(db, async (transaction) => {
-    const balanceRefs = lines.map((line) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        definition.balanceCollection,
-        mcPoLineBalanceId(line.poId, line.poLineId),
-      ),
-    );
-    const upstreamRefs = lines.map((line) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        guard.collection,
-        mcPoLineBalanceId(line.poId, line.poLineId),
-      ),
-    );
-
-    const [headerSnapshot, balanceSnapshots, upstreamSnapshots] = await Promise.all([
-      transaction.get(docRef),
-      Promise.all(balanceRefs.map((ref) => transaction.get(ref))),
-      Promise.all(upstreamRefs.map((ref) => transaction.get(ref))),
-    ]);
-
-    if (!headerSnapshot.exists()) throw new Error(`This ${definition.docNoun} no longer exists.`);
-    const current = headerSnapshot.data() as SupplyDoc;
-    if (!canEditSupplyDraft(current.status)) {
-      throw new Error(
-        `${current.docNumber} is ${current.status.toLowerCase()} and can no longer be raised from here.`,
-      );
-    }
-
-    /** The binding ceiling at commit time: the lower of the form's figure and the guard's. */
-    const ceilingAt = (index: number, line: SupplyDraftLine): number => {
-      const atLoad = upstreamQtyByLineKey.get(supplyPoLineKey(line.poId, line.poLineId)) ?? 0;
-      const snapshot = upstreamSnapshots[index];
-      if (!snapshot.exists()) return atLoad;
-      const stored = toNumber((snapshot.data() as Record<string, unknown>)[guard.field]);
-      return Math.min(atLoad, stored);
-    };
-
-    // Check every line before writing anything, so the refusal names the real problem rather
-    // than whichever line happened to be reached first.
-    lines.forEach((line, index) => {
-      const snapshot = balanceSnapshots[index];
-      const balance = snapshot.exists() ? (snapshot.data() as SupplyPoLineBalance) : null;
-      const check = checkSupplyBalance(stage, line.presentedQty, ceilingAt(index, line), balance);
-      if (!check.ok) {
-        throw new Error(
-          `${SUPPLY_BALANCE_CONFLICT}: ${line.poNumber} · ${line.itemDescription} — ${check.message}`,
-        );
-      }
-    });
-
-    transaction.set(
-      docRef,
-      { ...header, status: "Open", ...(docFields ?? {}) },
-      { merge: true },
-    );
-    writes.forEach(({ ref, payload }) => transaction.set(ref, payload, { merge: true }));
-    deletes.forEach((ref) => transaction.delete(ref));
-
-    lines.forEach((line, index) => {
-      const snapshot = balanceSnapshots[index];
-      const existing = snapshot.exists() ? (snapshot.data() as SupplyPoLineBalance) : null;
-      transaction.set(
-        balanceRefs[index],
-        {
-          poId: line.poId,
-          poLineId: line.poLineId,
-          poNumber: line.poNumber,
-          upstreamQty: ceilingAt(index, line),
-          acceptedQty: existing ? toNumber(existing.acceptedQty) : 0,
-          inFlightQty: (existing ? toNumber(existing.inFlightQty) : 0) + line.presentedQty,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-    });
+    const { ref, items } = await readDraft(transaction, globalProjectId, stage, docId, "raised from here");
+    const guards = await readLineGuards(transaction, globalProjectId, stage, lines, upstreamQtyByLineKey);
+    const reserved = reservedBalances(stage, lines, guards);
+    const { writes, deletes } = planDraftItems(globalProjectId, supplyStage(stage), docId, lines, items);
+    transaction.set(ref, { ...header, status: "Open", ...(docFields ?? {}) }, { merge: true });
+    writes.forEach((write) => transaction.set(write.ref, write.payload, { merge: true }));
+    deletes.forEach((gone) => transaction.delete(gone));
+    reserved.forEach((line) => transaction.set(line.ref, line.balance, { merge: true }));
   });
 
-  await syncSupplyGateRecords(globalProjectId, stage);
+  await syncGatesAfterSave(globalProjectId, stage);
   return { docNumber: header.docNumber };
 }
+
 export interface SupplyDecisionLine {
   itemId: string;
   acceptedQty: number;
@@ -739,172 +817,248 @@ export async function recordSupplyDecision({
   decisions: readonly SupplyDecisionLine[];
   actor: SupplyActor;
 }): Promise<void> {
-  const definition = supplyStage(stage);
-  const docRef = doc(db, "projects", globalProjectId, definition.headerCollection, docId);
-  const itemSnapshot = await getDocs(projectPath(globalProjectId, definition.itemCollection));
-  const own = itemSnapshot.docs
-    .map((entry) => ({ id: entry.id, stage, ...entry.data() }) as SupplyDocItem)
-    .filter((item) => item.docId === docId && item.status !== "Cancelled");
-  const decisionByItemId = new Map(decisions.map((entry) => [entry.itemId, entry]));
+  const { docNoun, itemCollection } = supplyStage(stage);
 
   await runTransaction(db, async (transaction) => {
-    const headerDoc = await transaction.get(docRef);
-    if (!headerDoc.exists()) throw new Error(`This ${definition.docNoun} no longer exists.`);
-    const header = headerDoc.data() as SupplyDoc;
-
+    const { ref, header } = await readHeader(transaction, globalProjectId, stage, docId);
     if (header.status !== "Open" && header.status !== "Partially Completed") {
       throw new Error(
-        `This ${definition.docNoun} is already ${header.status.toLowerCase()}. Refresh before recording again.`,
+        `This ${docNoun} is already ${header.status.toLowerCase()}. Refresh before recording again.`,
       );
     }
 
-    const decided = own.filter(
-      (item) => decisionByItemId.has(item.id) && item.status === "Pending",
+    const items = await readOwnItems(transaction, globalProjectId, stage, docId);
+    const itemById = new Map(items.map((item) => [item.id, item]));
+    const decided = decisions.map((decision) => {
+      const item = itemById.get(decision.itemId);
+      // Passed over, a line somebody else has dealt with would seem to hold the figures typed here.
+      if (item?.status !== "Pending") {
+        throw new Error(
+          `Somebody else changed the lines of ${header.docNumber} while this was open. Close this and look at the document again.`,
+        );
+      }
+      return { item, decision };
+    });
+    const balances = await openBalances(
+      transaction,
+      globalProjectId,
+      stage,
+      decided.map(({ item }) => item),
     );
-    const balanceRefs = decided.map((item) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        definition.balanceCollection,
-        mcPoLineBalanceId(item.poId, item.poLineId),
-      ),
-    );
-    const balanceSnapshots = await Promise.all(balanceRefs.map((ref) => transaction.get(ref)));
 
-    decided.forEach((item, index) => {
-      const decision = decisionByItemId.get(item.id)!;
+    for (const { item, decision } of decided) {
       const presentedQty = toNumber(item.presentedQty);
       const acceptedQty = Math.min(toNumber(decision.acceptedQty), presentedQty);
+      const status = supplyItemStatusFor(acceptedQty);
 
-      const itemUpdate: Record<string, unknown> = {
-        acceptedQty,
-        status: supplyItemStatusFor(acceptedQty),
-        updatedAt: serverTimestamp(),
-        updatedBy: actor.id,
-        updatedByName: actor.name,
-      };
+      const itemUpdate: Record<string, unknown> = { acceptedQty, status, ...changedBy(actor) };
       if (decision.observations?.length) itemUpdate.observations = decision.observations;
       if (decision.serials?.length) itemUpdate.serials = decision.serials;
       if (decision.remarks?.trim()) itemUpdate.remarks = decision.remarks.trim();
       if (decision.shortQty != null) itemUpdate.shortQty = toNumber(decision.shortQty);
       if (decision.damagedQty != null) itemUpdate.damagedQty = toNumber(decision.damagedQty);
-      transaction.set(
-        doc(db, "projects", globalProjectId, definition.itemCollection, item.id),
-        itemUpdate,
-        { merge: true },
-      );
+      transaction.set(projectDoc(globalProjectId, itemCollection, item.id), itemUpdate, { merge: true });
 
-      const snapshot = balanceSnapshots[index];
-      if (!snapshot.exists()) return;
-      const balance = snapshot.data() as SupplyPoLineBalance;
-      transaction.set(
-        balanceRefs[index],
-        {
-          // Floored at zero: a guard that has drifted must not be driven negative.
-          inFlightQty: Math.max(0, toNumber(balance.inFlightQty) - presentedQty),
-          acceptedQty: toNumber(balance.acceptedQty) + acceptedQty,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-    });
-
-    const decidedIds = new Set(decided.map((item) => item.id));
-    const stillPending = own.filter(
-      (item) => item.status === "Pending" && !decidedIds.has(item.id),
-    ).length;
+      balances.move(item, { inFlight: -presentedQty, accepted: acceptedQty });
+      itemById.set(item.id, { ...item, status });
+    }
+    balances.write();
 
     const headerUpdate: Record<string, unknown> = {
-      status: stillPending > 0 ? "Partially Completed" : "Completed",
+      status: deriveSupplyDocStatus([...itemById.values()], header.status),
       decidedDate,
-      updatedAt: serverTimestamp(),
-      updatedBy: actor.id,
-      updatedByName: actor.name,
+      ...changedBy(actor),
     };
     if (counterparty?.trim()) headerUpdate.counterparty = counterparty.trim();
-    transaction.set(docRef, headerUpdate, { merge: true });
+    transaction.set(ref, headerUpdate, { merge: true });
   });
 
-  await syncSupplyGateRecords(globalProjectId, stage);
+  await syncGatesAfterSave(globalProjectId, stage);
 }
 
-/** Cancels a live document, releasing every in-flight quantity it was holding. */
+/**
+ * Cancels what is still open on a document and releases the quantity it held.
+ *
+ * Material that was already cleared, sent or received stays so: a line with an outcome keeps it, and
+ * the document then reads "Completed", for every line left on it has one. Only a document nothing was
+ * recorded on becomes "Cancelled". Returns which of the two it is now.
+ */
 export async function cancelSupplyDoc({
   globalProjectId,
   stage,
   docId,
+  reason,
   actor,
 }: {
   globalProjectId: string;
   stage: SupplyLedgerStage;
   docId: string;
+  reason?: string;
   actor: SupplyActor;
-}): Promise<void> {
-  const definition = supplyStage(stage);
-  const docRef = doc(db, "projects", globalProjectId, definition.headerCollection, docId);
-  const itemSnapshot = await getDocs(projectPath(globalProjectId, definition.itemCollection));
-  const pending = itemSnapshot.docs
-    .map((entry) => ({ id: entry.id, stage, ...entry.data() }) as SupplyDocItem)
-    .filter((item) => item.docId === docId && item.status === "Pending");
+}): Promise<"Cancelled" | "Completed"> {
+  const { docNoun, itemCollection } = supplyStage(stage);
 
-  await runTransaction(db, async (transaction) => {
-    const headerDoc = await transaction.get(docRef);
-    if (!headerDoc.exists()) throw new Error(`This ${definition.docNoun} no longer exists.`);
-    const header = headerDoc.data() as SupplyDoc;
+  const status = await runTransaction(db, async (transaction) => {
+    const { ref, header } = await readHeader(transaction, globalProjectId, stage, docId);
     if (header.status === "Cancelled") throw new Error("This document is already cancelled.");
     if (header.status === "Completed") {
       throw new Error(
-        `A completed ${definition.docNoun} cannot be cancelled. Raise a fresh one instead.`,
+        `Every line of this ${docNoun} has an outcome by now, so nothing on it is left to cancel.`,
       );
     }
 
-    const balanceRefs = pending.map((item) =>
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        definition.balanceCollection,
-        mcPoLineBalanceId(item.poId, item.poLineId),
-      ),
-    );
-    const balanceSnapshots = await Promise.all(balanceRefs.map((ref) => transaction.get(ref)));
-
-    pending.forEach((item, index) => {
+    const items = await readOwnItems(transaction, globalProjectId, stage, docId);
+    const open = items.filter((item) => item.status === "Pending");
+    const balances = await openBalances(transaction, globalProjectId, stage, open);
+    for (const item of open) {
       transaction.set(
-        doc(db, "projects", globalProjectId, definition.itemCollection, item.id),
-        { status: "Cancelled", updatedAt: serverTimestamp() },
+        projectDoc(globalProjectId, itemCollection, item.id),
+        { status: "Cancelled", ...changedBy(actor) },
         { merge: true },
       );
-      const snapshot = balanceSnapshots[index];
-      if (!snapshot.exists()) return;
-      const balance = snapshot.data() as SupplyPoLineBalance;
-      transaction.set(
-        balanceRefs[index],
-        {
-          inFlightQty: Math.max(
-            0,
-            toNumber(balance.inFlightQty) - toNumber(item.presentedQty),
-          ),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-    });
+      // A draft never held anything, so it has nothing to give back.
+      if (header.status !== "Draft") balances.move(item, { inFlight: -toNumber(item.presentedQty) });
+    }
+    balances.write();
 
+    const next = items.some(isDecidedSupplyItem) ? ("Completed" as const) : ("Cancelled" as const);
     transaction.set(
-      docRef,
+      ref,
       {
-        status: "Cancelled",
-        updatedAt: serverTimestamp(),
-        updatedBy: actor.id,
-        updatedByName: actor.name,
+        status: next,
+        cancelledAt: serverTimestamp(),
+        cancelledBy: actor.id,
+        cancelledByName: actor.name,
+        ...(reason?.trim() ? { cancelRemarks: reason.trim() } : {}),
+        ...changedBy(actor),
       },
       { merge: true },
     );
+    return next;
   });
 
-  await syncSupplyGateRecords(globalProjectId, stage);
+  await syncGatesAfterSave(globalProjectId, stage);
+  return status;
+}
+
+/** What the screen knows of the lines of a document whose outcome is to be taken back. */
+export const takeBackFacts =
+  (chain: SupplyChain, stage: SupplyLedgerStage) =>
+  (lineKey: string): TakeBackFacts => {
+    const directPath = chain.directPathLineKeys.has(lineKey);
+    const own = chain.stages[stage].ledgers.get(lineKey);
+    const next = stageDrawingOn(stage, { directPath });
+    const below = next ? chain.stages[next].ledgers.get(lineKey) : undefined;
+    return {
+      balance: own ?? null,
+      ceilingQty: own?.upstreamQty ?? 0,
+      usedNextQty: below ? below.acceptedQty + below.inFlightQty : 0,
+      directPath,
+    };
+  };
+
+/**
+ * Takes the recorded outcome of a document back, so that it can be recorded again or cancelled.
+ *
+ * Its lines hold their quantity again as before the outcome, and what was recorded stays on each line
+ * as `previousOutcome`. Refused while the next stage works with what was passed on, or when the part
+ * that was not accepted is on another document by now: `takeBackProblem`, asked of the balances as
+ * they are stored at that moment.
+ */
+export async function takeBackSupplyOutcome({
+  globalProjectId,
+  stage,
+  docId,
+  reason,
+  chain,
+  actor,
+}: {
+  globalProjectId: string;
+  stage: SupplyLedgerStage;
+  docId: string;
+  reason: string;
+  /** What the screen has loaded, for a line whose balance above or below is not stored. */
+  chain: SupplyChain;
+  actor: SupplyActor;
+}): Promise<void> {
+  const { itemCollection } = supplyStage(stage);
+  const atLoad = takeBackFacts(chain, stage);
+
+  await runTransaction(db, async (transaction) => {
+    const { ref, header } = await readHeader(transaction, globalProjectId, stage, docId);
+    const items = await readOwnItems(transaction, globalProjectId, stage, docId);
+    const decided = items.filter(isDecidedSupplyItem);
+    if (header.status === "Draft" || !decided.length) {
+      throw new Error(`No outcome is recorded on ${header.docNumber} any more. Look at it again.`);
+    }
+
+    const guards = await readLineGuards(
+      transaction,
+      globalProjectId,
+      stage,
+      decided,
+      upstreamQtyByLineKey(chain.stages[stage]),
+    );
+    const facts = new Map<string, TakeBackFacts>();
+    await Promise.all(
+      decided.map(async (item, index) => {
+        const key = supplyPoLineKey(item.poId, item.poLineId);
+        const { balance, ceilingQty, directPath } = guards[index];
+        const next = stageDrawingOn(stage, { directPath });
+        const below = next
+          ? await transaction.get(
+              projectDoc(
+                globalProjectId,
+                supplyStage(next).balanceCollection,
+                mcPoLineBalanceId(item.poId, item.poLineId),
+              ),
+            )
+          : null;
+        const used = below?.data();
+        facts.set(key, {
+          balance,
+          ceilingQty,
+          directPath,
+          usedNextQty: used
+            ? toNumber(used.acceptedQty) + toNumber(used.inFlightQty)
+            : atLoad(key).usedNextQty,
+        });
+      }),
+    );
+    const problem = takeBackProblem(stage, decided, (key) => facts.get(key)!);
+    if (problem) throw new Error(problem);
+
+    const balances = await openBalances(transaction, globalProjectId, stage, decided);
+    for (const item of decided) {
+      transaction.update(projectDoc(globalProjectId, itemCollection, item.id), {
+        status: "Pending",
+        previousOutcome: previousOutcomeOf(item, header.decidedDate),
+        acceptedQty: deleteField(),
+        shortQty: deleteField(),
+        damagedQty: deleteField(),
+        observations: deleteField(),
+        serials: deleteField(),
+        remarks: deleteField(),
+        ...changedBy(actor),
+      });
+      balances.move(item, {
+        accepted: -toNumber(item.acceptedQty),
+        inFlight: toNumber(item.presentedQty),
+      });
+    }
+    balances.write();
+    transaction.update(ref, {
+      status: "Open",
+      decidedDate: deleteField(),
+      reopenedAt: serverTimestamp(),
+      reopenedBy: actor.id,
+      reopenedByName: actor.name,
+      reopenReason: reason.trim(),
+      ...changedBy(actor),
+    });
+  });
+
+  await syncGatesAfterSave(globalProjectId, stage);
 }
 
 /** Deletes a draft document and its lines. Drafts hold no quantity, so no guard changes. */
@@ -913,264 +1067,176 @@ export async function deleteSupplyDraft(
   stage: SupplyLedgerStage,
   docId: string,
 ): Promise<void> {
-  const definition = supplyStage(stage);
-  const docRef = doc(db, "projects", globalProjectId, definition.headerCollection, docId);
-  const headerDoc = await getDoc(docRef);
-  if (!headerDoc.exists()) return;
-  if ((headerDoc.data() as SupplyDoc).status !== "Draft") {
-    throw new Error(`Only a draft ${definition.docNoun} can be deleted. Cancel it instead.`);
-  }
-
-  const itemSnapshot = await getDocs(projectPath(globalProjectId, definition.itemCollection));
-  const batch = writeBatch(db);
-  itemSnapshot.docs
-    .filter((entry) => (entry.data() as SupplyDocItem).docId === docId)
-    .forEach((entry) => batch.delete(entry.ref));
-  batch.delete(docRef);
-  await batch.commit();
+  await runTransaction(db, async (transaction) => {
+    const headerRef = projectDoc(globalProjectId, supplyStage(stage).headerCollection, docId);
+    const header = await transaction.get(headerRef);
+    // Somebody else deleted it a moment ago: what was asked for has happened.
+    if (!header.exists()) return;
+    if ((header.data() as SupplyDoc).status !== "Draft") {
+      throw new Error(`Only a draft ${supplyStage(stage).docNoun} can be deleted. Cancel it instead.`);
+    }
+    const items = await readOwnItems(transaction, globalProjectId, stage, docId);
+    items.forEach((item) =>
+      transaction.delete(projectDoc(globalProjectId, supplyStage(stage).itemCollection, item.id)),
+    );
+    transaction.delete(headerRef);
+  });
 }
 
+/* ── The per-item gate records ──────────────────────────────────────────────────────────────── */
+
+/** What has to change on a stage's old per-BOQ-item records for them to agree with its documents. */
+async function gateRecordChanges(
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  chain: SupplyChain,
+): Promise<SupplyGateRecordChange[]> {
+  const existing = await getDocs(projectPath(globalProjectId, GATE_COLLECTION[stage]));
+  requireServerAnswer(existing);
+  return supplyGateRecordChanges({
+    stage,
+    ...chain.stages[stage],
+    boqSlNoByBoqItemId: chain.boqSlNoByBoqItemId,
+    existing: new Map(
+      existing.docs.map((entry) => [entry.id, entry.data() as Record<string, unknown>]),
+    ),
+  });
+}
+
+/** Firestore takes a limited number of writes at a time. */
+const inParts = <Entry>(entries: readonly Entry[], size: number): Entry[][] =>
+  Array.from({ length: Math.ceil(entries.length / size) }, (_, index) =>
+    entries.slice(index * size, (index + 1) * size),
+  );
+
 /**
- * Projects a stage's ledger onto its old per-BOQ-item gate record.
+ * Projects a stage's ledger onto its old per-BOQ-item gate record, which the BOQ pages, the
+ * dashboards and the reports read. What each record should say is `supplyGateRecordChanges`.
  *
- * Each of the four old records is a different shape, so the payload is built per stage rather
- * than generically — GRN's status is derived by `computeGrnStatus` from its discrepancy split,
- * DI records which precondition path it was issued under, and MVAC carries the observations that
- * gate billing release. A generic projection would have to flatten all of that away.
- *
- * One-directional and idempotent, as with the MC and Inspection projections: records tagged
- * `source: "supplyDocument"` are maintained here, anything else was typed in on the old screen
- * and is left alone.
+ * One-directional and idempotent, as with the MC and Inspection projections. Returns how many
+ * records were brought up to date.
  */
 export async function syncSupplyGateRecords(
   globalProjectId: string,
   stage: SupplyLedgerStage,
 ): Promise<number> {
   const chain = await loadSupplyChain(globalProjectId);
-  const state = chain.stages[stage];
-  const boqItemIdByLineKey = new Map<string, string>();
-  const metaByBoqItemId = new Map<
-    string,
-    { poId: string; poNumber: string; description: string; directPath: boolean }
-  >();
-
-  for (const line of state.poLines) {
-    if (!line.boqItemId) continue;
-    boqItemIdByLineKey.set(supplyPoLineKey(line.poId, line.poLineId), line.boqItemId);
-    if (!metaByBoqItemId.has(line.boqItemId)) {
-      metaByBoqItemId.set(line.boqItemId, {
-        poId: line.poId,
-        poNumber: line.poNumber,
-        description: line.itemDescription,
-        directPath: Boolean(line.directPath),
-      });
+  const changes = await gateRecordChanges(globalProjectId, stage, chain);
+  for (const part of inParts(changes, 400)) {
+    const batch = writeBatch(db);
+    for (const { boqItemId, set, remove } of part) {
+      batch.set(
+        projectDoc(globalProjectId, GATE_COLLECTION[stage], boqItemId),
+        {
+          ...set,
+          ...Object.fromEntries(remove.map((field) => [field, deleteField()])),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
     }
+    await batch.commit();
   }
-
-  type Rolled = {
-    presentedQty: number;
-    acceptedQty: number;
-    rejectedQty: number;
-    shortQty: number;
-    damagedQty: number;
-    pendingCount: number;
-    decidedCount: number;
-    observations: PunchItem[];
-    serials: string[];
-    docNumber?: string;
-    decidedDate?: string;
-    counterparty?: string;
-  };
-  const byBoqItemId = new Map<string, Rolled>();
-  const docsById = new Map(state.docs.map((entry) => [entry.id, entry]));
-
-  for (const item of state.items) {
-    const boqItemId = boqItemIdByLineKey.get(supplyPoLineKey(item.poId, item.poLineId));
-    if (!boqItemId) continue;
-    const owner = docsById.get(item.docId);
-    if (!owner || owner.status === "Cancelled" || owner.status === "Draft") continue;
-    if (item.status === "Cancelled") continue;
-
-    const rolled =
-      byBoqItemId.get(boqItemId) ??
-      {
-        presentedQty: 0,
-        acceptedQty: 0,
-        rejectedQty: 0,
-        shortQty: 0,
-        damagedQty: 0,
-        pendingCount: 0,
-        decidedCount: 0,
-        observations: [] as PunchItem[],
-        serials: [] as string[],
-      };
-
-    rolled.presentedQty += toNumber(item.presentedQty);
-    rolled.acceptedQty += toNumber(item.acceptedQty);
-    rolled.rejectedQty += supplyRejectedQtyOf(item);
-    rolled.shortQty += toNumber(item.shortQty);
-    rolled.damagedQty += toNumber(item.damagedQty);
-    if (item.status === "Pending") rolled.pendingCount += 1;
-    else rolled.decidedCount += 1;
-    if (item.observations?.length) rolled.observations.push(...item.observations);
-    if (item.serials?.length) rolled.serials.push(...item.serials);
-    rolled.docNumber = owner.docNumber;
-    if (owner.decidedDate) rolled.decidedDate = owner.decidedDate;
-    if (owner.counterparty) rolled.counterparty = owner.counterparty;
-
-    byBoqItemId.set(boqItemId, rolled);
-  }
-
-  const existingSnapshot = await getDocs(projectPath(globalProjectId, GATE_COLLECTION[stage]));
-  const existingById = new Map(
-    existingSnapshot.docs.map((entry) => [entry.id, entry.data() as Record<string, unknown>]),
-  );
-
-  const batch = writeBatch(db);
-  let written = 0;
-
-  for (const [boqItemId, rolled] of byBoqItemId) {
-    const meta = metaByBoqItemId.get(boqItemId);
-    if (!meta) continue;
-    const existing = existingById.get(boqItemId);
-    // Leave a record the old register owns alone — its status was typed in, not derived.
-    if (existing && existing.source !== SUPPLY_GATE_SOURCE_DOCUMENT) continue;
-
-    const base: Record<string, unknown> = {
-      boqItemId,
-      boqSlNo: chain.boqSlNoByBoqItemId.get(boqItemId) ?? "",
-      description: meta.description,
-      poId: meta.poId,
-      poNumber: meta.poNumber,
-      source: SUPPLY_GATE_SOURCE_DOCUMENT,
-      updatedAt: serverTimestamp(),
-    };
-    const decided = rolled.decidedCount > 0 && rolled.pendingCount === 0;
-    let payload: Record<string, unknown>;
-
-    switch (stage) {
-      case "mdcc":
-        // "Issued" only once the client has actually cleared quantity; otherwise it is Requested.
-        payload = {
-          ...base,
-          status: rolled.acceptedQty > 0 ? "Issued" : decided ? "Pending" : "Requested",
-          ...(rolled.docNumber ? { mdccNumber: rolled.docNumber } : {}),
-          ...(rolled.decidedDate ? { mdccDate: rolled.decidedDate } : {}),
-        };
-        break;
-      case "di":
-        payload = {
-          ...base,
-          status: rolled.acceptedQty > 0 ? "Dispatched" : "Issued",
-          path: computeDiPath(!meta.directPath),
-          dispatchQty: rolled.acceptedQty,
-          ...(rolled.docNumber ? { diNumber: rolled.docNumber } : {}),
-          ...(rolled.serials.length ? { dispatchSerials: rolled.serials } : {}),
-          ...(rolled.decidedDate ? { dispatchedOn: rolled.decidedDate } : {}),
-        };
-        break;
-      case "grn":
-        payload = {
-          ...base,
-          // Derived, never chosen — see computeGrnStatus.
-          status: computeGrnStatus(
-            rolled.presentedQty,
-            rolled.rejectedQty,
-            rolled.shortQty,
-            rolled.damagedQty,
-          ),
-          receivedQty: rolled.presentedQty,
-          acceptedQty: rolled.acceptedQty,
-          rejectedQty: rolled.rejectedQty,
-          shortQty: rolled.shortQty,
-          damagedQty: rolled.damagedQty,
-          ...(rolled.docNumber ? { grnNumber: rolled.docNumber } : {}),
-          ...(rolled.decidedDate ? { receivedDate: rolled.decidedDate } : {}),
-          ...(rolled.serials.length ? { receivedSerials: rolled.serials } : {}),
-        };
-        break;
-      default: {
-        const openCritical = rolled.observations.some(
-          (entry) => !entry.closed && entry.severity === "Critical",
-        );
-        payload = {
-          ...base,
-          // A Critical observation holds acceptance outright — canSignMvac's own rule.
-          status: openCritical ? "Held" : rolled.acceptedQty > 0 ? "Signed" : "Requested",
-          qtyAccepted: rolled.acceptedQty,
-          qtyHeld: rolled.rejectedQty,
-          outcome: openCritical
-            ? "Held"
-            : rolled.observations.length
-              ? "Accepted with Observations"
-              : "Accepted",
-          ...(rolled.observations.length ? { observations: rolled.observations } : {}),
-          ...(rolled.serials.length ? { verifiedSerials: rolled.serials } : {}),
-          ...(rolled.counterparty ? { clientRepName: rolled.counterparty } : {}),
-          ...(rolled.decidedDate ? { signedOn: rolled.decidedDate } : {}),
-        };
-        break;
-      }
-    }
-
-    // Skip a write that would change nothing, so the count means something.
-    if (
-      existing &&
-      existing.status === payload.status &&
-      toNumber(existing.acceptedQty ?? existing.qtyAccepted ?? existing.dispatchQty) ===
-        rolled.acceptedQty
-    ) {
-      continue;
-    }
-
-    batch.set(doc(db, "projects", globalProjectId, GATE_COLLECTION[stage], boqItemId), payload, {
-      merge: true,
-    });
-    written += 1;
-  }
-
-  if (written > 0) await batch.commit();
-  return written;
+  return changes.length;
 }
 
-/** Recomputes a stage's guard documents from its items. Derived data, always rebuildable. */
-export async function rebuildSupplyBalances(
+/**
+ * The projection, straight after a save.
+ *
+ * The document is already committed, so a projection that fails must not come back as a failed save:
+ * somebody would raise the same quantity a second time. The next save, or "Check balances", writes
+ * the same records.
+ */
+export async function syncGatesAfterSave(
   globalProjectId: string,
   stage: SupplyLedgerStage,
-): Promise<number> {
-  const chain = await loadSupplyChain(globalProjectId);
-  const state = chain.stages[stage];
-  const definition = supplyStage(stage);
-  const batch = writeBatch(db);
-  let written = 0;
-
-  for (const line of state.poLines) {
-    const ledger = state.ledgers.get(supplyPoLineKey(line.poId, line.poLineId));
-    if (!ledger) continue;
-    batch.set(
-      doc(
-        db,
-        "projects",
-        globalProjectId,
-        definition.balanceCollection,
-        mcPoLineBalanceId(line.poId, line.poLineId),
-      ),
-      {
-        poId: ledger.poId,
-        poLineId: ledger.poLineId,
-        poNumber: ledger.poNumber,
-        upstreamQty: ledger.upstreamQty,
-        acceptedQty: ledger.acceptedQty,
-        inFlightQty: ledger.inFlightQty,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    written += 1;
+): Promise<void> {
+  try {
+    await syncSupplyGateRecords(globalProjectId, stage);
+  } catch (error) {
+    console.error(`The ${stage} gate records could not be updated after a save:`, error);
   }
+}
 
-  await batch.commit();
-  return written;
+/* ── Checking the stored balances ───────────────────────────────────────────────────────────── */
+
+export interface SupplyBalanceCheck {
+  /** Purchase order lines looked at. */
+  lineCount: number;
+  /** Lines whose stored balance is not what the documents add up to. */
+  wrong: SupplyBalanceMismatch[];
+  /** BOQ items whose own record of this stage is out of date. */
+  outdatedRecords: number;
+}
+
+/** Compares a stage's stored balances and gate records with its documents. Writes nothing. */
+export async function checkSupplyBalances(
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+): Promise<SupplyBalanceCheck> {
+  // Before the documents: a save in between then shows up when the balances are corrected.
+  const stored = await getDocs(projectPath(globalProjectId, supplyStage(stage).balanceCollection));
+  requireServerAnswer(stored);
+  const chain = await loadSupplyChain(globalProjectId);
+  const { ledgers } = chain.stages[stage];
+  const byId = new Map(stored.docs.map((entry) => [entry.id, entry.data() as SupplyPoLineBalance]));
+  return {
+    lineCount: ledgers.size,
+    wrong: supplyBalanceMismatches(
+      ledgers.values(),
+      new Map(
+        [...ledgers].flatMap(([key, ledger]) => {
+          const balance = byId.get(mcPoLineBalanceId(ledger.poId, ledger.poLineId));
+          return balance ? [[key, balance] as const] : [];
+        }),
+      ),
+    ),
+    outdatedRecords: (await gateRecordChanges(globalProjectId, stage, chain)).length,
+  };
+}
+
+/**
+ * Writes what the documents add up to over the balances a check found wrong. A balance that moved
+ * since the check stops it: a document was saved in between, and the check no longer describes it.
+ */
+export async function correctSupplyBalances(
+  globalProjectId: string,
+  stage: SupplyLedgerStage,
+  wrong: readonly SupplyBalanceMismatch[],
+): Promise<void> {
+  const { balanceCollection } = supplyStage(stage);
+  for (const part of inParts(wrong, 100)) {
+    await runTransaction(db, async (transaction) => {
+      const entries = await Promise.all(
+        part.map((line) =>
+          transaction.get(
+            projectDoc(globalProjectId, balanceCollection, mcPoLineBalanceId(line.poId, line.poLineId)),
+          ),
+        ),
+      );
+      entries.forEach((entry, index) => {
+        const { stored } = part[index];
+        if (entry.exists() !== Boolean(stored) || !sameBalance(entry.data(), stored)) {
+          throw new Error("A document was saved in the meantime, so the balances have moved. Check them again.");
+        }
+      });
+      part.forEach((line, index) =>
+        transaction.set(
+          entries[index].ref,
+          {
+            poId: line.poId,
+            poLineId: line.poLineId,
+            poNumber: line.poNumber,
+            upstreamQty: line.upstreamQty,
+            acceptedQty: line.acceptedQty,
+            inFlightQty: line.inFlightQty,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+    });
+  }
 }
 
 /** `upstreamQty` per line key for a stage, as `createSupplyDoc` needs it. */

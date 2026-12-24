@@ -7,6 +7,8 @@ import {
   readLooseScope,
 } from "./civil-execution.ts";
 import { isBoqSectionHeader } from "./project-management-boq-columns.ts";
+import { storedIndentLines } from "./project-management-indent-workflow.ts";
+import { approvedBeyondSurvey } from "./project-management-variations.ts";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -228,7 +230,14 @@ const countOf = (value: number) => String(value);
  */
 export function buildProjectScopeStages(input: {
   engineering: { drawingCount: number; approvedDrawingCount: number; overdueDrawingCount: number };
-  supply: { orderedCount: number; atSiteCount: number; livePoCount: number; overduePoCount: number };
+  supply: {
+    orderedCount: number;
+    atSiteCount: number;
+    /** Share of the value on order that has been accepted at site. */
+    receivedPct: number | null;
+    livePoCount: number;
+    overduePoCount: number;
+  };
   civil: {
     workOrderCount: number;
     workOrderValue: number;
@@ -265,11 +274,11 @@ export function buildProjectScopeStages(input: {
     {
       key: "supply",
       label: "Supply",
-      progressPct: ratioPct(supply.atSiteCount, supply.orderedCount),
-      basis: "Ordered lines received at site",
+      progressPct: supply.receivedPct,
+      basis: "Value accepted at site out of the value on order",
       stats: [
         { label: "Live POs", value: countOf(supply.livePoCount) },
-        { label: "At site", value: countOf(supply.atSiteCount) },
+        { label: "Lines at site", value: countOf(supply.atSiteCount) },
       ],
       tone:
         supply.orderedCount === 0 ? "idle" : supply.overduePoCount > 0 ? "warn" : "ok",
@@ -289,7 +298,7 @@ export function buildProjectScopeStages(input: {
       basis: "Certified value against subcontracted value",
       stats: [
         { label: "Work orders", value: countOf(civil.workOrderCount) },
-        { label: "JMRs open", value: countOf(civil.openMeasurementCount) },
+        { label: "JMCs open", value: countOf(civil.openMeasurementCount) },
       ],
       tone:
         civil.workOrderCount === 0 ? "idle" : civil.openMeasurementCount > 0 ? "warn" : "ok",
@@ -474,8 +483,7 @@ const sumIndentQtyByBoqItem = (indents: UnknownRecord[]): Map<string, number> =>
   const quantities = new Map<string, number>();
   for (const indent of indents) {
     if (["Rejected", "Cancelled"].includes(String(indent.status ?? ""))) continue;
-    const items = Array.isArray(indent.items) ? (indent.items as UnknownRecord[]) : [];
-    for (const item of items) {
+    for (const item of storedIndentLines(indent)) {
       const boqItemId = String(item.boqItemId ?? "");
       if (!boqItemId) continue;
       quantities.set(
@@ -624,6 +632,47 @@ const sumItemQtyByBoqItem = (
   return quantities;
 };
 
+/** The approved extra that comes on top of what a line is counted from. */
+const approvedExtraOf = (item: UnknownRecord): number =>
+  approvedBeyondSurvey(
+    projectManagementNumber(item.QTY ?? item.Quantity),
+    typeof item.surveyedQty === "number" ? item.surveyedQty : null,
+    projectManagementNumber(item.variationApprovedQty),
+  );
+
+/**
+ * How much of what is on order has been accepted at site, by value. Counted in lines, one box of a
+ * hundred delivered on every line read as 100%. A line counts up to what was ordered, so one
+ * delivered twice over does not hide another that is missing; with no rates at all, every line
+ * weighs the same. Null while nothing is on order.
+ */
+export function receivedShareOfOrders(
+  orders: readonly UnknownRecord[],
+  acceptedByBoqItem: ReadonlyMap<string, number>,
+): number | null {
+  const ordered = new Map<string, { qty: number; value: number }>();
+  for (const order of orders) {
+    for (const item of Array.isArray(order.items) ? (order.items as UnknownRecord[]) : []) {
+      const boqItemId = String(item.boqItemId ?? "");
+      const qty = projectManagementNumber(item.qty) - projectManagementNumber(item.cancelledQty);
+      if (!boqItemId || qty <= 0) continue;
+      const line = ordered.get(boqItemId) ?? { qty: 0, value: 0 };
+      line.qty += qty;
+      line.value += qty * projectManagementNumber(item.rate);
+      ordered.set(boqItemId, line);
+    }
+  }
+  const hasRates = [...ordered.values()].some((line) => line.value > 0);
+  let total = 0;
+  let received = 0;
+  for (const [boqItemId, line] of ordered) {
+    const weight = hasRates ? line.value : 1;
+    total += weight;
+    received += weight * Math.min(1, Math.max(0, (acceptedByBoqItem.get(boqItemId) ?? 0) / line.qty));
+  }
+  return ratioPct(received, total);
+}
+
 /** One-doc-per-boqItemId gate registers → boqItemId → chosen numeric field (undefined when the
  * record hasn't stored one, which reconcileBoqQuantities treats as "not recorded", not zero). */
 const gateQtyByBoqItem = (
@@ -669,10 +718,9 @@ export function calculateProjectControlTower(
   const lateRequirements = input.boqItems.filter((item) => {
     const requiredAtSiteDate = String(item.requiredAtSiteDate ?? "");
     if (!requiredAtSiteDate) return false;
-    const boqQty = projectManagementNumber(item.surveyedQty ?? item.QTY ?? item.Quantity);
-    const approvedVariationQty = projectManagementNumber(item.variationApprovedQty);
     const indentedQty = indentQtyByBoqItem.get(recordId(item)) ?? 0;
-    const remainingQty = boqQty + approvedVariationQty - indentedQty;
+    const baseQty = projectManagementNumber(item.surveyedQty ?? item.QTY ?? item.Quantity);
+    const remainingQty = baseQty + approvedExtraOf(item) - indentedQty;
     return isRequirementLate(requiredAtSiteDate, leadTimeDays, remainingQty, today);
   });
   const failedInspections = input.inspections.filter((record) => record.status === "Failed");
@@ -788,8 +836,7 @@ export function calculateProjectControlTower(
       executedQty: measurementAgg ? measurementAgg.executedQty : undefined,
       jmcQty: measurementAgg ? measurementAgg.certifiedQty : undefined,
       subcontractorBilledQty: subBillAgg ? subBillAgg.billedQty : undefined,
-      approvedVariationQty:
-        typeof item.variationApprovedQty === "number" ? item.variationApprovedQty : 0,
+      approvedVariationQty: approvedExtraOf(item),
       tolerancePct: input.tolerancePct,
     });
     if (ledger.worstSeverity === "critical") quantityCriticalCount += 1;
@@ -847,6 +894,7 @@ export function calculateProjectControlTower(
     supply: {
       orderedCount: orderedLineCount,
       atSiteCount,
+      receivedPct: receivedShareOfOrders(committedPurchaseOrders, siteAcceptedQtyByBoqItem),
       livePoCount: committedPurchaseOrders.length,
       overduePoCount: overduePurchaseOrders.length,
     },
@@ -885,7 +933,7 @@ export function calculateProjectControlTower(
     addAttention(1, {
       id: "boq-empty",
       severity: "critical",
-      title: "BOQ baseline is missing",
+      title: "BOQ is missing",
       detail: "Import or add the approved BOQ before commitments are raised.",
       target: "boq",
     });
@@ -936,7 +984,7 @@ export function calculateProjectControlTower(
     id: "mdcc-awaiting-issue",
     severity: "warning",
     title: "Dispatch clearances await issue",
-    detail: "Requested MDCC records are immobilising inspected material.",
+    detail: "Inspected material cannot leave the works until its MDCC is issued.",
     target: "mdcc",
   });
   addAttention(diAwaitingDispatch.length, {
@@ -964,8 +1012,8 @@ export function calculateProjectControlTower(
     addAttention(1, {
       id: "over-committed",
       severity: "critical",
-      title: "PO commitment exceeds the BOQ budget",
-      detail: "Committed purchase value has crossed the approved BOQ baseline value.",
+      title: "Commitment exceeds the BOQ value",
+      detail: "Purchase orders and work orders together come to more than the BOQ value.",
       target: "purchase-orders",
     });
   }
@@ -982,7 +1030,7 @@ export function calculateProjectControlTower(
     id: "quantity-mismatch",
     severity: "critical",
     title: "Stage quantities disagree",
-    detail: "BOQ lines where a downstream register records more than its upstream stage.",
+    detail: "On these BOQ lines a later stage records more than the stage before it.",
     target: "boq",
   });
   addAttention(quantityWarningCount, {
@@ -997,7 +1045,7 @@ export function calculateProjectControlTower(
     id: "stalled-gates",
     severity: "warning",
     title: `Records stalled beyond ${stallDays} days`,
-    detail: "Waiting-state records that have aged past the stall threshold need chasing.",
+    detail: "Waiting on somebody for longer than the limit set in General settings.",
     target: stalledGates[0]?.target ?? "boq",
   });
 

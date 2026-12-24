@@ -14,22 +14,32 @@
  *
  * The host passes both rules in (`serialCollection`, `boqCollection`), so this component holds no
  * opinion about registers. The scope pairs it lists come from the host's BOQ collection, exactly as
- * the original Billing Recon page did.
+ * the original Billing Recon page did. What a save stores is worked out in
+ * src/lib/project-management-jmc-series.ts.
  *
  * The three function props are fetch dependencies: pass module-level functions or memoised ones,
  * or every render re-reads Firestore.
  *
- * Styling is the app's shared UI only (cards, badges, theme tokens) — no module's page kit — so it
- * looks right in whichever module hosts it. The host wraps it in its own page container.
+ * Styling is the app's shared look only (cards, badges, theme tokens) — nothing here takes a
+ * module's colours — so it looks right in whichever module hosts it. The host wraps it in its own
+ * page container.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, CheckCircle2, FolderOpen, Hash, Layers, Loader2, Save, type LucideIcon } from 'lucide-react';
-import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { CheckCircle2, FolderOpen, Hash, Layers, Loader2, Save, type LucideIcon } from 'lucide-react';
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { runTransaction } from '@/lib/firestore-safe-writes';
 import type { BoqItem, Project, SerialNumberConfig } from '@/lib/types';
 import { jmcSerialConfigId } from '@/lib/jmc-module';
-import { PageHeader } from '@/components/shared/page-header';
+import { fromServer, readableFailure } from '@/lib/project-management-jmc-desk';
+import { BLANK_SERIES, isSeriesEdited, nextSeriesNumber, planSeriesSave, type SeriesRepeat } from '@/lib/project-management-jmc-series';
+import { useAttemptToast } from '@/components/jmc/use-attempt-toast';
+import { PmLoadError } from '@/components/project-management/pm-page-states';
+import { useUnsavedGuard } from '@/components/project-management/use-unsaved-guard';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { InfoTip } from '@/components/shared/info-tip';
+import { PageHeader, type HeaderCrumb } from '@/components/shared/page-header';
 import { SearchInput } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
@@ -38,9 +48,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
-import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { logUserActivity } from '@/lib/activity-logger';
+import { cn } from '@/lib/utils';
 
 export interface JmcSerialNumberEditorProps {
   title: string;
@@ -48,6 +58,8 @@ export interface JmcSerialNumberEditorProps {
   icon?: LucideIcon;
   backHref: string;
   backLabel?: string;
+  /** The path above the title, where the host shows one. */
+  breadcrumbs?: HeaderCrumb[];
   /** Top-level collection the project's JMC counters are read from and saved to. */
   serialCollection: (project: Project) => string;
   /** Subcollection under `projects/{id}` whose Scope 1 / Scope 2 pairs are listed. */
@@ -70,23 +82,32 @@ export interface JmcSerialNumberEditorProps {
   emptyText?: ReactNode;
 }
 
-const initialConfigState: SerialNumberConfig = {
-  prefix: '',
-  format: '',
-  suffix: '',
-  startingIndex: 1,
-};
-
 const DEFAULT_CLASS = 'w-full min-w-0 space-y-4';
+const CARD_CLASS = 'rounded-2xl border-border/60 shadow-sm';
 
 const abbreviation = (value: unknown) => String(value ?? '').substring(0, 3).toUpperCase();
 
-/** The number the next JMC / MVAC of this series gets, exactly as the entry screens build it. */
-const previewNumber = (config: SerialNumberConfig) =>
-  `${config.prefix || ''}${config.format || ''}${String(Number(config.startingIndex) || 1).padStart(4, '0')}${config.suffix || ''}`;
-
 /** Scope 2 → sorted Scope 1 values found on a project's BOQ. */
 type ProjectScopes = Record<string, string[]>;
+
+/** One series: the counter's id, and what it numbers. */
+interface SeriesTarget {
+  project: Project;
+  slug: string;
+  scope1: string;
+  scope2: string;
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function repeatText({ live, from, to }: SeriesRepeat): string {
+  const numbers = from === to ? `number ${from} is` : `numbers ${from} to ${to} are`;
+  return `The next number of this series is ${live}. If you set it back to ${from}, ${numbers} given out a second time, and there may already be records that carry ${from === to ? 'it' : 'them'}.`;
+}
 
 export function JmcSerialNumberEditor({
   title,
@@ -94,6 +115,7 @@ export function JmcSerialNumberEditor({
   icon,
   backHref,
   backLabel = 'Back to settings',
+  breadcrumbs,
   serialCollection,
   boqCollection,
   projectFilter,
@@ -105,25 +127,32 @@ export function JmcSerialNumberEditor({
   toolbar,
   emptyText,
 }: JmcSerialNumberEditorProps) {
-  const { toast } = useToast();
+  const { toast, startAttempt, fail } = useAttemptToast();
   const { user } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
   const [scopes, setScopes] = useState<Record<string, ProjectScopes>>({});
+  /** Each series as it was read; a suggestion for one that was never saved. */
   const [configs, setConfigs] = useState<Record<string, SerialNumberConfig>>({});
+  /** What has been typed over it and is not saved. */
+  const [drafts, setDrafts] = useState<Record<string, Partial<SerialNumberConfig>>>({});
   /** Which counters exist yet: an entry screen can't number from a series that was never saved. */
   const [saved, setSaved] = useState<Record<string, boolean>>({});
   /** The "next number" box as typed, so it can be cleared and retyped. */
   const [indexText, setIndexText] = useState<Record<string, string>>({});
   const [savingStates, setSavingStates] = useState<Record<string, boolean>>({});
-  const [loadedFor, setLoadedFor] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [loadedFor, setLoadedFor] = useState<{ load: unknown; attempt: number } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [search, setSearch] = useState('');
-  /** The next number each counter had when it was read, to tell an edited one from an untouched one. */
-  const loadedIndexRef = useRef<Record<string, number>>({});
+  /** The save that waits for an answer, because it would give numbers out a second time. */
+  const [question, setQuestion] = useState<{ target: SeriesTarget; repeats: SeriesRepeat } | null>(null);
+  const [isAsking, setIsAsking] = useState(false);
 
   // Reads only; the effect below applies the result, so no state is set synchronously in it.
   const loadData = useCallback(async () => {
-    const projectsSnap = await getDocs(collection(db, 'projects'));
+    // Without a connection the database answers from its cache with an empty list, which would read
+    // as "no projects": the list must have come from the server.
+    const projectsSnap = await getDocs(collection(db, 'projects')).then(fromServer);
     const projectsData = projectsSnap.docs
       .map((projectDoc) => ({ id: projectDoc.id, ...projectDoc.data() }) as Project)
       .filter((project) => (projectFilter ? projectFilter(project) : true))
@@ -135,7 +164,7 @@ export function JmcSerialNumberEditor({
 
     await Promise.all(
       projectsData.map(async (project) => {
-        const boqSnapshot = await getDocs(collection(db, 'projects', project.id, boqCollection(project)));
+        const boqSnapshot = await getDocs(collection(db, 'projects', project.id, boqCollection(project))).then(fromServer);
         const projectScopes: Record<string, Set<string>> = {};
         boqSnapshot.docs.forEach((boqDoc) => {
           const data = boqDoc.data() as BoqItem;
@@ -164,7 +193,7 @@ export function JmcSerialNumberEditor({
               allConfigs[slug] = configSnap.exists()
                 ? (configSnap.data() as SerialNumberConfig)
                 : {
-                    ...initialConfigState,
+                    ...BLANK_SERIES,
                     prefix: `${abbreviation(project.projectName)}/${abbreviation(scope2)}/${abbreviation(scope1)}/`,
                   };
             }),
@@ -185,103 +214,105 @@ export function JmcSerialNumberEditor({
         setScopes(allScopes);
         setConfigs(allConfigs);
         setSaved(allSaved);
+        // Typing outlives a change of the host's filter, unless its series is no longer listed.
+        setDrafts((prev) => Object.fromEntries(Object.entries(prev).filter(([slug]) => slug in allConfigs)));
         setIndexText({});
         setLoadFailed(false);
-        loadedIndexRef.current = Object.fromEntries(Object.entries(allConfigs).map(([slug, config]) => [slug, Number(config.startingIndex)]));
       })
       .catch((error) => {
         console.error('Error fetching JMC serial-number configuration:', error);
-        if (cancelled) return;
-        setLoadFailed(true);
-        toast({ title: 'Error', description: 'Failed to fetch initial data.', variant: 'destructive' });
+        if (!cancelled) setLoadFailed(true);
       })
       .finally(() => {
         // Loading is "not yet loaded for this filter", so a host changing its filter shows the
         // skeleton again instead of the previous list.
-        if (!cancelled) setLoadedFor(() => loadData);
+        if (!cancelled) setLoadedFor({ load: loadData, attempt });
       });
     return () => {
       cancelled = true;
     };
-  }, [loadData, toast]);
+  }, [loadData, attempt]);
 
-  const isLoading = loadedFor !== loadData;
+  const isLoading = loadedFor?.load !== loadData || loadedFor.attempt !== attempt;
 
-  const handleConfigChange = (slug: string, field: keyof SerialNumberConfig, value: string | number) => {
-    setConfigs((prev) => ({
-      ...prev,
-      [slug]: {
-        ...(prev[slug] || initialConfigState),
-        [field]: value,
-      },
-    }));
+  const shownSeries = (slug: string): SerialNumberConfig => ({ ...(configs[slug] ?? BLANK_SERIES), ...drafts[slug] });
+  const isEdited = (slug: string) => slug in drafts && isSeriesEdited(shownSeries(slug), configs[slug] ?? BLANK_SERIES);
+  const isSaving = Object.values(savingStates).some(Boolean);
+
+  useUnsavedGuard(!isSaving && Object.keys(drafts).some(isEdited));
+
+  const handleFieldChange = (slug: string, field: keyof SerialNumberConfig, value: string | number) => {
+    setDrafts((prev) => ({ ...prev, [slug]: { ...prev[slug], [field]: value } }));
   };
 
   const handleIndexChange = (slug: string, text: string) => {
-    setIndexText((prev) => ({ ...prev, [slug]: text }));
-    const n = Math.floor(Number(text));
-    if (text.trim() !== '' && Number.isFinite(n) && n >= 1) handleConfigChange(slug, 'startingIndex', n);
+    const digits = text.replace(/\D/g, '');
+    setIndexText((prev) => ({ ...prev, [slug]: digits }));
+    if (Number(digits) >= 1) handleFieldChange(slug, 'startingIndex', Number(digits));
   };
 
-  const handleSaveConfig = async (project: Project, slug: string, scope1: string, scope2: string) => {
-    if (!user || !canEdit) return;
-    const projectName = project.projectName;
+  /**
+   * Stores one series. When that would give numbers out a second time it stores nothing and asks;
+   * `acceptedLive` is the next number the person was told about when they said yes.
+   */
+  const saveSeries = async (target: SeriesTarget, acceptedLive?: number): Promise<'saved' | 'asked' | 'failed'> => {
+    const { project, slug, scope1, scope2 } = target;
+    if (!user || !canEdit) return 'failed';
     const counterCollection = serialCollection(project);
+    const typed = shownSeries(slug);
+    const readIndex = Number(configs[slug]?.startingIndex);
     setSavingStates((prev) => ({ ...prev, [slug]: true }));
+    startAttempt();
     try {
       const ref = doc(db, counterCollection, slug);
-      // Read fresh rather than trusting what this page loaded: issuing a JMC or MVAC moves the
-      // number on. A next number nobody touched keeps whatever the series has reached since; writing
-      // the loaded figure back (to change a prefix, say) used to rewind the counter and hand out
-      // numbers already in use.
-      const beforeSnap = await getDoc(ref);
-      const before = beforeSnap.exists() ? (beforeSnap.data() as SerialNumberConfig) : null;
-      const draft = configs[slug] || initialConfigState;
-      const untouched = before !== null && Number(draft.startingIndex) === loadedIndexRef.current[slug];
-      const liveIndex = before?.startingIndex;
-      const index = Number(untouched && liveIndex !== undefined ? liveIndex : draft.startingIndex);
-      const after: SerialNumberConfig = {
-        ...(before ?? {}),
-        ...draft,
-        prefix: draft.prefix ?? '',
-        format: draft.format ?? '',
-        suffix: draft.suffix ?? '',
-        // Never NaN or below 1: the entry screens would print it into a JMC number.
-        startingIndex: Number.isFinite(index) && index >= 1 ? Math.floor(index) : 1,
-      };
-      await setDoc(ref, after);
-      loadedIndexRef.current[slug] = after.startingIndex;
-      setSaved((prev) => ({ ...prev, [slug]: true }));
-      setConfigs((prev) => ({ ...prev, [slug]: after }));
-      setIndexText((prev) => {
-        const next = { ...prev };
-        delete next[slug];
-        return next;
+      // Read and written together: giving out a JMC or MVAC number moves the counter on, and that
+      // must not fall between the two. It also fails at once when there is no connection.
+      const plan = await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        const live = snapshot.exists() ? (snapshot.data() as SerialNumberConfig) : null;
+        const { after, movedOn, repeats } = planSeriesSave({ live, typed, readIndex });
+        const unanswered = repeats && repeats.live !== acceptedLive ? repeats : null;
+        if (!unanswered) transaction.set(ref, after);
+        return { after, movedOn, unanswered };
       });
+      if (plan.unanswered) {
+        setQuestion({ target, repeats: plan.unanswered });
+        setIsAsking(true);
+        return 'asked';
+      }
+
+      setSaved((prev) => ({ ...prev, [slug]: true }));
+      setConfigs((prev) => ({ ...prev, [slug]: plan.after }));
+      setDrafts((prev) => without(prev, slug));
+      setIndexText((prev) => without(prev, slug));
       void logUserActivity({
         userId: user.id,
         userName: user.name,
         userEmail: user.email,
         module: activityModule,
         action: 'Update JMC Serial No. Config',
-        details: { project: projectName, scope1, scope2, config: after, collection: counterCollection },
+        details: { project: project.projectName, scope1, scope2, config: plan.after, collection: counterCollection },
       });
       toast({
-        title: 'Success',
-        description:
-          untouched && after.startingIndex !== Number(draft.startingIndex)
-            ? `Configuration for ${projectName} - ${scope2} - ${scope1} saved. Numbers were issued meanwhile, so the next number stays at ${after.startingIndex}.`
-            : `Configuration for ${projectName} - ${scope2} - ${scope1} saved.`,
+        title: `${scope2}, ${scope1}: number series saved`,
+        description: plan.movedOn
+          ? `Numbers were given out while this page was open, so the next number stays where the series has got to: ${nextSeriesNumber(plan.after)}.`
+          : `The next number is ${nextSeriesNumber(plan.after)}.`,
       });
+      return 'saved';
     } catch (error) {
       console.error('Failed to save JMC serial-number configuration:', error);
-      toast({ title: 'Error', description: 'Failed to save configuration.', variant: 'destructive' });
+      fail(
+        'The number series was not saved',
+        `${readableFailure(error, 'Check your connection, then try again.')} What you typed is still here.`,
+      );
+      return 'failed';
     } finally {
       setSavingStates((prev) => ({ ...prev, [slug]: false }));
     }
   };
 
-  const noticeContent = useMemo(() => (!isLoading && notice ? notice(projects) : null), [isLoading, notice, projects]);
+  const noticeContent = useMemo(() => (!isLoading && !loadFailed && notice ? notice(projects) : null), [isLoading, loadFailed, notice, projects]);
 
   /* ── what is shown ────────────────────────────────────────────────────────────────────────── */
 
@@ -325,58 +356,67 @@ export function JmcSerialNumberEditor({
 
   return (
     <div className={className ?? DEFAULT_CLASS}>
-      <PageHeader title={title} description={description} icon={icon} backHref={backHref} backLabel={backLabel} actions={headerActions} />
+      <PageHeader
+        title={title}
+        description={description}
+        icon={icon}
+        breadcrumbs={breadcrumbs}
+        backHref={backHref}
+        backLabel={backLabel}
+        actions={headerActions}
+      />
 
       {noticeContent}
 
       {toolbar}
 
-      {!isLoading && !canEdit && (
-        <p className="rounded-xl border border-border bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">You can view these numbers but not change them.</p>
+      {!isLoading && !loadFailed && !canEdit && (
+        <p className="rounded-2xl border border-border bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">You can view these numbers but not change them.</p>
       )}
 
       {!isLoading && !loadFailed && projects.length > 0 && (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1">
-              <FolderOpen className="h-3.5 w-3.5" aria-hidden />
-              {projects.length} project{projects.length === 1 ? '' : 's'}
-            </span>
+            {projects.length > 1 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1">
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+                {projects.length} projects
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1">
               <Layers className="h-3.5 w-3.5" aria-hidden />
               {totals.series} series
             </span>
             {totals.missing > 0 ? (
-              <StatusBadge tone="warning" title="An entry can't be numbered from a series that was never saved">
-                {totals.missing} not set up
-              </StatusBadge>
+              <StatusBadge tone="warning">{totals.missing} not set up</StatusBadge>
             ) : totals.series > 0 ? (
               <StatusBadge tone="success">All set up</StatusBadge>
             ) : null}
+            <InfoTip label="How the numbers are made">
+              A number is the prefix, the format, the next number in at least four digits, and the suffix, in that order. Every record that takes a number
+              moves the next one on by one. Records of a scope cannot be numbered until its series is set up.
+            </InfoTip>
           </div>
-          {projects.length > 1 && <SearchInput value={search} onChange={setSearch} placeholder="Project or scope" className="sm:w-64" />}
+          {projects.length > 1 && (
+            <SearchInput value={search} onChange={setSearch} placeholder="Project or scope" label="Search projects and scopes" className="sm:w-64" />
+          )}
         </div>
       )}
 
       {isLoading ? (
         <div className="space-y-3" aria-busy>
-          <Skeleton className="h-16 w-full rounded-xl" />
-          <Skeleton className="h-16 w-full rounded-xl" />
-          <Skeleton className="h-16 w-full rounded-xl" />
+          <Skeleton className="h-16 w-full rounded-2xl" />
+          <Skeleton className="h-16 w-full rounded-2xl" />
+          <Skeleton className="h-16 w-full rounded-2xl" />
         </div>
       ) : loadFailed ? (
-        <Card>
-          <CardContent className="flex items-start gap-3 p-4 text-sm">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden />
-            <span className="text-muted-foreground">The number series could not be loaded. Check your connection and reload the page.</span>
-          </CardContent>
-        </Card>
+        <PmLoadError message="The number series could not be read. Check your connection and try again." onRetry={() => setAttempt((count) => count + 1)} />
       ) : projects.length === 0 ? (
-        <Card>
+        <Card className={CARD_CLASS}>
           <CardContent className="p-6 text-center text-sm text-muted-foreground">{emptyText ?? 'No projects found.'}</CardContent>
         </Card>
       ) : visibleProjects.length === 0 ? (
-        <Card>
+        <Card className={CARD_CLASS}>
           <CardContent className="p-6 text-center text-sm text-muted-foreground">No project or scope matches “{search.trim()}”.</CardContent>
         </Card>
       ) : (
@@ -384,18 +424,22 @@ export function JmcSerialNumberEditor({
           {visibleProjects.map((project) => {
             const projectScopes = scopes[project.id] ?? {};
             const { series, missing } = countsOf(project.id);
+            const scopeNames = Object.keys(projectScopes).join(', ');
             return (
               <AccordionItem value={project.id} key={project.id} className="border-none">
-                <Card className="min-w-0 overflow-hidden">
-                  <AccordionTrigger className="gap-3 px-4 py-3 hover:no-underline">
+                <Card className={cn('min-w-0 overflow-hidden', CARD_CLASS)}>
+                  {/* min-w-0: a long project name used to push the badge and the arrow off a phone. */}
+                  <AccordionTrigger className="min-w-0 gap-3 px-4 py-3 hover:no-underline">
                     <span className="flex min-w-0 flex-1 items-center gap-3 text-left">
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-inset ring-primary/15" aria-hidden>
                         <Hash className="h-4 w-4" />
                       </span>
                       <span className="min-w-0">
-                        <span className="block truncate text-[15px] font-semibold text-foreground">{project.projectName}</span>
-                        <span className="block text-xs font-normal text-muted-foreground">
-                          {series ? `${series} series across ${Object.keys(projectScopes).length} scope 2` : 'No scopes in the BOQ'}
+                        <span className="line-clamp-2 text-[15px] font-semibold text-foreground" title={project.projectName}>
+                          {project.projectName}
+                        </span>
+                        <span className="block truncate text-xs font-normal text-muted-foreground" title={scopeNames}>
+                          {series ? `${series} series: ${scopeNames}` : 'No scopes in the BOQ'}
                         </span>
                       </span>
                     </span>
@@ -415,110 +459,31 @@ export function JmcSerialNumberEditor({
                         {Object.entries(projectScopes).map(([scope2, scope1s]) => (
                           <section key={scope2} className="space-y-2.5">
                             <div className="flex items-baseline justify-between gap-2">
-                              <h3 className="min-w-0 truncate text-sm font-semibold text-foreground" title={scope2}>
+                              <h4 className="min-w-0 truncate text-sm font-semibold text-foreground" title={scope2}>
                                 <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Scope 2</span>
                                 {scope2}
-                              </h3>
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {scope1s.length} series
-                              </span>
+                              </h4>
+                              <span className="shrink-0 text-xs text-muted-foreground">{scope1s.length} series</span>
                             </div>
-                            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                            <div className={cn('grid grid-cols-1 gap-3', scope1s.length > 1 && 'xl:grid-cols-2')}>
                               {scope1s.map((scope1) => {
                                 const slug = jmcSerialConfigId(project.id, scope1, scope2);
-                                const config = configs[slug] || initialConfigState;
-                                const isSaved = Boolean(saved[slug]);
-                                const fieldId = (name: string) => `serial-${slug}-${name}`;
                                 return (
-                                  <div key={slug} className="min-w-0 space-y-3 rounded-xl border border-border bg-muted/30 p-3">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <div className="min-w-0">
-                                        <div className="truncate text-sm font-semibold text-foreground" title={scope1}>
-                                          <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Scope 1</span>
-                                          {scope1}
-                                        </div>
-                                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                          <span>
-                                            Next number <span className="font-mono font-medium text-foreground">{previewNumber(config)}</span>
-                                          </span>
-                                        </div>
-                                      </div>
-                                      <div className="flex items-center gap-2">
-                                        {isSaved ? (
-                                          <StatusBadge tone="success" dot>
-                                            Saved
-                                          </StatusBadge>
-                                        ) : (
-                                          <StatusBadge tone="warning" title="Entries for this scope can't be numbered until the series is saved">
-                                            Not set up
-                                          </StatusBadge>
-                                        )}
-                                        {canEdit && (
-                                          <Button size="sm" onClick={() => void handleSaveConfig(project, slug, scope1, scope2)} disabled={savingStates[slug]}>
-                                            {savingStates[slug] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : isSaved ? <Save className="mr-2 h-4 w-4" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
-                                            {isSaved ? 'Save' : 'Set up'}
-                                          </Button>
-                                        )}
-                                      </div>
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                                      <div className="min-w-0 space-y-1">
-                                        <Label htmlFor={fieldId('prefix')} className="text-xs">
-                                          Prefix
-                                        </Label>
-                                        <Input
-                                          id={fieldId('prefix')}
-                                          value={config.prefix}
-                                          readOnly={!canEdit}
-                                          onChange={(e) => handleConfigChange(slug, 'prefix', e.target.value)}
-                                        />
-                                      </div>
-                                      <div className="min-w-0 space-y-1">
-                                        <Label htmlFor={fieldId('format')} className="text-xs">
-                                          Format
-                                        </Label>
-                                        <Input
-                                          id={fieldId('format')}
-                                          value={config.format}
-                                          readOnly={!canEdit}
-                                          onChange={(e) => handleConfigChange(slug, 'format', e.target.value)}
-                                        />
-                                      </div>
-                                      <div className="min-w-0 space-y-1">
-                                        <Label htmlFor={fieldId('suffix')} className="text-xs">
-                                          Suffix
-                                        </Label>
-                                        <Input
-                                          id={fieldId('suffix')}
-                                          value={config.suffix}
-                                          readOnly={!canEdit}
-                                          onChange={(e) => handleConfigChange(slug, 'suffix', e.target.value)}
-                                        />
-                                      </div>
-                                      <div className="min-w-0 space-y-1">
-                                        <Label htmlFor={fieldId('index')} className="text-xs">
-                                          Next number
-                                        </Label>
-                                        <Input
-                                          id={fieldId('index')}
-                                          type="number"
-                                          min={1}
-                                          inputMode="numeric"
-                                          value={indexText[slug] ?? String(config.startingIndex ?? 1)}
-                                          readOnly={!canEdit}
-                                          onChange={(e) => handleIndexChange(slug, e.target.value)}
-                                          onBlur={() =>
-                                            setIndexText((prev) => {
-                                              const next = { ...prev };
-                                              delete next[slug];
-                                              return next;
-                                            })
-                                          }
-                                          className="tabular-nums"
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
+                                  <SeriesForm
+                                    key={slug}
+                                    id={`serial-${slug}`}
+                                    scope1={scope1}
+                                    series={shownSeries(slug)}
+                                    indexText={indexText[slug]}
+                                    isSaved={Boolean(saved[slug])}
+                                    isEdited={isEdited(slug)}
+                                    isSaving={Boolean(savingStates[slug])}
+                                    canEdit={canEdit}
+                                    onFieldChange={(field, value) => handleFieldChange(slug, field, value)}
+                                    onIndexChange={(text) => handleIndexChange(slug, text)}
+                                    onIndexBlur={() => setIndexText((prev) => without(prev, slug))}
+                                    onSave={() => void saveSeries({ project, slug, scope1, scope2 })}
+                                  />
                                 );
                               })}
                             </div>
@@ -527,7 +492,7 @@ export function JmcSerialNumberEditor({
                       </div>
                     ) : (
                       <p className="p-4 text-center text-sm text-muted-foreground">
-                        No &apos;Scope 1&apos; or &apos;Scope 2&apos; values found in BOQ for this project.
+                        No line of this project&apos;s BOQ has both a Scope 1 and a Scope 2, so there is no series to set up yet.
                       </p>
                     )}
                   </AccordionContent>
@@ -537,7 +502,133 @@ export function JmcSerialNumberEditor({
           })}
         </Accordion>
       )}
+
+      <ConfirmDialog
+        open={isAsking}
+        onOpenChange={setIsAsking}
+        title="Give out used numbers again?"
+        description={question ? repeatText(question.repeats) : undefined}
+        confirmLabel={question ? `Set it back to ${question.repeats.from}` : undefined}
+        destructive
+        onConfirm={async () => {
+          if (!question) return;
+          const outcome = await saveSeries(question.target, question.repeats.live);
+          // Held open: the save failed, or the series moved on meanwhile and the question changed.
+          if (outcome !== 'saved') throw new Error(outcome);
+        }}
+      />
     </div>
+  );
+}
+
+/** One series: what its next number will be, the four parts it is made of, and Save. */
+function SeriesForm({
+  id,
+  scope1,
+  series,
+  indexText,
+  isSaved,
+  isEdited,
+  isSaving,
+  canEdit,
+  onFieldChange,
+  onIndexChange,
+  onIndexBlur,
+  onSave,
+}: {
+  id: string;
+  scope1: string;
+  series: SerialNumberConfig;
+  /** The "next number" box while it is being typed in. */
+  indexText: string | undefined;
+  isSaved: boolean;
+  isEdited: boolean;
+  isSaving: boolean;
+  canEdit: boolean;
+  onFieldChange: (field: 'prefix' | 'format' | 'suffix', value: string) => void;
+  onIndexChange: (text: string) => void;
+  onIndexBlur: () => void;
+  onSave: () => void;
+}) {
+  const isReadOnly = !canEdit || isSaving;
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!isReadOnly) onSave();
+  };
+
+  return (
+    <form onSubmit={handleSubmit} noValidate aria-labelledby={`${id}-title`} className="min-w-0 space-y-3 rounded-xl border border-border bg-muted/30 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="min-w-0">
+          <div id={`${id}-title`} className="truncate text-sm font-semibold text-foreground" title={scope1}>
+            <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Scope 1</span>
+            {scope1}
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            Next number <span className="break-all font-mono font-medium text-foreground">{nextSeriesNumber(series)}</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
+          {!isSaved ? (
+            <StatusBadge tone="warning">Not set up</StatusBadge>
+          ) : isEdited ? (
+            <StatusBadge tone="warning">Not saved yet</StatusBadge>
+          ) : (
+            <StatusBadge tone="success" dot>
+              Saved
+            </StatusBadge>
+          )}
+          {canEdit && (
+            <Button type="submit" size="sm" variant={isSaved && !isEdited ? 'outline' : 'default'} disabled={isSaving}>
+              {isSaving ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
+              ) : isSaved ? (
+                <Save className="mr-2 h-4 w-4" aria-hidden />
+              ) : (
+                <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden />
+              )}
+              {isSaved ? 'Save' : 'Set up'}
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="grid grid-cols-3 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="col-span-3 min-w-0 space-y-1 sm:col-span-1">
+          <Label htmlFor={`${id}-prefix`} className="text-xs">
+            Prefix
+          </Label>
+          <Input id={`${id}-prefix`} value={series.prefix ?? ''} readOnly={isReadOnly} onChange={(event) => onFieldChange('prefix', event.target.value)} />
+        </div>
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor={`${id}-format`} className="text-xs">
+            Format
+          </Label>
+          <Input id={`${id}-format`} value={series.format ?? ''} readOnly={isReadOnly} onChange={(event) => onFieldChange('format', event.target.value)} />
+        </div>
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor={`${id}-suffix`} className="text-xs">
+            Suffix
+          </Label>
+          <Input id={`${id}-suffix`} value={series.suffix ?? ''} readOnly={isReadOnly} onChange={(event) => onFieldChange('suffix', event.target.value)} />
+        </div>
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor={`${id}-index`} className="text-xs">
+            Next number
+          </Label>
+          {/* Text with a number pad, not a number box: that one also changes when the page is scrolled over it. */}
+          <Input
+            id={`${id}-index`}
+            inputMode="numeric"
+            maxLength={9}
+            value={indexText ?? String(series.startingIndex ?? 1)}
+            readOnly={isReadOnly}
+            onChange={(event) => onIndexChange(event.target.value)}
+            onBlur={onIndexBlur}
+            className="tabular-nums"
+          />
+        </div>
+      </div>
+    </form>
   );
 }
 

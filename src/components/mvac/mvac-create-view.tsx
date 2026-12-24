@@ -1,553 +1,492 @@
 "use client";
 
 /**
- * Raising an MVAC: the screen.
+ * Raising an MVAC: the screen. The page above it owns the register, the rules and the save.
  *
- * It is Create JMC's form, with the two differences MVAC actually has:
- *
- *   - **what you pick from.** A JMC measures contract lines; an MVAC accepts material that has
- *     arrived, so the item picker lists what **GRN has accepted and no certificate has taken**,
- *     across every vendor, one row per purchase-order item with the GRNs that delivered it. MVAC
- *     used to be raised vendor-first off a purchase order, which is not how a joint walk-down
- *     works — what is lying at site came from whoever supplied it.
- *   - **what a line is worth.** Nothing, here: an MVAC records quantity. What it is worth is
- *     billing's question, downstream.
- *
- * Everything else — the stage run across the band, the accented detail fields, the numbered
- * register rows, the footer — is the shared entry kit, so the two forms cannot drift apart.
- *
- * Props only: no Firebase, no permissions, no rules. The page above owns the register, the
- * validation and the save.
+ * It is Create JMC's form with the one difference MVAC has: a JMC measures contract lines, an MVAC
+ * accepts material that has arrived, so what is added is what a GRN has accepted and no certificate
+ * has taken, across every vendor.
  */
 
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useMemo, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import {
-  AlertTriangle,
   CalendarDays,
-  FileText,
   FilePlus,
-  FolderOpen,
-  Hash,
-  Library,
+  FileText,
   Loader2,
+  PackageSearch,
+  Paperclip,
   Plus,
   Save,
   Send,
   Trash2,
   UserCheck,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { parseQtyInput, qtyWithUnit } from "@/lib/project-management-mc-register";
+import { mvacFormTotals, type MvacFormRow, type MvacLine } from "@/lib/project-management-mvac-lines";
+import { supplyTotalText, type SupplyAttachment } from "@/lib/project-management-supply-register";
+import { formatQuantity } from "@/lib/quantity-format";
+import { CertificateField, atFault } from "@/components/jmc/certificate-form";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  HeroBand,
-  HERO_PRIMARY_BUTTON,
-  HERO_SECONDARY_BUTTON,
-} from "@/components/project-management/hero-band";
+  ACTIONS_COLUMN,
+  CLOSE_TABLE,
+  FLEXIBLE_COLUMN,
+  PROBLEM_ROW,
+  ROOMY_ONLY,
+} from "@/components/jmc/record-table";
+import { StageRun } from "@/components/jmc/stage-desk";
+import { MvacGrnChips, MvacItemsDialog } from "@/components/mvac/mvac-item-selector";
+import { MvacPageShell } from "@/components/mvac/mvac-page-shell";
 import {
   ENTRY_FIELD_COLOURS,
   ENTRY_FIELD_INPUT,
-  EntryFieldLabel,
   EntryItemsFooter,
   EntryRowNumber,
-  EntryStageStepper,
-  type EntryStepLike,
 } from "@/components/project-management/entry-form-kit";
-import { PmDataList, type PmListColumn } from "@/components/project-management/pm-shell";
-import { MVAC_MAIN_CLASS } from "@/components/mvac/mvac-page-shell";
+import { PmDataList, PmEmptyState, type PmListColumn } from "@/components/project-management/pm-shell";
 import {
-  MvacGrnChips,
-  MvacGrnMultiSelectDialog,
-  MvacItemSelector,
-} from "@/components/mvac/mvac-item-selector";
-import {
-  formatMvacQty,
-  type MvacCandidateLine,
-} from "@/lib/project-management-mvac-dashboard";
+  SupplyFileList,
+  SupplyFilePicker,
+  type SupplyUploads,
+} from "@/components/project-management/supply-document-files";
+import type { PMFieldSetting } from "@/components/project-management/use-field-control";
+import { usePaging } from "@/components/project-management/use-paging";
+import { InfoTip } from "@/components/shared/info-tip";
+import { PageHeader, type HeaderCrumb } from "@/components/shared/page-header";
+import { Pager } from "@/components/shared/pager";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-/** A line on the form. `lineKey` is empty until an item has been picked into the row. */
-export interface MvacFormRow {
-  id: string;
-  lineKey: string;
-  qty: string;
+const CARD = "rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-5";
+const ROWS_PER_PAGE = 100;
+
+/** The details Settings › Field Control can rename; all but the date it can also hide or make compulsory. */
+export type MvacDetail = "docDate" | "counterparty" | "remarks";
+
+export interface MvacFormValues {
+  docDate: string;
+  counterparty: string;
+  remarks: string;
+  rows: MvacFormRow[];
+  /** The files a draft already carries. */
+  files: SupplyAttachment[];
 }
 
 export interface MvacCreateViewProps {
-  back: { href: string; label: string; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void };
-  crumbs?: readonly { label: string; href?: string }[];
-  projectName: string;
-  /** The configured run this certificate will enter. */
-  steps: readonly EntryStepLike[];
-  /** Everything a GRN has accepted and no certificate has taken. */
-  candidates: readonly MvacCandidateLine[];
-  rows: readonly MvacFormRow[];
-  onAddRow: () => void;
-  onRemoveRow: (rowId: string) => void;
-  onPickItem: (rowId: string, line: MvacCandidateLine | null) => void;
-  onQtyChange: (rowId: string, value: string) => void;
-  onAddMany: (lines: readonly MvacCandidateLine[]) => void;
-  /** Row id → why its quantity is refused. */
-  errorByRowId: Record<string, string>;
-  docDate: string;
-  onDocDateChange: (value: string) => void;
-  counterparty: string;
-  onCounterpartyChange: (value: string) => void;
-  remarks: string;
-  onRemarksChange: (value: string) => void;
-  /** Set when an existing draft is being edited — its number, for the heading. */
-  editingDocNumber?: string;
+  title: string;
+  crumbs: HeaderCrumb[];
+  back: { href: string; label: string; onClick: (event: MouseEvent<HTMLAnchorElement>) => void };
+  /** Anything that has to be said before the form: a failed read, a missing right. */
+  notices?: ReactNode;
+  /** Holds the fields, so the first mistake can be found and shown. */
+  formRef: RefObject<HTMLDivElement | null>;
+  /** How often a save has been refused: each time, the list turns to the first item at fault. */
+  refusals: number;
+  /** The configured stages; null while they are not known. */
+  steps: readonly string[] | null;
+  /** Every ordered item, those that cannot be chosen included. */
+  lines: readonly MvacLine[];
+  form: MvacFormValues;
+  onChange: (change: Partial<MvacFormValues>) => void;
+  uploads: SupplyUploads;
+  fields: Record<MvacDetail, PMFieldSetting>;
+  /** What is wrong with each item, by row id. */
+  rowProblems: ReadonlyMap<string, string>;
+  detailProblems: Partial<Record<MvacDetail, string>>;
+  dateNote?: string;
+  itemsProblem?: string;
   canRaise: boolean;
-  isLoading?: boolean;
-  isSaving?: boolean;
+  saving: "draft" | "raise" | null;
   onSave: (submit: boolean) => void;
-  /** Shown above the register when the chain could not be read. */
-  loadError?: string;
 }
 
-/** A row of the register, with its chosen line resolved. */
-type RegisterRow = MvacFormRow & {
-  index: number;
-  line: MvacCandidateLine | null;
-  /** What this row may still choose: everything free, plus whatever it already holds. */
-  choices: MvacCandidateLine[];
-  error?: string;
-};
-
-/** What is left on the line, beside the quantity box — MVAC's answer to JMC's BOQ balance. */
-function QtyNote({ row }: { row: RegisterRow }) {
-  if (!row.line) {
-    return (
-      <span className="whitespace-nowrap text-[11px] font-semibold text-muted-foreground">
-        pick an item
-      </span>
-    );
-  }
-
-  const typed = Number(row.qty);
-  const over = Number.isFinite(typed) && typed > row.line.availableQty;
-  const unit = row.line.unit;
-
-  if (over) {
-    return (
-      <span
-        className="flex items-center gap-1 whitespace-nowrap text-[11px] font-extrabold text-rose-600"
-        title={`${formatMvacQty(typed - row.line.availableQty, unit)} more than this line has left for acceptance.`}
-      >
-        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />+
-        {formatMvacQty(typed - row.line.availableQty)} over
-      </span>
-    );
-  }
-
-  return (
-    <span
-      className="whitespace-nowrap text-[11px] font-semibold text-muted-foreground"
-      title={`${formatMvacQty(row.line.availableQty, unit)} of this line is received and not yet on a certificate.`}
-    >
-      of {formatMvacQty(row.line.availableQty)}
-    </span>
-  );
-}
+/** A row of the form with its item found; `line` is missing when its order has been withdrawn. */
+type FormLine = MvacFormRow & { index: number; line: MvacLine | undefined; problem: string | undefined };
 
 export function MvacCreateView({
-  back,
+  title,
   crumbs,
-  projectName,
+  back,
+  notices,
+  formRef,
+  refusals,
   steps,
-  candidates,
-  rows,
-  onAddRow,
-  onRemoveRow,
-  onPickItem,
-  onQtyChange,
-  onAddMany,
-  errorByRowId,
-  docDate,
-  onDocDateChange,
-  counterparty,
-  onCounterpartyChange,
-  remarks,
-  onRemarksChange,
-  editingDocNumber,
+  lines,
+  form,
+  onChange,
+  uploads,
+  fields,
+  rowProblems,
+  detailProblems,
+  dateNote,
+  itemsProblem,
   canRaise,
-  isLoading,
-  isSaving,
+  saving,
   onSave,
-  loadError,
 }: MvacCreateViewProps) {
-  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [isPicking, setIsPicking] = useState(false);
+  const disabled = !canRaise || saving !== null;
 
-  const byKey = useMemo(
-    () => new Map(candidates.map((line) => [line.key, line])),
-    [candidates],
+  const lineById = useMemo(() => new Map(lines.map((line) => [line.id, line])), [lines]);
+  const onForm = useMemo(() => new Set(form.rows.map((row) => row.id)), [form.rows]);
+  const rows = form.rows.map(
+    (row, index): FormLine => ({ ...row, index, line: lineById.get(row.id), problem: rowProblems.get(row.id) }),
   );
+  const paging = usePaging(rows, ROWS_PER_PAGE);
+  const { onPage, pageSize } = paging.pager;
+  const [answered, setAnswered] = useState(refusals);
+  if (refusals !== answered) {
+    setAnswered(refusals);
+    const atFaultIndex = rows.findIndex((row) => row.problem);
+    if (atFaultIndex >= 0) onPage(Math.floor(atFaultIndex / pageSize) + 1);
+  }
+  const totals = mvacFormTotals(form.rows, lineById);
+  const canAddMore = lines.some((line) => line.availability.state === "ready" && !onForm.has(line.id));
 
-  /** Lines already on the form — kept out of every picker so none can be added twice. */
-  const taken = useMemo(
-    () => new Set(rows.map((row) => row.lineKey).filter(Boolean)),
-    [rows],
-  );
-  const free = useMemo(
-    () => candidates.filter((line) => !taken.has(line.key)),
-    [candidates, taken],
-  );
+  const addItems = (chosen: readonly MvacLine[]) => {
+    // Accepting all of it is the usual case, and the figure the person then agrees to or cuts down.
+    onChange({
+      rows: [
+        ...form.rows,
+        ...chosen.map((line) => ({ id: line.id, qty: String(line.ledger.availableQty) })),
+      ],
+    });
+    setIsPicking(false);
+  };
 
-  const registerRows: RegisterRow[] = rows.map((row, index) => {
-    const line = row.lineKey ? (byKey.get(row.lineKey) ?? null) : null;
-    return {
-      ...row,
-      index,
-      line,
-      choices: line ? [line, ...free] : free,
-      error: errorByRowId[row.id],
-    };
-  });
-
-  const filled = registerRows.filter((row) => row.line !== null);
-  const withQty = filled.filter((row) => Number(row.qty) > 0);
-  const totalQty = withQty.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
-  const errorCount = Object.keys(errorByRowId).length;
-  const canSubmit = canRaise && withQty.length > 0 && errorCount === 0 && !isSaving;
-
-  const columns: PmListColumn<RegisterRow>[] = [
+  const columns: PmListColumn<FormLine>[] = [
     {
       header: "#",
-      className: "w-10",
+      className: cn("w-10", ROOMY_ONLY),
+      mobile: "omit",
       cell: (row) => <EntryRowNumber index={row.index} />,
     },
     {
-      // The card's headline on a phone: picking the item is what fills in the rest of the row.
       header: "Item",
+      className: FLEXIBLE_COLUMN,
       mobile: "title",
-      cell: (row) => (
-        // The picker keeps the default control height of its own trigger; it is shortened here,
-        // where it sits in a one-line register row.
-        <div className="min-w-[12rem] sm:[&_button]:h-8">
-          <MvacItemSelector
-            candidates={row.choices}
-            selectedKey={row.lineKey}
-            onSelect={(line) => onPickItem(row.id, line)}
-            isLoading={isLoading}
-          />
-        </div>
+      cell: ({ line }) => (
+        <span
+          className="block font-medium sm:line-clamp-3 min-[1400px]:line-clamp-2"
+          title={line?.ledger.itemDescription}
+        >
+          {line?.ledger.itemDescription || "Item no longer on an order"}
+        </span>
       ),
     },
     {
-      header: "PO · Vendor",
+      header: "Purchase order",
       className: "whitespace-nowrap",
-      cell: (row) =>
-        row.line ? (
-          <span className="text-xs">
-            {row.line.poNumber} · {row.line.vendorName}
-          </span>
-        ) : (
-          "—"
-        ),
+      cell: ({ line }) => <span title={line?.ledger.poNumber}>{line?.ledger.poNumber || "—"}</span>,
+    },
+    {
+      header: "Vendor",
+      cell: ({ line }) => (
+        <span
+          className="block truncate sm:max-w-[8rem] min-[1700px]:max-w-[16rem]"
+          title={line?.vendorName || undefined}
+        >
+          {line?.vendorName || "—"}
+        </span>
+      ),
     },
     {
       header: "From GRN",
-      cell: (row) =>
-        row.line ? <MvacGrnChips grns={row.line.grns} unit={row.line.unit} /> : "—",
+      cell: ({ line }) => <MvacGrnChips grns={line?.grns ?? []} unit={line?.ledger.unit} />,
     },
-    { header: "Unit", className: "whitespace-nowrap", cell: (row) => row.line?.unit ?? "—" },
     {
       header: "Received",
       align: "right",
-      className: "whitespace-nowrap",
-      cell: (row) => (
-        <span className="tabular-nums">
-          {row.line ? formatMvacQty(row.line.receivedQty) : "—"}
+      cell: ({ line }) => (
+        <span className="whitespace-nowrap tabular-nums">
+          {line ? formatQuantity(line.ledger.upstreamQty) : "—"}
+          <span className="sm:hidden"> {line?.ledger.unit}</span>
         </span>
       ),
     },
     {
       header: "Available",
       align: "right",
-      className: "whitespace-nowrap",
-      cell: (row) => (
-        <span className="font-semibold tabular-nums">
-          {row.line ? formatMvacQty(row.line.availableQty) : "—"}
-        </span>
+      mobile: "omit",
+      cell: ({ line }) => (
+        <span className="font-semibold tabular-nums">{line ? formatQuantity(line.ledger.availableQty) : "—"}</span>
       ),
     },
+    { header: "Unit", mobile: "omit", cell: ({ line }) => line?.ledger.unit || "—" },
     {
-      header: "Accepted Qty",
-      cell: (row) => (
-        <div>
-          <div className="flex items-center gap-2">
-            <Input
-              value={row.qty}
-              inputMode="decimal"
-              placeholder="0"
-              disabled={!canRaise || !row.line}
-              aria-invalid={Boolean(row.error) || undefined}
-              aria-label={`Accepted quantity${row.line ? ` for ${row.line.itemDescription}` : ""}`}
-              onChange={(event) => onQtyChange(row.id, event.target.value)}
-              className={cn(
-                "h-8 w-full text-right font-bold tabular-nums sm:w-24",
-                row.error && "border-rose-400 bg-rose-50 text-rose-700",
-              )}
-            />
-            <QtyNote row={row} />
+      header: "Quantity",
+      align: "right",
+      mobile: "footer",
+      cell: ({ id, qty, line, problem }) => (
+        <div className="w-full sm:min-w-[9rem]">
+          {/* On a phone the balance stands beside the box it limits; there is no column for it. */}
+          <div className="mb-1 flex items-baseline justify-between gap-2 text-xs sm:hidden">
+            <span className="font-medium">Quantity{line?.ledger.unit ? ` (${line.ledger.unit})` : ""}</span>
+            <span className="text-muted-foreground">
+              Available: {line ? qtyWithUnit(line.ledger.availableQty, line.ledger.unit) : "—"}
+            </span>
           </div>
-          {row.error ? (
-            <p className="mt-1 text-[11px] font-semibold text-rose-700">{row.error}</p>
+          {/* Text, not a number field: a mouse wheel over one of those changes it unnoticed. */}
+          <Input
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            value={qty}
+            disabled={disabled || !line}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) =>
+              onChange({
+                rows: form.rows.map((row) => (row.id === id ? { ...row, qty: event.target.value } : row)),
+              })
+            }
+            aria-label={`Quantity of ${line?.ledger.itemDescription ?? "this item"}`}
+            aria-invalid={Boolean(problem)}
+            data-problem={problem ? "true" : undefined}
+            className={cn(
+              "h-11 text-right text-base font-semibold tabular-nums sm:h-9 sm:text-sm",
+              problem && "border-rose-500",
+            )}
+          />
+          {problem ? (
+            <p className="mt-1 text-left text-xs font-medium text-rose-700" aria-live="polite">
+              {problem}
+            </p>
           ) : null}
         </div>
       ),
     },
     {
-      header: "Action",
+      header: "Remove",
+      className: ACTIONS_COLUMN,
       align: "right",
-      mobile: "footer",
-      className: "w-20",
-      cell: (row) => (
+      mobile: "aside",
+      cell: ({ id, line }) => (
         <Button
+          type="button"
           variant="ghost"
           size="icon"
-          onClick={() => onRemoveRow(row.id)}
-          aria-label="Remove row"
-          // The row is one line tall; a 40px icon button would set the height on its own. It keeps
-          // a 44px touch target on a phone, where this sits in the card's footer.
-          className="sm:h-8 sm:w-8"
+          disabled={disabled}
+          onClick={() => onChange({ rows: form.rows.filter((row) => row.id !== id) })}
+          aria-label={`Take ${line?.ledger.itemDescription ?? "this item"} off`}
+          title="Take off"
+          className="text-muted-foreground hover:text-rose-700 max-sm:-mr-2 max-sm:-mt-2 max-sm:h-11 max-sm:w-11 sm:h-8 sm:w-8"
         >
-          <Trash2 className="h-4 w-4 text-destructive" />
-          <span className="ml-2 text-destructive sm:hidden">Remove</span>
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
         </Button>
       ),
     },
   ];
 
+  const addButton = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={disabled}
+      onClick={() => setIsPicking(true)}
+      className="max-sm:h-11 max-sm:w-full"
+    >
+      <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+      Add items
+    </Button>
+  );
+
   return (
-    <>
-      <main className={cn(MVAC_MAIN_CLASS, "max-sm:[--card-pad:1rem]")}>
-        <HeroBand
-          band="rose"
-          icon={FilePlus}
-          back={back}
-          crumbs={crumbs}
-          title={editingDocNumber ? `Edit ${editingDocNumber}` : "Create MVAC"}
-          description={
-            editingDocNumber
-              ? "A draft holds no quantity until it is raised, so it is still yours to change."
-              : projectName
-                ? `Raise a joint acceptance for material received on ${projectName}`
-                : "Raise a joint acceptance for material received at site"
-          }
-          actions={
+    <MvacPageShell>
+      <PageHeader
+        sticky
+        title={title}
+        icon={FilePlus}
+        breadcrumbs={crumbs}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+        actions={
+          canRaise ? (
             <>
-              <Button
-                variant="outline"
-                className={HERO_SECONDARY_BUTTON}
-                disabled={!canRaise || filled.length === 0 || isSaving}
-                onClick={() => onSave(false)}
-              >
-                <Save className="mr-2 h-4 w-4" aria-hidden="true" />
-                {editingDocNumber ? "Save changes" : "Save draft"}
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => onSave(false)}>
+                {saving === "draft" ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Save className="mr-2 h-4 w-4" aria-hidden="true" />
+                )}
+                {saving === "draft" ? "Saving…" : "Save draft"}
               </Button>
-              <Button
-                className={cn(HERO_PRIMARY_BUTTON, "text-rose-900")}
-                disabled={!canSubmit}
-                onClick={() => onSave(true)}
-              >
-                {isSaving ? (
+              <Button type="button" disabled={disabled || !steps} onClick={() => onSave(true)}>
+                {saving === "raise" ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
                   <Send className="mr-2 h-4 w-4" aria-hidden="true" />
                 )}
-                Raise MVAC
+                {saving === "raise" ? "Raising…" : "Raise MVAC"}
               </Button>
             </>
-          }
-        >
-          {/* Raising it hands the certificate to the next desk rather than finishing it, which the
-              form never said. The run is the configured workflow, so it is this installation's. */}
-          <EntryStageStepper steps={steps} createLabel="Create MVAC" tone="rose" />
-        </HeroBand>
+          ) : undefined
+        }
+      />
 
-        {!canRaise ? (
-          <Card className="border-amber-300 bg-amber-50/60 dark:bg-amber-950/20">
-            <CardContent className="flex items-start gap-2 py-3 text-sm text-amber-900 dark:text-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                You can see what is available but not raise a certificate. Ask for the Request
-                permission on MVAC.
-              </span>
-            </CardContent>
-          </Card>
+      <div ref={formRef} className="space-y-4">
+        {notices}
+
+        {steps ? (
+          <section aria-label="Where it goes" className={cn(CARD, "space-y-3")}>
+            {steps.length ? <StageRun raiseLabel="Create MVAC" steps={steps} at={-1} /> : null}
+            <p className="text-sm text-muted-foreground">
+              {steps.length
+                ? `Raising it hands it to ${steps[0]}. A draft stays here and holds no quantity until it is raised.`
+                : "No approval stages are set up, so a raised certificate goes straight to the register. A draft holds no quantity until it is raised."}
+            </p>
+          </section>
         ) : null}
 
-        {loadError ? (
-          <Card className="border-destructive/40">
-            <CardContent className="p-6 text-sm font-semibold text-muted-foreground">
-              {loadError}
-            </CardContent>
-          </Card>
-        ) : null}
-
-        <Card className="border-border/60">
-          <CardHeader>
-            <CardTitle>MVAC Details</CardTitle>
-            <CardDescription>
-              Provide the main details for this joint acceptance certificate.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-4 md:gap-6">
-              <div>
-                <EntryFieldLabel htmlFor="mvac-project" icon={FolderOpen} colour={ENTRY_FIELD_COLOURS[0]}>
-                  Project
-                </EntryFieldLabel>
-                <Input
-                  id="mvac-project"
-                  value={projectName || "— not resolved —"}
-                  readOnly
-                  // The project comes from the module you are in, not from a picker: every screen
-                  // in MVAC is already scoped to it.
-                  className={cn(ENTRY_FIELD_INPUT, "cursor-not-allowed bg-muted/50")}
-                  style={{ borderLeftColor: ENTRY_FIELD_COLOURS[0] }}
-                />
-              </div>
-              <div>
-                {/* The number is generated inside the save, from the certificate's own date and
-                    id, so it is shown as pending rather than typed. */}
-                <EntryFieldLabel
-                  htmlFor="mvac-no"
-                  icon={Hash}
-                  colour={ENTRY_FIELD_COLOURS[1]}
-                  hint={editingDocNumber ? "· draft" : "· allocated on save"}
-                >
-                  MVAC No
-                </EntryFieldLabel>
-                <Input
-                  id="mvac-no"
-                  value={editingDocNumber || "— allocated when raised —"}
-                  readOnly
-                  className={cn(ENTRY_FIELD_INPUT, "cursor-not-allowed bg-muted/50")}
-                  style={{ borderLeftColor: ENTRY_FIELD_COLOURS[1] }}
-                />
-              </div>
-              <div>
-                <EntryFieldLabel
-                  htmlFor="mvac-counterparty"
-                  icon={UserCheck}
-                  colour={ENTRY_FIELD_COLOURS[2]}
-                >
-                  Client representative
-                </EntryFieldLabel>
+        <section aria-label="Certificate details" className={CARD}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <CertificateField
+              id="mvac-date"
+              label={fields.docDate.label}
+              icon={CalendarDays}
+              colour={ENTRY_FIELD_COLOURS[3]}
+              required
+              info="The day of the joint inspection. The MVAC number is given when it is saved, and carries this date."
+              problem={detailProblems.docDate}
+              note={dateNote}
+            >
+              <Input
+                id="mvac-date"
+                type="date"
+                value={form.docDate}
+                disabled={disabled}
+                onChange={(event) => onChange({ docDate: event.target.value })}
+                className={cn(ENTRY_FIELD_INPUT, detailProblems.docDate && "border-rose-500")}
+                style={detailProblems.docDate ? undefined : { borderLeftColor: ENTRY_FIELD_COLOURS[3] }}
+                {...atFault("mvac-date", detailProblems.docDate)}
+              />
+            </CertificateField>
+            {fields.counterparty.visible ? (
+              <CertificateField
+                id="mvac-counterparty"
+                label={fields.counterparty.label}
+                icon={UserCheck}
+                colour={ENTRY_FIELD_COLOURS[2]}
+                required={fields.counterparty.required}
+                problem={detailProblems.counterparty}
+                className="lg:col-span-3"
+              >
                 <Input
                   id="mvac-counterparty"
-                  value={counterparty}
+                  value={form.counterparty}
                   placeholder="Who signs for the client"
-                  onChange={(event) => onCounterpartyChange(event.target.value)}
-                  className={ENTRY_FIELD_INPUT}
-                  style={{ borderLeftColor: ENTRY_FIELD_COLOURS[2] }}
+                  disabled={disabled}
+                  onChange={(event) => onChange({ counterparty: event.target.value })}
+                  className={cn(ENTRY_FIELD_INPUT, detailProblems.counterparty && "border-rose-500")}
+                  style={detailProblems.counterparty ? undefined : { borderLeftColor: ENTRY_FIELD_COLOURS[2] }}
+                  {...atFault("mvac-counterparty", detailProblems.counterparty)}
                 />
-              </div>
-              <div>
-                <EntryFieldLabel
-                  htmlFor="mvac-date"
-                  icon={CalendarDays}
-                  colour={ENTRY_FIELD_COLOURS[3]}
-                >
-                  MVAC Date
-                </EntryFieldLabel>
-                <Input
-                  id="mvac-date"
-                  type="date"
-                  value={docDate}
-                  onChange={(event) => onDocDateChange(event.target.value)}
-                  className={ENTRY_FIELD_INPUT}
-                  style={{ borderLeftColor: ENTRY_FIELD_COLOURS[3] }}
-                />
-              </div>
-              <div className="sm:col-span-2 md:col-span-4">
-                <EntryFieldLabel htmlFor="mvac-remarks" icon={FileText} colour="#64748b">
-                  Remarks
-                </EntryFieldLabel>
+              </CertificateField>
+            ) : null}
+            {fields.remarks.visible ? (
+              <CertificateField
+                id="mvac-remarks"
+                label={fields.remarks.label}
+                icon={FileText}
+                colour="#64748b"
+                required={fields.remarks.required}
+                problem={detailProblems.remarks}
+                className="sm:col-span-2 lg:col-span-4"
+              >
                 <Textarea
                   id="mvac-remarks"
                   rows={2}
-                  value={remarks}
-                  placeholder="Anything this certificate should record — observations, who attended, conditions"
-                  onChange={(event) => onRemarksChange(event.target.value)}
+                  value={form.remarks}
+                  placeholder="What was observed, who attended, conditions at site"
+                  disabled={disabled}
+                  onChange={(event) => onChange({ remarks: event.target.value })}
+                  className={detailProblems.remarks ? "border-rose-500" : undefined}
+                  {...atFault("mvac-remarks", detailProblems.remarks)}
                 />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border/60">
-          <CardHeader>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle>MVAC Items</CardTitle>
-                <CardDescription>
-                  Add what this certificate accepts. Only material a GRN has received is offered.
-                </CardDescription>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setIsPickerOpen(true)}
-                disabled={!canRaise || free.length === 0}
-              >
-                <Library className="mr-2 h-4 w-4" /> Add Items from GRN
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="p-0">
-            {/* Dense: every cell is one line, so the default cell padding would make a twenty-line
-                certificate scroll for no reason. */}
-            <PmDataList
-              dense
-              rows={registerRows}
-              columns={columns}
-              className="max-sm:px-4 sm:rounded-none sm:border-x-0 sm:shadow-none"
-            />
-
-            <EntryItemsFooter
-              itemCount={filled.length}
-              withQtyCount={withQty.length}
-              totalLabel="Total quantity"
-              total={formatMvacQty(totalQty)}
-              action={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={onAddRow}
-                  disabled={!canRaise || free.length === 0}
-                  className="max-sm:w-full"
+              </CertificateField>
+            ) : null}
+            <div className="min-w-0 space-y-2 sm:col-span-2 lg:col-span-4">
+              <p className="flex items-center gap-2 text-xs font-extrabold text-muted-foreground">
+                <span
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded-[7px] text-white"
+                  style={{ backgroundColor: ENTRY_FIELD_COLOURS[1] }}
+                  aria-hidden="true"
                 >
-                  <Plus className="mr-2 h-4 w-4" /> Add Item
-                </Button>
-              }
-              note={
-                errorCount > 0
-                  ? `${errorCount} quantit${errorCount === 1 ? "y is" : "ies are"} beyond what the line has left — fix before raising.`
-                  : candidates.length === 0 && !isLoading
-                    ? "Nothing is waiting for joint acceptance: an item appears once a GRN has accepted it at site."
-                    : undefined
-              }
-            />
-          </CardContent>
-        </Card>
-      </main>
+                  <Paperclip className="h-3 w-3" />
+                </span>
+                Files
+              </p>
+              {form.files.length ? (
+                <SupplyFileList
+                  files={form.files}
+                  disabled={disabled}
+                  onRemove={(file) =>
+                    onChange({ files: form.files.filter((entry) => entry.storagePath !== file.storagePath) })
+                  }
+                />
+              ) : null}
+              <SupplyFilePicker uploads={uploads} disabled={disabled} />
+            </div>
+          </div>
+        </section>
 
-      <MvacGrnMultiSelectDialog
-        isOpen={isPickerOpen}
-        onOpenChange={setIsPickerOpen}
-        candidates={free}
-        onConfirm={onAddMany}
-      />
-    </>
+        <section aria-label="Items" className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[15px] font-semibold tracking-tight sm:text-base">Items</h2>
+            <InfoTip label="About the items">
+              One row for each ordered item, whoever supplied it. Only what a GRN has accepted, and no other
+              certificate has taken, can be added.
+            </InfoTip>
+          </div>
+          {itemsProblem ? (
+            <p
+              role="alert"
+              tabIndex={-1}
+              data-problem="true"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-800 focus:outline-none"
+            >
+              {itemsProblem}
+            </p>
+          ) : null}
+
+          <PmDataList
+            dense
+            rows={paging.rows}
+            columns={columns}
+            tableClassName={CLOSE_TABLE}
+            rowClassName={(row) => (row.problem ? PROBLEM_ROW : undefined)}
+            empty={
+              <PmEmptyState
+                icon={PackageSearch}
+                title={canAddMore ? "Nothing on this certificate yet" : "Nothing is waiting for joint acceptance"}
+                description={
+                  canAddMore
+                    ? "Add the items the client has accepted at site."
+                    : "An item can be added once a GRN has accepted it at site and no other certificate holds it."
+                }
+                action={addButton}
+              />
+            }
+            foot={
+              <EntryItemsFooter
+                itemCount={rows.length}
+                withQtyCount={rows.filter((row) => (parseQtyInput(row.qty) ?? 0) > 0).length}
+                totalLabel="Total quantity"
+                total={supplyTotalText(totals, "presentedQty", 3)}
+                action={addButton}
+              />
+            }
+          />
+          {rows.length > ROWS_PER_PAGE ? <Pager {...paging.pager} /> : null}
+        </section>
+      </div>
+
+      {isPicking ? (
+        <MvacItemsDialog lines={lines} onForm={onForm} onAdd={addItems} onClose={() => setIsPicking(false)} />
+      ) : null}
+    </MvacPageShell>
   );
 }

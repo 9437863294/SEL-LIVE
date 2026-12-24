@@ -1,76 +1,70 @@
 "use client";
 
-import { useMemo } from "react";
+/**
+ * Manufacturing Clearance's settings: one card for each setting this module owns. The sidebar has a
+ * single Settings entry; the cards are not listed there as well.
+ */
+
 import { useSearchParams } from "next/navigation";
 import { GitMerge, Settings2 } from "lucide-react";
-import { useAuthorization } from "@/hooks/useAuthorization";
+import { McNavCard, McNavCardGrid, McPageShell } from "@/components/mc/mc-page-shell";
+import { pageGate } from "@/components/mc/page-gate";
 import { useProjectManagementMcContext } from "@/components/mc/use-mc-host-context";
-import {
-  MC_SETTINGS_GRADIENT,
-  McAccessDenied,
-  McCardGridLoadingState,
-  McNavCard,
-  McNavCardGrid,
-  McPageShell,
-  McProjectNotFound,
-} from "@/components/mc/mc-page-shell";
+import { PmFormFieldsCard } from "@/components/project-management/pm-form-fields-card";
+import { PmLinkCardSkeleton } from "@/components/project-management/pm-link-card";
 import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
+import { useAuthorization } from "@/hooks/useAuthorization";
+import { MC_PERMISSION_RESOURCE } from "@/lib/supply-gates";
 
 export default function ManufacturingClearanceSettingsPage() {
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { context, isResolving, notFound, projectName } = useProjectManagementMcContext(mappingId);
-  const { can, isLoading: authLoading } = useAuthorization();
+  const mappingId = useSearchParams()?.get("project") ?? "";
+  const { can, isLoading: isAuthLoading } = useAuthorization();
+  const project = useProjectManagementMcContext(mappingId);
+  const { context, projectName } = project;
+  const back = useBackNavigation(context.mcHref(), { fallbackLabel: "Back to Manufacturing Clearance" });
 
-  const canViewPage = useMemo(() => {
-    if (authLoading) return false;
-    try {
-      return can("View Settings", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [authLoading, can, context.permissionResource]);
+  const header = (
+    <PageHeader
+      title="Manufacturing Clearance settings"
+      icon={Settings2}
+      breadcrumbs={[
+        { label: projectName || "Project" },
+        { label: "Manufacturing Clearance", href: context.mcHref() },
+      ]}
+      backHref={back.href}
+      backLabel={back.label}
+      onBackClick={back.onClick}
+    />
+  );
 
-  if (authLoading || isResolving) {
-    return <McCardGridLoadingState tiles={3} />;
-  }
-
-  if (!canViewPage) {
-    return <McAccessDenied description="You do not have permission to access these settings." />;
-  }
-
-  if (notFound) {
-    return (
-      <McProjectNotFound
-        description="This project could not be resolved. Choose a project from Project Management to open its manufacturing clearance settings."
-        href="/project-management"
-      />
-    );
-  }
+  const gate = pageGate({
+    header,
+    isAuthLoading,
+    allowed: can("View Settings", MC_PERMISSION_RESOURCE),
+    permission: "open the manufacturing clearance settings",
+    project,
+    purpose: "open its manufacturing clearance settings",
+    skeleton: (
+      <McNavCardGrid>
+        <PmLinkCardSkeleton />
+        <PmLinkCardSkeleton />
+      </McNavCardGrid>
+    ),
+  });
+  if (gate) return gate;
 
   return (
     <McPageShell>
-      <PageHeader
-        title="Manufacturing Clearance Settings"
-        description={
-          projectName
-            ? `Configure how manufacturing clearances are approved on ${projectName}.`
-            : "Configure how manufacturing clearances are approved."
-        }
-        icon={Settings2}
-        backHref={context.mcHref()}
-        backLabel="Back to Manufacturing Clearance"
-      />
-
-
+      {header}
       <McNavCardGrid>
         <McNavCard
-          title="Clearance Workflow"
-          description="Set up the approval stages a clearance must pass before the gate opens."
+          title="Approval workflow"
+          description="Whether the register or approval stages decide a clearance, and who approves at each stage"
           href={context.mcHref("settings/workflow-configuration")}
           icon={GitMerge}
-          gradient={MC_SETTINGS_GRADIENT}
         />
+        <PmFormFieldsCard form="mcNew" projectId={mappingId} />
       </McNavCardGrid>
     </McPageShell>
   );

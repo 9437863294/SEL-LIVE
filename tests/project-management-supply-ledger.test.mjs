@@ -15,10 +15,12 @@ import {
   generateSupplyDocNumber,
   rebuildSupplyPoLineBalance,
   resolveUpstreamQty,
+  settleSupplyDocs,
   supplyItemStatusFor,
   supplyPoLineKey,
   supplyRejectedQtyOf,
   supplyStage,
+  supplyUpstreamSource,
   validatePresentedQty,
   validateSupplyDecision,
   validateSupplyItems,
@@ -128,6 +130,21 @@ test('only the dispatch stage has a direct path; the others ignore the flag', ()
   assert.equal(resolveUpstreamQty('mvac', qtys, { directPath: true }), 0);
 });
 
+test('the picker, the save and the refusals share one answer to which stage a line waits for', () => {
+  assert.equal(supplyUpstreamSource('di'), 'mdcc');
+  assert.equal(supplyUpstreamSource('di', { directPath: true }), 'mc');
+  // Only a dispatch can skip a stage: a receipt always waits for its dispatch.
+  assert.equal(supplyUpstreamSource('mdcc', { directPath: true }), 'inspection');
+  assert.equal(supplyUpstreamSource('grn', { directPath: true }), 'di');
+  assert.equal(supplyUpstreamSource('mvac', { directPath: true }), 'grn');
+});
+
+test('the ledger says when a line skips inspection, and says nothing otherwise', () => {
+  assert.equal(ledgerFor('di', makeLine({ directPath: true })).directPath, true);
+  assert.equal('directPath' in ledgerFor('di', makeLine({ directPath: false })), false);
+  assert.equal('directPath' in ledgerFor('di', makeLine()), false);
+});
+
 test('a missing upstream quantity reads as nothing passed down', () => {
   assert.equal(resolveUpstreamQty('grn', {}), 0);
 });
@@ -165,14 +182,30 @@ test('a draft document holds nothing but is reported so a screen can warn', () =
   assert.equal(ledger.availableAfterDraftsQty, 10);
 });
 
-test('cancelling a document releases its quantity, including already accepted lines', () => {
+test('cancelling a document releases only what was still open; accepted quantity has happened', () => {
+  const line = makeLine({ upstreamQty: 100 });
+  const items = [
+    makeItem({ id: 'a', presentedQty: 40, acceptedQty: 30, status: 'Accepted' }),
+    makeItem({ id: 'b', presentedQty: 20, status: 'Cancelled' }),
+  ];
+  // The header an earlier version stored for this, and the one stored now.
+  for (const status of ['Cancelled', 'Completed']) {
+    const ledger = ledgerFor('mdcc', line, items, [makeDoc({ status })]);
+    assert.equal(ledger.acceptedQty, 30, status);
+    assert.equal(ledger.rejectedQty, 10, status);
+    assert.equal(ledger.inFlightQty, 0, status);
+    assert.equal(ledger.availableQty, 70, status);
+  }
+});
+
+test('a cancelled document holds nothing for a line nobody recorded an outcome for', () => {
   const ledger = ledgerFor(
     'mdcc',
     makeLine(),
-    [makeItem({ presentedQty: 40, acceptedQty: 40, status: 'Accepted' })],
+    [makeItem({ presentedQty: 40 })],
     [makeDoc({ status: 'Cancelled' })],
   );
-  assert.equal(ledger.acceptedQty, 0);
+  assert.equal(ledger.inFlightQty, 0);
   assert.equal(ledger.availableQty, 60);
 });
 
@@ -328,6 +361,17 @@ test('a direct-path dispatch refusal points at manufacturing clearance, not mdcc
   assert.match(result.message, /no Manufacturing Clearance quantity yet/);
 });
 
+test('the ledger of a direct-path line names manufacturing clearance without being told', () => {
+  const ledger = ledgerFor('di', makeLine({ upstreamQty: 0, directPath: true }));
+  assert.match(validatePresentedQty('di', 5, ledger).message, /no Manufacturing Clearance quantity/);
+  const [error] = validateSupplyItems(
+    'di',
+    [makeItem({ stage: 'di' })],
+    new Map([[supplyPoLineKey('po-1', 'pol-a'), ledger]]),
+  );
+  assert.match(error.message, /no Manufacturing Clearance quantity/);
+});
+
 test('a gated dispatch refusal points at mdcc', () => {
   const ledger = ledgerFor('di', makeLine({ upstreamQty: 0 }));
   const result = validatePresentedQty('di', 10, ledger, { directPath: false });
@@ -481,6 +525,33 @@ test('a cancelled document is not revived by its line statuses', () => {
   assert.equal(deriveSupplyDocStatus([{ status: 'Accepted' }], 'Cancelled'), 'Cancelled');
 });
 
+test('a document cancelled after part of it was recorded reads as completed', () => {
+  const docs = [
+    makeDoc({ id: 'partly', status: 'Cancelled' }),
+    makeDoc({ id: 'never', status: 'Cancelled' }),
+    makeDoc({ id: 'open', status: 'Open' }),
+  ];
+  const settled = settleSupplyDocs(docs, [
+    makeItem({ id: '1', docId: 'partly', status: 'Accepted', acceptedQty: 40 }),
+    makeItem({ id: '2', docId: 'partly', status: 'Cancelled' }),
+    makeItem({ id: '3', docId: 'never', status: 'Cancelled' }),
+    makeItem({ id: '4', docId: 'open', status: 'Pending' }),
+  ]);
+  assert.deepEqual(settled.map((doc) => doc.status), ['Completed', 'Cancelled', 'Open']);
+  // What is stored is not touched, and a document that needs nothing is the same object.
+  assert.equal(docs[0].status, 'Cancelled');
+  assert.equal(settled[1], docs[1]);
+  assert.equal(settled[2], docs[2]);
+});
+
+test('a document whose recorded line was refused in full has an outcome too', () => {
+  const [settled] = settleSupplyDocs(
+    [makeDoc({ status: 'Cancelled' })],
+    [makeItem({ status: 'Rejected', acceptedQty: 0 })],
+  );
+  assert.equal(settled.status, 'Completed');
+});
+
 test('a document whose every line has been cancelled is itself cancelled', () => {
   assert.equal(
     deriveSupplyDocStatus([{ status: 'Cancelled' }, { status: 'Cancelled' }], 'Open'),
@@ -608,6 +679,12 @@ test('the guard refuses a document that no longer fits, naming what is left', ()
     result.message,
     'Received quantity exceeds the available balance. Maximum quantity available: 10.',
   );
+});
+
+test('the guard of a direct-path dispatch names manufacturing clearance', () => {
+  const direct = checkSupplyBalance('di', 5, 0, null, { directPath: true });
+  assert.match(direct.message, /No Manufacturing Clearance quantity remains/);
+  assert.match(checkSupplyBalance('di', 5, 0, null).message, /No MDCC quantity remains/);
 });
 
 test('the guard refuses any document once nothing is passed down', () => {

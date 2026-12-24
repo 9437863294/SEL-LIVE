@@ -16,21 +16,12 @@ import { useCallback, useMemo } from 'react';
 import { AlertTriangle, Hash, ShieldCheck } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { useProjectManagementJmcContext } from '@/components/jmc/use-jmc-host-context';
-import {
-  JMC_MAIN_CLASS,
-  JmcAccessDenied,
-  JmcLoadingState,
-  JmcProjectNotFound,
-} from '@/components/jmc/jmc-page-shell';
+import { jmcTrail, useProjectManagementJmcContext } from '@/components/jmc/use-jmc-host-context';
+import { JmcAccessDenied, JmcLoadingState, JmcPageShell, JmcProjectNotFound } from '@/components/jmc/jmc-page-shell';
 import { JmcSerialNumberEditor } from '@/components/jmc/jmc-serial-number-editor';
-import {
-  BILLING_RECON_FIXED,
-  PROJECT_JMC_SERIAL_CONFIGS,
-  SHARED_PROJECT_REGISTER,
-  isBillingReconSeparated,
-  projectJmcSerialCollection,
-} from '@/lib/billing-recon/register';
+import { PmLoadError } from '@/components/project-management/pm-page-states';
+import { PageHeader } from '@/components/shared/page-header';
+import { SHARED_PROJECT_REGISTER, isBillingReconSeparated, projectJmcSerialCollection } from '@/lib/billing-recon/register';
 import type { Project } from '@/lib/types';
 
 const projectRegisterBoqCollection = () => SHARED_PROJECT_REGISTER.boqItems;
@@ -51,36 +42,33 @@ function formatSeparatedOn(value: string | undefined): string {
     : date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+/** Whose numbers these are: a series here may also be the one Billing Recon numbers from. */
 function SerialCounterNotice({ project }: { project: Project | undefined }) {
   if (!project) return null;
   if (isBillingReconSeparated(project)) {
     const on = formatSeparatedOn(project.billingReconSeparation?.separatedAt);
     return (
-      <div className="mb-4 flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
         <div className="min-w-0">
-          <div className="font-medium">This project has its own JMC numbers</div>
-          <div className="mt-0.5">
-            Billing Recon was separated from this project{on ? ` on ${on}` : ''}. These counters
-            (<code className="break-all">{PROJECT_JMC_SERIAL_CONFIGS}</code>) number Project Management
-            and Subcontractors JMCs only; Billing Recon keeps its own series.
-          </div>
+          <p className="font-medium">This project has its own JMC numbers</p>
+          <p className="mt-0.5">
+            Billing Recon was separated from this project{on ? ` on ${on}` : ''}. These series number only the JMCs of
+            Project Management and Subcontractors; Billing Recon keeps its own.
+          </p>
         </div>
       </div>
     );
   }
   return (
-    <div className="mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+    <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div className="min-w-0">
-        <div className="font-medium">JMC numbers are still shared with Billing Recon</div>
-        <div className="mt-0.5">
-          This project has not been separated from Billing Recon yet, so its JMC numbers come from the
-          shared counter (<code className="break-all">{BILLING_RECON_FIXED.serialConfigs}</code>). Editing
-          a series here also changes the next number Billing Recon issues for the same scope. Once the
-          project is separated in Billing Recon › Settings › Data Separation, these become Project
-          Management&apos;s own counters.
-        </div>
+        <p className="font-medium">These numbers are shared with Billing Recon</p>
+        <p className="mt-0.5">
+          Changing a series here also changes the next number Billing Recon gives for the same scope. To give this project
+          its own numbers, separate it in Billing Recon › Settings › Data Separation.
+        </p>
       </div>
     </div>
   );
@@ -89,7 +77,7 @@ function SerialCounterNotice({ project }: { project: Project | undefined }) {
 export default function JmcSerialNumbersPage() {
   const searchParams = useSearchParams();
   const mappingId = searchParams?.get('project') ?? '';
-  const { context, isResolving, notFound, projectName } = useProjectManagementJmcContext(mappingId);
+  const { context, isResolving, notFound, failed, retry, projectName } = useProjectManagementJmcContext(mappingId);
   const { can, isLoading: authLoading } = useAuthorization();
 
   const canEdit = useMemo(
@@ -116,33 +104,44 @@ export default function JmcSerialNumbersPage() {
   }
 
   if (!canView) {
-    return <JmcAccessDenied description="You do not have permission to view JMC serial numbers." />;
-  }
-
-  if (notFound || !globalProjectId) {
     return (
-      <JmcProjectNotFound description="This project could not be resolved. Return to Civil and choose a project before opening its JMC serial numbers." />
+      <JmcAccessDenied description="You do not have permission to see the JMC serial numbers. Ask an administrator to give you access." />
     );
   }
 
+  const header = {
+    title: 'JMC serial numbers',
+    icon: Hash,
+    breadcrumbs: jmcTrail({ context, projectName }),
+    backHref: context.jmcHref('settings'),
+    backLabel: 'Back to JMC settings',
+  };
+
+  if (failed) {
+    return (
+      <JmcPageShell>
+        <PageHeader {...header} />
+        <PmLoadError message="The project could not be read. Check your connection and try again." onRetry={retry} />
+      </JmcPageShell>
+    );
+  }
+
+  if (notFound || !globalProjectId) {
+    return <JmcProjectNotFound description="Choose a project to see its JMC serial numbers." href="/project-management" />;
+  }
+
   return (
-    <JmcSerialNumberEditor
-      className={JMC_MAIN_CLASS}
-      title="JMC Serial Numbers"
-      description={
-        projectName
-          ? `Prefix, format and next number for each scope's JMC series on ${projectName}.`
-          : "Prefix, format and next number for each scope's JMC series on this project."
-      }
-      icon={Hash}
-      backHref={context.jmcHref('settings')}
-      backLabel="Back to JMC settings"
-      serialCollection={projectJmcSerialCollection}
-      boqCollection={projectRegisterBoqCollection}
-      projectFilter={projectFilter}
-      activityModule={context.activityModule}
-      canEdit={canEdit}
-      notice={notice}
-    />
+    <JmcPageShell>
+      <JmcSerialNumberEditor
+        {...header}
+        serialCollection={projectJmcSerialCollection}
+        boqCollection={projectRegisterBoqCollection}
+        projectFilter={projectFilter}
+        activityModule={context.activityModule}
+        canEdit={canEdit}
+        notice={notice}
+        emptyText="This project is no longer in the project list, so it has no number series."
+      />
+    </JmcPageShell>
   );
 }

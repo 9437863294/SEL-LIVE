@@ -81,6 +81,7 @@ export interface PurchaseOrder {
   approvedDocumentName?: string;
   approvedDocumentPath?: string;
   items: PurchaseOrderItem[];
+  /** The basic value: the items added up, without discount, charges or GST. */
   totalAmount: number;
   status: POStatus;
   sourceRfqIds?: string[];
@@ -96,12 +97,36 @@ export interface PurchaseOrder {
   ldRatePct?: number;
   ldCapPct?: number;
   performanceSecurityPct?: number;
+  // What is agreed beside the rates, under the names a vendor's quote uses. All optional, null or
+  // empty when not given; what they come to is worked out by `poValue` and never stored.
+  discountAmount?: number | null;
+  packingForwardingAmount?: number | null;
+  freightAmount?: number | null;
+  insuranceAmount?: number | null;
+  gstPct?: number | null;
+  paymentTerms?: string;
+  deliveryTime?: string;
+  /** The company's GSTIN the vendor bills to. Empty: the one the project's bills go under. */
+  billToGstin?: string;
+  /** Where the goods go. Empty: the project's site. */
+  deliverTo?: string;
   // Recorded acceptance of a gap found at issue time — commitment-over-BOQ and/or flow-down —
   // rather than the gap being silently absorbed.
   commitmentOverrideReason?: string;
   flowDownOverrideReason?: string;
   issueOverrideBy?: string;
   issueOverrideByName?: string;
+  /**
+   * The request to issue it that was sent last (`poIssueApprovals`). Kept here because a browser
+   * transaction reads documents by id only: with it, "is somebody deciding on this order" is part of
+   * the same transaction as the change. Missing on orders sent before 24 December 2026.
+   */
+  issueRequestId?: string;
+  /**
+   * The try that last changed this draft from its edit page. A connection can drop after a change
+   * was stored and before the answer is back: the next try then finds its own id here, and is done.
+   */
+  savedEditId?: string;
 }
 
 /** Re-exported from `quantity-format.ts`, which holds the one implementation. */

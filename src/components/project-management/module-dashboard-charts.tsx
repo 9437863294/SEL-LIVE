@@ -127,8 +127,9 @@ export function ModuleTrendCharts({
               <YAxis
                 tick={AXIS_TICK}
                 stroke={chartChrome.axis}
-                width={64}
-                tickFormatter={formatValue}
+                width={68}
+                // "₹40 L", not "₹40.00 L": the axis has no room for paise that are not there.
+                tickFormatter={(value: number) => formatValue(value).replace(/\.0+(?=\D|$)/, "")}
               />
               <Tooltip
                 cursor={chartChrome.cursor}

@@ -9,6 +9,14 @@
  * The gate therefore goes on a passing result: it becomes a request, the inspection record stays
  * "Requested", and the result is only written when the final stage approves.
  *
+ * Two kinds of request are kept in `inspectionResultApprovals`:
+ *
+ * - One for the result of an inspection call (`callId`, with each line in `results`), opened when it
+ *   is recorded while the workflow is set to "Decided through the approval stages". Its rules are in
+ *   `project-management-decision-stages.ts`, its writes in `project-management-inspection-approval.ts`.
+ * - One for a single BOQ item, from before calls had quantities. Nothing opens these any more; the
+ *   transitions below still see the ones there are through to their end.
+ *
  * Recording "Failed" is deliberately NOT routed, for the same reason rejecting a manufacturing
  * clearance isn't — a failure holds the gate shut and lets nothing proceed, so requiring sign-off to
  * record bad news would add friction without adding control. It also keeps the re-inspection loop
@@ -22,6 +30,8 @@
 
 import type { ActionLog, WorkflowStep } from "@/lib/types";
 import type { InspectionStatus, PunchItem } from "@/lib/supply-gates";
+import { isRequestSettled, requestsAtStage } from "./project-management-decision-stages.ts";
+import { formatQuantity } from "./quantity-format.ts";
 
 export const INSPECTION_PERMISSION_RESOURCE = "Project Management.Inspections";
 export const INSPECTION_ACTIVITY_MODULE = "Project Management";
@@ -44,12 +54,34 @@ export const INSPECTION_APPROVAL_STATUSES = [
   "Needs Correction",
   "Approved",
   "Rejected",
+  // Closed without a decision: its call was cancelled, or the result was recorded on the register.
+  "Withdrawn",
 ] as const;
 
 export type InspectionApprovalStatus = (typeof INSPECTION_APPROVAL_STATUSES)[number];
 
 export function isTerminalInspectionApprovalStatus(status: InspectionApprovalStatus): boolean {
-  return status === "Approved" || status === "Rejected";
+  return isRequestSettled(status);
+}
+
+/** What the trail of a request says was done, besides the actions of the stages. */
+export const TAKEN_BACK = "took it back to correct it";
+export const RECORDED_ON_REGISTER = "recorded it on the register";
+
+/** One line of a call as its inspector recorded it, with what an approver has to compare it with. */
+export interface ResultRequestLine {
+  itemId: string;
+  poId: string;
+  poNumber: string;
+  poLineId: string;
+  boqItemId?: string;
+  itemDescription: string;
+  unit: string;
+  offeredQty: number;
+  acceptedQty: number;
+  punchItems: PunchItem[];
+  serials?: string[];
+  remarks: string;
 }
 
 /**
@@ -62,7 +94,18 @@ export function isTerminalInspectionApprovalStatus(status: InspectionApprovalSta
  */
 export interface InspectionResultApproval {
   id: string;
-  /** The BOQ item whose gate this would open — also the inspection record's document id. */
+  /** The call it is the result of, and its number. Absent on a request about one BOQ item. */
+  callId?: string;
+  callNumber?: string;
+  vendorName?: string;
+  /** The lines recorded, on a request about a call. The quantities below then add them all up. */
+  results?: ResultRequestLine[];
+  /** Accepted quantity at the order's rates: what approval by value goes by. */
+  totalAmount?: number;
+  /**
+   * The BOQ item whose gate this would open, for a request about one item (also the inspection
+   * record's document id); else empty.
+   */
   boqItemId: string;
   boqSlNo: string;
   description: string;
@@ -86,6 +129,8 @@ export interface InspectionResultApproval {
   createdAt?: unknown;
   status: InspectionApprovalStatus;
   currentStepIndex: number;
+  /** The stage's own id, which finds it when stages are added or moved. Absent on older requests. */
+  currentStepId?: string;
   currentStepName: string;
   assignees: string[];
   deadline?: unknown;
@@ -217,15 +262,9 @@ export function canActOnInspectionApproval(
 
 /** Result requests sitting on a given step, for the stage screens. */
 export function inspectionApprovalsForStep<
-  T extends Pick<InspectionResultApproval, "status" | "currentStepIndex">,
+  T extends Pick<InspectionResultApproval, "status" | "currentStepIndex" | "currentStepId">,
 >(approvals: T[], stepId: string, steps: WorkflowStep[]): T[] {
-  const stepIndex = steps.findIndex((step) => String(step.id) === String(stepId));
-  if (stepIndex < 0) return [];
-  return approvals.filter(
-    (approval) =>
-      !isTerminalInspectionApprovalStatus(approval.status) &&
-      approval.currentStepIndex === stepIndex,
-  );
+  return requestsAtStage(approvals, stepId, steps);
 }
 
 /**
@@ -246,16 +285,23 @@ export function openInspectionRequestForBoqItem<
 
 /**
  * What a reviewer most needs to notice about a proposed result: material was rejected, or punch
- * items are open that would block MDCC anyway.
+ * items are open that have to be closed before MDCC.
  *
  * Kept here rather than in the screen so the wording and the thresholds can't drift between the
  * stage list and the confirm dialog.
  */
 export function inspectionResultConcerns(
-  approval: Pick<InspectionResultApproval, "result" | "qtyRejected" | "punchItems">,
+  approval: Pick<InspectionResultApproval, "result" | "qtyRejected" | "punchItems" | "results">,
 ): string[] {
   const concerns: string[] = [];
-  if (approval.qtyRejected > 0) {
+  for (const line of approval.results ?? []) {
+    const rejected = Math.round((line.offeredQty - line.acceptedQty) * 1000) / 1000;
+    if (rejected <= 0) continue;
+    concerns.push(
+      `${line.itemDescription}: ${formatQuantity(rejected)} ${line.unit} of ${formatQuantity(line.offeredQty)} rejected${line.remarks ? `, “${line.remarks}”` : ""}`,
+    );
+  }
+  if (!approval.results && approval.qtyRejected > 0) {
     concerns.push(`${approval.qtyRejected} unit(s) rejected`);
   }
   const punchItems = approval.punchItems ?? [];
@@ -264,7 +310,7 @@ export function inspectionResultConcerns(
   );
   if (blocking.length) {
     concerns.push(
-      `${blocking.length} open ${blocking.length === 1 ? "punch item" : "punch items"} that will block MDCC`,
+      `${blocking.length} Critical or Major punch ${blocking.length === 1 ? "item" : "items"} to be closed before MDCC`,
     );
   }
   const openMinor = punchItems.filter((item) => !item.closed && item.severity === "Minor");
@@ -280,6 +326,7 @@ export const inspectionApprovalStatusStyles: Record<InspectionApprovalStatus, st
   "Needs Correction": "bg-orange-100 text-orange-800 border-orange-200",
   Approved: "bg-emerald-100 text-emerald-800 border-emerald-200",
   Rejected: "bg-red-100 text-red-800 border-red-200",
+  Withdrawn: "bg-slate-100 text-slate-700 border-slate-200",
 };
 
 /* ---------------- host context ---------------- */

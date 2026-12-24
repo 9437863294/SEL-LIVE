@@ -90,6 +90,11 @@ const GROUP_ORDER: Array<{ key: string; title: string; names: string[] }> = [
     names: ["Civil", "Erection", "Tower Progress", "JMC", "DPR", "Site Progress"],
   },
   {
+    key: "controls",
+    title: "Project controls",
+    names: ["Project Controls", "Baselines", "EVM"],
+  },
+  {
     key: "admin",
     title: "Module administration",
     names: ["Project Mappings", "Clients", "Settings"],
@@ -102,6 +107,8 @@ const LABELS: Record<string, string> = {
   MDL: "MDL (drawing list)",
   DPR: "Daily Progress (DPR)",
   JMC: "JMC",
+  "Project Controls": "Risks, issues, NCR, safety and milestones",
+  EVM: "Earned value",
 };
 
 /**
@@ -110,7 +117,7 @@ const LABELS: Record<string, string> = {
  * nothing, so it is not offered there.
  */
 const WORKFLOW_SETTINGS_RESOURCES = new Set(
-  ["Indent", "RFQ", "Purchase Orders", "Manufacturing Clearance", "Inspections", "Survey", "MVAC", "JMC"].map(
+  ["Indent", "RFQ", "Purchase Orders", "Manufacturing Clearance", "Inspections", "Survey", "MVAC", "JMC", "Project Controls"].map(
     (name) => `${PM_MODULE}.${name}`,
   ),
 );

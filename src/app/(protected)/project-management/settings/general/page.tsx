@@ -1,158 +1,157 @@
 "use client";
 
 /**
- * Settings › General Settings — the container: permissions, the stored values, and the save.
- * Everything on screen is `GeneralSettingsView` (props-only, so it can be rendered with fabricated
- * data).
+ * Settings › General Settings — the container: permissions, the saved values, and the save. The
+ * screen itself is `GeneralSettingsView`, which only renders and calls back.
+ *
+ * The form is only shown once the saved values have really been read. Showing the standard values in
+ * their place would look the same, and one press of Save would write them over what every project
+ * works with.
  */
 
-import { useEffect, useState } from "react";
-import { ShieldAlert } from "lucide-react";
-import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import { useEffect, useState, type ReactNode } from "react";
+import { Settings2 } from "lucide-react";
+import { doc, getDocFromServer, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { DEFAULT_VARIATION_TOLERANCE_PCT } from "@/lib/project-management-variations";
-import { DEFAULT_PLAUSIBILITY_LIMIT_PCT } from "@/lib/project-management-survey";
-import { DEFAULT_LEAD_TIME_DAYS } from "@/lib/project-management-requirement-planner";
-import { DEFAULT_STALL_DAYS } from "@/lib/project-management-dashboard";
+import { setDoc } from "@/lib/firestore-safe-writes";
+import { logUserActivity } from "@/lib/activity-logger";
+import { useAuth } from "@/components/auth/AuthProvider";
 import {
   GeneralSettingsView,
-  type GeneralSettingsValues,
+  type GeneralSaveResult,
 } from "@/components/project-management/general-settings-view";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
+import { PmAccessDenied, PmLoadError } from "@/components/project-management/pm-page-states";
+import { PM_SETTINGS_COLLECTION } from "@/components/project-management/use-field-control";
 import { PageHeader } from "@/components/shared/page-header";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthorization } from "@/hooks/useAuthorization";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useToast } from "@/hooks/use-toast";
+import {
+  movedGeneralSettings,
+  readGeneralSettings,
+  type GeneralSettingKey,
+  type GeneralSettingsValues,
+} from "@/lib/project-management-settings-general";
 
 const SETTINGS_PERMISSION = "Project Management.Settings";
-const SETTINGS_COLLECTION = "projectManagementSettings";
 const GENERAL_SETTINGS_DOC = "general";
 
-const DEFAULTS: GeneralSettingsValues = {
-  variationTolerancePct: DEFAULT_VARIATION_TOLERANCE_PCT,
-  plausibilityLimitPct: DEFAULT_PLAUSIBILITY_LIMIT_PCT,
-  leadTimeDays: DEFAULT_LEAD_TIME_DAYS,
-  stallDays: DEFAULT_STALL_DAYS,
-};
+const settingsRef = () => doc(db, PM_SETTINGS_COLLECTION, GENERAL_SETTINGS_DOC);
+
+/** The values as the server has them now; the standard ones only when nothing was ever saved. */
+const readSettings = async (): Promise<GeneralSettingsValues> =>
+  readGeneralSettings((await getDocFromServer(settingsRef())).data());
 
 export default function ProjectManagementGeneralSettingsPage() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { user } = useAuth();
   const { toast } = useToast();
+  const back = useBackNavigation("/project-management/settings", { fallbackLabel: "Back to Settings" });
   const canView = can("View", SETTINGS_PERMISSION);
   const canEdit = can("Edit", SETTINGS_PERMISSION);
 
-  const [saved, setSaved] = useState<GeneralSettingsValues>(DEFAULTS);
-  const [isLoading, setIsLoading] = useState(true);
+  /** Null until they have been read. */
+  const [saved, setSaved] = useState<GeneralSettingsValues | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
+  const [isFetching, setIsFetching] = useState(true);
+  const [loads, setLoads] = useState(0);
 
-  // Without View the page shows Access Denied and never reads, so "loading" only matters with it.
   useEffect(() => {
     if (isAuthLoading || !canView) return;
+    let isStale = false;
     const load = async () => {
+      setIsFetching(true);
       try {
-        const data = (await getDoc(doc(db, SETTINGS_COLLECTION, GENERAL_SETTINGS_DOC))).data() ?? {};
-        const read = (key: keyof GeneralSettingsValues) =>
-          typeof data[key] === "number" ? (data[key] as number) : DEFAULTS[key];
-        setSaved({
-          variationTolerancePct: read("variationTolerancePct"),
-          plausibilityLimitPct: read("plausibilityLimitPct"),
-          leadTimeDays: read("leadTimeDays"),
-          stallDays: read("stallDays"),
-        });
+        const values = await readSettings();
+        if (isStale) return;
+        setSaved(values);
+        setHasFailed(false);
       } catch (error) {
-        console.error("Failed to load Project Management general settings:", error);
-      } finally {
-        setIsLoading(false);
+        if (isStale) return;
+        console.error("Failed to load the Project Management general settings:", error);
+        setHasFailed(true);
       }
+      setIsFetching(false);
     };
     void load();
-  }, [canView, isAuthLoading]);
+    return () => {
+      isStale = true;
+    };
+  }, [canView, isAuthLoading, loads]);
 
-  const handleSave = async (values: GeneralSettingsValues): Promise<boolean> => {
-    if (!canEdit) return false;
-    // The view holds each value to these limits as it is typed; they stay here as the last word.
-    const pct = values.variationTolerancePct;
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-      toast({ title: "Enter a tolerance between 0 and 100", variant: "destructive" });
-      return false;
-    }
-    const plausibility = values.plausibilityLimitPct;
-    if (!Number.isFinite(plausibility) || plausibility <= 0) {
-      toast({ title: "Enter a valid plausibility limit", variant: "destructive" });
-      return false;
-    }
-    const leadTime = values.leadTimeDays;
-    if (!Number.isFinite(leadTime) || leadTime < 0) {
-      toast({ title: "Enter a valid lead time", variant: "destructive" });
-      return false;
-    }
-    const stall = values.stallDays;
-    if (!Number.isFinite(stall) || stall < 1) {
-      toast({ title: "Enter a stall threshold of at least 1 day", variant: "destructive" });
-      return false;
-    }
+  const handleSave = async (
+    values: GeneralSettingsValues,
+    changed: readonly GeneralSettingKey[],
+  ): Promise<GeneralSaveResult> => {
+    if (!canEdit || !saved) return { saved: false, message: "You do not have permission to change these settings." };
     try {
-      await setDoc(
-        doc(db, SETTINGS_COLLECTION, GENERAL_SETTINGS_DOC),
-        {
-          variationTolerancePct: pct,
-          plausibilityLimitPct: plausibility,
-          leadTimeDays: leadTime,
-          stallDays: stall,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-      setSaved({ variationTolerancePct: pct, plausibilityLimitPct: plausibility, leadTimeDays: leadTime, stallDays: stall });
-      toast({ title: "Settings saved" });
-      return true;
+      const now = await readSettings();
+      if (movedGeneralSettings(changed, saved, now).length) {
+        setSaved(now);
+        return {
+          saved: false,
+          message: "Somebody else has just changed this. The value they saved is shown beside yours: check it, then save again.",
+        };
+      }
+      const changes = Object.fromEntries(changed.map((key) => [key, values[key]]));
+      await setDoc(settingsRef(), { ...changes, updatedAt: serverTimestamp() }, { merge: true });
+      setSaved({ ...now, ...changes });
+      if (user) {
+        void logUserActivity({
+          userId: user.id,
+          userName: user.name,
+          userEmail: user.email,
+          module: "Project Management",
+          action: "Update General Settings",
+          details: {
+            changes: Object.fromEntries(changed.map((key) => [key, { from: now[key], to: values[key] }])),
+          },
+        });
+      }
     } catch (error) {
-      console.error("Failed to save Project Management general settings:", error);
-      toast({ title: "Unable to save settings", variant: "destructive" });
-      return false;
+      console.error("Failed to save the Project Management general settings:", error);
+      return { saved: false, message: "The settings could not be saved. Check your connection and try again." };
     }
+    toast({ title: "Settings saved" });
+    return { saved: true };
   };
 
-  if (isAuthLoading || (canView && isLoading)) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Skeleton className="mb-4 h-28 w-full rounded-3xl" />
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {Array.from({ length: 4 }).map((_, index) => (
-            <Skeleton key={index} className="h-56 rounded-[22px]" />
-          ))}
-        </div>
-      </main>
-    );
-  }
-
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <PageHeader title="General Settings" />
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>
-              You do not have permission to access Project Management settings.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  return (
-    <main className="min-h-[calc(100dvh-4rem)] p-4 max-sm:[--card-pad:1rem] sm:p-6">
-      <GeneralSettingsView saved={saved} canEdit={canEdit} onSave={handleSave} />
+  const page = (body: ReactNode) => (
+    <main className="min-h-[calc(100dvh-4rem)] space-y-4 p-4 sm:p-6">
+      <PageHeader
+        title="General settings"
+        icon={Settings2}
+        breadcrumbs={[
+          { label: "Project Management", href: "/project-management" },
+          { label: "Settings", href: "/project-management/settings" },
+        ]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+      />
+      {body}
     </main>
+  );
+
+  if (!isAuthLoading && !canView) return page(<PmAccessDenied what="view the Project Management settings" />);
+
+  if (saved) return page(<GeneralSettingsView saved={saved} canEdit={canEdit} onSave={handleSave} />);
+
+  if (hasFailed) {
+    return page(
+      <PmLoadError
+        message="The settings could not be loaded. They are not shown, so that nothing is saved over them by mistake."
+        retrying={isFetching}
+        onRetry={() => setLoads((count) => count + 1)}
+      />,
+    );
+  }
+
+  return page(
+    <div role="status" aria-label="Loading settings" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <Skeleton className="h-64 rounded-2xl" />
+      <Skeleton className="h-64 rounded-2xl" />
+    </div>,
   );
 }

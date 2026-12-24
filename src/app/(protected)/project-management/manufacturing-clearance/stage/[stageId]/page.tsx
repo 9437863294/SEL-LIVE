@@ -1,434 +1,259 @@
 "use client";
 
 /**
- * A single manufacturing-clearance approval stage — the requests sitting on it and the actions the
- * step allows.
+ * One stage of the manufacturing clearance approval: the clearances waiting at it and the actions it
+ * allows. The last approval does what Approve on the MC register does: the quantity counts as
+ * cleared, and can be called for inspection.
  *
- * Approving the last configured step is what writes the MC record as Cleared, which is what opens
- * the gate for inspection. Rejecting a request refuses the clearance without opening it; that is
- * distinct from rejecting the clearance outright, which the register still does directly.
+ * The screen itself is `components/mc/approval-stage.tsx`; this says what a clearance request holds.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useParams, useSearchParams } from "next/navigation";
-import { Clock, GitMerge, Loader2 } from "lucide-react";
-import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { WorkflowStep } from "@/lib/types";
+import { GitMerge } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
+import { ApprovalStage, type StageEffects } from "@/components/mc/approval-stage";
+import { ClearanceDetails, isUndecided, linesToClear } from "@/components/mc/clearance-details";
+import { DrawingLoadError } from "@/components/mc/drawing-concerns";
+import { MC_GRADIENT } from "@/components/mc/mc-page-shell";
+import { RegisterSkeleton, pageGate } from "@/components/mc/page-gate";
+import { FactList } from "@/components/mc/register-parts";
+import { checkDrawingsNow, useDrawingWatch } from "@/components/mc/use-drawing-check";
+import { useProjectManagementMcContext } from "@/components/mc/use-mc-host-context";
+import { loadMcApprovals } from "@/components/mc/use-mc-workspace";
+import { useProjectLoad } from "@/components/mc/use-project-load";
+import type { PmListColumn } from "@/components/project-management/pm-shell";
+import { PageHeader } from "@/components/shared/page-header";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import { logUserActivity } from "@/lib/activity-logger";
-import { getAssigneeForStep, calculateDeadline } from "@/lib/workflow-utils";
-import { actOnMcClearance } from "@/lib/project-management-mc-entries";
-import { formatGateDate } from "@/lib/supply-gates";
+import { formatIsoDate } from "@/lib/iso-date";
 import {
-  DEFAULT_MC_CLEARANCE_STEPS,
-  MC_APPROVAL_ACTIONS,
-  MC_CLEARANCE_APPROVAL_COLLECTION,
-  MC_CLEARANCE_WORKFLOW_DOC_ID,
+  drawingConcerns,
+  drawingRefusal,
+  drawingWarning,
+  type DrawingCheck,
+} from "@/lib/project-management-drawing-check";
+import { actOnMcApproval } from "@/lib/project-management-mc-approval";
+import { actOnMcClearance } from "@/lib/project-management-mc-entries";
+import {
+  buildMcRegister,
+  stampDayText,
+  unitTotalText,
+  type McRegisterRecord,
+} from "@/lib/project-management-mc-register";
+import { loadMcWorkspace } from "@/lib/project-management-mc-service";
+import {
   canActOnMcApproval,
   mcApprovalsForStep,
-  type McApprovalAction,
   type McClearanceApproval,
 } from "@/lib/project-management-mc-workflow";
-import { useProjectManagementMcContext } from "@/components/mc/use-mc-host-context";
-import {
-  MC_GRADIENT,
-  McAccessDenied,
-  McLoadingState,
-  McPageShell,
-  McProjectNotFound,
-} from "@/components/mc/mc-page-shell";
-import {
-  PM_DIALOG,
-  PmDataList,
-  PmEmptyState,
-  type PmListColumn,
-} from "@/components/project-management/pm-shell";
-import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
-import { PageHeader } from "@/components/shared/page-header";
-import { StatusBadge } from "@/components/shared/status-badge";
+import { PO_PERMISSION_RESOURCE, formatCurrency } from "@/lib/purchase-orders";
+import { MC_PERMISSION_RESOURCE } from "@/lib/supply-gates";
 
-const toDateSafe = (value: unknown): Date | null => {
-  if (!value) return null;
-  if (value instanceof Date) return value;
-  if (typeof value === "object" && value !== null && "toDate" in value) {
-    try {
-      return (value as { toDate: () => Date }).toDate();
-    } catch {
-      return null;
-    }
-  }
-  return null;
-};
+const clearanceDay = (request: McClearanceApproval) =>
+  request.clearedDate ? formatIsoDate(request.clearedDate) : "—";
+
+const COLUMNS: readonly PmListColumn<McClearanceApproval>[] = [
+  {
+    header: "Vendor",
+    cell: (request) => (
+      <span className="block truncate sm:max-w-[10rem]" title={request.vendorName || undefined}>
+        {request.vendorName || "—"}
+      </span>
+    ),
+  },
+  { header: "Purchase order", className: "whitespace-nowrap", cell: (request) => request.poNumber || "—" },
+  { header: "Clearance date", className: "whitespace-nowrap", cell: clearanceDay },
+  {
+    header: "Requested by",
+    cell: (request) => (
+      <span className="block truncate sm:max-w-[9rem]" title={request.requestedByName || undefined}>
+        {request.requestedByName || "—"}
+      </span>
+    ),
+  },
+];
+
+const NO_RECORDS: McRegisterRecord[] = [];
+
+/** `isDocument` is false for a request about one BOQ item, from before clearances had quantities. */
+const effectsOf = (isDocument: boolean): StageEffects =>
+  isDocument
+    ? {
+        approveLast:
+          "is the last approval. The quantity counts as cleared, so the vendor may start making it and it can be called for inspection. It cannot be taken back here.",
+        reject: "refuses the clearance. The quantity it holds goes back to the balance and can go on another clearance.",
+        sendBack:
+          "returns it to whoever submitted it, to be corrected and submitted again. The quantity it holds is free meanwhile.",
+        approved: "Its quantity is cleared and can now be called for inspection.",
+        rejected: "Its quantity is free again and can go on another clearance.",
+      }
+    : {
+        approveLast:
+          "marks the item cleared for manufacture. Before it can be called for inspection, its quantity has to be cleared on the MC register too.",
+        reject: "refuses the request. The item stays uncleared until a new request is approved.",
+        sendBack: "returns it to the first stage, marked as needing correction.",
+        approved:
+          "It is marked cleared for manufacture. Clear its quantity on the MC register too, so that it can be called for inspection.",
+        rejected: "The item stays uncleared.",
+      };
 
 export default function McClearanceStagePage() {
-  const params = useParams();
-  const stageId = String(params?.stageId ?? "");
-  const searchParams = useSearchParams();
-  const mappingId = searchParams?.get("project") ?? "";
-  const { toast } = useToast();
+  const stageId = String(useParams()?.stageId ?? "");
+  const mappingId = useSearchParams()?.get("project") ?? "";
   const { user } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { context, isResolving, notFound, projectName } = useProjectManagementMcContext(mappingId);
+  const project = useProjectManagementMcContext(mappingId);
+  const { context, projectName } = project;
+  const { globalProjectId } = context;
+  const canView = can("View", MC_PERMISSION_RESOURCE);
+  const back = useBackNavigation(context.mcHref(), { fallbackLabel: "Back to Manufacturing Clearance" });
 
-  const [steps, setSteps] = useState<WorkflowStep[]>([]);
-  const [approvals, setApprovals] = useState<McClearanceApproval[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isActing, setIsActing] = useState(false);
-  const [pending, setPending] = useState<{
-    approval: McClearanceApproval;
-    action: McApprovalAction;
-  } | null>(null);
-  const [comment, setComment] = useState("");
-
-  const canViewModule = useMemo(() => {
-    if (isAuthLoading) return false;
-    try {
-      return can("View", context.permissionResource);
-    } catch {
-      return false;
-    }
-  }, [isAuthLoading, can, context.permissionResource]);
-
-  const globalProjectId = context.globalProjectId;
-
-  const loadData = useCallback(async () => {
-    if (!globalProjectId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const [workflowSnapshot, approvalSnapshot] = await Promise.all([
-        getDoc(doc(db, "workflows", MC_CLEARANCE_WORKFLOW_DOC_ID)),
-        getDocs(collection(db, "projects", globalProjectId, MC_CLEARANCE_APPROVAL_COLLECTION)),
-      ]);
-
-      const rawSteps = workflowSnapshot.exists()
-        ? ((workflowSnapshot.data()?.steps as WorkflowStep[] | undefined) ?? [])
-        : DEFAULT_MC_CLEARANCE_STEPS;
-      setSteps(
-        (Array.isArray(rawSteps) ? rawSteps : [])
-          .filter((step) => step && step.name)
-          .map((step, index) => ({ ...step, id: String(step.id || index + 1) })),
-      );
-
-      setApprovals(
-        approvalSnapshot.docs.map(
-          (approvalDoc) => ({ id: approvalDoc.id, ...approvalDoc.data() } as McClearanceApproval),
-        ),
-      );
-    } catch (error) {
-      console.error("Failed to load MC clearance stage:", error);
-      toast({ title: "Unable to load this stage", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [globalProjectId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || isResolving || !canViewModule) {
-      if (!isAuthLoading && !isResolving) setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canViewModule, isAuthLoading, isResolving, loadData]);
-
-  const step = useMemo(
-    () => steps.find((candidate) => String(candidate.id) === stageId) ?? null,
-    [steps, stageId],
+  const read = useCallback(async () => {
+    const [approvals, workspace] = await Promise.all([
+      loadMcApprovals({ globalProjectId, mappingId }),
+      loadMcWorkspace(globalProjectId),
+    ]);
+    return { ...approvals, workspace };
+  }, [globalProjectId, mappingId]);
+  const load = useProjectLoad(!isAuthLoading && canView ? globalProjectId : "", read);
+  const workspace = load.data?.workspace ?? null;
+  const records = useMemo(
+    () => (workspace ? buildMcRegister(workspace.headers, workspace.items) : NO_RECORDS),
+    [workspace],
   );
+  const drawingWatch = useDrawingWatch(globalProjectId, records.some(isUndecided) ? workspace : null);
+  const { openOf } = drawingWatch;
 
-  const stageApprovals = useMemo(
-    () => mcApprovalsForStep(approvals, stageId, steps),
-    [approvals, stageId, steps],
-  );
+  const gate = pageGate({
+    header: (
+      <PageHeader
+        title="Approval stage"
+        icon={GitMerge}
+        breadcrumbs={[
+          { label: projectName || "Project" },
+          { label: "Manufacturing Clearance", href: context.mcHref() },
+        ]}
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
+      />
+    ),
+    isAuthLoading,
+    allowed: canView,
+    permission: "view manufacturing clearances",
+    project,
+    purpose: "see the clearances waiting for approval",
+    skeleton: <RegisterSkeleton rows={4} />,
+  });
+  if (gate) return gate;
 
-  const allowedActions = useMemo<McApprovalAction[]>(() => {
-    if (!step) return [];
-    const configured = (step.actions ?? []).map((action) =>
-      typeof action === "string" ? action : action.name,
-    );
-    return MC_APPROVAL_ACTIONS.filter((action) => configured.includes(action));
-  }, [step]);
-
-  const handleAct = async () => {
-    if (!pending || !user || !globalProjectId) return;
-    setIsActing(true);
-    try {
-      const result = await actOnMcClearance({
-        globalProjectId,
-        approvalId: pending.approval.id,
-        action: pending.action,
-        comment: comment.trim(),
-        steps,
-        actor: { id: user.id, name: user.name },
-        resolveAssignees: (nextStep) =>
-          getAssigneeForStep(nextStep, {
-            projectId: globalProjectId,
-            departmentId: "",
-            amount: 0,
-          }),
-        resolveDeadline: async (nextStep) => {
-          try {
-            return await calculateDeadline(new Date(), nextStep.tat);
-          } catch {
-            return null;
-          }
-        },
-      });
-
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: context.activityModule,
-        action: `MC Clearance ${pending.action}`,
-        details: {
-          project: projectName,
-          boqSlNo: pending.approval.boqSlNo,
-          poNumber: pending.approval.poNumber,
-          stage: step?.name ?? "",
-        },
-      });
-
-      toast({
-        title: `Clearance request ${result.status.toLowerCase()}`,
-        description: result.cleared
-          ? `${pending.approval.boqSlNo} is cleared — inspection can now be requested.`
-          : undefined,
-      });
-      setPending(null);
-      setComment("");
-      await loadData();
-    } catch (error) {
-      console.error("Failed to action MC clearance request:", error);
-      toast({
-        title: "Action failed",
-        description: error instanceof Error ? error.message : "Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsActing(false);
-    }
+  /** The clearance a request is about. */
+  const recordOf = (request: McClearanceApproval) => records.find((record) => record.id === request.mcId);
+  const isStaged = load.data?.route === "stages";
+  /** What is known about its drawings from when the page was read. */
+  const drawingsOf = (record: McRegisterRecord): DrawingCheck => ({
+    level: drawingWatch.level,
+    concerns: drawingConcerns(linesToClear(record), openOf),
+    isUnread: Boolean(drawingWatch.error),
+  });
+  // Rates belong to the purchase orders: they are shown to who may see those, and to who decides by them.
+  const canSeeValue = (request: McClearanceApproval) =>
+    can("View", PO_PERMISSION_RESOURCE) || request.assignees.includes(user?.id ?? "");
+  const factsOf = (request: McClearanceApproval) => {
+    const record = recordOf(request);
+    return [
+      { label: "Vendor", value: request.vendorName || "—" },
+      { label: "Purchase order", value: request.poNumber || "—" },
+      ...(record ? [{ label: "Quantity", value: unitTotalText(record.totals) }] : []),
+      ...(request.totalAmount && canSeeValue(request)
+        ? [{ label: "Order value", value: formatCurrency(request.totalAmount) }]
+        : []),
+      { label: "Clearance date", value: clearanceDay(request) },
+      { label: "Requested by", value: request.requestedByName || "—" },
+    ];
   };
 
-  if (isAuthLoading || isResolving || (isLoading && canViewModule)) {
-    return <McLoadingState />;
-  }
-
-  if (!canViewModule) {
-    return (
-      <McAccessDenied description="You do not have permission to access manufacturing clearance." />
-    );
-  }
-
-  if (notFound) {
-    return (
-      <McProjectNotFound
-        description="Return to Project Management and choose a project before opening manufacturing clearance."
-        href="/project-management"
-      />
-    );
-  }
-
-  if (!step) {
-    return (
-      <McPageShell>
-        <PageHeader
-          title="Stage not found"
-          description="This stage is no longer part of the clearance approval workflow."
-          icon={GitMerge}
-          backHref={context.mcHref()}
-          backLabel="Back to Manufacturing Clearance"
-        />
-        <Card className="border-border/60">
-          <CardHeader>
-            <CardTitle>Stage removed</CardTitle>
-            <CardDescription>
-              It may have been deleted in Workflow Configuration. Open the Manufacturing Clearance
-              hub to see the current stages.
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </McPageShell>
-    );
-  }
-
-  const isFinalStep = steps[steps.length - 1]?.id === step.id;
-
-  const columns: PmListColumn<McClearanceApproval>[] = [
-    {
-      header: "BOQ SL No",
-      className: "whitespace-nowrap",
-      mobile: "title",
-      cell: (approval) => approval.boqSlNo || "—",
-    },
-    {
-      header: "Description",
-      mobile: "title",
-      cell: (approval) => (
-        <span className="block sm:max-w-xs sm:truncate" title={approval.description}>
-          {approval.description || "—"}
-        </span>
-      ),
-    },
-    {
-      header: "PO No.",
-      className: "whitespace-nowrap",
-      cell: (approval) => approval.poNumber || "—",
-    },
-    { header: "Vendor", cell: (approval) => approval.vendorName || "—" },
-    {
-      header: "Clearance Date",
-      className: "whitespace-nowrap",
-      cell: (approval) => formatGateDate(approval.clearedDate),
-    },
-    { header: "Requested By", cell: (approval) => approval.requestedByName || "—" },
-    {
-      header: "Status",
-      mobile: "aside",
-      cell: (approval) => (
-        <StatusBadge status={approval.status} />
-      ),
-    },
-    {
-      header: "Due",
-      cell: (approval) => {
-        const due = toDateSafe(approval.deadline);
-        return due ? (
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
-            <Clock className="h-3 w-3" />
-            {due.toLocaleDateString()}
-          </span>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        );
-      },
-    },
-    {
-      header: "Actions",
-      align: "right",
-      mobile: "footer",
-      cell: (approval) => {
-        const mayAct = user ? canActOnMcApproval(approval, user.id) : false;
-        return mayAct ? (
-          <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto sm:gap-1">
-            {allowedActions.map((action) => (
-              <Button
-                key={action}
-                size="sm"
-                variant={action === "Approve" ? "default" : "outline"}
-                onClick={() => {
-                  setPending({ approval, action });
-                  setComment("");
-                }}
-              >
-                {action}
-              </Button>
-            ))}
-          </div>
-        ) : (
-          <span className="text-xs text-muted-foreground">Not assigned to you</span>
-        );
-      },
-    },
-  ];
-
   return (
-    <McPageShell>
-      <PageHeader
-        title={step.name}
-        description={
-          step.description ||
-          (projectName
-            ? `Clearance requests awaiting ${step.name} for ${projectName}.`
-            : `Clearance requests awaiting ${step.name}.`)
-        }
-        icon={GitMerge}
-        backHref={context.mcHref()}
-        backLabel="Back to Manufacturing Clearance"
-      />
-
-
-      <PmDataList
-        rows={stageApprovals}
-        columns={columns}
-        empty={
-          <PmEmptyState
-            icon={GitMerge}
-            title="Nothing waiting at this stage"
-            description="Clearances submitted from the register will appear here."
+    <ApprovalStage
+      key={`${globalProjectId}/${stageId}`}
+      context={{
+        globalProjectId,
+        activityModule: context.activityModule,
+        stageHref: (id) => context.mcHref(`stage/${id}`),
+        hubHref: context.mcHref(),
+        registerHref: context.mcHref("documents"),
+      }}
+      projectName={projectName}
+      back={back}
+      stageId={stageId}
+      load={load}
+      atStage={mcApprovalsForStep}
+      mayAct={canActOnMcApproval}
+      words={{
+        module: "Manufacturing Clearance",
+        stages: "Clearance approval",
+        gradient: MC_GRADIENT,
+        register: "MC register",
+        noun: "clearance",
+        number: "MC no.",
+        logged: "MC Clearance",
+        brief: "Check the items, their quantities and the vendor, then choose an action.",
+        afterLast: "The quantity is cleared",
+        empty: isStaged
+          ? "A clearance comes here once it is submitted and every stage before this one has approved it."
+          : "Clearances are decided on the MC register, so nothing new comes here. That is chosen under Settings, Approval workflow.",
+      }}
+      isDocument={(request) => Boolean(request.mcId)}
+      numberOf={(request) => request.mcNumber || (request.boqSlNo ? `Item ${request.boqSlNo}` : "")}
+      effectsOf={effectsOf}
+      notice={<DrawingLoadError watch={drawingWatch} action="approved" />}
+      columns={COLUMNS}
+      facts={factsOf}
+      warnings={(request) => {
+        const record = recordOf(request);
+        return record ? drawingsOf(record).concerns.map((concern) => `${concern.item}: ${concern.text}`) : [];
+      }}
+      checkApproval={async (request, isLast) => {
+        const record = recordOf(request);
+        // The stages before the last only pass it on: they are shown the drawings, not held up by them.
+        if (!record || !isLast) return;
+        const found = await checkDrawingsNow(globalProjectId, linesToClear(record));
+        const refusal = drawingRefusal(found);
+        const isNews = drawingWarning(found) !== "" && drawingWarning(found) !== drawingWarning(drawingsOf(record));
+        if (refusal || isNews) drawingWatch.reload();
+        if (refusal) throw new Error(refusal);
+        if (isNews) throw new Error("The drawings have changed since this page was read. Read the question again, then approve.");
+      }}
+      details={(request) => {
+        const record = recordOf(request);
+        return record && workspace ? (
+          <ClearanceDetails record={record} workspace={workspace} openOf={openOf} />
+        ) : (
+          <FactList
+            facts={[
+              { label: "Requested on", value: stampDayText(request.createdAt) },
+              { label: "Item", value: request.description, wide: true },
+              { label: "Remarks", value: request.remarks?.trim(), wide: true },
+            ]}
           />
-        }
-      />
-
-      <Dialog open={Boolean(pending)} onOpenChange={(open) => !open && setPending(null)}>
-        <DialogContent className={PM_DIALOG.content}>
-          <DialogHeader className={PM_DIALOG.header}>
-            <DialogTitle>{pending?.action} clearance request</DialogTitle>
-            <DialogDescription>
-              {pending ? `${pending.approval.boqSlNo} — ${pending.approval.description}` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <div className={cn(PM_DIALOG.body, "py-2")}>
-            <p className="text-sm">
-              {pending?.approval.vendorName} on {pending?.approval.poNumber}, clearance dated{" "}
-              {pending ? formatGateDate(pending.approval.clearedDate) : ""}.
-            </p>
-            {pending?.approval.remarks ? (
-              <p className="text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">Requester notes:</span>{" "}
-                {pending.approval.remarks}
-              </p>
-            ) : null}
-            {pending?.action === "Approve" && isFinalStep && (
-              <p className="rounded-md bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                This is the final step — approving clears manufacturing, which lets the vendor begin
-                production and opens the gate for inspection.
-              </p>
-            )}
-            {pending?.action === "Needs Correction" && (
-              <p className="rounded-md bg-orange-50 px-3 py-2 text-xs font-medium text-orange-800">
-                This sends the request back so it can be re-raised with corrections.
-              </p>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="mc-action-comment">Comment</Label>
-              <Textarea
-                id="mc-action-comment"
-                placeholder="Optional notes for the audit trail..."
-                value={comment}
-                onChange={(event) => setComment(event.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter className={PM_DIALOG.footer}>
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button onClick={handleAct} disabled={isActing}>
-              {isActing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-              Confirm {pending?.action}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </McPageShell>
+        );
+      }}
+      onAct={async (request, { resolvers, ...input }) => {
+        if (request.mcId) return actOnMcApproval({ globalProjectId, request, resolvers, ...input });
+        const { status, cleared } = await actOnMcClearance({
+          globalProjectId,
+          approvalId: request.id,
+          ...input,
+          ...resolvers,
+        });
+        const outcome = cleared
+          ? ({ kind: "approved" } as const)
+          : status === "Rejected"
+            ? ({ kind: "rejected" } as const)
+            : { kind: "next" as const, index: input.action === "Approve" ? request.currentStepIndex + 1 : 0 };
+        return { outcome, itemsPending: false };
+      }}
+    />
   );
 }

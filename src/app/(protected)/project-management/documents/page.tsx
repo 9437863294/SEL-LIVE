@@ -1,616 +1,288 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+/**
+ * The project's document library: certificates, inspection reports, dispatch papers, approvals and any
+ * other file worth keeping with the project. A category is the folder a file is kept in, and may link
+ * it to the BOQ item or the indent it belongs to. Drawings with their revisions are on the Master
+ * Drawing List; a drawing kept here is a plain file, and says so when it is opened.
+ */
+
+import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  Download,
+  BadgeCheck,
+  ClipboardCheck,
+  Files,
   FileText,
   FolderOpen,
-  Loader2,
-  ShieldAlert,
-  Trash2,
+  PenTool,
+  Stamp,
+  Truck,
   Upload,
+  type LucideIcon,
 } from "lucide-react";
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  query,
-  where,
-} from "firebase/firestore";
-import { ref as storageRef, deleteObject } from "firebase/storage";
-import { db } from "@/lib/firebase";
-import { storage } from "@/lib/firebase-storage";
-import type { BoqItem } from "@/lib/types";
 import { useAuth } from "@/components/auth/AuthProvider";
+import { setPageQuery, useDocumentLibrary, useLoaded } from "@/components/project-management/mdl-data";
+import { MdlDocumentDialog, type LinkKind } from "@/components/project-management/mdl-document-dialog";
+import { MdlDocumentList, newDocumentList } from "@/components/project-management/mdl-document-list";
+import { MdlFileDialog } from "@/components/project-management/mdl-file-preview";
+import { DrawingScreen, ListSkeleton } from "@/components/project-management/mdl-screen";
+import { PmAccessDenied, PmLoadError, PmSelectProject } from "@/components/project-management/pm-page-states";
+import { PmEmptyState } from "@/components/project-management/pm-shell";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { Button } from "@/components/ui/button";
+import { useActivityLogger } from "@/hooks/useActivityLogger";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useToast } from "@/hooks/use-toast";
-import { logUserActivity } from "@/lib/activity-logger";
+import { ACTIVITY_MODULES } from "@/lib/activity-modules";
+import { localToday } from "@/lib/mdl-drawing-items";
 import {
   DOCUMENT_CATEGORIES,
-  DOCUMENT_COLLECTION,
-  DOCUMENT_LINK_TYPES,
   DOCUMENT_PERMISSION_RESOURCE,
-  uploadProjectManagementDocument,
   type DocumentCategory,
-  type DocumentLinkType,
   type ProjectManagementDocument,
 } from "@/lib/project-management-documents";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import { Skeleton } from "@/components/ui/skeleton";
-import { BoqItemSelector } from "@/components/billing-recon/BoqItemSelector";
-import {
-  PM_DIALOG,
-  PmDataList,
-  PmEmptyState,
-  type PmListColumn,
-} from "@/components/project-management/pm-shell";
-import { PageHeader } from "@/components/shared/page-header";
-import { FilterBar } from "@/components/shared/filter-bar";
-import { cn } from "@/lib/utils";
+import { nameKey } from "@/lib/project-management-mdl-documents";
+import { saveFailure } from "@/lib/project-management-mdl-files";
+import { deleteProjectDocument, loadBoqTargets, loadIndentTargets } from "@/lib/project-management-mdl-service";
 
-type ProjectMapping = {
-  id: string;
-  projectName: string;
-  globalProjectId: string;
-  globalProjectName: string;
+const ALL = "all";
+const ALL_DOCUMENTS = "All Documents";
+
+const CATEGORY_ICON: Record<DocumentCategory, LucideIcon> = {
+  Drawing: PenTool,
+  "QC Certificate": BadgeCheck,
+  "Inspection Report": ClipboardCheck,
+  "Dispatch Document": Truck,
+  Approval: Stamp,
+  Other: FileText,
 };
 
-type IndentOption = { id: string; indentNumber: string };
+const LOADING = "Loading the project’s documents…";
 
-const formatFileSize = (bytes: number) => {
-  if (!bytes) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-};
-
-const formatDate = (value?: { toDate?: () => Date }) => {
-  if (!value?.toDate) return "—";
-  return value.toDate().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-};
-
-const getBoqSlNo = (item: BoqItem) => String(item["BOQ SL No"] ?? item["SL. No."] ?? "");
-const getBoqDescription = (item: BoqItem) => String(item["Description"] ?? "");
+/** On a drawing, as nothing here knows whether a later revision has replaced it. */
+const DRAWING_NOTE =
+  "This library does not follow revisions. Before building from this drawing, compare it with the approved copy on the Master Drawing List.";
 
 export default function ProjectDocumentsPage() {
   const searchParams = useSearchParams();
+  const { can, isLoading } = useAuthorization();
   const mappingId = searchParams?.get("project") ?? "";
-  const { toast } = useToast();
-  const { user } = useAuth();
-  const { can, isLoading: isAuthLoading } = useAuthorization();
-
+  const category = DOCUMENT_CATEGORIES.find((value) => value === searchParams?.get("category")) ?? null;
   const canView = can("View", DOCUMENT_PERMISSION_RESOURCE);
-  const canAdd = can("Add", DOCUMENT_PERMISSION_RESOURCE);
-  const canDelete = can("Delete", DOCUMENT_PERMISSION_RESOURCE);
 
-  const [mapping, setMapping] = useState<ProjectMapping | null>(null);
-  const [documents, setDocuments] = useState<ProjectManagementDocument[]>([]);
-  const [boqItems, setBoqItems] = useState<BoqItem[]>([]);
-  const [indents, setIndents] = useState<IndentOption[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [deletingId, setDeletingId] = useState("");
-
-  const categoryParam = searchParams?.get("category") ?? "";
-  const initialCategory = (DOCUMENT_CATEGORIES as readonly string[]).includes(categoryParam)
-    ? (categoryParam as DocumentCategory)
-    : "All";
-  const [categoryFilter, setCategoryFilter] = useState<DocumentCategory | "All">(initialCategory);
-  const [search, setSearch] = useState("");
-
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [category, setCategory] = useState<DocumentCategory>("Drawing");
-  const [linkType, setLinkType] = useState<DocumentLinkType>("None");
-  const [linkedBoqItem, setLinkedBoqItem] = useState<BoqItem | null>(null);
-  const [linkedIndentId, setLinkedIndentId] = useState("");
-  const [remarks, setRemarks] = useState("");
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const loadData = useCallback(async () => {
-    if (!mappingId) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    try {
-      const mappingSnapshot = await getDoc(doc(db, "projectManagementProjects", mappingId));
-      if (!mappingSnapshot.exists()) {
-        setMapping(null);
-        return;
-      }
-      const mappingData = { id: mappingSnapshot.id, ...mappingSnapshot.data() } as ProjectMapping;
-      setMapping(mappingData);
-
-      const [documentSnapshot, boqSnapshot, indentSnapshot] = await Promise.all([
-        getDocs(query(collection(db, DOCUMENT_COLLECTION), where("projectMappingId", "==", mappingId))),
-        getDocs(collection(db, "projects", mappingData.globalProjectId, "boqItems")),
-        getDocs(collection(db, "projects", mappingData.globalProjectId, "indents")),
-      ]);
-
-      setDocuments(
-        documentSnapshot.docs
-          .map((item) => ({ id: item.id, ...item.data() }) as ProjectManagementDocument)
-          .sort((a, b) => (b.uploadedAt?.toMillis?.() ?? 0) - (a.uploadedAt?.toMillis?.() ?? 0)),
-      );
-      setBoqItems(boqSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as BoqItem));
-      setIndents(
-        indentSnapshot.docs.map((item) => ({
-          id: item.id,
-          indentNumber: String(item.data().indentNumber ?? item.id),
-        })),
-      );
-    } catch (error) {
-      console.error("Failed to load project documents:", error);
-      toast({ title: "Unable to load documents", variant: "destructive" });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [mappingId, toast]);
-
-  useEffect(() => {
-    if (isAuthLoading || !canView) {
-      setIsLoading(false);
-      return;
-    }
-    void loadData();
-  }, [canView, isAuthLoading, loadData]);
-
-  const resetDialog = () => {
-    setCategory("Drawing");
-    setLinkType("None");
-    setLinkedBoqItem(null);
-    setLinkedIndentId("");
-    setRemarks("");
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
-  const handleUpload = async () => {
-    const file = fileInputRef.current?.files?.[0];
-    if (!mapping || !user || !file) {
-      toast({ title: "Choose a file to upload", variant: "destructive" });
-      return;
-    }
-    if (linkType === "BOQ Item" && !linkedBoqItem) {
-      toast({ title: "Select a BOQ item to link", variant: "destructive" });
-      return;
-    }
-    if (linkType === "Indent" && !linkedIndentId) {
-      toast({ title: "Select an indent to link", variant: "destructive" });
-      return;
-    }
-
-    const linkedId =
-      linkType === "BOQ Item" ? (linkedBoqItem?.id ?? "") : linkType === "Indent" ? linkedIndentId : "";
-    const linkedLabel =
-      linkType === "BOQ Item"
-        ? `${getBoqSlNo(linkedBoqItem!)} — ${getBoqDescription(linkedBoqItem!)}`
-        : linkType === "Indent"
-          ? (indents.find((item) => item.id === linkedIndentId)?.indentNumber ?? "")
-          : "";
-
-    setIsUploading(true);
-    try {
-      await uploadProjectManagementDocument({
-        projectMappingId: mapping.id,
-        projectManagementProjectName: mapping.projectName,
-        globalProjectId: mapping.globalProjectId,
-        globalProjectName: mapping.globalProjectName,
-        category,
-        linkedType: linkType,
-        linkedId,
-        linkedLabel,
-        file,
-        remarks,
-        uploadedBy: user.id,
-        uploadedByName: user.name,
-      });
-      void logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: "Project Management",
-        action: "Upload Document",
-        details: { project: mapping.projectName, category, fileName: file.name },
-      });
-      toast({ title: "Document uploaded" });
-      setIsDialogOpen(false);
-      resetDialog();
-      await loadData();
-    } catch (error) {
-      console.error("Failed to upload document:", error);
-      toast({ title: "Unable to upload document", variant: "destructive" });
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const handleDelete = async (documentRecord: ProjectManagementDocument) => {
-    setDeletingId(documentRecord.id);
-    try {
-      try {
-        await deleteObject(storageRef(storage, documentRecord.storagePath));
-      } catch (storageError) {
-        console.warn("Storage object already gone or inaccessible:", storageError);
-      }
-      await deleteDoc(doc(db, DOCUMENT_COLLECTION, documentRecord.id));
-      if (user) {
-        void logUserActivity({
-          userId: user.id,
-          userName: user.name,
-          userEmail: user.email,
-          module: "Project Management",
-          action: "Delete Document",
-          details: { fileName: documentRecord.fileName, category: documentRecord.category },
-        });
-      }
-      toast({ title: "Document deleted" });
-      await loadData();
-    } catch (error) {
-      console.error("Failed to delete document:", error);
-      toast({ title: "Unable to delete document", variant: "destructive" });
-    } finally {
-      setDeletingId("");
-    }
-  };
-
-  const filteredDocuments = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return documents.filter((item) => {
-      if (categoryFilter !== "All" && item.category !== categoryFilter) return false;
-      if (term && !item.fileName.toLowerCase().includes(term) && !item.linkedLabel?.toLowerCase().includes(term)) {
-        return false;
-      }
-      return true;
-    });
-  }, [documents, categoryFilter, search]);
-
-  /* The register: a card per file on a phone, the table from `sm`. */
-  const columns: PmListColumn<ProjectManagementDocument>[] = [
-    {
-      header: "File",
-      mobile: "title",
-      className: "max-w-xs",
-      cell: (item) => (
-        <div className="flex items-center gap-2">
-          <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <div className="min-w-0">
-            <a
-              href={item.fileUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="block truncate font-medium text-indigo-700 hover:underline"
-              title={item.fileName}
-            >
-              {item.fileName}
-            </a>
-            {item.remarks ? (
-              <p className="truncate text-xs text-muted-foreground" title={item.remarks}>
-                {item.remarks}
-              </p>
-            ) : null}
-          </div>
-        </div>
-      ),
-    },
-    {
-      header: "Category",
-      mobile: "aside",
-      cell: (item) => (
-        <Badge variant="outline">{item.category}</Badge>
-      ),
-    },
-    {
-      header: "Linked To",
-      className: "max-w-[200px] truncate",
-      cell: (item) => (
-        <span title={item.linkedLabel || undefined}>
-          {item.linkedType !== "None" ? (
-            <span>
-              <span className="text-xs text-muted-foreground">{item.linkedType}: </span>
-              {item.linkedLabel || "—"}
-            </span>
-          ) : (
-            "—"
-          )}
-        </span>
-      ),
-    },
-    { header: "Uploaded By", className: "whitespace-nowrap", cell: (item) => item.uploadedByName },
-    { header: "Uploaded On", className: "whitespace-nowrap", cell: (item) => formatDate(item.uploadedAt) },
-    {
-      header: "Size",
-      align: "right",
-      className: "whitespace-nowrap",
-      cell: (item) => formatFileSize(item.fileSize),
-    },
-    {
-      header: "Actions",
-      align: "right",
-      mobile: "footer",
-      className: "w-24",
-      cell: (item) => (
-        <div className="flex w-full justify-end gap-2 sm:w-auto sm:gap-1">
-          {/* Icon-only in the table; labelled on a phone, where the buttons span the card. */}
-          <Button variant="ghost" size="icon" className="max-sm:min-h-11 max-sm:flex-1" asChild title="Download">
-            <a href={item.fileUrl} target="_blank" rel="noreferrer">
-              <Download className="h-4 w-4" />
-              <span className="ml-2 sm:hidden">Download</span>
-            </a>
-          </Button>
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="ghost" size="icon" disabled={!canDelete} title="Delete">
-                <Trash2 className="h-4 w-4 text-destructive" />
-                <span className="ml-2 text-destructive sm:hidden">Delete</span>
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete &quot;{item.fileName}&quot;?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  This action cannot be undone. The file will be removed from storage.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel disabled={deletingId === item.id}>Cancel</AlertDialogCancel>
-                <AlertDialogAction
-                  disabled={deletingId === item.id}
-                  onClick={() => void handleDelete(item)}
-                >
-                  {deletingId === item.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                  Delete
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </div>
-      ),
-    },
-  ];
-
-  if (isAuthLoading || (isLoading && canView)) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
-        <Skeleton className="h-9 w-64" />
-        <Skeleton className="h-80 w-full" />
-      </main>
-    );
+  if (mappingId && canView && !isLoading) {
+    // Another project has other documents: its list and its dialogs start afresh.
+    return <Library key={mappingId} mappingId={mappingId} category={category} />;
   }
-
-  if (!canView) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Access Denied</CardTitle>
-            <CardDescription>You do not have permission to view this module.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex justify-center p-8">
-            <ShieldAlert className="h-16 w-16 text-destructive" />
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
-  if (!mappingId || !mapping) {
-    return (
-      <main className="min-h-[calc(100dvh-4rem)] p-4 sm:p-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Select a project first</CardTitle>
-            <CardDescription>Return to Project Management and choose a project before opening Documents.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button asChild><Link href="/project-management">Select Project</Link></Button>
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
-
   return (
-    <main className="min-h-[calc(100dvh-4rem)] space-y-5 p-4 sm:p-6">
-      <PageHeader
-        title="Documents"
-        description={`${documents.length} file${documents.length === 1 ? "" : "s"} for ${mapping.projectName}`}
-        icon={FolderOpen}
-        backHref={`/project-management?project=${encodeURIComponent(mappingId)}`}
-        backLabel="Back to Project Management"
-        actions={
-        <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) resetDialog(); }}>
-          <DialogTrigger asChild>
-            <Button disabled={!canAdd}>
-              <Upload className="mr-2 h-4 w-4" />
-              Upload Document
-            </Button>
-          </DialogTrigger>
-          <DialogContent className={cn(PM_DIALOG.content, "sm:max-w-xl")}>
-            <DialogHeader className={PM_DIALOG.header}>
-              <DialogTitle>Upload a Document</DialogTitle>
-              <DialogDescription>
-                Drawings, QC certificates, inspection reports, and other project files, optionally linked to a
-                specific BOQ item or indent.
-              </DialogDescription>
-            </DialogHeader>
-            {/* `content-start`: in the full-height phone sheet a grid would otherwise stretch its
-                rows apart to fill the screen. */}
-            <div className={cn(PM_DIALOG.body, "grid grid-cols-1 content-start gap-4 space-y-0 py-4")}>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label>Category</Label>
-                  <Select value={category} onValueChange={(value: DocumentCategory) => setCategory(value)}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DOCUMENT_CATEGORIES.map((item) => (
-                        <SelectItem key={item} value={item}>
-                          {item}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Link to</Label>
-                  <Select
-                    value={linkType}
-                    onValueChange={(value: DocumentLinkType) => {
-                      setLinkType(value);
-                      setLinkedBoqItem(null);
-                      setLinkedIndentId("");
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DOCUMENT_LINK_TYPES.map((item) => (
-                        <SelectItem key={item} value={item}>
-                          {item}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+    <DrawingScreen screen="documents" mappingId={mappingId} title="Documents" icon={FolderOpen}>
+      {isLoading ? (
+        <ListSkeleton label={LOADING} />
+      ) : canView ? (
+        <PmSelectProject what="see its documents" />
+      ) : (
+        <PmAccessDenied what="view the project’s documents" />
+      )}
+    </DrawingScreen>
+  );
+}
 
-              {linkType === "BOQ Item" && (
-                <div className="space-y-2">
-                  <Label>BOQ Item</Label>
-                  <BoqItemSelector
-                    boqItems={boqItems}
-                    selectedSlNo={linkedBoqItem ? getBoqSlNo(linkedBoqItem) : null}
-                    onSelect={setLinkedBoqItem}
-                    isLoading={false}
-                  />
-                </div>
-              )}
+function Library({ mappingId, category }: { mappingId: string; category: DocumentCategory | null }) {
+  const { user } = useAuth();
+  const { can } = useAuthorization();
+  const { toast } = useToast();
+  const { log } = useActivityLogger(ACTIVITY_MODULES.PROJECT_MANAGEMENT);
+  const canAdd = can("Add", DOCUMENT_PERMISSION_RESOURCE);
+  const today = localToday();
+  const { data, error, isFetching, reload, putDocuments, dropDocument } = useDocumentLibrary(mappingId, true);
 
-              {linkType === "Indent" && (
-                <div className="space-y-2">
-                  <Label>Indent</Label>
-                  <Select value={linkedIndentId} onValueChange={setLinkedIndentId}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select an indent..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {indents.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>
-                          {item.indentNumber}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+  const [list, setList] = useState(newDocumentList);
+  const [isUploading, setIsUploading] = useState(false);
+  const [opened, setOpened] = useState<ProjectManagementDocument | null>(null);
+  const [deleting, setDeleting] = useState<ProjectManagementDocument | null>(null);
 
-              <div className="space-y-2">
-                <Label>File</Label>
-                <Input ref={fileInputRef} type="file" />
-              </div>
+  // The BOQ and the indents are read when somebody links a document, and once for all of them.
+  const [wanted, setWanted] = useState<ReadonlySet<LinkKind>>(new Set());
+  const projectId = data?.project.globalProjectId ?? "";
+  const boqItems = useLoaded(projectId, wanted.has("BOQ Item"), loadBoqTargets);
+  const indents = useLoaded(projectId, wanted.has("Indent"), loadIndentTargets);
 
-              <div className="space-y-2">
-                <Label>Remarks</Label>
-                <Textarea
-                  placeholder="Optional notes about this document..."
-                  value={remarks}
-                  onChange={(event) => setRemarks(event.target.value)}
-                />
-              </div>
-            </div>
-            <DialogFooter className={PM_DIALOG.footer}>
-              <DialogClose asChild>
-                <Button variant="outline">Cancel</Button>
-              </DialogClose>
-              <Button onClick={handleUpload} disabled={isUploading}>
-                {isUploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Upload
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-        }
-      />
+  const { inView, counts, names } = useMemo(() => {
+    const documents = data?.documents ?? [];
+    const byCategory = new Map<string, number>();
+    for (const entry of documents) byCategory.set(entry.category, (byCategory.get(entry.category) ?? 0) + 1);
+    return {
+      inView: category ? documents.filter((entry) => entry.category === category) : documents,
+      counts: byCategory,
+      names: new Set(documents.map((entry) => nameKey(entry.fileName))),
+    };
+  }, [data, category]);
 
-      <FilterBar
-        search={{ value: search, onChange: setSearch, placeholder: "Search by file name or link..." }}
-        activeCount={categoryFilter !== "All" ? 1 : 0}
-        onClear={() => {
-          setSearch("");
-          setCategoryFilter("All");
-        }}
-      >
-        <Select value={categoryFilter} onValueChange={(value: DocumentCategory | "All") => setCategoryFilter(value)}>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="All">All categories</SelectItem>
-            {DOCUMENT_CATEGORIES.map((item) => (
-              <SelectItem key={item} value={item}>
-                {item}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </FilterBar>
+  const startUpload = () => {
+    // The form can be minimised while somebody looks something up, and holds what they chose.
+    if (isUploading) {
+      toast({
+        title: "An upload is still open",
+        description: "Finish or close it first. If you minimised it, it is at the bottom of the screen.",
+      });
+      return;
+    }
+    setIsUploading(true);
+  };
 
-      <PmDataList
-        rows={filteredDocuments}
-        columns={columns}
-        empty={
+  const remove = async (entry: ProjectManagementDocument) => {
+    try {
+      await deleteProjectDocument(entry);
+    } catch (failure) {
+      console.error("Failed to delete a project document:", failure);
+      toast({
+        title: "The document was not deleted",
+        description: saveFailure(failure, "Check the internet, then try again."),
+        variant: "destructive",
+      });
+      // Keeps the question open for another try.
+      throw failure;
+    }
+    dropDocument(entry.id);
+    void log(
+      "Delete Document",
+      {
+        project: data?.project.projectName ?? "",
+        category: entry.category,
+        fileName: entry.fileName,
+        ...(entry.linkedLabel ? { linkedTo: entry.linkedLabel } : {}),
+      },
+      { recordId: entry.id, recordRef: entry.fileName, projectId: mappingId, actionType: "DELETE" },
+    );
+    toast({ title: "Document deleted", description: entry.fileName });
+  };
+
+  /* ── the page ── */
+
+  const uploadButton = (label: string) =>
+    canAdd ? (
+      <Button size="sm" disabled={!data} onClick={startUpload}>
+        <Upload className="mr-2 h-4 w-4" aria-hidden="true" /> {label}
+      </Button>
+    ) : undefined;
+
+  const body = () => {
+    if (!data) return error ? null : <ListSkeleton label={LOADING} />;
+    if (inView.length) {
+      return (
+        <MdlDocumentList
+          // Another category has other columns: its list starts from the top left again.
+          key={category ?? ALL}
+          category={category}
+          documents={inView}
+          all={data.documents}
+          state={list}
+          onStateChange={setList}
+          project={data.project}
+          today={today}
+          userId={user?.id}
+          canDelete={can("Delete", DOCUMENT_PERMISSION_RESOURCE)}
+          mayOpenItem={can("View", "Project Management.BOQ")}
+          onOpen={setOpened}
+          onDelete={setDeleting}
+        />
+      );
+    }
+    return (
+      <section className="rounded-2xl border border-border/60 bg-card shadow-sm">
+        {category && data.documents.length ? (
+          <PmEmptyState
+            icon={CATEGORY_ICON[category]}
+            title={`Nothing filed under ${category} yet`}
+            description={canAdd ? "Files uploaded to this category are listed here." : "The project has documents in other categories."}
+            action={uploadButton("Upload a file")}
+          />
+        ) : (
           <PmEmptyState
             icon={FolderOpen}
             title="No documents yet"
-            description="Upload drawings, QC certificates, and other project files here."
+            description="Keep the project’s QC certificates, inspection reports, dispatch papers and approvals here."
+            action={uploadButton("Upload the first file")}
           />
+        )}
+      </section>
+    );
+  };
+
+  return (
+    <DrawingScreen
+      screen="documents"
+      mappingId={mappingId}
+      title={category ?? ALL_DOCUMENTS}
+      icon={category ? CATEGORY_ICON[category] : Files}
+      views={[
+        { value: ALL, label: ALL_DOCUMENTS, shortLabel: "All", icon: Files, count: data?.documents.length },
+        ...DOCUMENT_CATEGORIES.map((value) => ({
+          value,
+          label: value,
+          // "Inspection", "Dispatch"
+          shortLabel: value.split(" ")[0],
+          icon: CATEGORY_ICON[value],
+          count: data ? (counts.get(value) ?? 0) : undefined,
+        })),
+      ]}
+      activeView={category ?? ALL}
+      onView={(value) => {
+        setPageQuery({ category: value === ALL ? null : value });
+        window.scrollTo({ top: 0 });
+      }}
+      actions={uploadButton("Upload")}
+    >
+      {error ? (
+        <PmLoadError message={`The project’s documents could not be loaded. ${error}`} onRetry={reload} retrying={isFetching} />
+      ) : null}
+      {body()}
+
+      {isUploading && data ? (
+        <MdlDocumentDialog
+          project={data.project}
+          category={category ?? ""}
+          names={names}
+          targets={{ "BOQ Item": boqItems, Indent: indents }}
+          onNeedTargets={(kind) => setWanted((current) => (current.has(kind) ? current : new Set([...current, kind])))}
+          onAdded={(added) => {
+            putDocuments(added);
+            setIsUploading(false);
+          }}
+          onClose={() => setIsUploading(false)}
+        />
+      ) : null}
+      {deleting ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setDeleting(null)}
+          title="Delete this document?"
+          description={
+            <span className="[overflow-wrap:anywhere]">
+              “{deleting.fileName}” goes for good, with its file.
+              {deleting.linkedLabel ? ` It will no longer be listed with ${deleting.linkedLabel}.` : ""}
+            </span>
+          }
+          confirmLabel="Delete"
+          destructive
+          onConfirm={() => remove(deleting)}
+        />
+      ) : null}
+      <MdlFileDialog
+        file={
+          opened
+            ? {
+                url: opened.fileUrl,
+                path: opened.storagePath,
+                name: opened.fileName,
+                caption: [opened.category, opened.linkedLabel].filter(Boolean).join(" · "),
+                note: opened.category === "Drawing" ? DRAWING_NOTE : undefined,
+              }
+            : null
         }
+        onClose={() => setOpened(null)}
       />
-    </main>
+    </DrawingScreen>
   );
 }

@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
-import { PmSubmoduleShell } from "@/components/project-management/pm-module-layout-shell";
 
-/** Civil runs inside its own sidebar: its dashboard, the civil BOQ, and the Daily Progress and JMC it works with. */
+/**
+ * Civil has no sidebar (the user, 2026-12-24: "dont keep side bar in the supply, civil and erection
+ * page"). Its dashboard's tiles open the civil BOQ, Daily Progress, JMC and Subcontractors, and each
+ * page leads back by its arrow. The pages check their own rights.
+ */
 export default function CivilLayout({ children }: { children: ReactNode }) {
-  return <PmSubmoduleShell submodule="civil">{children}</PmSubmoduleShell>;
+  return children;
 }

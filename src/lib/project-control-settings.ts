@@ -97,6 +97,25 @@ export interface SupplyEarningOverride {
   rule: SupplyEarningRule;
 }
 
+/* ── Erection ───────────────────────────────────────────────────────────────────────────────── */
+
+/** `TowerMeasure.activity` for a tower's whole progress rather than one of its activities. */
+export const ALL_TOWER_ACTIVITIES = "*";
+
+/**
+ * An erection group whose progress is read from Tower Progress instead of its JMC certificates.
+ *
+ * A tower names no BOQ line, so which activity stands for which group is something only a person can
+ * say. Nothing is assumed: a group nobody has linked is measured by certified quantity, as every
+ * civil and erection line is.
+ */
+export interface TowerMeasure {
+  /** The BOQ group, by its key (`boqGroupKey`). */
+  groupKey: string;
+  /** The activity's key in Tower Progress, or `ALL_TOWER_ACTIVITIES`. */
+  activity: string;
+}
+
 /* ── Risk ───────────────────────────────────────────────────────────────────────────────────── */
 
 export type RiskProbabilityBand = 1 | 2 | 3 | 4 | 5;
@@ -117,6 +136,8 @@ export interface ProjectControlSettings {
   /** Rule applied to any supply line no override matches. */
   supplyEarningRule: SupplyEarningRule;
   supplyEarningOverrides: SupplyEarningOverride[];
+  /** Erection groups measured by Tower Progress. */
+  towerMeasures: TowerMeasure[];
 
   /* Exception thresholds (§34). */
   spiRedBelow: number;
@@ -149,6 +170,7 @@ export interface ProjectControlSettings {
 export const DEFAULT_PROJECT_CONTROL_SETTINGS: ProjectControlSettings = {
   supplyEarningRule: { ...DEFAULT_SUPPLY_EARNING_RULE },
   supplyEarningOverrides: [],
+  towerMeasures: [],
   spiRedBelow: 0.95,
   cpiRedBelow: 0.97,
   marginDropWarnPct: 2,
@@ -184,6 +206,18 @@ function readEarningRule(raw: unknown, fallback: SupplyEarningRule): SupplyEarni
     if (value !== undefined && value >= 0) rule[stage] = value;
   }
   return rule;
+}
+
+/** One activity per group: a second entry for the same group is dropped, the first one stands. */
+function readTowerMeasures(raw: unknown): TowerMeasure[] {
+  const measures = new Map<string, TowerMeasure>();
+  for (const entry of Array.isArray(raw) ? (raw as unknown[]) : []) {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const groupKey = optionalText(item.groupKey);
+    const activity = optionalText(item.activity);
+    if (groupKey && activity && !measures.has(groupKey)) measures.set(groupKey, { groupKey, activity });
+  }
+  return [...measures.values()];
 }
 
 /** Reads a stored settings document into a complete configuration. Anything unrecognised or
@@ -225,6 +259,7 @@ export function resolveProjectControlSettings(raw: unknown): ProjectControlSetti
       })
       // An override matching nothing would never fire and only confuse the settings screen.
       .filter((override) => override.scope2 || override.category1),
+    towerMeasures: readTowerMeasures(stored.towerMeasures),
     spiRedBelow: positive(stored.spiRedBelow, defaults.spiRedBelow),
     cpiRedBelow: positive(stored.cpiRedBelow, defaults.cpiRedBelow),
     marginDropWarnPct: positive(stored.marginDropWarnPct, defaults.marginDropWarnPct),
@@ -264,27 +299,37 @@ function overrideSpecificity(override: SupplyEarningOverride): number {
   return (override.scope2 ? 1 : 0) + (override.category1 ? 1 : 0);
 }
 
+/** Whether an override names a BOQ line, trimmed and case-insensitively, matching `project-control-wbs`. */
+export const overrideMatches = (
+  override: Pick<SupplyEarningOverride, "scope2" | "category1">,
+  dimensions: { scope2?: string; category1?: string },
+): boolean =>
+  (!override.scope2 || normalise(override.scope2) === normalise(dimensions.scope2)) &&
+  (!override.category1 || normalise(override.category1) === normalise(dimensions.category1));
+
 /**
- * The rule that applies to one BOQ line: the most specific matching override, or the project
- * default. Dimensions are compared trimmed and case-insensitively, matching `project-control-wbs`.
- *
- * Ties on specificity resolve to the first override in the list, so the settings screen's own
+ * The override that decides one BOQ line: the most specific one matching it, or `null` when none
+ * does. Ties on specificity resolve to the first override in the list, so the settings screen's own
  * ordering is the tie-break a user can see and change.
  */
-export function resolveSupplyEarningRule(
-  settings: Pick<ProjectControlSettings, "supplyEarningRule" | "supplyEarningOverrides">,
+export function findSupplyEarningOverride(
+  overrides: readonly SupplyEarningOverride[],
   dimensions: { scope2?: string; category1?: string },
-): SupplyEarningRule {
+): SupplyEarningOverride | null {
   let winner: SupplyEarningOverride | null = null;
-  for (const override of settings.supplyEarningOverrides) {
-    if (override.scope2 && normalise(override.scope2) !== normalise(dimensions.scope2)) continue;
-    if (override.category1 && normalise(override.category1) !== normalise(dimensions.category1)) {
-      continue;
-    }
+  for (const override of overrides) {
+    if (!overrideMatches(override, dimensions)) continue;
     if (!winner || overrideSpecificity(override) > overrideSpecificity(winner)) winner = override;
   }
-  return winner ? winner.rule : settings.supplyEarningRule;
+  return winner;
 }
+
+/** The rule that applies to one BOQ line: that of the override deciding it, or the project default. */
+export const resolveSupplyEarningRule = (
+  settings: Pick<ProjectControlSettings, "supplyEarningRule" | "supplyEarningOverrides">,
+  dimensions: { scope2?: string; category1?: string },
+): SupplyEarningRule =>
+  findSupplyEarningOverride(settings.supplyEarningOverrides, dimensions)?.rule ?? settings.supplyEarningRule;
 
 export const earningRuleTotal = (rule: SupplyEarningRule): number =>
   Math.round(SUPPLY_EARNING_STAGES.reduce((sum, stage) => sum + (rule[stage] || 0), 0) * 100) / 100;
@@ -339,10 +384,23 @@ export function validateProjectControlSettings(
     }
   });
 
-  if (draft.spiRedBelow <= 0 || draft.spiRedBelow > 2) {
+  // Of two rules for the same lines only the first is ever used, so the second is a mistake.
+  const seen = new Set<string>();
+  for (const override of draft.supplyEarningOverrides) {
+    const key = `${normalise(override.scope2)}|${normalise(override.category1)}`;
+    if (key !== "|" && seen.has(key)) {
+      errors.push({
+        field: "supplyEarningOverride",
+        message: `There is more than one rule for ${[override.scope2, override.category1].filter(Boolean).join(" / ")}. Only the first would be used.`,
+      });
+    }
+    seen.add(key);
+  }
+
+  if (!(draft.spiRedBelow > 0 && draft.spiRedBelow <= 2)) {
     errors.push({ field: "spiRedBelow", message: "SPI threshold should be between 0 and 2." });
   }
-  if (draft.cpiRedBelow <= 0 || draft.cpiRedBelow > 2) {
+  if (!(draft.cpiRedBelow > 0 && draft.cpiRedBelow <= 2)) {
     errors.push({ field: "cpiRedBelow", message: "CPI threshold should be between 0 and 2." });
   }
   if (draft.worstCaseCollectionDays < draft.bestCaseCollectionDays) {
@@ -351,7 +409,14 @@ export function validateProjectControlSettings(
       message: "Worst-case collection days cannot be shorter than best-case.",
     });
   }
-  if (draft.riskCriticalScore < 1 || draft.riskCriticalScore > 25) {
+  const bands = [1, 2, 3, 4, 5] as RiskProbabilityBand[];
+  if (bands.some((band) => !(draft.probabilityBands[band] >= 0 && draft.probabilityBands[band] <= 100))) {
+    errors.push({ field: "probabilityBands", message: "Each probability must be between 0% and 100%." });
+  } else if (bands.some((band) => band > 1 && draft.probabilityBands[band] < draft.probabilityBands[(band - 1) as RiskProbabilityBand])) {
+    // Otherwise a risk scored more likely would count for less than one scored less likely.
+    errors.push({ field: "probabilityBands", message: "A higher score cannot be less likely than the one below it." });
+  }
+  if (!(draft.riskCriticalScore >= 1 && draft.riskCriticalScore <= 25)) {
     errors.push({
       field: "riskCriticalScore",
       message: "Risk score is probability × impact on a 1–5 scale, so it ranges from 1 to 25.",

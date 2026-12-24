@@ -1,432 +1,349 @@
 "use client";
 
 /**
- * Settings › General Settings, from the user's mock-up (`sel-pm-projects-settings`): a slate band,
- * then one card per module-wide default — what it does, a − value + stepper held to its limits, a
- * "was N" mark once changed, and a small picture of what the number means — and a dark save bar
- * that appears with the first change.
+ * Settings › General Settings: the four numbers every project works with. Each has − and + held to
+ * its limits, the value it had once it is changed, and one line saying what the number does — kept
+ * up to date as it is typed.
  *
- * Props-only: the page loads the stored values, checks and writes them (`onSave`) and decides
- * permissions, so this view can be rendered with fabricated data.
+ * Props only: the page loads the saved values and writes them (`onSave`), so this renders the same
+ * with made-up data in a browser probe.
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { BarChart3, Check, Clock, Loader2, Minus, Percent, Plus, Settings2, Truck, type LucideIcon } from "lucide-react";
-import { useBackNavigation } from "@/hooks/use-back-navigation";
-import { HERO_PRIMARY_BUTTON, HeroBand } from "@/components/project-management/hero-band";
-import { DprGradientChip, DprReportCallout } from "@/components/project-management/dpr/reports-parts";
+import { Clock, Minus, Percent, Plus, Ruler, Truck, type LucideIcon } from "lucide-react";
+import { SettingsFieldError, focusSettingsField } from "@/components/project-management/settings-form-kit";
+import { SettingsLeaveGuard, SettingsSaveBar } from "@/components/project-management/settings-unsaved";
+import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { InfoTip } from "@/components/shared/info-tip";
+import { SectionHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  GENERAL_LIMITS,
+  STANDARD_GENERAL_SETTINGS,
+  checkGeneralDraft,
+  generalDraft,
+  parseGeneralSetting,
+  stepGeneralSetting,
+  type GeneralSettingKey,
+  type GeneralSettingsDraft,
+  type GeneralSettingsValues,
+} from "@/lib/project-management-settings-general";
 import { cn } from "@/lib/utils";
 
-export interface GeneralSettingsValues {
-  variationTolerancePct: number;
-  plausibilityLimitPct: number;
-  leadTimeDays: number;
-  stallDays: number;
-}
+/** Saved, or why not. */
+export type GeneralSaveResult = { saved: true } | { saved: false; message: string };
 
-export interface GeneralSettingsViewProps {
-  /** What is stored (or the built-in defaults, before anything is saved). */
-  saved: GeneralSettingsValues;
-  canEdit: boolean;
-  /** Writes the values; resolves true when they saved. */
-  onSave: (values: GeneralSettingsValues) => Promise<boolean>;
-}
+const show = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 3 });
+const days = (value: number) => `${show(value)} ${value === 1 ? "day" : "days"}`;
 
-type Key = keyof GeneralSettingsValues;
+const TIP_LINK = "font-semibold text-violet-700 underline underline-offset-2";
 
-interface SettingDef {
-  key: Key;
+interface SettingText {
+  key: GeneralSettingKey;
   title: string;
-  body: (colour: string) => ReactNode;
-  label: string;
-  unit: string;
-  min: number;
-  max?: number;
-  step: number;
-  /** Message for a value outside the limits. */
-  rangeMessage: string;
   icon: LucideIcon;
-  colours: readonly [string, string];
+  /** "5%", "45 days". */
+  withUnit: (value: number) => string;
+  unit: string;
+  info: ReactNode;
+  /** What the number does, with the number in it. */
+  effect: (value: number) => string;
+  /** Said when what is typed cannot be saved. */
+  problem: string;
 }
 
-const inlineLink = (href: string, text: string, colour: string) => (
-  <Link
-    href={href}
-    className="font-bold underline underline-offset-2"
-    style={{ color: colour, textDecorationColor: colour }}
-  >
-    {text}
-  </Link>
-);
-
-/** The page's four defaults, with the limits its save checks hold them to. */
-const SETTINGS: readonly SettingDef[] = [
+const GROUPS: ReadonlyArray<{ title: string; settings: readonly SettingText[] }> = [
   {
-    key: "variationTolerancePct",
-    title: "Variation Order Tolerance",
-    body: (colour) => (
-      <>
-        When a surveyed or required quantity exceeds a BOQ item&apos;s stated quantity by more than this
-        percentage, it can&apos;t be indented, ordered, or billed until an approved{" "}
-        {inlineLink("/project-management/boq/variation-orders", "variation order", colour)} covers the excess.
-      </>
-    ),
-    label: "Tolerance",
-    unit: "%",
-    min: 0,
-    max: 100,
-    step: 0.5,
-    rangeMessage: "Enter a tolerance between 0 and 100.",
-    icon: Percent,
-    colours: ["#fda4af", "#e11d48"],
+    title: "Quantities",
+    settings: [
+      {
+        key: "variationTolerancePct",
+        title: "Variation order tolerance",
+        icon: Percent,
+        unit: "%",
+        withUnit: (value) => `${show(value)}%`,
+        info: (
+          <>
+            How far a quantity may go above the BOQ before it needs an approved{" "}
+            <Link href="/project-management/boq/variation-orders" className={TIP_LINK}>
+              variation order
+            </Link>
+            . Without one, the rest cannot be indented, ordered or billed.
+          </>
+        ),
+        effect: (value) => `For a BOQ quantity of 100, up to ${show(100 + value)} needs no variation order.`,
+        problem: "Enter a number from 0 to 100.",
+      },
+      {
+        key: "plausibilityLimitPct",
+        title: "Survey plausibility limit",
+        icon: Ruler,
+        unit: "%",
+        withUnit: (value) => `${show(value)}%`,
+        info: "A surveyed quantity further from the BOQ than this is taken for a measuring mistake, not a real variation: it has to be surveyed again before it can be approved.",
+        effect: (value) =>
+          value < 100
+            ? `For a BOQ quantity of 100, a survey above ${show(100 + value)} or below ${show(100 - value)} has to be done again.`
+            : `For a BOQ quantity of 100, a survey above ${show(100 + value)} has to be done again.`,
+        problem: "Enter 1 or more.",
+      },
+    ],
   },
   {
-    key: "plausibilityLimitPct",
-    title: "Survey Plausibility Limit",
-    body: () => (
-      <>
-        A surveyed quantity deviating from the BOQ by more than this percentage is treated as a likely
-        measurement error rather than a real variation — it&apos;s blocked pending re-survey instead of being
-        approved.
-      </>
-    ),
-    label: "Plausibility Limit",
-    unit: "%",
-    min: 1,
-    step: 10,
-    rangeMessage: "Enter a plausibility limit of 1 or more.",
-    icon: BarChart3,
-    colours: ["#c4b5fd", "#7c3aed"],
-  },
-  {
-    key: "leadTimeDays",
-    title: "Procurement Lead Time",
-    body: (colour) => (
-      <>
-        Default total lead time (RFQ → quotes → PO → manufacturing → inspection → dispatch → transit) used by
-        the {inlineLink("/project-management/requirement-planner", "Requirement Planner", colour)} to
-        back-calculate each BOQ line&apos;s indent-by date from its required-at-site date.
-      </>
-    ),
-    label: "Lead Time",
-    unit: "days",
-    min: 0,
-    step: 1,
-    rangeMessage: "Enter a lead time of 0 days or more.",
-    icon: Truck,
-    colours: ["#7dd3fc", "#0284c7"],
-  },
-  {
-    key: "stallDays",
-    title: "Stall Threshold",
-    body: () => (
-      <>
-        How many days a waiting record (an RFQ sent, an inspection or MDCC requested, a DI issued, an MVAC with
-        the client) may age before the project control tower reports it as stalled.
-      </>
-    ),
-    label: "Stall Threshold",
-    unit: "days",
-    min: 1,
-    step: 1,
-    rangeMessage: "Enter a stall threshold of at least 1 day.",
-    icon: Clock,
-    colours: ["#fcd34d", "#d97706"],
+    title: "Time",
+    settings: [
+      {
+        key: "leadTimeDays",
+        title: "Procurement lead time",
+        icon: Truck,
+        unit: "days",
+        withUnit: days,
+        info: (
+          <>
+            From the RFQ to delivery at site: quotes, order, manufacturing, inspection, dispatch and transit. The{" "}
+            <Link href="/project-management/requirement-planner" className={TIP_LINK}>
+              Requirement Planner
+            </Link>{" "}
+            counts back this far from the day an item is needed at site.
+          </>
+        ),
+        effect: (value) =>
+          value === 0
+            ? "An item is to be indented on the day it is needed at site."
+            : `An item is to be indented ${days(value)} before it is needed at site.`,
+        problem: "Enter 0 or more.",
+      },
+      {
+        key: "stallDays",
+        title: "Stalled after",
+        icon: Clock,
+        unit: "days",
+        withUnit: days,
+        info: "How long something may wait before the project's reports call it stalled: an RFQ that was sent, an inspection or MDCC that was requested, a DI that was issued, an MVAC with the client.",
+        effect: (value) => `Reports show a record as stalled once it has waited ${days(value)}.`,
+        problem: "Enter 1 or more.",
+      },
+    ],
   },
 ];
 
-const KEYS = SETTINGS.map((setting) => setting.key);
-const fmt = (value: number) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(value);
+const ALL_SETTINGS = GROUPS.flatMap((group) => group.settings);
+const fieldId = (key: GeneralSettingKey) => `general-${key}`;
 
-/** "#e11d48" → "rgba(225, 29, 72, 0.1)": a tint without color-mix (Chrome 109). */
-const tint = (hex: string, alpha: number) => {
-  const n = Number.parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-};
-
-const readValue = (text: string, def: SettingDef): number | null => {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || value < def.min || (def.max !== undefined && value > def.max)) return null;
-  return value;
-};
+export interface GeneralSettingsViewProps {
+  saved: GeneralSettingsValues;
+  canEdit: boolean;
+  /** Writes the changed settings, given every value as it should be. */
+  onSave: (values: GeneralSettingsValues, changed: readonly GeneralSettingKey[]) => Promise<GeneralSaveResult>;
+}
 
 export function GeneralSettingsView({ saved, canEdit, onSave }: GeneralSettingsViewProps) {
-  const back = useBackNavigation("/project-management/settings", { fallbackLabel: "Settings" });
-  const toDraft = (values: GeneralSettingsValues) =>
-    Object.fromEntries(KEYS.map((key) => [key, String(values[key])])) as Record<Key, string>;
-  const [draft, setDraft] = useState<Record<Key, string>>(() => toDraft(saved));
+  /** Only what was typed: everything else follows the saved values, also when those are read again. */
+  const [typed, setTyped] = useState<Partial<GeneralSettingsDraft>>({});
   const [isSaving, setIsSaving] = useState(false);
+  const [isAsking, setIsAsking] = useState(false);
+  const [failure, setFailure] = useState("");
 
-  const parsed = useMemo(
-    () => Object.fromEntries(SETTINGS.map((def) => [def.key, readValue(draft[def.key], def)])) as Record<Key, number | null>,
-    [draft],
-  );
-  const invalid = SETTINGS.filter((def) => parsed[def.key] === null).map((def) => def.key);
-  const changed = KEYS.filter((key) => parsed[key] === null || parsed[key] !== saved[key]);
-
-  const step = (def: SettingDef, direction: -1 | 1) => {
-    const current = parsed[def.key] ?? saved[def.key];
-    let next = Math.round((current + direction * def.step) * 1000) / 1000;
-    next = Math.max(def.min, def.max !== undefined ? Math.min(def.max, next) : next);
-    setDraft((previous) => ({ ...previous, [def.key]: String(next) }));
+  const draft: GeneralSettingsDraft = { ...generalDraft(saved), ...typed };
+  const { changed, wrong } = checkGeneralDraft(draft, saved);
+  const change = (key: GeneralSettingKey, text: string) => {
+    setFailure("");
+    setTyped((current) => ({ ...current, [key]: text }));
   };
+  const valueOf = (key: GeneralSettingKey) => parseGeneralSetting(key, draft[key]) ?? saved[key];
 
   const save = async () => {
-    if (invalid.length > 0) return;
+    setFailure("");
     setIsSaving(true);
-    try {
-      await onSave(
-        Object.fromEntries(KEYS.map((key) => [key, parsed[key] as number])) as unknown as GeneralSettingsValues,
-      );
-    } finally {
-      setIsSaving(false);
-    }
+    const values = Object.fromEntries(
+      ALL_SETTINGS.map(({ key }) => [key, changed.includes(key) ? valueOf(key) : saved[key]]),
+    ) as unknown as GeneralSettingsValues;
+    const result = await onSave(values, changed).catch(
+      (): GeneralSaveResult => ({ saved: false, message: "The settings could not be saved. Please try again." }),
+    );
+    setIsSaving(false);
+    if (result.saved) setTyped({});
+    else setFailure(result.message);
   };
 
   return (
-    <div className="space-y-4">
-      <HeroBand
-        back={back}
-        icon={Settings2}
-        crumbs={[
-          { label: "Project Management", href: "/project-management" },
-          { label: "Settings", href: "/project-management/settings" },
-        ]}
-        title="General Settings"
-        description="Module-wide defaults for Project Management."
-        band="slate"
-      />
+    <>
+      {canEdit ? null : (
+        <p className="text-sm text-muted-foreground">You can see these settings but not change them.</p>
+      )}
 
-      {!canEdit ? (
-        <DprReportCallout tone="info" title="You can read these settings but not change them.">
-          Ask for the Edit action on Project Management.Settings to change them.
-        </DprReportCallout>
-      ) : null}
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {SETTINGS.map((def) => {
-          const value = parsed[def.key];
-          const shown = value ?? saved[def.key];
-          const isChanged = value !== null && value !== saved[def.key];
-          const error = value === null ? def.rangeMessage : null;
-          const [from, to] = def.colours;
-          return (
-            <section
-              key={def.key}
-              className="relative min-w-0 overflow-hidden rounded-[22px] border border-border/60 bg-card p-5 shadow-sm"
-            >
-              <div
-                className="absolute inset-x-0 top-0 h-1"
-                style={{ backgroundImage: `linear-gradient(90deg, ${from}, ${to})` }}
-                aria-hidden="true"
-              />
-              <div className="flex items-start gap-3">
-                <DprGradientChip
-                  icon={def.icon}
-                  colours={def.colours}
-                  className="h-[42px] w-[42px] rounded-[14px] shadow-md"
-                  iconClassName="h-5 w-5"
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" inert={isSaving}>
+        {GROUPS.map((group) => (
+          <section
+            key={group.title}
+            aria-label={group.title}
+            className="min-w-0 rounded-2xl border border-border/60 bg-card p-4 shadow-sm sm:p-5"
+          >
+            <SectionHeader title={group.title} />
+            <div className="mt-1 divide-y divide-border/60">
+              {group.settings.map((setting) => (
+                <SettingRow
+                  key={setting.key}
+                  setting={setting}
+                  text={draft[setting.key]}
+                  value={valueOf(setting.key)}
+                  before={changed.includes(setting.key) ? saved[setting.key] : null}
+                  isWrong={wrong.includes(setting.key)}
+                  canEdit={canEdit}
+                  onChange={(text) => change(setting.key, text)}
                 />
-                <div className="min-w-0">
-                  <h3 className="text-[15px] font-extrabold">{def.title}</h3>
-                  <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">{def.body(to)}</p>
-                </div>
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <label htmlFor={`general-${def.key}`} className="w-full text-xs font-extrabold text-muted-foreground">
-                  {def.label} ({def.unit})
-                </label>
-                <span
-                  className={cn(
-                    "flex items-center overflow-hidden rounded-[14px] border-[1.5px] bg-background",
-                    error ? "border-rose-300" : "",
-                  )}
-                  style={error ? undefined : { borderColor: tint(to, 0.3) }}
-                >
-                  <button
-                    type="button"
-                    className="h-[42px] w-9 text-lg font-extrabold disabled:opacity-40"
-                    style={{ backgroundColor: tint(to, 0.08), color: to }}
-                    aria-label={`Decrease ${def.label}`}
-                    disabled={!canEdit || (value !== null && value <= def.min)}
-                    onClick={() => step(def, -1)}
-                  >
-                    <Minus className="mx-auto h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <input
-                    id={`general-${def.key}`}
-                    inputMode={def.step % 1 === 0 ? "numeric" : "decimal"}
-                    className="h-[42px] w-20 bg-transparent text-center text-xl font-extrabold tabular-nums outline-none disabled:text-muted-foreground"
-                    value={draft[def.key]}
-                    disabled={!canEdit}
-                    aria-invalid={error ? true : undefined}
-                    aria-describedby={error ? `general-${def.key}-error` : undefined}
-                    onChange={(event) => setDraft((previous) => ({ ...previous, [def.key]: event.target.value }))}
-                  />
-                  <button
-                    type="button"
-                    className="h-[42px] w-9 text-lg font-extrabold disabled:opacity-40"
-                    style={{ backgroundColor: tint(to, 0.08), color: to }}
-                    aria-label={`Increase ${def.label}`}
-                    disabled={!canEdit || (value !== null && def.max !== undefined && value >= def.max)}
-                    onClick={() => step(def, 1)}
-                  >
-                    <Plus className="mx-auto h-4 w-4" aria-hidden="true" />
-                  </button>
-                </span>
-                <span className="font-extrabold" style={{ color: to }}>
-                  {def.unit}
-                </span>
-                {isChanged ? (
-                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-800">
-                    was {fmt(saved[def.key])}
-                  </span>
-                ) : null}
-                {error ? (
-                  <p id={`general-${def.key}-error`} className="w-full text-[11.5px] font-bold text-destructive">
-                    {error}
-                  </p>
-                ) : null}
-              </div>
-
-              <SettingPicture settingKey={def.key} value={shown} colour={to} from={from} />
-            </section>
-          );
-        })}
+              ))}
+            </div>
+          </section>
+        ))}
       </div>
 
       {canEdit && changed.length > 0 ? (
-        <div
-          className="keep-light sticky bottom-3 z-10 flex flex-wrap items-center gap-2.5 rounded-2xl px-4 py-3 font-bold text-white shadow-xl"
-          style={{ backgroundColor: "#1e1b4b" }}
-        >
-          <span>
-            {changed.length} unsaved change{changed.length === 1 ? "" : "s"}
-            {invalid.length > 0 ? " — fix the highlighted value first" : ""}
-          </span>
-          <span className="flex-1" />
-          <Button
-            variant="outline"
-            className="rounded-xl border-white/40 bg-transparent font-extrabold text-white hover:bg-white/10 hover:text-white"
-            disabled={isSaving}
-            onClick={() => setDraft(toDraft(saved))}
-          >
-            Discard
-          </Button>
-          <Button className={HERO_PRIMARY_BUTTON} disabled={isSaving || invalid.length > 0} onClick={() => void save()}>
-            {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}
-            Save settings
-          </Button>
-        </div>
+        <SettingsSaveBar
+          summary={
+            failure ? (
+              <SettingsFieldError>{failure}</SettingsFieldError>
+            ) : wrong.length ? (
+              `Correct the marked ${wrong.length === 1 ? "setting" : "settings"} first`
+            ) : (
+              `${changed.length} ${changed.length === 1 ? "setting" : "settings"} changed`
+            )
+          }
+          isSaving={isSaving}
+          saveLabel="Save settings"
+          onDiscard={() => {
+            setFailure("");
+            setTyped({});
+          }}
+          onSave={() => {
+            if (wrong.length) focusSettingsField(fieldId(wrong[0]));
+            else setIsAsking(true);
+          }}
+        />
       ) : null}
-    </div>
+
+      <ConfirmDialog
+        open={isAsking}
+        onOpenChange={setIsAsking}
+        title="Change this for every project?"
+        description="Every project in Project Management works with these settings from now on."
+        confirmLabel="Save settings"
+        cancelLabel="Go back"
+        onConfirm={() => {
+          void save();
+        }}
+      >
+        <ul className="space-y-1.5 rounded-xl border border-border/60 bg-muted/40 p-3 text-sm">
+          {ALL_SETTINGS.filter(({ key }) => changed.includes(key)).map(({ key, title, withUnit }) => (
+            <li key={key} className="flex flex-wrap items-baseline justify-between gap-x-3">
+              <span>{title}</span>
+              <span className="tabular-nums">
+                {withUnit(saved[key])} <span aria-hidden="true">→</span>
+                <span className="sr-only"> becomes </span> <b>{withUnit(valueOf(key))}</b>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </ConfirmDialog>
+      <SettingsLeaveGuard when={canEdit && changed.length > 0} />
+    </>
   );
 }
 
-/** What the number means, drawn: the tolerance band, the re-survey bounds, the lead-time chain, the stall clock. */
-function SettingPicture({
-  settingKey,
+function SettingRow({
+  setting,
+  text,
   value,
-  colour,
-  from,
+  before,
+  isWrong,
+  canEdit,
+  onChange,
 }: {
-  settingKey: Key;
+  setting: SettingText;
+  text: string;
   value: number;
-  colour: string;
-  from: string;
+  /** The saved value, once this one differs from it. */
+  before: number | null;
+  isWrong: boolean;
+  canEdit: boolean;
+  onChange: (text: string) => void;
 }) {
-  const chip = (text: string) => (
-    <span
-      key={text}
-      className="rounded-full px-2.5 py-0.5 text-[11px] font-extrabold"
-      style={{ backgroundColor: tint(colour, 0.1), color: colour }}
-    >
-      {text}
-    </span>
-  );
-  const caption = "mt-1 flex justify-between gap-3 text-[11px] font-bold text-muted-foreground";
+  const { key, title, icon: Icon, unit, withUnit, info, effect, problem } = setting;
+  const { min, max = Number.POSITIVE_INFINITY } = GENERAL_LIMITS[key];
+  const id = fieldId(key);
+  const name = title.toLowerCase();
+  const standard = STANDARD_GENERAL_SETTINGS[key];
 
-  if (settingKey === "variationTolerancePct") {
-    // 0 … BOQ 100 … BOQ + tolerance: the first part is the BOQ, the striped part the tolerance.
-    const boqShare = 100 / (1 + value / 100);
-    return (
-      <div className="mt-3">
-        <div className="relative h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label={`BOQ quantity 100, blocked above ${fmt(100 + value)}`}>
-          <i
-            className="absolute inset-y-0 left-0 rounded-full"
-            style={{ width: `${boqShare}%`, backgroundImage: `linear-gradient(90deg, ${from}, ${colour})` }}
-          />
-          <i
-            className="absolute inset-y-0"
-            style={{
-              left: `${boqShare}%`,
-              width: `${100 - boqShare}%`,
-              backgroundImage: `repeating-linear-gradient(45deg, ${tint(colour, 0.35)}, ${tint(colour, 0.35)} 4px, ${tint(colour, 0.12)} 4px, ${tint(colour, 0.12)} 8px)`,
-            }}
-          />
-        </div>
-        <div className={caption}>
-          <span>BOQ qty 100</span>
-          <span>Blocked above {fmt(100 + value)}</span>
-        </div>
-      </div>
-    );
-  }
-  if (settingKey === "plausibilityLimitPct") {
-    return (
-      <p className="mt-3 text-[11px] font-bold text-muted-foreground">
-        BOQ 100 → a survey above{" "}
-        <b className="font-extrabold" style={{ color: colour }}>
-          {fmt(100 + value)}
-        </b>
-        {value < 100 ? (
-          <>
-            {" "}
-            or below{" "}
-            <b className="font-extrabold" style={{ color: colour }}>
-              {fmt(100 - value)}
-            </b>
-          </>
-        ) : null}{" "}
-        is sent back for re-survey
-      </p>
-    );
-  }
-  if (settingKey === "leadTimeDays") {
-    const steps = ["RFQ", "quotes", "PO", "manufacturing", "inspection", "dispatch", "transit"];
-    return (
-      <div className="mt-3">
-        <div className="flex flex-wrap items-center gap-1">
-          {steps.map((step, index) => (
-            <span key={step} className="flex items-center gap-1">
-              {index > 0 ? (
-                <span className="text-[11px] font-extrabold text-muted-foreground" aria-hidden="true">
-                  →
-                </span>
-              ) : null}
-              {chip(step)}
-            </span>
-          ))}
-        </div>
-        <p className="mt-2 text-[11px] font-bold text-muted-foreground">
-          Needed at site on day 0 → indent by day −{fmt(value)}
-        </p>
-      </div>
-    );
-  }
   return (
-    <div className="mt-3">
-      <div className="flex flex-wrap gap-1">
-        {["RFQ sent", "Inspection / MDCC requested", "DI issued", "MVAC with client"].map(chip)}
+    <div className="flex flex-col gap-3 py-4 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-5">
+      <div className="flex min-w-0 items-start gap-3">
+        <span
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-700"
+          aria-hidden="true"
+        >
+          <Icon className="h-4 w-4" />
+        </span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-1.5">
+            <Label htmlFor={id} className="py-1 text-sm font-semibold">
+              {title}
+            </Label>
+            <InfoTip label={`About ${name}`} className="-m-2 h-9 w-9">
+              {info}
+              <span className="mt-2 block">The standard value is {withUnit(standard)}.</span>
+            </InfoTip>
+            {before !== null ? (
+              <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                was {withUnit(before)}
+              </span>
+            ) : null}
+          </div>
+          <div id={`${id}-message`} className="text-xs text-muted-foreground">
+            {isWrong ? <SettingsFieldError>{problem}</SettingsFieldError> : effect(value)}
+          </div>
+        </div>
       </div>
-      <p className="mt-2 text-[11px] font-bold text-muted-foreground">
-        Flagged as stalled after {fmt(value)} day{value === 1 ? "" : "s"} waiting
-      </p>
+
+      <div className="flex shrink-0 items-center gap-1.5 max-sm:pl-12">
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={`Less ${name}`}
+          disabled={!canEdit || value <= min}
+          onClick={() => onChange(String(stepGeneralSetting(key, value, -1)))}
+        >
+          <Minus className="h-4 w-4" aria-hidden="true" />
+        </Button>
+        <Input
+          id={id}
+          inputMode="decimal"
+          autoComplete="off"
+          value={text}
+          disabled={!canEdit}
+          aria-invalid={isWrong || undefined}
+          aria-describedby={`${id}-message`}
+          className={cn(
+            "w-20 text-center text-base font-semibold tabular-nums",
+            isWrong && "border-rose-500 focus-visible:ring-rose-500",
+          )}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={`More ${name}`}
+          disabled={!canEdit || value >= max}
+          onClick={() => onChange(String(stepGeneralSetting(key, value, 1)))}
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+        </Button>
+        <span className="w-9 pl-1 text-sm text-muted-foreground">{unit}</span>
+      </div>
     </div>
   );
 }

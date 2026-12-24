@@ -25,6 +25,7 @@
  * Pure (no Firebase, no React) so every rule here is unit-testable with `node --test`.
  */
 
+import { storedIndentLines } from "./project-management-indent-workflow.ts";
 import type { SupplyLedgerStage } from "./project-management-supply-ledger.ts";
 
 /* ── The chain ──────────────────────────────────────────────────────────────────────────────── */
@@ -62,6 +63,20 @@ export const SUPPLY_GATE_OWNER: Record<SupplyChainGate, string> = {
   mvac: "Client",
 };
 
+/** A gate as the step it is, for saying what waits there: "waiting at MDCC". */
+export const SUPPLY_GATE_NAMES: Record<SupplyChainGate, string> = {
+  ordered: "Purchase order",
+  mc: "Manufacturing clearance",
+  inspection: "Inspection",
+  mdcc: "MDCC",
+  di: "Dispatch",
+  grn: "GRN",
+  mvac: "MVAC",
+};
+
+/** A document undecided for this many days is flagged, and for twice as many it is critical. */
+export const SUPPLY_STALLED_DAYS = 21;
+
 /* ── Inputs ─────────────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -69,7 +84,8 @@ export const SUPPLY_GATE_OWNER: Record<SupplyChainGate, string> = {
  *
  * Deliberately a flat shape rather than the four workspace types: the caller already holds those
  * and knows how to read them, and keeping this module ignorant of them is what makes it testable
- * without Firebase. `buildSupplyChainLines` in the reports screen does the flattening.
+ * without Firebase. `buildSupplyChainLines` (project-management-supply-chain-lines.ts) does the
+ * flattening.
  */
 export interface SupplyChainLine {
   poId: string;
@@ -86,6 +102,11 @@ export interface SupplyChainLine {
   orderedQty: number;
   /** Quantity cancelled against the line — never reaches any gate. */
   cancelledQty?: number;
+  /**
+   * The BOQ marks the item as needing no inspection, so it goes from manufacturing clearance straight
+   * to dispatch. Inspection and MDCC never see it, and it is not waiting there.
+   */
+  directPath?: boolean;
   /** Σ accepted at each gate. Absent (not zero) where the gate has recorded nothing. */
   acceptedQtyByGate: Partial<Record<SupplyChainGate, number>>;
   /** Σ presented-but-undecided at each gate: work in progress sitting with someone. */
@@ -157,6 +178,40 @@ export function percentile(values: number[], p: number): number | null {
   return round(sorted[index], 1);
 }
 
+/**
+ * The gate a line's quantity comes from on its way to this one, or null when the line does not pass
+ * this one at all.
+ */
+export function supplyGateAbove(
+  line: Pick<SupplyChainLine, "directPath">,
+  gate: SupplyChainGate,
+): SupplyChainGate | null {
+  if (line.directPath) {
+    if (gate === "inspection" || gate === "mdcc") return null;
+    if (gate === "di") return "mc";
+  }
+  const position = SUPPLY_CHAIN_GATES.indexOf(gate);
+  return position > 0 ? SUPPLY_CHAIN_GATES[position - 1] : null;
+}
+
+/** What has come through a gate: what it accepted or, at the order itself, what was not cancelled. */
+const qtyThrough = (line: SupplyChainLine, gate: SupplyChainGate): number =>
+  gate === "ordered"
+    ? Math.max(0, num(line.orderedQty) - num(line.cancelledQty))
+    : num(line.acceptedQtyByGate[gate]);
+
+/** What has come through the gate above and not through this one yet. */
+export function supplyWaitingQty(line: SupplyChainLine, gate: SupplyChainGate): number {
+  const above = supplyGateAbove(line, gate);
+  return above ? round(Math.max(0, qtyThrough(line, above) - qtyThrough(line, gate))) : 0;
+}
+
+/** The order's completion date has passed, and nothing of what it still asks for has been received. */
+export const isSupplyLineOverdue = (line: SupplyChainLine, today: Date): boolean =>
+  (daysSince(line.poEndDate, today) ?? 0) > 0 &&
+  qtyThrough(line, "ordered") > 0 &&
+  num(line.acceptedQtyByGate.grn) <= 0;
+
 /* ── 1. Pipeline funnel ─────────────────────────────────────────────────────────────────────── */
 
 export interface SupplyFunnelStage {
@@ -191,22 +246,26 @@ export function buildSupplyFunnel(lines: SupplyChainLine[]): SupplyFunnelStage[]
     0,
   );
 
-  let previousValue = orderedValue;
   return SUPPLY_CHAIN_GATES.map((gate) => {
     let value = 0;
+    let handedDownValue = 0;
+    let passedOnValue = 0;
     let inFlightValue = 0;
     let rejectedValue = 0;
     let lineCount = 0;
 
     for (const line of lines) {
       const rate = num(line.rate);
-      const accepted =
-        gate === "ordered"
-          ? Math.max(0, num(line.orderedQty) - num(line.cancelledQty))
-          : num(line.acceptedQtyByGate[gate]);
+      const accepted = qtyThrough(line, gate);
       if (accepted > 0) {
         value += accepted * rate;
         lineCount += 1;
+      }
+      // Only a line that passes this gate can be held up at it.
+      const above = supplyGateAbove(line, gate);
+      if (above) {
+        handedDownValue += qtyThrough(line, above) * rate;
+        passedOnValue += accepted * rate;
       }
       inFlightValue += num(line.inFlightQtyByGate?.[gate]) * rate;
       rejectedValue += num(line.rejectedQtyByGate?.[gate]) * rate;
@@ -219,11 +278,10 @@ export function buildSupplyFunnel(lines: SupplyChainLine[]): SupplyFunnelStage[]
       lineCount,
       value: round(value, 2),
       pctOfOrdered: orderedValue > 0 ? Math.round((value / orderedValue) * 100) : 0,
-      leakedValue: round(Math.max(0, previousValue - value), 2),
+      leakedValue: round(Math.max(0, handedDownValue - passedOnValue), 2),
       inFlightValue: round(inFlightValue, 2),
       rejectedValue: round(rejectedValue, 2),
     };
-    previousValue = value;
     return stage;
   });
 }
@@ -274,8 +332,7 @@ export function buildSupplyDemand(
   const indentedQtyByBoqItem = new Map<string, number>();
   for (const indent of indents) {
     if (["Rejected", "Cancelled"].includes(String(indent.status ?? ""))) continue;
-    const items = Array.isArray(indent.items) ? (indent.items as DemandRecord[]) : [];
-    for (const item of items) {
+    for (const item of storedIndentLines(indent)) {
       const boqItemId = String(item.boqItemId ?? "");
       // Only lines that belong to the supply scope; an indent may span scopes.
       if (!boqItemId || !rateByBoqItemId.has(boqItemId)) continue;
@@ -362,6 +419,8 @@ export interface SupplyBottleneck {
   stuckValue: number;
   /** Of that, the part already presented and sitting undecided with the owner. */
   inFlightValue: number;
+  /** The rest: on no document yet, so it waits for SEL to raise one and not for the owner. */
+  unraisedValue: number;
   /** Days since the oldest open document at this gate. */
   oldestDays: number | null;
   /** Σ value × days waiting ÷ value — how long a rupee waits here on average. */
@@ -381,10 +440,10 @@ export function buildSupplyBottlenecks(
 ): SupplyBottleneck[] {
   const gates = SUPPLY_CHAIN_GATES.filter((gate) => gate !== "ordered");
 
-  return gates.map((gate, index) => {
-    const upstream = SUPPLY_CHAIN_GATES[SUPPLY_CHAIN_GATES.indexOf(gate) - 1];
+  return gates.map((gate) => {
     let stuckValue = 0;
     let inFlightValue = 0;
+    let unraisedValue = 0;
     let stuckLineCount = 0;
     let oldestDays: number | null = null;
     let weightedAge = 0;
@@ -392,24 +451,22 @@ export function buildSupplyBottlenecks(
 
     for (const line of lines) {
       const rate = num(line.rate);
-      const upstreamQty =
-        upstream === "ordered"
-          ? Math.max(0, num(line.orderedQty) - num(line.cancelledQty))
-          : num(line.acceptedQtyByGate[upstream]);
-      const acceptedHere = num(line.acceptedQtyByGate[gate]);
-      const pending = Math.max(0, upstreamQty - acceptedHere);
-      if (pending <= 0) continue;
+      const above = supplyGateAbove(line, gate);
+      const pending = supplyWaitingQty(line, gate);
+      if (!above || pending <= 0) continue;
 
       const pendingValue = pending * rate;
       stuckValue += pendingValue;
       stuckLineCount += 1;
-      inFlightValue += num(line.inFlightQtyByGate?.[gate]) * rate;
+      const presented = num(line.inFlightQtyByGate?.[gate]);
+      inFlightValue += presented * rate;
+      unraisedValue += Math.max(0, pending - presented) * rate;
 
       // Age from the oldest open document here, falling back to when the upstream gate passed the
       // work down — a line nobody has even raised a document for is still waiting, and from then.
       const since =
         daysSince(line.oldestOpenDateByGate?.[gate], today) ??
-        daysSince(line.firstAcceptedDateByGate?.[upstream], today);
+        daysSince(above === "ordered" ? line.poDate : line.firstAcceptedDateByGate?.[above], today);
       if (since != null && since >= 0) {
         if (oldestDays == null || since > oldestDays) oldestDays = since;
         weightedAge += since * pendingValue;
@@ -417,7 +474,6 @@ export function buildSupplyBottlenecks(
       }
     }
 
-    void index;
     return {
       gate,
       label: SUPPLY_GATE_LABELS[gate],
@@ -425,6 +481,7 @@ export function buildSupplyBottlenecks(
       stuckLineCount,
       stuckValue: round(stuckValue, 2),
       inFlightValue: round(inFlightValue, 2),
+      unraisedValue: round(unraisedValue, 2),
       oldestDays,
       valueWeightedAgeDays: weightedBase > 0 ? round(weightedAge / weightedBase, 1) : null,
     };
@@ -453,16 +510,22 @@ export interface SupplyCycleTime {
  * as "still running" — an unfinished step has no duration yet, and pretending otherwise is how a
  * cycle-time chart ends up reassuring and wrong. What is still running shows in the bottleneck
  * report above instead, which is the honest split.
+ *
+ * A line that needs no inspection goes from clearance straight to dispatch. That is a step of its
+ * own, listed only when there are such lines.
  */
 export function buildSupplyCycleTimes(lines: SupplyChainLine[]): SupplyCycleTime[] {
   const steps: Array<[SupplyChainGate, SupplyChainGate]> = [];
   for (let index = 1; index < SUPPLY_CHAIN_GATES.length; index += 1) {
-    steps.push([SUPPLY_CHAIN_GATES[index - 1], SUPPLY_CHAIN_GATES[index]]);
+    const gate = SUPPLY_CHAIN_GATES[index];
+    steps.push([SUPPLY_CHAIN_GATES[index - 1], gate]);
+    if (gate === "di" && lines.some((line) => line.directPath)) steps.push(["mc", gate]);
   }
 
   return steps.map(([from, to]) => {
     const durations: number[] = [];
     for (const line of lines) {
+      if (supplyGateAbove(line, to) !== from) continue;
       const fromDate =
         from === "ordered" ? line.poDate : line.firstAcceptedDateByGate?.[from];
       const toDate = line.firstAcceptedDateByGate?.[to];
@@ -505,14 +568,28 @@ export interface SupplyVendorScore {
   /** Value bounced at inspection or GRN, as a share of what the vendor presented. */
   rejectionPct: number;
   rejectedValue: number;
+  /** Value put to inspection and GRN and decided there. Zero means there is no share to speak of. */
+  presentedValue: number;
   /** Median days from PO to material received at site. */
   medianLeadDays: number | null;
   /** Lines past their PO completion date with nothing received. */
   overdueLineCount: number;
-  shortQty: number;
-  damagedQty: number;
+  /** Lines received short, and lines received damaged: their quantities are in different units. */
+  shortLineCount: number;
+  damagedLineCount: number;
   blockingObservationCount: number;
 }
+
+const NO_VENDOR = "—";
+
+/** Whose line it is, by id, so a vendor renamed since is still one vendor. */
+export const supplyVendorKey = (line: Pick<SupplyChainLine, "vendorId" | "vendorName">): string =>
+  line.vendorId || line.vendorName || NO_VENDOR;
+
+/** What a vendor is called in a list: its name on any of its lines. */
+export const supplyVendorName = (key: string, lines: readonly SupplyChainLine[]): string =>
+  lines.find((line) => line.vendorName)?.vendorName ||
+  (key === NO_VENDOR ? "No vendor named" : key);
 
 /**
  * Vendor performance on the three things that actually matter: did they deliver, was it right
@@ -528,7 +605,7 @@ export function buildSupplyVendorScores(
 ): SupplyVendorScore[] {
   const byVendor = new Map<string, SupplyChainLine[]>();
   for (const line of lines) {
-    const key = line.vendorId || line.vendorName || "—";
+    const key = supplyVendorKey(line);
     const list = byVendor.get(key) ?? [];
     list.push(line);
     byVendor.set(key, list);
@@ -541,8 +618,8 @@ export function buildSupplyVendorScores(
     let rejectedValue = 0;
     let presentedValue = 0;
     let overdueLineCount = 0;
-    let shortQty = 0;
-    let damagedQty = 0;
+    let shortLineCount = 0;
+    let damagedLineCount = 0;
     let blockingObservationCount = 0;
     const leadTimes: number[] = [];
 
@@ -558,32 +635,30 @@ export function buildSupplyVendorScores(
         presentedValue += num(line.acceptedQtyByGate[gate]) * rate + rejected;
       }
 
-      shortQty += num(line.shortQty);
-      damagedQty += num(line.damagedQty);
+      if (num(line.shortQty) > 0) shortLineCount += 1;
+      if (num(line.damagedQty) > 0) damagedLineCount += 1;
       blockingObservationCount += num(line.blockingObservationCount);
 
       const lead = daysBetween(line.poDate, line.firstAcceptedDateByGate?.grn);
       if (lead != null && lead >= 0) leadTimes.push(lead);
 
-      const overdueBy = daysSince(line.poEndDate, today);
-      if (overdueBy != null && overdueBy > 0 && num(line.acceptedQtyByGate.grn) <= 0) {
-        overdueLineCount += 1;
-      }
+      if (isSupplyLineOverdue(line, today)) overdueLineCount += 1;
     }
 
     scores.push({
       vendorId: key,
-      vendorName: vendorLines[0]?.vendorName || key,
+      vendorName: supplyVendorName(key, vendorLines),
       lineCount: vendorLines.length,
       orderedValue: round(orderedValue, 2),
       deliveredValue: round(deliveredValue, 2),
       deliveredPct: orderedValue > 0 ? Math.round((deliveredValue / orderedValue) * 100) : 0,
       rejectedValue: round(rejectedValue, 2),
+      presentedValue: round(presentedValue, 2),
       rejectionPct: presentedValue > 0 ? Math.round((rejectedValue / presentedValue) * 100) : 0,
       medianLeadDays: median(leadTimes),
       overdueLineCount,
-      shortQty: round(shortQty),
-      damagedQty: round(damagedQty),
+      shortLineCount,
+      damagedLineCount,
       blockingObservationCount,
     });
   }
@@ -601,10 +676,22 @@ export interface SupplyException {
   severity: SupplyExceptionSeverity;
   title: string;
   detail: string;
+  /** The order lines behind it, so they can be listed. */
+  lines: readonly SupplyChainLine[];
   lineCount: number;
   value: number;
   gate?: SupplyChainGate;
 }
+
+/** What waits for a decision at each gate, as its register calls it. */
+const GATE_DOCUMENTS: Record<Exclude<SupplyChainGate, "ordered">, string> = {
+  mc: "Manufacturing clearances",
+  inspection: "Inspection calls",
+  mdcc: "MDCCs",
+  di: "Dispatch instructions",
+  grn: "GRNs",
+  mvac: "MVACs",
+};
 
 /**
  * The list to work through this morning.
@@ -617,115 +704,110 @@ export function buildSupplyExceptions(
   options: { today?: Date; stalledDays?: number } = {},
 ): SupplyException[] {
   const today = options.today ?? new Date();
-  const stalledDays = Math.max(1, options.stalledDays ?? 21);
+  const stalledDays = Math.max(1, options.stalledDays ?? SUPPLY_STALLED_DAYS);
   const exceptions: SupplyException[] = [];
 
-  const add = (exception: SupplyException) => {
-    if (exception.lineCount > 0) exceptions.push(exception);
+  /** Adds one, unless there are no such lines. `qty` is the part of a line that it is about. */
+  const add = (
+    exception: Omit<SupplyException, "lineCount" | "value">,
+    qty: (line: SupplyChainLine) => number,
+  ) => {
+    if (!exception.lines.length) return;
+    const value = exception.lines.reduce((sum, line) => sum + qty(line) * num(line.rate), 0);
+    exceptions.push({ ...exception, lineCount: exception.lines.length, value: round(value, 2) });
   };
 
   // Overdue: the PO's own completion date has passed with nothing at site.
-  let overdueLines = 0;
-  let overdueValue = 0;
-  for (const line of lines) {
-    const overdueBy = daysSince(line.poEndDate, today);
-    if (overdueBy != null && overdueBy > 0 && num(line.acceptedQtyByGate.grn) <= 0) {
-      overdueLines += 1;
-      overdueValue +=
-        Math.max(0, num(line.orderedQty) - num(line.cancelledQty)) * num(line.rate);
-    }
-  }
-  add({
-    id: "po-overdue",
-    severity: "critical",
-    title: "Purchase orders past their completion date",
-    detail: "Nothing received at site against these lines, and the PO date has passed.",
-    lineCount: overdueLines,
-    value: round(overdueValue, 2),
-  });
+  add(
+    {
+      id: "po-overdue",
+      severity: "critical",
+      title: "Purchase orders past their completion date",
+      detail: "Nothing received at site against these lines, and the PO date has passed.",
+      lines: lines.filter((line) => isSupplyLineOverdue(line, today)),
+    },
+    (line) => qtyThrough(line, "ordered"),
+  );
 
   // Blocking observations: Critical/Major punch items that stop the chain moving.
-  const blocking = lines.filter((line) => num(line.blockingObservationCount) > 0);
-  add({
-    id: "blocking-observations",
-    severity: "critical",
-    title: "Open critical or major observations",
-    detail: "These block clearance and acceptance downstream until they are closed.",
-    lineCount: blocking.length,
-    value: round(
-      blocking.reduce(
-        (sum, line) => sum + num(line.acceptedQtyByGate.inspection) * num(line.rate),
-        0,
-      ),
-      2,
-    ),
-  });
+  add(
+    {
+      id: "blocking-observations",
+      severity: "critical",
+      title: "Open critical or major observations",
+      detail: "Raised when an outcome was recorded, and not closed since. On an MVAC they hold back billing.",
+      lines: lines.filter((line) => num(line.blockingObservationCount) > 0),
+    },
+    (line) => qtyThrough(line, line.directPath ? "mc" : "inspection"),
+  );
 
   // Stalled work, per gate: presented and undecided for longer than the threshold.
   for (const gate of SUPPLY_CHAIN_GATES) {
     if (gate === "ordered") continue;
-    let count = 0;
-    let value = 0;
-    let oldest = 0;
-    for (const line of lines) {
-      const age = daysSince(line.oldestOpenDateByGate?.[gate], today);
-      if (age == null || age < stalledDays) continue;
-      count += 1;
-      value += num(line.inFlightQtyByGate?.[gate]) * num(line.rate);
-      if (age > oldest) oldest = age;
-    }
-    add({
-      id: `stalled-${gate}`,
-      severity: oldest >= stalledDays * 2 ? "critical" : "warning",
-      title: `${SUPPLY_GATE_LABELS[gate]} sitting undecided`,
-      detail: `Waiting on ${SUPPLY_GATE_OWNER[gate]} for more than ${stalledDays} days — oldest ${oldest} days.`,
-      lineCount: count,
-      value: round(value, 2),
-      gate,
-    });
+    const waited = (line: SupplyChainLine) => daysSince(line.oldestOpenDateByGate?.[gate], today) ?? 0;
+    const stalled = lines.filter((line) => waited(line) >= stalledDays);
+    const oldest = stalled.reduce((most, line) => Math.max(most, waited(line)), 0);
+    add(
+      {
+        id: `stalled-${gate}`,
+        severity: oldest >= stalledDays * 2 ? "critical" : "warning",
+        title: `${GATE_DOCUMENTS[gate]} waiting ${stalledDays} days or more`,
+        detail: `Waiting on: ${SUPPLY_GATE_OWNER[gate]}. The oldest has waited ${oldest} days.`,
+        lines: stalled,
+        gate,
+      },
+      (line) => num(line.inFlightQtyByGate?.[gate]),
+    );
   }
 
   // Received with a discrepancy, which someone has to resolve with the vendor.
-  const discrepant = lines.filter((line) => num(line.shortQty) > 0 || num(line.damagedQty) > 0);
-  add({
-    id: "grn-discrepancy",
-    severity: "warning",
-    title: "Receipts with a shortage or damage",
-    detail: "Short or damaged quantity recorded at GRN, still to be settled with the vendor.",
-    lineCount: discrepant.length,
-    value: round(
-      discrepant.reduce(
-        (sum, line) => sum + (num(line.shortQty) + num(line.damagedQty)) * num(line.rate),
-        0,
-      ),
-      2,
-    ),
-  });
+  add(
+    {
+      id: "grn-discrepancy",
+      severity: "warning",
+      title: "Receipts with a shortage or damage",
+      detail: "Short or damaged quantity recorded at GRN, still to be settled with the vendor.",
+      lines: lines.filter((line) => num(line.shortQty) > 0 || num(line.damagedQty) > 0),
+    },
+    (line) => num(line.shortQty) + num(line.damagedQty),
+  );
 
   // Accepted by the client but never released for billing — money earned and not invoiced.
-  let unbilledLines = 0;
-  let unbilledValue = 0;
-  for (const line of lines) {
-    const accepted = num(line.acceptedQtyByGate.mvac);
-    if (accepted > 0 && num(line.blockingObservationCount) === 0) {
-      unbilledLines += 1;
-      unbilledValue += accepted * num(line.rate);
-    }
-  }
-  add({
-    id: "mvac-accepted",
-    severity: "warning",
-    title: "Client-accepted and ready to bill",
-    detail: "Material the client has signed for — confirm it has reached the billing hand-off.",
-    lineCount: unbilledLines,
-    value: round(unbilledValue, 2),
-  });
+  add(
+    {
+      id: "mvac-accepted",
+      severity: "warning",
+      title: "Client-accepted and ready to bill",
+      detail: "Material the client has signed for — confirm it has reached the billing hand-off.",
+      lines: lines.filter(
+        (line) => num(line.acceptedQtyByGate.mvac) > 0 && num(line.blockingObservationCount) === 0,
+      ),
+    },
+    (line) => num(line.acceptedQtyByGate.mvac),
+  );
 
   const order: Record<SupplyExceptionSeverity, number> = { critical: 0, warning: 1 };
   return exceptions.sort(
     (a, b) => order[a.severity] - order[b.severity] || b.value - a.value,
   );
 }
+
+/**
+ * The exceptions that still hold when some registers could not be read. Without the GRNs every order
+ * past its date looks undelivered, and without the observations every accepted line looks ready to
+ * bill. `unread` names the gates that are missing.
+ */
+export const trustedSupplyExceptions = (
+  exceptions: readonly SupplyException[],
+  unread: ReadonlySet<string>,
+): SupplyException[] =>
+  exceptions.filter((exception) => {
+    if (exception.id === "po-overdue") return !unread.has("grn");
+    if (exception.id === "mvac-accepted") {
+      return !["mdcc", "di", "grn", "mvac"].some((gate) => unread.has(gate));
+    }
+    return true;
+  });
 
 /* ── 6. Headline ────────────────────────────────────────────────────────────────────────────── */
 
@@ -758,7 +840,7 @@ export function buildSupplyHeadline(lines: SupplyChainLine[]): SupplyHeadline {
     const rate = num(line.rate);
     orderedValue += Math.max(0, num(line.orderedQty) - num(line.cancelledQty)) * rate;
     deliveredValue += num(line.acceptedQtyByGate.mvac) * rate;
-    vendors.add(line.vendorId || line.vendorName || "—");
+    if (line.vendorId || line.vendorName) vendors.add(line.vendorId || line.vendorName || "");
 
     for (const gate of SUPPLY_CHAIN_GATES) {
       if (gate === "ordered") continue;
