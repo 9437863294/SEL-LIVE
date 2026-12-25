@@ -26,7 +26,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useUiText } from '@/hooks/use-company-profile';
-import type { DailyRequisitionEntry, ExpenseRequest, Project } from '@/lib/types';
+import type { DailyRequisitionEntry, Department, ExpenseRequest, Project } from '@/lib/types';
 import { readChecklistPrintBatch } from '@/lib/checklist-print-batch';
 import {
   ChecklistSheet,
@@ -104,6 +104,8 @@ function ChecklistPrint() {
 
   const [entries, setEntries] = useState<DailyRequisitionEntry[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  /** Null where they were not read (the test page) or could not be: the checklist then prints without a department. */
+  const [departments, setDepartments] = useState<Department[] | null>(null);
   const [expenseRequests, setExpenseRequests] = useState<ExpenseRequest[]>([]);
   const [settings, setSettings] = useState<DRPrintSettings>(defaultPrintSettings);
   const [loadError, setLoadError] = useState('');
@@ -147,8 +149,9 @@ function ChecklistPrint() {
         // In the order they were chosen, not the order Firestore returned them.
         const order = new Map(ids.map((id, index) => [id, index]));
         found.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-        const [projectDocs, expenseDocs, settingsSnap] = await Promise.all([
+        const [projectDocs, departmentDocs, expenseDocs, settingsSnap] = await Promise.all([
           getDocsWhereIn<Project>('projects', documentId(), found.map((entry) => entry.projectId)),
+          getDocsWhereIn<Department>('departments', documentId(), found.map((entry) => entry.departmentId)).catch(() => null),
           getDocsWhereIn<ExpenseRequest>('expenseRequests', 'requestNo', found.map((entry) => entry.depNo)),
           // Printing Setup; without it the checklist prints as it always has.
           getDoc(doc(db, PRINT_SETTINGS_DOC.collection, PRINT_SETTINGS_DOC.doc)).catch(() => null),
@@ -157,6 +160,7 @@ function ChecklistPrint() {
         setSettings(resolvePrintSettings(settingsSnap?.exists() ? settingsSnap.data() : null));
         setEntries(found);
         setProjects(projectDocs);
+        setDepartments(departmentDocs);
         setExpenseRequests(expenseDocs);
         setLoadError(found.length ? '' : 'That requisition could not be found. It may have been deleted.');
       } catch (err) {
@@ -256,6 +260,7 @@ function ChecklistPrint() {
             <ChecklistSheet
               entry={entry}
               projectName={projects.find((p) => p.id === entry.projectId)?.projectName}
+              departmentName={departments ? (departments.find((d) => d.id === entry.departmentId)?.name ?? '') : undefined}
               expenseRequest={expenseFor(entry)}
               printedBy={user?.name || 'N/A'}
               printedAt={printedAt}

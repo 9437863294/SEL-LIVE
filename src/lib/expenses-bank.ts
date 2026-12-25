@@ -55,6 +55,11 @@ export interface ExpenseBankValue extends ExpenseBankDetails {
   employeeId: string;
   employeeNo: string;
   edited: boolean;
+  /**
+   * The party the account was entered for (`employeeNameKey`), '' when it was typed before a party
+   * was chosen. Never saved: it is how the form knows an account belongs to somebody else.
+   */
+  forParty: string;
 }
 
 export const EMPTY_BANK_VALUE: ExpenseBankValue = {
@@ -63,6 +68,7 @@ export const EMPTY_BANK_VALUE: ExpenseBankValue = {
   employeeId: '',
   employeeNo: '',
   edited: false,
+  forParty: '',
 };
 
 /** Four letters, a zero, six letters or digits: SBIN0001234. */
@@ -142,6 +148,61 @@ export function storedBankOf(raw: unknown): StoredExpenseBank | null {
       ? { employeeId: String(value.employeeId), employeeNo: String(value.employeeNo ?? ''), edited: Boolean(value.edited) }
       : {}),
   };
+}
+
+/** A saved request's account as the form edits it, held for the party on the request. */
+export function bankValueOf(raw: unknown, partyName: unknown): ExpenseBankValue {
+  const stored = storedBankOf(raw);
+  if (!stored) return EMPTY_BANK_VALUE;
+  return {
+    ...cleanBank(stored),
+    source: stored.source,
+    employeeId: stored.employeeId ?? '',
+    employeeNo: stored.employeeNo ?? '',
+    edited: stored.edited ?? false,
+    forParty: employeeNameKey(partyName),
+  };
+}
+
+/** Whether saving `next` would change what the request stores. */
+export function bankChanged(raw: unknown, next: StoredExpenseBank | null): boolean {
+  const before = storedBankOf(raw);
+  if (!before || !next) return !!before !== !!next;
+  return (
+    !sameBank(before, next) ||
+    before.source !== next.source ||
+    (before.employeeId ?? '') !== (next.employeeId ?? '') ||
+    (before.edited ?? false) !== (next.edited ?? false)
+  );
+}
+
+/** Whether the account on the form was entered for this party. True when there is no account. */
+export const bankIsForParty = (value: ExpenseBankValue, partyName: unknown): boolean =>
+  !hasBank(value) || value.forParty === employeeNameKey(partyName);
+
+/** The account on the form, and the one taken off it when the party changed. */
+export interface BankOnForm {
+  value: ExpenseBankValue;
+  /** Kept so it can be put back: by the button, or by choosing the first party again. */
+  setAside: ExpenseBankValue | null;
+}
+
+/**
+ * The bank section when the party is (or has become) `partyName`.
+ *
+ * An account belongs to the party it was entered for, so changing the party takes it off the form
+ * at once: before any lookup answers, and whether or not one ever does. It is set aside rather than
+ * lost; choosing the first party again brings it back. An account typed before any party was chosen
+ * is taken to be for the party then chosen.
+ */
+export function bankForParty(form: BankOnForm, partyName: unknown): BankOnForm {
+  const key = employeeNameKey(partyName);
+  const { value, setAside } = form;
+  const waiting = setAside && setAside.forParty === key ? setAside : null;
+  if (!hasBank(value)) return waiting ? { value: waiting, setAside: null } : form;
+  if (value.forParty === key) return form;
+  if (value.forParty === '') return { value: { ...value, forParty: key }, setAside };
+  return { value: waiting ?? EMPTY_BANK_VALUE, setAside: value };
 }
 
 /** The last four digits only — for logs and summaries, which have no need of the whole number. */

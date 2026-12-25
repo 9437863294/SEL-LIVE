@@ -39,6 +39,7 @@ import { amountInWords } from '@/lib/daily-requisition-print';
 import { db } from '@/lib/firebase';
 import { isIfsc, maskedAccount, storedBankOf } from '@/lib/expenses-bank';
 import { registrationLabel } from '@/lib/gst-registrations';
+import { figuresMoved } from '@/lib/daily-requisition-flow';
 import { isPaymentLocked } from '@/lib/requisition-progress';
 import {
   checkGstin,
@@ -400,6 +401,9 @@ function VerifyEntryForm({
         if (!VERIFIABLE_STATUSES.includes((current.status ?? '') as (typeof VERIFIABLE_STATUSES)[number])) {
           throw blocked(`${entry.receptionNo || 'This requisition'} is now "${current.status || 'Pending'}", so it was not verified. Refresh and try again.`);
         }
+        // The figures here were worked out from the gross and net it was opened with.
+        const moved = figuresMoved(entry, current);
+        if (moved) throw blocked(`${entry.receptionNo || 'This requisition'} was not verified: ${moved}. Open it again to verify the new figures.`);
         tx.update(requisitionRef, update);
       });
 

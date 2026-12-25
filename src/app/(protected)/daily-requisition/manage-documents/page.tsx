@@ -1,19 +1,31 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Upload, Files, ShieldAlert } from 'lucide-react';
 
-import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
 import { collection, getDocs, orderBy, query, doc, updateDoc, Timestamp } from 'firebase/firestore';
-import type { DailyRequisitionEntry, Project, User } from '@/lib/types';
+import type { DailyRequisitionEntry, Department, Project, User } from '@/lib/types';
 import { withDesignations } from '@/lib/people-directory-client';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthorization } from '@/hooks/useAuthorization';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  cardActions,
+  OpenRequisitionButton,
+  PINNED_CELL,
+  PINNED_HEAD,
+  QUEUE_ROW,
+  QUEUE_TABLE,
+  QueueTextCell,
+  RowActions,
+  type QueueAction,
+} from '@/components/daily-requisition/queue-list';
 import { RequisitionDocumentDialog } from '@/components/daily-requisition/RequisitionDocumentDialog';
 import { format } from 'date-fns';
 import { useAuth } from '@/components/auth/AuthProvider';
@@ -25,18 +37,22 @@ import {
   dailySurfaceCardClass,
 } from '@/components/daily-requisition/module-shell';
 import { formatINRCompact } from '@/lib/bill-tracking/money';
+import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 import { BtToolbar, ToolbarSearch, ToolbarSelect } from '@/components/bill-tracking/bt-toolbar';
+import { documentStatusOf } from '@/lib/daily-requisition-dashboard';
 import { DR_DATE_PRESETS, resolveDatePreset, type DRDatePreset } from '@/lib/daily-requisition-settings';
 import { useActivityLogger } from '@/hooks/useActivityLogger';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 
-type DocumentsTab = 'pending' | 'uploaded' | 'missing';
+// Loaded when a requisition is first opened: most visits only work the documents.
+const ViewDailyRequisitionDialog = dynamic(() => import('@/components/daily-requisition/ViewDailyRequisitionDialog'), {
+  ssr: false,
+});
 
-/** A row of the lists: tight and striped, like the module's other registers. A click opens its documents. */
-const STRIPED_ROW = 'cursor-pointer border-slate-100 even:bg-slate-50 hover:bg-emerald-50';
+type DocumentsTab = 'pending' | 'uploaded' | 'missing';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const formatCurrency = (amount: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount);
@@ -44,6 +60,7 @@ const formatCurrency = (amount: number) => new Intl.NumberFormat('en-IN', { styl
 type EnrichedDailyRequisitionEntry = DailyRequisitionEntry & {
   id: string;
   projectName: string;
+  departmentName: string;
   dateText?: string;
   /** Its date as a local yyyy-MM-dd, for the Period filter; '' without one. */
   dateKey?: string;
@@ -61,6 +78,8 @@ export default function ManageDocumentsPage() {
 
   const [requisitions, setRequisitions] = useState<EnrichedDailyRequisitionEntry[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   // The whole-page skeleton is for the first load only; a refresh after an action shows skeleton
   // rows inside the table, so the chosen tab and search stay on screen.
@@ -68,28 +87,38 @@ export default function ManageDocumentsPage() {
   const [activeTab, setActiveTab] = useState<DocumentsTab>('pending');
   const [searchTerm, setSearchTerm] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
   const [rangePreset, setRangePreset] = useState<DRDatePreset>('all');
   const [todayKey] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [selectedRequisition, setSelectedRequisition] = useState<DailyRequisitionEntry | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  /** The requisition whose full details are open. */
+  const [viewing, setViewing] = useState<EnrichedDailyRequisitionEntry | null>(null);
+  /** The requisition whose document status is being saved. */
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const isMobile = useIsMobile();
 
   const canViewPage = can('View', 'Daily Requisition.Manage Documents');
   const canUpload = can('Upload', 'Daily Requisition.Manage Documents');
   const canDownload = can('Download', 'Daily Requisition.Manage Documents');
   const canMarkMissing = can('Mark as Missing', 'Daily Requisition.Manage Documents');
-  const canMarkNotRequired = can('Mark as Not Required', 'Daily Requisition.Manage Documents');
+  // Granted under either name, as the Firestore rules accept it.
+  const canMarkNotRequired =
+    can('Not Required', 'Daily Requisition.Manage Documents') || can('Mark as Not Required', 'Daily Requisition.Manage Documents');
   const canMoveToPending = can('Move to Pending', 'Daily Requisition.Manage Documents');
 
   // Every state update here follows an await, so calling it from the effect below does not set
   // state synchronously inside the effect. `refreshRequisitions` is the one that shows the spinner.
   const fetchRequisitions = useCallback(async () => {
     try {
-      const [qSnap, usersSnap, projectsSnap] = await Promise.all([
+      const [qSnap, usersSnap, projectsSnap, departmentsSnap] = await Promise.all([
         getDocs(query(collection(db, 'dailyRequisitions'), orderBy('createdAt', 'desc'))),
         getDocs(collection(db, 'users')),
         getDocs(collection(db, 'projects')),
+        getDocs(collection(db, 'departments')),
       ]);
       const projectNames = new Map(projectsSnap.docs.map((d) => [d.id, (d.data() as Project).projectName || '']));
+      const departmentNames = new Map(departmentsSnap.docs.map((d) => [d.id, (d.data() as Department).name || '']));
 
       const entries: EnrichedDailyRequisitionEntry[] = qSnap.docs.map((d) => {
         const data = d.data() as Omit<DailyRequisitionEntry, 'id'> & {
@@ -98,10 +127,7 @@ export default function ManageDocumentsPage() {
           documentStatusUpdatedAt?: any;
         };
 
-        let documentStatus = data.documentStatus;
-        if (!documentStatus) {
-          documentStatus = data.attachments && data.attachments.length > 0 ? 'Uploaded' : 'Pending';
-        }
+        const documentStatus = documentStatusOf(data) as DailyRequisitionEntry['documentStatus'];
 
         const dateObj: Date | undefined = data.date?.toDate ? data.date.toDate() : undefined;
         const createdAtObj: Date | undefined = data.createdAt?.toDate ? data.createdAt.toDate() : undefined;
@@ -113,6 +139,7 @@ export default function ManageDocumentsPage() {
           ...(data as DailyRequisitionEntry),
           id: d.id,
           projectName: projectNames.get(data.projectId) || '',
+          departmentName: departmentNames.get(data.departmentId) || data.departmentId || 'Not recorded',
           documentStatus,
           dateText: dateObj ? format(dateObj, 'dd MMM, yyyy') : data.date ? String(data.date) : '',
           dateKey: dateObj ? format(dateObj, 'yyyy-MM-dd') : '',
@@ -123,6 +150,8 @@ export default function ManageDocumentsPage() {
       });
 
       setRequisitions(entries);
+      setProjects(projectsSnap.docs.map((d) => ({ ...d.data(), id: d.id }) as Project));
+      setDepartments(departmentsSnap.docs.map((d) => ({ ...d.data(), id: d.id }) as Department));
       setUsers(await withDesignations(usersSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() } as User))));
     } catch (error) {
       console.error('Error fetching requisitions:', error);
@@ -151,6 +180,15 @@ export default function ManageDocumentsPage() {
     [requisitions],
   );
 
+  /** Their departments, for the Department filter. */
+  const departmentOptions = useMemo(
+    () =>
+      [...new Map(requisitions.filter((req) => req.departmentId).map((req) => [req.departmentId, req.departmentName])).entries()]
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'en-IN')),
+    [requisitions],
+  );
+
   const { pendingUploads, uploadedList, missingList } = useMemo(() => {
     const pending: EnrichedDailyRequisitionEntry[] = [];
     const uploaded: EnrichedDailyRequisitionEntry[] = [];
@@ -165,12 +203,15 @@ export default function ManageDocumentsPage() {
       if (
         needle &&
         !(req.receptionNo || '').toLowerCase().includes(needle) &&
+        !(req.depNo || '').toLowerCase().includes(needle) &&
         !req.projectName.toLowerCase().includes(needle) &&
+        !req.departmentName.toLowerCase().includes(needle) &&
         !(req.partyName || '').toLowerCase().includes(needle)
       ) {
         return;
       }
       if (projectFilter && req.projectId !== projectFilter) return;
+      if (departmentFilter && req.departmentId !== departmentFilter) return;
       if (range && (!req.dateKey || req.dateKey < from || req.dateKey > to)) return;
       switch (req.documentStatus) {
         case 'Uploaded':
@@ -182,13 +223,16 @@ export default function ManageDocumentsPage() {
           break;
         case 'Pending':
         default:
-          pending.push(req);
+          // A cancelled requisition's documents are not waited for (as the dashboard counts them).
+          if (req.status !== 'Cancelled') pending.push(req);
           break;
       }
     });
+    // The longest waiting first; an undated one last.
+    pending.sort((a, b) => (a.dateKey || '9999').localeCompare(b.dateKey || '9999'));
     return { pendingUploads: pending, uploadedList: uploaded, missingList: missing };
-  }, [requisitions, searchTerm, projectFilter, rangePreset]);
-  const activeFilterCount = [searchTerm.trim(), projectFilter, rangePreset !== 'all'].filter(Boolean).length;
+  }, [requisitions, searchTerm, projectFilter, departmentFilter, rangePreset]);
+  const activeFilterCount = [searchTerm.trim(), projectFilter, departmentFilter, rangePreset !== 'all'].filter(Boolean).length;
 
   const openDialog = (req: DailyRequisitionEntry) => {
     setSelectedRequisition(req);
@@ -200,7 +244,9 @@ export default function ManageDocumentsPage() {
       toast({ title: 'Error', description: 'You must be logged in.', variant: 'destructive' });
       return;
     }
+    if (savingId) return;
     const before = requisitions.find((r) => r.id === id);
+    setSavingId(id);
     try {
       const reqRef = doc(db, 'dailyRequisitions', id);
       await updateDoc(reqRef, {
@@ -224,28 +270,75 @@ export default function ManageDocumentsPage() {
     } catch (error) {
       console.error('Error updating status:', error);
       toast({ title: 'Error', description: 'Failed to update status.', variant: 'destructive' });
+    } finally {
+      setSavingId(null);
     }
   };
 
-  const renderTable = (data: EnrichedDailyRequisitionEntry[], type: 'pending' | 'uploaded' | 'missing') => {
+  /** What can be done to a requisition's documents from its row: only what the person may do. */
+  const actionsFor = (req: EnrichedDailyRequisitionEntry, type: DocumentsTab): QueueAction[] => {
+    if (type === 'uploaded') return [{ key: 'manage', label: 'Manage', icon: Files, onSelect: () => openDialog(req) }];
+    if (type === 'missing') {
+      return canMoveToPending ? [{ key: 'pending', label: 'Move to Pending', onSelect: () => void handleUpdateStatus(req.id, 'Pending') }] : [];
+    }
+    return [
+      ...(canUpload ? [{ key: 'upload', label: 'Upload', icon: Upload, onSelect: () => openDialog(req) }] : []),
+      ...(canMarkMissing ? [{ key: 'missing', label: 'Missing', onSelect: () => void handleUpdateStatus(req.id, 'Missing') }] : []),
+      ...(canMarkNotRequired ? [{ key: 'not-required', label: 'Not required', onSelect: () => void handleUpdateStatus(req.id, 'Not Required') }] : []),
+    ];
+  };
+
+  const renderTable = (data: EnrichedDailyRequisitionEntry[], type: DocumentsTab) => {
     const usersMap = new Map(users.map((u) => [u.id, u.name]));
-    const columnCount = type === 'pending' ? 5 : type === 'uploaded' ? 7 : 8;
+    const columnCount = type === 'pending' ? 6 : type === 'uploaded' ? 8 : 9;
+    const updatedBy = (req: EnrichedDailyRequisitionEntry) =>
+      (req.documentStatusUpdatedById && usersMap.get(req.documentStatusUpdatedById)) || 'Not recorded';
+    const emptyText = activeFilterCount > 0 ? 'Nothing here matches these filters.' : 'No entries found.';
+
+    /** The same row on a phone: a card. */
+    const cardColumns: Array<ListColumn<EnrichedDailyRequisitionEntry>> = [
+      { header: 'Reception No.', mobile: 'title', cell: (req) => <OpenRequisitionButton receptionNo={req.receptionNo} onOpen={() => setViewing(req)} /> },
+      { header: 'Party', mobile: 'title', cell: (req) => req.partyName || '—' },
+      { header: 'Net Amount', mobile: 'aside', cell: (req) => <span className="text-sm font-semibold tabular-nums">{formatCurrency(Number(req.netAmount) || 0)}</span> },
+      { header: 'Date', cell: (req) => req.dateText || 'Not recorded' },
+      { header: 'Department', cell: (req) => req.departmentName },
+      { header: 'Project', cell: (req) => req.projectName || '—' },
+      ...(type === 'uploaded' ? [{ header: 'Files', cell: (req: EnrichedDailyRequisitionEntry) => req.attachments?.length || 0 }] : []),
+      ...(type === 'missing'
+        ? [
+            { header: 'Status', cell: (req: EnrichedDailyRequisitionEntry) => req.documentStatus || '—' },
+            { header: 'Marked by', cell: updatedBy },
+          ]
+        : []),
+      ...(type === 'pending' ? [] : [{ header: 'Updated', cell: (req: EnrichedDailyRequisitionEntry) => req.documentStatusUpdatedAtText ?? 'Not recorded' }]),
+      { header: 'Actions', mobile: 'footer', cell: (req) => cardActions(actionsFor(req, type), savingId !== null) },
+    ];
 
     return (
-      <TableCard>
-          {/* Tight rows, one line each: the app's compact table density, whatever the Table rows setting. */}
-          <Table className="[--table-cell-py:0.375rem] [--table-head-h:2.25rem]">
+      <>
+        {isMobile && !isLoading && (
+          <DataList
+            rows={data}
+            columns={cardColumns}
+            cardsOnly
+            empty={<p className="rounded-xl border border-dashed bg-card p-8 text-center text-sm text-muted-foreground sm:hidden">{emptyText}</p>}
+          />
+        )}
+        {isMobile && isLoading && <Skeleton className="h-40 w-full rounded-xl sm:hidden" />}
+        <TableCard className="hidden sm:block">
+          <Table className={QUEUE_TABLE}>
             <TableHeader>
               <TableRow>
                 <TableHead>Reception No.</TableHead>
-                <TableHead>Project</TableHead>
                 <TableHead>Party Name</TableHead>
                 <TableHead>Date</TableHead>
-                {type === 'uploaded' && <TableHead>Attachments</TableHead>}
-                {(type === 'missing' || type === 'uploaded') && <TableHead>Timestamp</TableHead>}
+                <TableHead>Department</TableHead>
+                <TableHead>Project</TableHead>
+                {type === 'uploaded' && <TableHead>Files</TableHead>}
                 {type === 'missing' && <TableHead>Status</TableHead>}
-                {type === 'missing' && <TableHead>Action Taken By</TableHead>}
-                <TableHead className="text-right">Action</TableHead>
+                {(type === 'missing' || type === 'uploaded') && <TableHead>Updated</TableHead>}
+                {type === 'missing' && <TableHead>Marked by</TableHead>}
+                <TableHead className={PINNED_HEAD}>Action</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -259,123 +352,42 @@ export default function ManageDocumentsPage() {
                 ))
               ) : data.length > 0 ? (
                 data.map((req) => (
-                  <TableRow key={req.id} className={STRIPED_ROW}>
-                    <TableCell className="whitespace-nowrap font-medium" onClick={() => openDialog(req)}>
-                      {req.receptionNo}
+                  // Its number opens the whole requisition; anywhere else on the row, its documents.
+                  <TableRow key={req.id} className={`cursor-pointer ${QUEUE_ROW}`} onClick={() => openDialog(req)}>
+                    <TableCell className="whitespace-nowrap">
+                      <OpenRequisitionButton receptionNo={req.receptionNo} onOpen={() => setViewing(req)} />
                     </TableCell>
-                    <TableCell onClick={() => openDialog(req)}>
-                      <span className="block max-w-[220px] truncate" title={req.projectName || undefined}>
-                        {req.projectName || '—'}
-                      </span>
-                    </TableCell>
-                    <TableCell onClick={() => openDialog(req)}>
-                      <span className="block max-w-[240px] truncate" title={req.partyName || undefined}>
-                        {req.partyName}
-                      </span>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap" onClick={() => openDialog(req)}>{req.dateText}</TableCell>
-                    {type === 'uploaded' && <TableCell className="tabular-nums" onClick={() => openDialog(req)}>{req.attachments?.length || 0}</TableCell>}
-                    {(type === 'missing' || type === 'uploaded') && (
-                      <TableCell className="whitespace-nowrap" onClick={() => openDialog(req)}>{req.documentStatusUpdatedAtText ?? 'N/A'}</TableCell>
-                    )}
+                    <QueueTextCell column="party" text={req.partyName} />
+                    <TableCell className="whitespace-nowrap">{req.dateText || 'Not recorded'}</TableCell>
+                    <QueueTextCell column="department" text={req.departmentName} />
+                    <QueueTextCell column="project" text={req.projectName} />
+                    {type === 'uploaded' && <TableCell className="tabular-nums">{req.attachments?.length || 0}</TableCell>}
                     {type === 'missing' && (
-                      <TableCell className="whitespace-nowrap" onClick={() => openDialog(req)}>
+                      <TableCell className="whitespace-nowrap">
                         {req.documentStatus ? <StatusBadge status={req.documentStatus}>{req.documentStatus}</StatusBadge> : null}
                       </TableCell>
                     )}
-                    {type === 'missing' && (
-                      <TableCell className="whitespace-nowrap" onClick={() => openDialog(req)}>
-                        {req.documentStatusUpdatedById ? usersMap.get(req.documentStatusUpdatedById) : 'N/A'}
-                      </TableCell>
+                    {(type === 'missing' || type === 'uploaded') && (
+                      <TableCell className="whitespace-nowrap">{req.documentStatusUpdatedAtText ?? 'Not recorded'}</TableCell>
                     )}
-                    <TableCell className="text-right">
-                      {type === 'pending' ? (
-                        // The three actions in the row itself, one click each. Short labels keep the
-                        // row on one line; the full wording is on hover. One the user may not take
-                        // stays in place, greyed, so every row lines up.
-                        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2.5 text-xs"
-                            title={canUpload ? 'Upload documents' : 'You do not have permission to upload'}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openDialog(req);
-                            }}
-                            disabled={!canUpload}
-                          >
-                            <Upload className="mr-1.5 h-3.5 w-3.5" /> Upload
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2.5 text-xs"
-                            title={canMarkMissing ? 'Mark as Missing' : 'You do not have permission to mark as missing'}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUpdateStatus(req.id, 'Missing');
-                            }}
-                            disabled={!canMarkMissing}
-                          >
-                            Missing
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2.5 text-xs"
-                            title={canMarkNotRequired ? 'Mark as Not Required' : 'You do not have permission to mark as not required'}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUpdateStatus(req.id, 'Not Required');
-                            }}
-                            disabled={!canMarkNotRequired}
-                          >
-                            Not required
-                          </Button>
-                        </div>
-                      ) : type === 'missing' ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2.5 text-xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleUpdateStatus(req.id, 'Pending');
-                          }}
-                          disabled={!canMoveToPending}
-                        >
-                          Move to Pending
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2.5 text-xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openDialog(req);
-                          }}
-                        >
-                          <Files className="mr-1.5 h-3.5 w-3.5" /> Manage
-                        </Button>
-                      )}
+                    {type === 'missing' && <TableCell className="whitespace-nowrap">{updatedBy(req)}</TableCell>}
+                    {/* Upload as a button; Missing and Not required under More. Always in view at the right edge. */}
+                    <TableCell className={PINNED_CELL} onClick={(event) => event.stopPropagation()}>
+                      <RowActions actions={actionsFor(req, type)} receptionNo={req.receptionNo} disabled={savingId !== null} />
                     </TableCell>
                   </TableRow>
                 ))
               ) : (
                 <TableRow>
-                  <TableCell
-                    colSpan={columnCount}
-                    className="h-24 text-center"
-                  >
-                    No entries found.
+                  <TableCell colSpan={columnCount} className="h-24 text-center">
+                    {emptyText}
                   </TableCell>
                 </TableRow>
               )}
             </TableBody>
           </Table>
-      </TableCard>
+        </TableCard>
+      </>
     );
   };
 
@@ -442,7 +454,7 @@ export default function ManageDocumentsPage() {
               />
             </div>
 
-            <div className="grid gap-px border-y bg-border lg:grid-cols-[3fr_2fr]">
+            <div className="grid grid-cols-1 gap-px border-y bg-border lg:grid-cols-[3fr_2fr]">
               <TabsList
                 indicator={false}
                 className={dailyQueueTabListClass}
@@ -490,7 +502,7 @@ export default function ManageDocumentsPage() {
               search={
                 <ToolbarSearch
                   className="flex-1 sm:w-72 sm:flex-none"
-                  placeholder="Search reception no., project, party…"
+                  placeholder="Search number, project, department, party"
                   value={searchTerm}
                   onChange={setSearchTerm}
                 />
@@ -505,12 +517,14 @@ export default function ManageDocumentsPage() {
                     allLabel="All time"
                   />
                   <ToolbarSelect label="Project" value={projectFilter} onChange={setProjectFilter} options={projectOptions} allLabel="All projects" />
+                  <ToolbarSelect label="Department" value={departmentFilter} onChange={setDepartmentFilter} options={departmentOptions} allLabel="All departments" />
                 </>
               }
               activeCount={activeFilterCount}
               onClear={() => {
                 setSearchTerm('');
                 setProjectFilter('');
+                setDepartmentFilter('');
                 setRangePreset('all');
               }}
             />
@@ -536,6 +550,17 @@ export default function ManageDocumentsPage() {
         canEdit={canUpload}
         canDownload={canDownload}
       />
+
+      {viewing && (
+        <ViewDailyRequisitionDialog
+          isOpen
+          onOpenChange={(open) => !open && setViewing(null)}
+          entry={requisitions.find((req) => req.id === viewing.id) ?? viewing}
+          projects={projects}
+          departments={departments}
+          onActionComplete={refreshRequisitions}
+        />
+      )}
     </>
   );
 }

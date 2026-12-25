@@ -62,6 +62,7 @@ export function settingsOverview<A extends OverviewAccount>({
   limitOn,
   today,
   lastMonthEntered,
+  lastMonthCounts,
   fieldControl,
   legacyMandatory,
   dateControl,
@@ -74,6 +75,8 @@ export function settingsOverview<A extends OverviewAccount>({
   today: Date;
   /** Whether last month's actual interest is in; null when unknown. */
   lastMonthEntered: boolean | null;
+  /** How many of the Cash Credit accounts open last month have an actual; leaves a partly entered month saying so. */
+  lastMonthCounts?: { entered: number; of: number };
   /** The stored Field Control document (null when none) and when it was saved; undefined when unreadable. */
   fieldControl?: { doc: BBFieldControlDoc | null; updatedAt: Date | null };
   legacyMandatory?: Record<string, unknown> | null;
@@ -228,9 +231,20 @@ export function settingsOverview<A extends OverviewAccount>({
   const interestCard: CardSummary =
     lastMonthEntered === null
       ? { stats: [{ value: lastLabel, label: 'last month' }], status: 'neutral', statusLabel: 'Not available', note: 'Could not be read' }
-      : lastMonthEntered
-        ? { stats: [{ value: lastLabel, label: 'entered' }], status: 'ok', statusLabel: 'Up to date', note: `${lastLabel} actuals recorded` }
-        : { stats: [{ value: lastLabel, label: 'not entered' }], status: 'warn', statusLabel: 'Needs attention', note: `${lastLabel} not entered yet` };
+      : lastMonthEntered && lastMonthCounts && lastMonthCounts.entered < lastMonthCounts.of
+        ? {
+            stats: [
+              { value: lastLabel, label: 'last month' },
+              { value: `${lastMonthCounts.entered} of ${lastMonthCounts.of}`, label: 'entered' },
+            ],
+            // Neutral, not a warning: an account the bank charged nothing has no figure to enter.
+            status: 'neutral',
+            statusLabel: 'Partly entered',
+            note: `${lastLabel}: ${lastMonthCounts.entered} of ${lastMonthCounts.of} accounts entered`,
+          }
+        : lastMonthEntered
+          ? { stats: [{ value: lastLabel, label: 'entered' }], status: 'ok', statusLabel: 'Up to date', note: `${lastLabel} actuals recorded` }
+          : { stats: [{ value: lastLabel, label: 'not entered' }], status: 'warn', statusLabel: 'Needs attention', note: `${lastLabel} not entered yet` };
   if (lastMonthEntered === false) issues.push({ card: 'monthlyInterest', text: `${lastLabel} interest has not been entered` });
 
   const appearanceCard: CardSummary = !dashboardDesign

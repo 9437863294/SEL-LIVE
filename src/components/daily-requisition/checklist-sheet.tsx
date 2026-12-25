@@ -149,6 +149,8 @@ function WriteIn({ label, tone, className }: { label: string; tone: Tone; classN
 export interface ChecklistSheetProps {
   entry: DailyRequisitionEntry;
   projectName?: string;
+  /** Its department by name, '' when it has none on record. Left out, the sheet does not mention it. */
+  departmentName?: string;
   /** The expense request it came from: its heads of account, and its bank details when the requisition carries none. */
   expenseRequest?: Pick<ExpenseRequest, 'headOfAccount' | 'subHeadOfAccount' | 'bankDetails'>;
   printedBy: string;
@@ -194,6 +196,7 @@ function trailRows(entry: DailyRequisitionEntry, nameOf: (id: string) => string)
 export function ChecklistSheet({
   entry,
   projectName,
+  departmentName,
   expenseRequest,
   printedBy,
   printedAt,
@@ -264,11 +267,22 @@ export function ChecklistSheet({
       <div className={roomy ? 'space-y-3' : 'space-y-2'}>
         {s.details && (
           <Panel tone="indigo" icon={FileText} title="Requisition">
-            <dl className="grid grid-cols-[1fr_1fr_1.2fr_1.8fr] gap-x-4 gap-y-1.5">
+            {/* The department takes a line of its own, except on a short sheet, which has none to spare. */}
+            <dl
+              className={cn(
+                'grid gap-x-4 gap-y-1.5',
+                departmentName !== undefined && !roomy ? 'grid-cols-[1fr_1fr_1.2fr_1.4fr_1.2fr]' : 'grid-cols-[1fr_1fr_1.2fr_1.8fr]',
+              )}
+            >
               <Fact tone="indigo" label="Reception No">{entry.receptionNo || 'N/A'}</Fact>
               <Fact tone="indigo" label="Reception Date">{formatDate(entry.date)}</Fact>
               <Fact tone="indigo" label="DEP No">{entry.depNo || 'N/A'}</Fact>
               <Fact tone="indigo" label="Project">{projectName || 'N/A'}</Fact>
+              {departmentName !== undefined && (
+                <Fact tone="indigo" label="Department" className={roomy ? 'col-span-4' : undefined}>
+                  {departmentName || 'Not recorded'}
+                </Fact>
+              )}
             </dl>
           </Panel>
         )}

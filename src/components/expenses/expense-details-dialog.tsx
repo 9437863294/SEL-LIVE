@@ -11,7 +11,7 @@
  *
  * A request is only the start of the story: Daily Requisition receives it (its Dep No is our
  * Request No), sends it through the workflow, and Bank Balance pays it, in full or in part. The
- * registers' Stage and Paid / Balance columns and the Progress section below all read that through
+ * registers' Stage, Paid and Balance columns and the Progress section below all read that through
  * `src/lib/requisition-progress.ts` — the reading Daily Requisition and Bank Balance use — so the
  * three modules cannot disagree about where a request stands.
  */
@@ -19,7 +19,7 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { format, isValid, parseISO } from 'date-fns';
-import { ExternalLink, Pencil, Printer } from 'lucide-react';
+import { Copy, ExternalLink, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -45,6 +45,17 @@ import {
 import type { DailyRequisitionEntry, ExpenseRequest } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { TDS_SECTIONS } from '@/lib/statutory';
+import { STAGE_FILTERS, receptionOf, testEntryReason, type StageFilter } from '@/lib/expenses-progress';
+
+export {
+  STAGE_FILTERS,
+  matchesStageFilter,
+  receptionOf,
+  requisitionOf,
+  stageFilterOf,
+  testEntryReason,
+  type StageFilter,
+} from '@/lib/expenses-progress';
 
 /** How much of a remark the register shows before it becomes "open the details". */
 export const REMARKS_PREVIEW_WORDS = 5;
@@ -89,98 +100,10 @@ export function formatExpenseTimestamp(value: string | undefined): string {
   return parsed ? format(parsed, 'dd MMM yyyy, HH:mm') : value;
 }
 
-/** A requisition's `date` (a Timestamp, or text on imported rows) as `yyyy-MM-dd` text. */
-function calendarDayOf(value: unknown): string {
-  if (!value) return '';
-  if (typeof value === 'string') return value;
-  const date =
-    value instanceof Date
-      ? value
-      : typeof (value as { toDate?: unknown }).toDate === 'function'
-        ? (value as { toDate: () => Date }).toDate()
-        : null;
-  return date && isValid(date) ? format(date, 'yyyy-MM-dd') : '';
-}
+/* ── progress: the request's life after it leaves Expenses (src/lib/expenses-progress.ts) ──────── */
 
-/* ── progress: the request's life after it leaves Expenses ─────────────────── */
 
-/** The requisition a request turned into, looked up the way every module links them. */
-export function requisitionOf<T>(byRequestNo: Map<string, T>, expense: Pick<ExpenseRequest, 'requestNo'>): T | undefined {
-  return byRequestNo.get((expense.requestNo || '').trim());
-}
-
-/**
- * The reception number and date a request goes by. Daily Requisition writes them back onto the
- * request when its entry sheet receives it — but a requisition brought in by import does not, so a
- * live requisition's own number stands in for a blank one. A cancelled requisition does not: the
- * request is no longer received.
- */
-export function receptionOf(
-  expense: Pick<ExpenseRequest, 'receptionNo' | 'receptionDate'>,
-  requisition?: Pick<DailyRequisitionEntry, 'receptionNo' | 'status' | 'date'> | null,
-): { receptionNo: string; receptionDate: string } {
-  const live = requisition && requisition.status !== 'Cancelled' ? requisition : null;
-  const receptionNo = (expense.receptionNo || '').trim() || (live?.receptionNo || '').trim();
-  if (!receptionNo) return { receptionNo: '', receptionDate: '' };
-  const receptionDate = (expense.receptionDate || '').trim() || (requisition ? calendarDayOf(requisition.date) : '');
-  return { receptionNo, receptionDate };
-}
-
-/**
- * The two columns the registers add. The column layout is configured in Expenses › Settings, and
- * its column list (`EXPENSE_REGISTER_COLUMNS` in src/lib/expenses-settings.ts) does not know these
- * yet — so they are always shown, right after the reception columns. Once the settings list them,
- * the configured order and visibility win.
- */
-export const PROGRESS_COLUMNS = ['Stage', 'Paid / Balance'] as const;
-
-export function withProgressColumns(order: readonly string[], visibility: Record<string, boolean>): string[] {
-  const visible = order.filter(key => visibility[key]);
-  const missing = PROGRESS_COLUMNS.filter(key => !order.includes(key));
-  if (!missing.length) return visible;
-  const anchor = Math.max(visible.indexOf('Reception Date'), visible.indexOf('Reception No'));
-  const at = anchor === -1 ? visible.length : anchor + 1;
-  return [...visible.slice(0, at), ...missing, ...visible.slice(at)];
-}
-
-/** The registers' stage filter: the workflow's own steps folded into what a department asks about. */
-export type StageFilter =
-  | 'all'
-  | 'not-received'
-  | 'in-workflow'
-  | 'awaiting-payment'
-  | 'part-paid'
-  | 'paid'
-  | 'cancelled';
-
-export const STAGE_FILTERS: ReadonlyArray<{ value: StageFilter; label: string }> = [
-  { value: 'all', label: 'All stages' },
-  { value: 'not-received', label: 'Not received' },
-  { value: 'in-workflow', label: 'In workflow' },
-  { value: 'awaiting-payment', label: 'Awaiting payment' },
-  { value: 'part-paid', label: 'Part paid' },
-  { value: 'paid', label: 'Paid' },
-  { value: 'cancelled', label: 'Cancelled' },
-];
-
-/** At finance, received, needs review and verified are all "in workflow" to the department. */
-export function stageFilterOf(stage: ProgressStage): Exclude<StageFilter, 'all'> {
-  switch (stage) {
-    case 'not-received':
-    case 'awaiting-payment':
-    case 'part-paid':
-    case 'paid':
-    case 'cancelled':
-      return stage;
-    default:
-      return 'in-workflow';
-  }
-}
-
-export function matchesStageFilter(filter: StageFilter, requisition: DailyRequisitionEntry | undefined): boolean {
-  return filter === 'all' || stageFilterOf(requisitionProgress(requisition).stage) === filter;
-}
-
+/** The registers' stage filter (its choices are `STAGE_FILTERS`). */
 export function StageFilterSelect({
   value,
   onChange,
@@ -229,6 +152,8 @@ export function StageCell({
   return (
     <StatusBadge
       tone={progress.tone}
+      // "Paid · cheque dated 05 Jan 2027" takes two lines rather than push the figures after it away.
+      className={progress.label.length > 20 ? 'w-max max-w-full whitespace-normal rounded-lg leading-tight sm:max-w-[9rem]' : undefined}
       title={
         requisition
           ? `${requisition.receptionNo || 'Requisition'} · ${requisition.status || 'Pending'}`
@@ -240,24 +165,6 @@ export function StageCell({
   );
 }
 
-/** The Paid / Balance column: what Bank Balance has paid, and what is still due. */
-export function PaidBalanceCell({
-  requisition,
-  unavailable,
-}: {
-  requisition: DailyRequisitionEntry | undefined;
-  unavailable?: boolean;
-}) {
-  if (unavailable) return <Dash title={UNAVAILABLE} />;
-  if (!requisition) return <Dash title="Not yet received in Daily Requisition" />;
-  const { paid, balance } = requisitionProgress(requisition);
-  return (
-    <span className="tabular-nums" title={`Paid ${formatInr(paid)} · Balance ${formatInr(balance)}`}>
-      {formatInr(paid)}
-      <span className="text-muted-foreground"> / {formatInr(balance)}</span>
-    </span>
-  );
-}
 
 /* ── register cells ────────────────────────────────────────────────────────── */
 
@@ -298,33 +205,12 @@ export function RequestNoCell({
     <button
       type="button"
       onClick={() => onOpen(expense)}
-      className="text-left font-medium underline-offset-2 hover:text-primary hover:underline"
+      className="block text-left font-medium underline-offset-2 [overflow-wrap:anywhere] hover:text-primary hover:underline sm:w-max sm:max-w-[9.5rem] sm:whitespace-normal"
       aria-label={`View full details of expense request ${expense.requestNo}`}
     >
       {expense.requestNo || '—'}
     </button>
   );
-}
-
-/* ── test entries ──────────────────────────────────────────────────────────── */
-
-const TEST_WORD = /\btest(ing)?\b/i;
-
-/**
- * Why a request looks like one raised to try the system out — a description that is only "test" /
- * "testing", or a project or party with "test" in its name — or null. Only ever a hint: the
- * registers offer to hide such rows and this dialog says so; nothing is removed.
- */
-export function testEntryReason(
-  expense: Pick<ExpenseRequest, 'description' | 'partyName'>,
-  projectName: string,
-): string | null {
-  const description = (expense.description || '').trim();
-  if (/^test(ing)?$/i.test(description)) return `Description says “${description}”`;
-  if (TEST_WORD.test(projectName)) return `The project is “${projectName}”`;
-  const party = (expense.partyName || '').trim();
-  if (TEST_WORD.test(party)) return `The party is “${party}”`;
-  return null;
 }
 
 /* ── the dialog ────────────────────────────────────────────────────────────── */
@@ -625,7 +511,7 @@ function RequisitionSection({
  * The request on a printable sheet — the app's one print layout (src/lib/print-table-report.ts),
  * in its own window. False when a pop-up blocker stopped the window.
  */
-function printExpenseRequest({
+export function printExpenseRequest({
   expense,
   projectName,
   requisition,
@@ -693,7 +579,7 @@ export function ExpenseDetailsDialog({
   onOpenChange,
   requisition,
   requisitionsUnavailable = false,
-  onEdit,
+  copyHref,
 }: {
   expense: ExpenseRequest | null;
   /** Resolved by the caller, which is the side that holds the project list. */
@@ -705,10 +591,10 @@ export function ExpenseDetailsDialog({
   /** Daily Requisition could not be read — progress is unknown, which is not "not received". */
   requisitionsUnavailable?: boolean;
   /**
-   * Adds Edit to the footer. Pass it only where this user may edit this request — the register
-   * that can edit decides, and owns the edit dialog it opens.
+   * Adds Copy to the footer: New Request, opened with this one's details on it. Pass it only where
+   * this user may raise a request in its department.
    */
-  onEdit?: (expense: ExpenseRequest) => void;
+  copyHref?: string;
 }) {
   const { toast } = useToast();
   const progress = requisitionProgress(requisition);
@@ -816,10 +702,12 @@ export function ExpenseDetailsDialog({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted/40 px-5 py-3">
-              {onEdit && (
-                <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => onEdit(expense)}>
-                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                  Edit
+              {copyHref && (
+                <Button asChild variant="outline" size="sm" className="gap-1.5">
+                  <Link href={copyHref} title="Raise a new request with these details">
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    Copy
+                  </Link>
                 </Button>
               )}
               <span className="flex-1" />

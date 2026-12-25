@@ -439,6 +439,34 @@ function namedForEveryDepartment(assignment: ExpensesActionAssignment, actor: Ac
   }
 }
 
+/** Whether an assignment names this person at all: for everything, or for one department. */
+function namedSomewhere(assignment: ExpensesActionAssignment, actor: Actor): boolean {
+  if (!actor.userId) return false;
+  if (assignment.type !== 'department') return namedForEveryDepartment(assignment, actor);
+  return Object.values(assignment.byDepartment).some(
+    pair => pair.primary.includes(actor.userId) || pair.alternates.includes(actor.userId),
+  );
+}
+
+/**
+ * Whether this person may perform a department action in at least one department, for a menu entry
+ * that opens before any department is chosen. `granted` is what the role says: every department, or
+ * the ids it names. The page itself still asks `mayAct` about the department picked.
+ */
+export function mayActSomewhere(
+  assignment: ExpensesActionAssignment,
+  actor: Actor,
+  granted: 'every' | readonly string[],
+): boolean {
+  const byRole = granted === 'every' || granted.length > 0;
+  if (assignment.mode === 'roles-only') return byRole;
+  if (namedSomewhere(assignment, actor)) return true;
+  if (assignment.mode === 'assigned-too') return byRole;
+  // Only the people named, but only where somebody is: elsewhere the role decides, as in `mayAct`.
+  if (assignment.type !== 'department') return byRole && !hasActors(assignment);
+  return granted === 'every' || granted.some(departmentId => !hasActors(assignment, { departmentId }));
+}
+
 /**
  * The departments this person is limited to seeing in Expenses, or null when they are not limited.
  *

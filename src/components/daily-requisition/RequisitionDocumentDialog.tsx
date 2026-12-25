@@ -67,7 +67,8 @@ export function RequisitionDocumentDialog({ isOpen, onOpenChange, requisition, o
     try {
       const attachmentUrls: Attachment[] = [];
       for (const file of filesToUpload) {
-        const storagePath = `daily-requisitions/${requisition.receptionNo}/${file.name}`;
+        // Stamped, so a second file of the same name does not replace the first.
+        const storagePath = `daily-requisitions/${requisition.id}/${Date.now()}-${attachmentUrls.length + 1}-${file.name}`;
         const storageRef = ref(storage, storagePath);
         await uploadBytes(storageRef, file);
         const downloadURL = await getDownloadURL(storageRef);
@@ -113,9 +114,10 @@ export function RequisitionDocumentDialog({ isOpen, onOpenChange, requisition, o
     setCurrentAttachments(prev => prev.filter(att => att.url !== attachmentToDelete.url));
 
     try {
-      const storagePath = `daily-requisitions/${requisition.receptionNo}/${attachmentToDelete.name}`;
-      const storageRef = ref(storage, storagePath);
-      await deleteObject(storageRef);
+      // By its own link, whichever folder it was uploaded to. One already gone still comes off the list.
+      await deleteObject(ref(storage, attachmentToDelete.url)).catch((error: { code?: string }) => {
+        if (error?.code !== 'storage/object-not-found') throw error;
+      });
 
       const reqRef = doc(db, 'dailyRequisitions', requisition.id);
       

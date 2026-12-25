@@ -789,6 +789,29 @@ export const formatRequestNo = (config: ExpenseSerialConfig, index: number): str
   `${config.prefix || ""}${config.format || ""}${String(index).padStart(4, "0")}${config.suffix || ""}`;
 
 /**
+ * What makes two departments' series the same: prefix, format and suffix, compared as request
+ * numbers are, so "ACC/" and "acc-" count as one.
+ */
+export const serialSeriesKey = (config: ExpenseSerialConfig): string =>
+  [normaliseToken(`${config.prefix || ""}${config.format || ""}`), normaliseToken(config.suffix || "")].join("|");
+
+/**
+ * The other departments whose saved series is this one's. Each department counts on its own, so two
+ * sharing a series would hand out the same number twice, and Daily Requisition finds a request by
+ * its number alone.
+ */
+export function departmentsSharingSeries(
+  departmentId: string,
+  config: ExpenseSerialConfig,
+  saved: Readonly<Record<string, ExpenseSerialConfig | undefined>>,
+): string[] {
+  const key = serialSeriesKey(config);
+  return Object.entries(saved)
+    .filter(([id, other]) => id !== departmentId && !!other && serialSeriesKey(other) === key)
+    .map(([id]) => id);
+}
+
+/**
  * Formats a contiguous block of request numbers and reports where the counter should land.
  *
  * One block rather than one number per row: the create form bumps `startingIndex` inside a
@@ -818,6 +841,83 @@ export function allocateRequestNos(
     if (!takenTokens.has(normaliseToken(requestNo))) requestNos.push(requestNo);
   }
   return { requestNos, nextIndex: index };
+}
+
+/**
+ * The numbers of this series in use that `recorded` does not know of. A page loads the numbers once
+ * and then sits open, and two departments can share a series, so the next few numbers are looked up
+ * just before one is given out: `lookUp` answers which of those it is handed are in use. Stops at the
+ * first run of `batch` numbers with a free one in it.
+ */
+export async function numbersInUse(
+  config: ExpenseSerialConfig,
+  recorded: readonly string[],
+  lookUp: (requestNos: string[]) => Promise<string[]>,
+  { batch = 10, rounds = 30 }: { batch?: number; rounds?: number } = {},
+): Promise<string[]> {
+  const found: string[] = [];
+  for (let round = 0; round < rounds; round += 1) {
+    const { requestNos } = allocateRequestNos(config, batch, [...recorded, ...found]);
+    const used = await lookUp(requestNos);
+    found.push(...used);
+    if (used.length < requestNos.length) return found;
+  }
+  throw new Error("This department's number series is far behind the numbers in use. Set its next number in Expenses › Settings › Department Serial No.");
+}
+
+/* ── writing the rows ────────────────────────────────────────────────────── */
+
+/**
+ * One import being written, kept until every row is in. A failed batch leaves it where it stopped,
+ * so pressing Import again carries on with the same numbers and the same documents instead of
+ * writing the rows already saved a second time.
+ */
+export interface ImportRun {
+  /** One request number per row, allocated once. */
+  requestNos: string[];
+  /** One document id per row, fixed before anything is written. */
+  ids: string[];
+  /** Rows known to be saved. */
+  done: number;
+  /** A batch was sent and no answer came back: it may have been saved all the same. */
+  unsure: boolean;
+}
+
+export const newImportRun = (requestNos: string[], ids: string[]): ImportRun => {
+  if (requestNos.length !== ids.length) throw new Error("Every row needs a request number and a document id.");
+  return { requestNos, ids, done: 0, unsure: false };
+};
+
+/**
+ * Writes the rows still outstanding, `size` at a time, each batch all or nothing. Throws at the
+ * first batch that fails, with `run` saying how far it got; calling it again resumes. A batch that
+ * was sent without an answer is looked up first, by its first row, since a batch saved in full must
+ * not be sent twice.
+ */
+export async function writeImportRows(
+  run: ImportRun,
+  {
+    size,
+    exists,
+    commit,
+    onProgress,
+  }: {
+    size: number;
+    exists: (id: string) => Promise<boolean>;
+    commit: (from: number, to: number) => Promise<void>;
+    onProgress?: (done: number) => void;
+  },
+): Promise<void> {
+  while (run.done < run.ids.length) {
+    const to = Math.min(run.done + size, run.ids.length);
+    if (!run.unsure || !(await exists(run.ids[run.done]))) {
+      run.unsure = true;
+      await commit(run.done, to);
+    }
+    run.done = to;
+    run.unsure = false;
+    onProgress?.(run.done);
+  }
 }
 
 /* ── template ────────────────────────────────────────────────────────────── */

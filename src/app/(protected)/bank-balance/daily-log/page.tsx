@@ -42,6 +42,7 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankDateRangeFilter,
   BankPageSkeleton,
   accountLabel,
@@ -126,7 +127,7 @@ export default function DailyLogPage() {
   const { user } = useAuth();
   const { can, isLoading: authLoading } = useAuthorization();
   const canView = !authLoading && can('View', 'Bank Balance.Daily Log');
-  const { accounts, transactions, isLoading, isRefreshing, refresh } = useBankData({ enabled: canView, transactions: true });
+  const { accounts, transactions, isLoading, isRefreshing, failed, refresh } = useBankData({ enabled: canView, transactions: true });
 
   const [dateRange, setDateRange] = useState<DateRange | undefined>(() => getDateRangeFromPreset('today'));
   const [datePreset, setDatePreset] = useState<DateRangePreset>('today');
@@ -274,6 +275,7 @@ export default function DailyLogPage() {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} />;
   if (!canView) return <BankAccessDenied title="Daily Log" />;
+  if (failed) return <BankLoadError title="Daily Log" onRetry={refresh} retrying={isRefreshing} />;
 
   // ── Date-wise pivot sections ────────────────────────────────────────────────────────────────
   const ccSeries = series.filter((s) => s.cc);

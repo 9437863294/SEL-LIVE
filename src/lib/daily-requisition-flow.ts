@@ -43,9 +43,11 @@
  * Step ids are positions (Workflow Configuration renumbers them on every move), so steps refer to
  * one another by `key`, which never changes. When it is saved the workflow also lists who its steps
  * name (`workflowAccessLists`), so the Firestore rules can let a step's people read the register and
- * a stage's people do its work without walking the steps. Pure and importless — no React, no Firebase — so
+ * a stage's people do its work without walking the steps. Pure — no React, no Firebase, only a type imported — so
  * `node --experimental-strip-types --test` loads it directly (tests/daily-requisition-flow.test.mjs).
  */
+
+import type { PaymentNotice } from './payment-notices-core.ts';
 
 /* ── shapes ──────────────────────────────────────────────────────────────── */
 
@@ -712,6 +714,31 @@ function holdOnly<S extends FlowStepLike, T>(steps: readonly S[], current: FlowE
   return hasHold ? { ...RELEASED } : {};
 }
 
+/**
+ * What a move does to when, and by whom, a requisition was received. Finance receiving it stamps it
+ * and sending it back to Pending clears it; back from verification it was received all along, so the
+ * first stamp stays.
+ */
+export function receivedStampOn(from: string | undefined, to: string): 'set' | 'clear' | 'keep' {
+  if (to === SEGMENT_STATUS[0]) return 'clear';
+  return to === SEGMENT_STATUS[1] && (from || SEGMENT_STATUS[0]) === SEGMENT_STATUS[0] ? 'set' : 'keep';
+}
+
+const TITLES = /^(mr|mrs|ms|miss|dr|er|shri|sri|smt|md|prof)\.?$/i;
+
+/**
+ * Whom a requisition is with, in a column's width: "Ramesh +2" — the first one's first name and how
+ * many more — or "You +2" when the person looking is one of them. '' when it is with nobody.
+ */
+export function shortHolders(names: readonly string[], mine = false): string {
+  if (names.length === 0) return '';
+  const words = names[0].trim().split(/\s+/);
+  // Past a title or an initial; a name of nothing else is shown whole.
+  const first = words.find((word) => !TITLES.test(word) && word.replace(/\./g, '').length > 1) ?? names[0].trim();
+  const more = names.length - 1;
+  return `${mine ? 'You' : first}${more > 0 ? ` +${more}` : ''}`;
+}
+
 /** A moment as something comparable, whichever form it is in (a Firestore Timestamp, a Date, plain fields). */
 function momentKey(value: unknown): string {
   if (!value) return '';
@@ -942,6 +969,275 @@ export function renumberSteps<S extends FlowStepLike>(steps: readonly S[]): S[] 
     if (!allowsHandOver(p.step) || p.role === 'other') delete (next as FlowStepLike).handOverUserIds;
     return next;
   });
+}
+
+/* ── what was on screen, and how long it has waited ──────────────────────── */
+
+/** A moment in ms, whichever form it is in (a Firestore Timestamp, a Date, plain fields, text); null when unreadable. */
+export function momentMs(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const v = value as { toMillis?: () => number; toDate?: () => Date; seconds?: number };
+  const ms =
+    typeof v.toMillis === 'function'
+      ? v.toMillis()
+      : value instanceof Date
+        ? value.getTime()
+        : typeof v.toDate === 'function'
+          ? v.toDate().getTime()
+          : typeof v.seconds === 'number'
+            ? v.seconds * 1000
+            : typeof value === 'string' || typeof value === 'number'
+              ? new Date(value).getTime()
+              : NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** The amounts a verification or an approval is made on. */
+export interface SeenFigures {
+  grossAmount?: unknown;
+  netAmount?: unknown;
+  verifiedAt?: unknown;
+}
+
+/**
+ * Why a verification or approval made on `seen` must not be saved over `current`, or null when it
+ * may be. GST, TDS and net are worked out from the gross and net on screen: an edit on the Entry
+ * Sheet since then would be overwritten by figures nobody worked out from it.
+ */
+export function figuresMoved(seen: SeenFigures, current: SeenFigures): string | null {
+  const paise = (value: unknown) => Math.round((Number(value) || 0) * 100);
+  const rupees = (value: unknown) =>
+    `₹${(paise(value) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const moved = (
+    [
+      ['gross', seen.grossAmount, current.grossAmount],
+      ['net', seen.netAmount, current.netAmount],
+    ] as const
+  ).filter(([, was, is]) => paise(was) !== paise(is));
+  if (moved.length > 0) {
+    return `its ${moved.map(([name, was, is]) => `${name} was changed from ${rupees(was)} to ${rupees(is)}`).join(' and its ')} while this was open`;
+  }
+  if (momentKey(seen.verifiedAt) !== momentKey(current.verifiedAt)) return 'someone else changed its verification while this was open';
+  return null;
+}
+
+/**
+ * Since when an open requisition has waited where it is now, in ms; null once it is paid or
+ * cancelled, or when that was never recorded. At an approval step, since it got there; at a stage it
+ * was handed over in, since then; otherwise since the later of what brought it to the stage (keyed
+ * in, received, verified) and the last thing an approval step did to it.
+ */
+export function waitingSince<S extends FlowStepLike>(
+  placed: readonly PlacedStep<S>[],
+  entry: FlowEntryLike & {
+    assignedSince?: unknown;
+    createdAt?: unknown;
+    date?: unknown;
+    receivedAt?: unknown;
+    verifiedAt?: unknown;
+    flowTrail?: ReadonlyArray<{ at?: unknown }> | null;
+  },
+): number | null {
+  const role = stageOfStatus(entry.status);
+  if (!role) return null;
+  if (heldStep(placed, entry)) return momentMs(entry.heldSince);
+  if (assignedStageOf(placed, entry)) return momentMs(entry.assignedSince) ?? momentMs(entry.receivedAt);
+  const created = momentMs(entry.createdAt) ?? momentMs(entry.date);
+  const brought =
+    role === 'receiving'
+      ? created
+      : role === 'gst'
+        ? (momentMs(entry.receivedAt) ?? created)
+        : (momentMs(entry.verifiedAt) ?? momentMs(entry.receivedAt) ?? created);
+  const passed = (entry.flowTrail ?? []).map((event) => momentMs(event?.at)).filter((ms): ms is number => ms !== null);
+  const all = brought === null ? passed : [brought, ...passed];
+  return all.length > 0 ? Math.max(...all) : null;
+}
+
+/** Longest waiting first; those with no recorded start last. */
+export const longestWaitingFirst = (a: { since: number | null }, b: { since: number | null }): number =>
+  (a.since ?? Infinity) === (b.since ?? Infinity) ? 0 : (a.since ?? Infinity) - (b.since ?? Infinity);
+
+/** Whether the step's assignment names this person for this requisition's project or department. */
+export function stepNamesUserFor(
+  step: FlowStepLike | null | undefined,
+  entry: Pick<FlowEntryLike, 'projectId' | 'departmentId'>,
+  userId: string | null | undefined,
+): boolean {
+  return Boolean(step && userId) && resolveStepAssignees(step as FlowStepLike, entry).includes(userId as string);
+}
+
+/**
+ * Whose turn a save made it: the step a requisition is at after it and the people named there for
+ * it, or null when it is at the step it was at before with the same people, is closed, or waits
+ * where nobody is named (the payment page). `before` is null for a new requisition.
+ */
+export function arrivalAfter<S extends FlowStepLike>(
+  steps: readonly S[],
+  before: FlowEntryLike | null,
+  after: FlowEntryLike,
+): { stepName: string; userIds: string[] } | null {
+  const placed = placeSteps(steps);
+  const at = (entry: FlowEntryLike) => {
+    const held = heldStep(placed, entry);
+    if (held) return { step: held, userIds: (entry.heldAssignees ?? []).filter(Boolean) };
+    const index = positionOf(placed, entry);
+    if (index === null) return null;
+    const assigned = assignedStageOf(placed, entry);
+    return { step: placed[index], userIds: assigned ? (entry.assignedTo ?? []).filter(Boolean) : resolveStepAssignees(placed[index].step, entry) };
+  };
+  const now = at(after);
+  if (!now || now.userIds.length === 0) return null;
+  const was = before ? at(before) : null;
+  if (was && was.step.key === now.step.key) {
+    const had = new Set(was.userIds);
+    if (now.userIds.every((id) => had.has(id))) return null;
+  }
+  return { stepName: now.step.step.name, userIds: now.userIds };
+}
+
+/** What waits for one person at one step. */
+export interface WaitingAtStep {
+  /** The step's position in the workflow. */
+  stepIndex: number;
+  stepName: string;
+  count: number;
+  /** Net amount of them. */
+  amount: number;
+  /** When each got there, in ms; one that was never recorded is left out. */
+  since: number[];
+}
+
+/**
+ * What waits for a person, step by step: held by them at an approval step, handed to them at a
+ * stage, or at a stage that names them for its project or department and is with nobody else.
+ */
+export function waitingForUser<S extends FlowStepLike>(
+  steps: readonly S[],
+  entries: ReadonlyArray<Parameters<typeof waitingSince>[1] & { netAmount?: unknown }>,
+  userId: string,
+): WaitingAtStep[] {
+  if (!userId) return [];
+  const placed = placeSteps(steps);
+  const found = new Map<number, WaitingAtStep>();
+  for (const entry of entries) {
+    const index = positionOf(placed, entry);
+    if (index === null) continue;
+    const people = heldStep(placed, entry)
+      ? (entry.heldAssignees ?? [])
+      : assignedStageOf(placed, entry)
+        ? (entry.assignedTo ?? [])
+        : resolveStepAssignees(placed[index].step, entry);
+    if (!people.includes(userId)) continue;
+    const at = found.get(index) ?? { stepIndex: index, stepName: placed[index].step.name, count: 0, amount: 0, since: [] };
+    at.count += 1;
+    at.amount = Math.round((at.amount + (Number(entry.netAmount) || 0)) * 100) / 100;
+    const since = waitingSince(placed, entry);
+    if (since !== null) at.since.push(since);
+    found.set(index, at);
+  }
+  return [...found.values()].sort((a, b) => a.stepIndex - b.stepIndex);
+}
+
+/** The name of the step an open requisition is at (an approval step holding it before the stage its status is at), or '' once closed. */
+export function stepNameAt<S extends FlowStepLike>(steps: readonly S[], entry: FlowEntryLike): string {
+  const placed = placeSteps(steps);
+  const index = positionOf(placed, entry);
+  if (index !== null) return placed[index].step.name;
+  return stageOfStatus(entry.status) === 'payment' ? PAYMENT_PAGE_NAME : '';
+}
+
+/** A requisition as the payment notices name it (src/lib/payment-notices.ts). */
+export function noticeRequisition(entry: {
+  id: string;
+  receptionNo?: string;
+  depNo?: string;
+  partyName?: string;
+  netAmount?: unknown;
+}): PaymentNotice['requisition'] {
+  return {
+    id: entry.id,
+    ...(entry.receptionNo ? { receptionNo: entry.receptionNo } : {}),
+    ...(entry.depNo ? { depNo: entry.depNo } : {}),
+    ...(entry.partyName ? { partyName: entry.partyName } : {}),
+    netAmount: Number(entry.netAmount) || 0,
+  };
+}
+
+/** The "waiting at your step" notice a save calls for (`arrivalAfter`): one, or none. */
+export function arrivalNotices<S extends FlowStepLike>(
+  steps: readonly S[],
+  before: FlowEntryLike | null,
+  after: FlowEntryLike & Parameters<typeof noticeRequisition>[0],
+): PaymentNotice[] {
+  const arrival = arrivalAfter(steps, before, after);
+  return arrival ? [{ event: 'step-arrival', requisition: noticeRequisition(after), stepName: arrival.stepName, toUserIds: arrival.userIds }] : [];
+}
+
+/** What saving a changed workflow would do to the requisitions one approval step holds now. */
+export interface HoldImpact {
+  key: string;
+  stepName: string;
+  /**
+   * Held there now, and held by no step once saved (deleted, moved past a finance step, or made one):
+   * they would drop into the next stage's queue without having been approved.
+   */
+  released: number;
+  /** With people the step no longer names once saved: only they can act, and the new people cannot. */
+  stranded: number;
+  /** Who holds the stranded ones. */
+  holders: string[];
+}
+
+/**
+ * The requisitions a workflow change would let through unapproved or leave with people taken off
+ * the step. A hold names its step and its people itself, so saving the workflow moves neither.
+ * Someone it was handed to by hand was never the step's to remove, and does not count as stranded.
+ */
+export function holdsAffectedBy<S extends FlowStepLike>(
+  before: readonly S[],
+  after: readonly S[],
+  entries: readonly FlowEntryLike[],
+): HoldImpact[] {
+  const placedBefore = placeSteps(before);
+  const placedAfter = placeSteps(after);
+  const found = new Map<string, HoldImpact & { people: Set<string> }>();
+  for (const entry of entries) {
+    const held = heldStep(placedBefore, entry);
+    if (!held) continue;
+    const now = heldStep(placedAfter, entry);
+    const holders = (entry.heldAssignees ?? []).filter(Boolean);
+    const wereNamed = resolveStepAssignees(held.step, entry);
+    const areNamed = now ? resolveStepAssignees(now.step, entry) : [];
+    const stranded = Boolean(now) && holders.some((id) => wereNamed.includes(id)) && !holders.some((id) => areNamed.includes(id));
+    if (now && !stranded) continue;
+    const impact = found.get(held.key) ?? { key: held.key, stepName: held.step.name, released: 0, stranded: 0, holders: [], people: new Set<string>() };
+    if (stranded) {
+      impact.stranded += 1;
+      holders.forEach((id) => impact.people.add(id));
+    } else {
+      impact.released += 1;
+    }
+    found.set(held.key, impact);
+  }
+  return [...found.values()].map(({ people, ...impact }) => ({ ...impact, holders: [...people] }));
+}
+
+/** A value with its object keys in order and unset ones gone, so two copies of one document compare equal. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== 'object') return value ?? null;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => [k, canonical(v)]),
+  );
+}
+
+/** Whether two copies of the workflow's steps are the same — one stored, one as this browser saved it. */
+export function sameWorkflowSteps(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonical(a ?? [])) === JSON.stringify(canonical(b ?? []));
 }
 
 /** Everyone a step names, for any project or department. */

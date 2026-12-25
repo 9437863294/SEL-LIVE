@@ -39,8 +39,18 @@ import {
   UsersRound,
   Workflow,
 } from 'lucide-react';
-import { collection, doc, getCountFromServer, getDoc, getDocs, setDoc } from 'firebase/firestore';
+import { collection, doc, getCountFromServer, getDoc, getDocs, query, runTransaction, where } from 'firebase/firestore';
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -77,11 +87,13 @@ import {
   approvalActionsOf,
   assignedPeople,
   canTakeInto,
+  holdsAffectedBy,
   PAYMENT_PAGE_NAME,
   peopleToAssignment,
   placeSteps,
   renumberSteps,
   ROLE_PERMISSION_PAGE,
+  sameWorkflowSteps,
   stageWorkProblems,
   STEP_ACTIONS,
   stepAfterVerify,
@@ -92,6 +104,8 @@ import {
   withDerivedKind,
   withStepKeys,
   workflowAccessLists,
+  type FlowEntryLike,
+  type HoldImpact,
 } from '@/lib/daily-requisition-flow';
 import { db } from '@/lib/firebase';
 import { withDesignations } from '@/lib/people-directory-client';
@@ -110,6 +124,14 @@ import type {
 import { cn } from '@/lib/utils';
 
 const WORKFLOW_DOC = 'daily-requisition-workflow';
+
+/** Firestore caps an `in` filter at 30 values. */
+const IN_QUERY_LIMIT = 30;
+
+/** Why a save is waiting: what the changed steps hold, or that it could not be read. */
+type SaveHold = { impacts: HoldImpact[]; unread?: boolean };
+
+const requisitionsWord = (n: number) => `${n.toLocaleString('en-IN')} requisition${n === 1 ? '' : 's'}`;
 
 /* ---------------- type guards ---------------- */
 function isUserBased(step: WorkflowStep): step is WorkflowStepUser {
@@ -173,6 +195,8 @@ export default function DailyRequisitionWorkflowConfigurationPage() {
   const [rowFilter, setRowFilter] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  /** A save stopped because of what the changed steps hold, until it is answered. */
+  const [saveHold, setSaveHold] = useState<SaveHold | null>(null);
 
   /* -------- permissions via safe 3-arg can() wrapper -------- */
   const canViewPage = useMemo(
@@ -348,14 +372,66 @@ export default function DailyRequisitionWorkflowConfigurationPage() {
   }
 
   /* ---------------- save ---------------- */
-  async function handleSave() {
+  /**
+   * What the approval steps as saved hold now that this change would let through or leave behind. A
+   * requisition carries its step and its people itself, so saving the workflow moves neither.
+   */
+  async function checkHolds(toSave: WorkflowStep[]): Promise<SaveHold | null> {
+    const keys = placeSteps(savedSteps).filter((p) => p.role === 'verification').map((p) => p.key);
+    if (keys.length === 0) return null;
+    const held: FlowEntryLike[] = [];
+    try {
+      for (let index = 0; index < keys.length; index += IN_QUERY_LIMIT) {
+        const snap = await getDocs(query(collection(db, 'dailyRequisitions'), where('heldAt', 'in', keys.slice(index, index + IN_QUERY_LIMIT))));
+        held.push(...snap.docs.map((d) => d.data() as FlowEntryLike));
+      }
+    } catch (error) {
+      // Not everyone who sets the workflow may read the requisitions.
+      console.warn('Could not read what the approval steps hold:', error);
+      const unchanged = keys.every((key) => {
+        const before = savedSteps.find((s) => s.key === key);
+        const after = toSave.find((s) => s.key === key);
+        return before && after && sameWorkflowSteps([before.assignedTo], [after.assignedTo]);
+      });
+      return unchanged ? null : { impacts: [], unread: true };
+    }
+    const impacts = holdsAffectedBy(savedSteps, toSave, held);
+    return impacts.length ? { impacts } : null;
+  }
+
+  /** `anyway`: the holds were shown, and none would be let through unapproved. */
+  async function handleSave(anyway = false) {
     if (!user || pageInvalidMsg) return;
     setIsSaving(true);
     try {
       const toSave = normalizeIds(steps);
+      if (!anyway) {
+        const stop = await checkHolds(toSave);
+        if (stop) {
+          setSaveHold(stop);
+          return;
+        }
+      }
+      setSaveHold(null);
       // Who the steps name, beside them, for the Firestore rules: everyone named may read the
       // register their pages list, and a stage's people may do its work (workflowAccessLists).
-      await setDoc(doc(db, 'workflows', WORKFLOW_DOC), { steps: toSave, ...workflowAccessLists(toSave) });
+      const workflowRef = doc(db, 'workflows', WORKFLOW_DOC);
+      const changedMeanwhile = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(workflowRef);
+        const stored = snap.exists() ? snap.data().steps : [];
+        // Saved by someone else since this page opened: writing now would undo what they changed.
+        if (!sameWorkflowSteps(Array.isArray(stored) ? stored : [], savedSteps)) return true;
+        tx.set(workflowRef, { steps: toSave, ...workflowAccessLists(toSave) });
+        return false;
+      });
+      if (changedMeanwhile) {
+        toast({
+          title: 'The workflow has changed',
+          description: 'Someone else saved it while this page was open. Reload the page and make your changes again — nothing was saved.',
+          variant: 'destructive',
+        });
+        return;
+      }
       const diff = diffWorkflowSteps(savedSteps, toSave, {
         users: new Map(users.map((u) => [u.id, u.name || u.id])),
         projects: new Map(projects.map((p) => [p.id, p.projectName || p.id])),
@@ -520,7 +596,7 @@ export default function DailyRequisitionWorkflowConfigurationPage() {
         }
         actions={
           <Button
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             disabled={isSaving || !canEditPage || !isDirty || !!pageInvalidMsg}
             className="bg-gradient-to-r from-violet-700 via-violet-600 to-pink-600 text-white shadow-[0_10px_22px_-12px_#7c3aed] hover:opacity-95"
           >
@@ -1155,12 +1231,80 @@ export default function DailyRequisitionWorkflowConfigurationPage() {
         <Button variant="outline" size="sm" className="border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white" onClick={handleDiscard} disabled={isSaving}>
           Discard
         </Button>
-        <Button size="sm" className="bg-white text-slate-900 hover:bg-white/90" onClick={handleSave} disabled={isSaving || !!pageInvalidMsg}>
+        <Button size="sm" className="bg-white text-slate-900 hover:bg-white/90" onClick={() => void handleSave()} disabled={isSaving || !!pageInvalidMsg}>
           {isSaving ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
           Save workflow
         </Button>
       </div>
+
+      <SaveHoldDialog hold={saveHold} nameOf={nameOf} onClose={() => setSaveHold(null)} onSaveAnyway={() => void handleSave(true)} />
     </div>
+  );
+}
+
+/**
+ * A save stopped by what the changed approval steps hold. Requisitions that would skip approval
+ * stop it outright; ones left with people taken off a step may be saved past, since only those
+ * people can still pass them on either way.
+ */
+function SaveHoldDialog({
+  hold,
+  nameOf,
+  onClose,
+  onSaveAnyway,
+}: {
+  hold: SaveHold | null;
+  nameOf: (id: string) => string;
+  onClose: () => void;
+  onSaveAnyway: () => void;
+}) {
+  const released = hold?.impacts.filter((i) => i.released > 0) ?? [];
+  const stranded = hold?.impacts.filter((i) => i.stranded > 0) ?? [];
+  const mustStop = released.length > 0;
+  return (
+    <AlertDialog open={hold !== null} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {mustStop ? 'Requisitions are waiting for approval' : hold?.unread ? 'Could not check what is waiting' : 'Requisitions are with people you removed'}
+          </AlertDialogTitle>
+          <AlertDialogDescription asChild>
+            <div className="space-y-3 text-sm text-muted-foreground">
+              {hold?.unread ? (
+                <p>
+                  You cannot read the requisitions, so this page cannot tell whether any are waiting at the approval steps you changed.
+                  One waiting at a step you delete goes to the next stage without approval. Save only if you know none are waiting.
+                </p>
+              ) : null}
+              {released.map((impact) => (
+                <p key={`released-${impact.key}`}>
+                  <b className="text-foreground">{requisitionsWord(impact.released)}</b> waiting at <b className="text-foreground">{impact.stepName}</b> would
+                  go on without being approved there.
+                </p>
+              ))}
+              {stranded.map((impact) => (
+                <p key={`stranded-${impact.key}`}>
+                  <b className="text-foreground">{requisitionsWord(impact.stranded)}</b> at <b className="text-foreground">{impact.stepName}</b>{' '}
+                  {impact.stranded === 1 ? 'is' : 'are'} with {impact.holders.map(nameOf).join(', ')}, who {impact.stranded === 1 ? 'keeps it' : 'keep them'} after this
+                  change. The new people cannot act on {impact.stranded === 1 ? 'it' : 'them'}.
+                </p>
+              ))}
+              {hold && hold.impacts.length > 0 ? (
+                <p>
+                  Ask the people {hold.impacts.length === 1 ? 'at that step' : 'at those steps'} to approve, send back or hand over what they hold
+                  first. If one of them has left, delete the entry on the Entry Sheet and receive its expense request again: it then goes to the
+                  people the workflow names.
+                </p>
+              ) : null}
+            </div>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep editing</AlertDialogCancel>
+          {mustStop ? null : <AlertDialogAction onClick={onSaveAnyway}>Save anyway</AlertDialogAction>}
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

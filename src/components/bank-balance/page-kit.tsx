@@ -7,6 +7,9 @@
  *  - `BANK_PAGE` — the page container every screen uses (padding matches the module sidebar).
  *  - `BankPageSkeleton`, `BankAccessDenied` — the loading and no-permission states.
  *  - `useBankData` — loads accounts (and optionally every transaction) once, with a refresh.
+ *  - `BankLoadError` — shown instead of the page when that first load failed (`failed`).
+ *  - `BankReportHeader` — a report's header and its figures in one slim card.
+ *  - `FitFigure` — an amount that shrinks to its tile: never cut, never broken across lines.
  *  - `BankDateRangeFilter` — quick presets plus a custom range, the one date filter.
  *  - `UtilisationBadge` — the one utilisation level badge (thresholds in bank-balance-ledger).
  *
@@ -15,10 +18,10 @@
  * classes, and confirmations in an AlertDialog.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { DateRange } from 'react-day-picker';
 import { format } from 'date-fns';
-import { CalendarIcon, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, CalendarIcon, RefreshCw, ShieldAlert, type LucideIcon } from 'lucide-react';
 import { collection, getDocs } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
@@ -26,6 +29,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { DailyStatStrip, type DailyStat } from '@/components/daily-requisition/module-shell';
+import { InfoTip } from '@/components/shared/info-tip';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { useToast } from '@/hooks/use-toast';
@@ -118,8 +123,107 @@ export function BankAccessDenied({
 }
 
 /**
+ * The page's data could not be read: its header, what happened, and a way to try again — never the
+ * page itself with every figure at zero.
+ */
+export function BankLoadError({
+  title,
+  onRetry,
+  retrying = false,
+  backHref = '/bank-balance',
+  backLabel = 'Back to dashboard',
+}: {
+  title: string;
+  onRetry: () => void;
+  retrying?: boolean;
+  backHref?: string;
+  backLabel?: string;
+}) {
+  return (
+    <div className={BANK_PAGE}>
+      <PageHeader title={title} backHref={backHref} backLabel={backLabel} />
+      <Card>
+        <CardContent className="flex flex-col items-center gap-3 p-8 text-center" role="alert">
+          <AlertTriangle className="h-10 w-10 text-amber-600" aria-hidden="true" />
+          <p className="font-medium">The bank figures could not be read.</p>
+          <p className="max-w-md text-sm text-muted-foreground">
+            This does not mean the balances are zero. Check your connection and try again; if it keeps failing, your access may have changed.
+          </p>
+          <Button variant="outline" size="sm" className="gap-1.5" onClick={onRetry} disabled={retrying}>
+            <RefreshCw className={cn('h-4 w-4', retrying && 'animate-spin')} aria-hidden="true" />
+            {retrying ? 'Trying again…' : 'Try again'}
+          </Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+/** How wide a figure is in ems, on the generous side: a digit's width differs a little between the app's fonts. */
+const figureEms = (figure: string) =>
+  [...figure].reduce((ems, char) => ems + (/[\d₹]/.test(char) ? 0.68 : /[.,\s]/.test(char) ? 0.32 : 0.62), 0);
+
+/**
+ * An amount on one line, whole, at the size around it or smaller when the tile is too narrow for it.
+ * The tile must be a size container (a KpiCard in a KpiGrid is one; else `[container-type:inline-size]`).
+ * `--fit-pad` is what the tile's padding and icon take: by default a KpiCard's, without its icon on a phone.
+ */
+export function FitFigure({ value, className }: { value: string; className?: string }) {
+  return (
+    <span
+      className={cn('whitespace-nowrap', className ?? '[--fit-pad:2.25rem] sm:[--fit-pad:5.25rem]')}
+      style={{ '--fit-ems': figureEms(value).toFixed(2), fontSize: 'min(1em, calc((100cqi - var(--fit-pad)) / var(--fit-ems)))' } as CSSProperties}
+    >
+      {value}
+    </span>
+  );
+}
+
+/** A report's header with its two to five figures under it, in one card. What the report counts goes behind the (i). */
+export function BankReportHeader({
+  icon,
+  title,
+  about,
+  actions,
+  stats,
+}: {
+  icon: LucideIcon;
+  title: string;
+  about?: ReactNode;
+  actions?: ReactNode;
+  stats: DailyStat[];
+}) {
+  return (
+    <section className="overflow-hidden rounded-xl border bg-card shadow-sm">
+      {/* A `space-y-*` parent: globals.css then drops the header's own bottom margin. */}
+      <div className="space-y-0 px-4 py-3 sm:px-5 sm:py-4">
+        <PageHeader
+          title={title}
+          icon={icon}
+          badge={about ? <InfoTip label={`About ${title}`}>{about}</InfoTip> : undefined}
+          backHref="/bank-balance"
+          backLabel="Back to dashboard"
+          actions={actions}
+        />
+      </div>
+      <DailyStatStrip
+        flush
+        className="[&>div]:[container-type:inline-size]"
+        items={stats.map((stat) =>
+          typeof stat.value === 'string' && stat.value.includes('₹')
+            ? { ...stat, value: <FitFigure value={stat.value} className="[--fit-pad:0px]" /> }
+            : stat,
+        )}
+      />
+    </section>
+  );
+}
+
+/**
  * Bank accounts, and every transaction when `transactions` is set, loaded once `enabled` turns
- * true (pass the page's view permission, so nothing is read without it).
+ * true (pass the page's view permission, so nothing is read without it). `failed` when nothing has
+ * been read yet and the last try failed: show `BankLoadError`. A refresh that fails keeps the figures
+ * already on screen and says so in a message.
  */
 export function useBankData({ enabled, transactions = false }: { enabled: boolean; transactions?: boolean }) {
   const { toast } = useToast();
@@ -171,7 +275,9 @@ export function useBankData({ enabled, transactions = false }: { enabled: boolea
 
   const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
 
-  return { accounts, setAccounts, transactions: txns, isLoading, isRefreshing, loadedAt, refresh };
+  const failed = settledRequest !== null && loadedAt === null;
+
+  return { accounts, setAccounts, transactions: txns, isLoading, isRefreshing, failed, loadedAt, refresh };
 }
 
 /** The account's display name everywhere: short name, falling back to the bank name. */

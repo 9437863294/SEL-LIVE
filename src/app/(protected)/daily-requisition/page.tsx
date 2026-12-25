@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { collection, getDocs, onSnapshot } from 'firebase/firestore';
 import { Activity, AlertTriangle, Download, History, ListChecks, Plus, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 
+import { useAuth } from '@/components/auth/AuthProvider';
+import { MyWaiting, useMyWaitingEntries } from '@/components/daily-requisition/my-waiting';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
@@ -53,7 +55,9 @@ import {
   buildOverview,
   daysBetween,
   describePeriod,
+  documentStatusOf,
   filterRows,
+  netAboveBill,
   previousRange,
   rowStage,
   topWithOther,
@@ -66,7 +70,7 @@ import {
 } from '@/lib/daily-requisition-dashboard';
 import { balanceOf, paidOf, requisitionProgress } from '@/lib/requisition-progress';
 import type { DailyRequisitionEntry, Department, Project } from '@/lib/types';
-import { pipelineKeyOf, pipelineOf, placeSteps, ROLE_PERMISSION_PAGE, stepWorkLabel, type StageRole } from '@/lib/daily-requisition-flow';
+import { heldStep, pipelineKeyOf, pipelineOf, placeSteps, ROLE_PERMISSION_PAGE, stepNamesUser, stepWorkLabel, type StageRole } from '@/lib/daily-requisition-flow';
 import { cn } from '@/lib/utils';
 
 /** Each pipeline position's chip in the Needs action list, by the work done there. */
@@ -106,6 +110,9 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 /** A row of the overview's tables: tight and striped, like Bill Tracking's dashboard. */
 const STRIPED_ROW = 'border-slate-100 even:bg-slate-50 hover:bg-emerald-50';
 
+/** The one column that takes whatever width the others leave, cut short, so a table fits its panel. */
+const FLEX_CELL = 'w-full min-w-[9rem] max-w-0';
+
 /** A column head of the overview's tables. */
 const TH = 'h-8 whitespace-nowrap bg-muted/40 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground';
 
@@ -122,6 +129,9 @@ function paidEventsOf(entry: DailyRequisitionEntry, paid: number, receptionKey: 
 function toRow(entry: DailyRequisitionEntry): DashboardRow {
   const paid = paidOf(entry);
   const dateKey = dateKeyOf(entry.date);
+  const gross = Number(entry.grossAmount) || 0;
+  const net = Number(entry.netAmount) || 0;
+  const gst = (Number(entry.igstAmount) || 0) + (Number(entry.cgstAmount) || 0) + (Number(entry.sgstAmount) || 0);
   return {
     id: entry.id,
     receptionNo: entry.receptionNo || '',
@@ -131,9 +141,17 @@ function toRow(entry: DailyRequisitionEntry): DashboardRow {
     departmentId: entry.departmentId || '',
     projectId: entry.projectId || '',
     status: entry.status || 'Pending',
-    documentStatus: entry.documentStatus || 'Pending',
-    gross: Number(entry.grossAmount) || 0,
-    net: Number(entry.netAmount) || 0,
+    documentStatus: documentStatusOf(entry),
+    gross,
+    net,
+    netTooHigh: netAboveBill({
+      gross,
+      net,
+      gst,
+      gstInclusive: entry.gstInclusive === true,
+      reverseCharge: entry.reverseCharge === true,
+      gstKnown: gst > 0 || Boolean(entry.gstType) || Boolean(entry.verifiedAt),
+    }),
     paid,
     balance: balanceOf(entry),
     dateKey,
@@ -154,6 +172,7 @@ function ChangeTag({ current, previous }: { current: number; previous: number | 
 
 export default function DailyRequisitionDashboardPage() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
+  const { user } = useAuth();
   const { toast } = useToast();
   const { steps, isLoading: stepsLoading } = useDailyRequisitionWorkflowSteps();
   const placedSteps = useMemo(() => placeSteps(steps), [steps]);
@@ -176,6 +195,8 @@ export default function DailyRequisitionDashboardPage() {
   const canExport = can('Export', 'Daily Requisition.Reports') || can('Export', 'Daily Requisition.Entry Sheet');
   const canAdd = can('Add', 'Daily Requisition.Entry Sheet');
   const canLoad = !isAuthLoading && !stepsLoading && canView;
+  /** Without a role that opens the dashboard: what waits for this person by assignment. */
+  const myWaiting = useMyWaitingEntries(steps, user?.id ?? '', !isAuthLoading && !stepsLoading && !canView);
 
   const [entries, setEntries] = useState<DailyRequisitionEntry[] | null>(null);
   const [lookups, setLookups] = useState<{ projects: Project[]; departments: Department[] } | null>(null);
@@ -428,7 +449,7 @@ export default function DailyRequisitionDashboardPage() {
     { label: 'Documents missing', count: overview.quality.missingDocuments, tone: 'red' },
     { label: 'Documents still pending', count: overview.quality.pendingDocuments, tone: 'amber' },
     { label: 'Possible duplicates (same party and amount within 7 days)', count: overview.quality.possibleDuplicates, tone: 'amber' },
-    { label: 'Net amount above gross', count: overview.quality.netAboveGross, tone: 'red' },
+    { label: 'Net amount above gross and GST together', count: overview.quality.netAboveBill, tone: 'red' },
     { label: 'No project tagged', count: overview.quality.noProject, tone: 'grey' },
     { label: 'No department', count: overview.quality.noDepartment, tone: 'grey' },
     { label: 'No reception date', count: overview.quality.undated, tone: 'grey' },
@@ -502,18 +523,33 @@ export default function DailyRequisitionDashboardPage() {
   if (isAuthLoading || stepsLoading) return <DashboardSkeleton />;
 
   if (!canView) {
+    /** Named on a step of the workflow, or holding something handed over: their work, not the register's figures. */
+    const works = placedSteps.some((p) => stepNamesUser(p.step, user?.id)) || (myWaiting?.length ?? 0) > 0;
     return (
-      <div className={dailyPageContainerClass}>
+      <div className={cn(dailyPageContainerClass, 'space-y-3')}>
         <PageHeader eyebrow="Daily Requisition" title="Requisitions overview" />
-        <Card className="mx-auto max-w-lg border-white/60 bg-white/80">
-          <CardContent className="flex flex-col items-center gap-2 p-8 text-center">
-            <ShieldAlert className="h-8 w-8 text-slate-400" />
-            <p className="font-medium text-slate-800">No dashboard for your role</p>
-            <p className="text-sm text-muted-foreground">
-              The dashboard summarises every requisition. Ask an administrator for access to the Entry Sheet, the Reports or a workflow stage.
-            </p>
-          </CardContent>
-        </Card>
+        {myWaiting === null ? (
+          <Skeleton className="h-28 w-full rounded-xl" />
+        ) : works ? (
+          <MyWaiting
+            steps={steps}
+            entries={myWaiting}
+            userId={user?.id ?? ''}
+            whenEmpty={
+              <p className="rounded-xl border border-dashed bg-card p-10 text-center text-sm text-muted-foreground">Nothing is waiting for you right now.</p>
+            }
+          />
+        ) : (
+          <Card className="mx-auto max-w-lg border-white/60 bg-white/80">
+            <CardContent className="flex flex-col items-center gap-2 p-8 text-center">
+              <ShieldAlert className="h-8 w-8 text-slate-400" />
+              <p className="font-medium text-slate-800">No dashboard for your role</p>
+              <p className="text-sm text-muted-foreground">
+                The dashboard summarises every requisition. Ask an administrator for access to the Entry Sheet, the Reports or a workflow stage.
+              </p>
+            </CardContent>
+          </Card>
+        )}
       </div>
     );
   }
@@ -555,6 +591,9 @@ export default function DailyRequisitionDashboardPage() {
           </>
         }
       />
+
+      {/* What waits for the person looking, whatever the filters below. */}
+      {entries && <MyWaiting steps={steps} entries={entries} userId={user?.id ?? ''} />}
 
       {/* 2. Bill Tracking's filter toolbar, the period as one switch. Everything below reads only the
           requisitions these filters allow; the period decides which days "this period" covers. */}
@@ -940,7 +979,7 @@ export default function DailyRequisitionDashboardPage() {
                 </p>
               ) : (
                 <div className="overflow-x-auto">
-                  <Table>
+                  <Table className="[--table-cell-px:0.625rem]">
                     <TableHeader>
                       <TableRow>
                         <TableHead className={cn(TH, 'pl-4')}>Req. no</TableHead>
@@ -969,7 +1008,7 @@ export default function DailyRequisitionDashboardPage() {
                             }}
                           >
                             <TableCell className="whitespace-nowrap py-1.5 pl-4 font-mono text-xs font-semibold">{row.receptionNo || '—'}</TableCell>
-                            <TableCell className="max-w-[18rem] py-1.5">
+                            <TableCell className={cn(FLEX_CELL, 'py-1.5')}>
                               <span className="block truncate text-sm" title={`${projectName(row.projectId)} · ${row.partyName}`}>
                                 <span className="text-muted-foreground">{projectName(row.projectId)} · </span>
                                 {row.partyName || '—'}
@@ -1083,19 +1122,20 @@ export default function DailyRequisitionDashboardPage() {
                 <p className="px-4 py-8 text-center text-sm text-muted-foreground">No requisitions yet.</p>
               ) : (
                 <div className="overflow-x-auto">
-                  <Table>
+                  <Table className="[--table-cell-px:0.625rem]">
                     <TableHeader>
                       <TableRow>
                         <TableHead className={cn(TH, 'pl-4')}>Reception No</TableHead>
                         <TableHead className={TH}>Date</TableHead>
                         <TableHead className={TH}>Party</TableHead>
-                        <TableHead className={TH}>Status</TableHead>
-                        <TableHead className={cn(TH, 'pr-4 text-right')}>Net</TableHead>
+                        <TableHead className={cn(TH, 'text-right')}>Net</TableHead>
+                        <TableHead className={cn(TH, 'min-w-[10.5rem] pr-4')}>Status</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {recent.map((entry) => {
-                        const progress = requisitionProgress(entry);
+                        // Held at an approval step: named as the pipeline above names it, not "At finance".
+                        const progress = requisitionProgress({ ...entry, heldStepName: heldStep(placedSteps, entry)?.step.name });
                         return (
                           <TableRow
                             key={entry.id}
@@ -1111,13 +1151,16 @@ export default function DailyRequisitionDashboardPage() {
                           >
                             <TableCell className="whitespace-nowrap py-1.5 pl-4 font-mono text-xs font-medium">{entry.receptionNo}</TableCell>
                             <TableCell className="whitespace-nowrap py-1.5 text-sm">{formatDay(entry.date)}</TableCell>
-                            <TableCell className="max-w-[14rem] truncate py-1.5 text-sm" title={entry.partyName}>
+                            <TableCell className={cn(FLEX_CELL, 'truncate py-1.5 text-sm')} title={entry.partyName}>
                               {entry.partyName || '—'}
                             </TableCell>
-                            <TableCell className="py-1.5">
-                              <StatusBadge tone={progress.tone}>{progress.label}</StatusBadge>
+                            <TableCell className="whitespace-nowrap py-1.5 text-right tabular-nums">{formatInr(entry.netAmount)}</TableCell>
+                            <TableCell className="py-1.5 pr-4">
+                              {/* "Paid · cheque dated 05 Jan 2027" takes a second line rather than a wider table. */}
+                              <StatusBadge tone={progress.tone} className="max-w-[10rem] whitespace-normal rounded-lg leading-snug">
+                                {progress.label}
+                              </StatusBadge>
                             </TableCell>
-                            <TableCell className="whitespace-nowrap py-1.5 pr-4 text-right tabular-nums">{formatInr(entry.netAmount)}</TableCell>
                           </TableRow>
                         );
                       })}

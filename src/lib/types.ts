@@ -1540,6 +1540,16 @@ export interface BankExpense {
   bankPaymentId?: string;
   /** The Daily Requisition this Debit settles, if any. */
   requisitionId?: string;
+  /**
+   * Payments: the department and project the money was spent for, and who was paid. Copied from the
+   * requisition (or picked on a direct payment) when the voucher is issued, so a bank payment reads
+   * by department without reading Daily Requisition. Absent on payments entered before 2026-12-24.
+   */
+  departmentId?: string;
+  departmentName?: string;
+  projectId?: string;
+  projectName?: string;
+  partyName?: string;
   /** The Bill Tracking receipt (`billTrackingCollections`) this Credit was posted from. */
   billCollectionId?: string;
   /** The voucher number (BP/yyyy-yy/nnnn) of the voucher above, copied for lists and statements. */

@@ -5,6 +5,8 @@ import {
   applyPayments,
   canBounce,
   instrumentKey,
+  instrumentKeyForms,
+  lineAmount,
   monthsBefore,
   displayStatus,
   financialYear,
@@ -13,7 +15,9 @@ import {
   paymentModes,
   requisitionBalance,
   reversePayment,
+  sameInstrument,
   statusForPaid,
+  voucherTotal,
 } from '../src/lib/bank-payments.ts';
 
 const ref = (amount, extra = {}) => ({
@@ -112,6 +116,38 @@ test('instrument numbers are reserved per account and series', () => {
   assert.equal(instrumentKey('acc', 'Demand Draft', '451'), 'acc_draft_451');
   assert.equal(instrumentKey('acc', 'RTGS', 'BATCH-1'), null);
   assert.equal(instrumentKey('acc', 'Cheque', ''), null);
+});
+
+test('cheque 451 and 000451 are one number, under whichever form it was reserved', () => {
+  // Reserved in the past as typed; the other way of typing it must still find it taken.
+  const reserved = new Set(['acc_cheque_000451', 'acc_cheque_77', 'acc_draft_DD-9']);
+  const taken = (mode, no) => instrumentKeyForms('acc', mode, no).filter((key) => reserved.has(key));
+  assert.deepEqual(taken('Cheque', '451'), ['acc_cheque_000451']);
+  assert.deepEqual(taken('Cheque', '000451'), ['acc_cheque_000451']);
+  assert.deepEqual(taken('e-Cheque', '0451'), ['acc_cheque_000451']);
+  assert.deepEqual(taken('Cheque', '000077'), ['acc_cheque_77']);
+  assert.deepEqual(taken('Cheque', '4510'), []);
+  assert.deepEqual(taken('Demand Draft', '451'), []);
+  // Letters are part of the number: only an all-digit one has zeros to drop.
+  assert.deepEqual(instrumentKeyForms('acc', 'Demand Draft', 'dd-9'), ['acc_draft_DD-9']);
+  // The number as typed is always one of the forms, so cancelling an old voucher frees its own key.
+  for (const no of ['451', '000451', '0000000451', '000']) {
+    assert.ok(instrumentKeyForms('acc', 'Cheque', no).includes(instrumentKey('acc', 'Cheque', no)));
+  }
+  assert.deepEqual(instrumentKeyForms('acc', 'NEFT', '451'), []);
+  const cheque = (instrumentNo, extra = {}) => ({ accountId: 'acc', mode: 'Cheque', instrumentNo, ...extra });
+  assert.equal(sameInstrument(cheque('451'), cheque('000451')), true);
+  assert.equal(sameInstrument(cheque('451'), cheque('000451', { accountId: 'other' })), false);
+  assert.equal(sameInstrument(cheque(''), cheque('')), false);
+});
+
+test('a voucher total is the sum of its lines as stored', () => {
+  assert.equal(voucherTotal([33.335, 33.335, 33.335]), voucherTotal([33.335, 33.335, 33.335].map(lineAmount)));
+  assert.equal(voucherTotal([100.005, 100.005]), Math.round((lineAmount(100.005) + lineAmount(100.005)) * 100) / 100);
+  assert.equal(voucherTotal([0.1, 0.2]), 0.3);
+  assert.equal(voucherTotal([]), 0);
+  // Under half a paisa is nothing: a line of it must be refused, not issued at ₹0.
+  assert.equal(lineAmount(0.004), 0);
 });
 
 test('reversing two lines gives back exactly their amounts, even stored as strings', () => {

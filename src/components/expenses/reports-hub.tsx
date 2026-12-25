@@ -57,7 +57,7 @@ const HUB_GROUPS: HubGroup[] = [...EXPENSE_REPORT_GROUPS, 'Custom'];
 /** Each group's icon, its chip colours, and a line on what its reports are for. */
 const GROUP_LOOKS: Record<HubGroup, { icon: LucideIcon; chip: string; hint: string }> = {
   Summary: { icon: BarChart3, chip: 'bg-cyan-50 text-cyan-600', hint: 'Totals by department and by project' },
-  Breakdown: { icon: Layers, chip: 'bg-emerald-50 text-emerald-600', hint: 'Spend taken apart by head, sub-head, party and requester' },
+  Breakdown: { icon: Layers, chip: 'bg-emerald-50 text-emerald-600', hint: 'Requests taken apart by head, sub-head, party and requester' },
   Trend: { icon: TrendingUp, chip: 'bg-violet-50 text-violet-600', hint: 'Day by day, month by month, and two ways at once' },
   Control: { icon: ShieldCheck, chip: 'bg-amber-50 text-amber-600', hint: 'What is waiting, unusually large or possibly raised twice' },
   Payments: { icon: Wallet, chip: 'bg-indigo-50 text-indigo-600', hint: 'Where each request stands in Daily Requisition' },
@@ -130,7 +130,6 @@ export function ExpenseReportsHub({ hrefOf, scopeNote }: { hrefOf: (id: string) 
             backHref="/expenses"
             breadcrumbs={[{ label: 'Expenses', href: '/expenses' }, { label: 'Reports' }]}
             title="Expense Reports"
-            description="Pick a report. Each opens with the same filters and exports to Excel."
             badge={
               scopeNote ? (
                 <span className="whitespace-nowrap rounded-full border border-primary/20 bg-primary/5 px-2 text-[11px] font-medium leading-5 text-primary">

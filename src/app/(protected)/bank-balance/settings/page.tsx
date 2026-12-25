@@ -2,7 +2,7 @@
 export const dynamic = 'force-dynamic';
 
 import { useEffect, useState } from 'react';
-import { format, subMonths } from 'date-fns';
+import { endOfMonth, format, subMonths } from 'date-fns';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { BankAccessDenied, BankPageSkeleton } from '@/components/bank-balance/page-kit';
 import { BankSettingsHub } from '@/components/bank-balance/settings-hub';
@@ -13,6 +13,7 @@ import { db } from '@/lib/firebase';
 import { getApplicableCcLimit } from '@/lib/bank-balance-limit';
 import { BB_CONTROL_DOCS, BB_SETTINGS_COLLECTION, resolveBBDateControl, type BBDateControlSettings } from '@/lib/bank-balance-entry-controls';
 import type { BBFieldControlDoc } from '@/lib/bank-balance-field-registry';
+import { compareInterest, storedInterest } from '@/lib/bank-balance-interest';
 import { settingsOverview, type SettingsOverview } from '@/lib/bank-balance-settings-overview';
 import { localToday, resolveMonthClosure, type SASMonthClosureSettings } from '@/lib/site-account-statement-month-closure';
 import type { BankAccount } from '@/lib/types';
@@ -48,12 +49,19 @@ export default function BankBalanceSettingsPage() {
 
       const accounts = accountsRes.status === 'fulfilled' ? accountsRes.value.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)) : null;
       const cc = (accounts ?? []).filter((a) => a.status === 'Active' && a.accountType === 'Cash Credit');
-      // Entered counts as "some account has a non-zero actual" — the Monthly Interest page saves
-      // untouched accounts as 0.
+      // An account counts as entered with a non-zero actual — the Monthly Interest page saves
+      // untouched accounts as 0. Accounts opened after last month have nothing to enter for it.
       let lastMonthEntered: boolean | null = null;
+      let lastMonthCounts: { entered: number; of: number } | undefined;
       if (interestRes.status === 'fulfilled' && accounts) {
         const data = interestRes.value.exists() ? (interestRes.value.data() as Record<string, { actual?: number }>) : null;
-        lastMonthEntered = cc.length === 0 ? true : !!data && cc.some((account) => (Number(data[account.id]?.actual) || 0) > 0);
+        const lastDay = format(endOfMonth(subMonths(today, 1)), 'yyyy-MM-dd');
+        lastMonthCounts = compareInterest(
+          cc
+            .filter((account) => !account.openingDate || account.openingDate <= lastDay)
+            .map((account) => ({ projected: 0, actual: storedInterest(data?.[account.id]?.actual) })),
+        );
+        lastMonthEntered = lastMonthCounts.of === 0 || lastMonthCounts.entered > 0;
       }
       const fieldControl =
         fieldRes.status === 'fulfilled'
@@ -72,6 +80,7 @@ export default function BankBalanceSettingsPage() {
           limitOn: getApplicableCcLimit,
           today,
           lastMonthEntered,
+          lastMonthCounts,
           fieldControl,
           legacyMandatory: legacyRes.status === 'fulfilled' ? ((legacyRes.value.data()?.mandatoryFields as Record<string, unknown> | undefined) ?? null) : null,
           dateControl: refusedOrEmpty(dateRes, (raw) => resolveBBDateControl(raw as Partial<BBDateControlSettings> | undefined)),

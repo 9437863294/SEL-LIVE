@@ -348,6 +348,8 @@ export interface RegisterColumn<T> {
   sortKey?: string;
   /** Kept in view while the register scrolls sideways — the identity column. */
   pin?: boolean;
+  /** Kept in view at the right edge — the row's actions. */
+  pinEnd?: boolean;
   /** This column's figure in the totals row. */
   total?: ReactNode;
   className?: string;
@@ -434,7 +436,7 @@ export function Register<T extends { id: string }>({
                   <th
                     key={column.key}
                     scope="col"
-                    className={cn(column.align === 'right' && styles.right, column.pin && styles.pin)}
+                    className={cn(column.align === 'right' && styles.right, column.pin && styles.pin, column.pinEnd && styles.pinEnd)}
                     aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
                   >
                     {column.sortKey ? (
@@ -463,7 +465,10 @@ export function Register<T extends { id: string }>({
                 >
                   {selectable ? <td className={styles.ck}>{tickBox(row, 'Select this entry')}</td> : null}
                   {columns.map((column) => (
-                    <td key={column.key} className={cn(column.align === 'right' && styles.right, column.pin && styles.pin, column.className)}>
+                    <td
+                      key={column.key}
+                      className={cn(column.align === 'right' && styles.right, column.pin && styles.pin, column.pinEnd && styles.pinEnd, column.className)}
+                    >
                       {column.cell(row)}
                     </td>
                   ))}
@@ -476,7 +481,7 @@ export function Register<T extends { id: string }>({
               <tr>
                 {selectable ? <td className={styles.ck} /> : null}
                 {columns.map((column, index) => (
-                  <td key={column.key} className={cn(column.align === 'right' && styles.right, column.pin && styles.pin)}>
+                  <td key={column.key} className={cn(column.align === 'right' && styles.right, column.pin && styles.pin, column.pinEnd && styles.pinEnd)}>
                     {column.total ?? (index === 0 ? totalLabel : null)}
                   </td>
                 ))}

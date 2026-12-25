@@ -4,10 +4,13 @@ import { buildLedgers } from '../src/lib/bank-balance-ledger.ts';
 import {
   accountPositions,
   bankInitials,
+  ccHeadroom,
   drawnHistory,
   flowBetween,
+  flowDatedAhead,
   lastEntryAt,
   monthEndPoints,
+  monthlyFlows,
   normaliseDashboardDesign,
   positionTotals,
   recentMovements,
@@ -164,4 +167,40 @@ test('upcomingItems: a day with one kind of entry carries its amount', () => {
 test('upcomingItems leaves month-end interest out when nothing is accruing', () => {
   const ledgers = [...buildLedgers([cc], []).values()];
   assert.deepEqual(upcomingItems({ ledgers, nameOf: (a) => a.shortName, limitOn, today: at('2026-11-02'), horizonDays: 45 }), []);
+});
+
+test('ccHeadroom: a credit balance adds to the limit, an overdrawn account is below zero', () => {
+  assert.equal(ccHeadroom(1000, 400), 600);
+  assert.equal(ccHeadroom(1000, -50), 1050);
+  assert.equal(ccHeadroom(1000, 1200), -200);
+  // A lapsed limit: everything drawn is over it.
+  assert.equal(ccHeadroom(0, 300), -300);
+  assert.equal(ccHeadroom(undefined, NaN), 0);
+});
+
+test('monthlyFlows: each month on the ledger rules, the current month up to today', () => {
+  const ledgers = [
+    ...buildLedgers(
+      [cc, ca],
+      [
+        // Before the opening date: already inside the opening figure, so in no month.
+        txn('ca', '2026-09-20', 'Credit', 999),
+        txn('ca', '2026-10-05', 'Credit', 200),
+        txn('cc', '2026-10-31', 'Debit', 70),
+        txn('cc', '2026-11-02', 'Debit', 30),
+        txn('ca', '2026-11-03', 'Debit', 40, { isContra: true }),
+        txn('ca', '2026-11-20', 'Debit', 500),
+        txn('ca', '2026-12-01', 'Credit', 60),
+        // An account that is not in the list given.
+        txn('closed', '2026-11-02', 'Debit', 777),
+      ],
+    ).values(),
+  ];
+  const today = at('2026-11-10');
+  const months = monthlyFlows(ledgers, today, 3);
+  assert.deepEqual(months.map((m) => [m.month.getMonth() + 1, m.receipts, m.payments]), [[9, 0, 0], [10, 200, 70], [11, 0, 30]]);
+  // The month tile and the chart bar are the same figure.
+  assert.equal(months[2].payments, flowBetween(ledgers, new Date(2026, 10, 1), today).payments);
+  const ahead = flowDatedAhead(ledgers, today);
+  assert.deepEqual([ahead.payments, ahead.paymentCount, ahead.receipts, ahead.receiptCount], [500, 1, 60, 1]);
 });

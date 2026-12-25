@@ -20,13 +20,14 @@ import { db } from '@/lib/firebase';
 import { collection, getDocs } from 'firebase/firestore';
 import type { BankAccount, BankExpense } from '@/lib/types';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { addDays, endOfDay, format, isToday, subDays, startOfMonth, subMonths } from 'date-fns';
+import { addDays, endOfDay, format, subDays, startOfMonth } from 'date-fns';
 import { balancesAt, buildLedgers, dailyRows, dayKey, formatDay, formatInr, parseDay } from '@/lib/bank-balance-ledger';
 import { accruedCcInterest, attentionItems, cashOutlook, type AttentionSeverity, type AttentionTarget } from '@/lib/bank-balance-insights';
 import { CHEQUE_VALIDITY_MONTHS, displayStatus, type BankPaymentVoucher } from '@/lib/bank-payments';
 import { Badge } from '@/components/ui/badge';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { KpiCard } from '@/components/shared/kpi-card';
+import { KpiCard, KpiGrid } from '@/components/shared/kpi-card';
+import { BankLoadError, FitFigure } from '@/components/bank-balance/page-kit';
 import {
   CashOutlookChart,
   ChartPanel,
@@ -34,14 +35,21 @@ import {
   MonthlyFlowChart,
   UtilisationTrendChart,
   compactInr,
-  type FlowDatedAhead,
-  type MonthlyFlowPoint,
   type OutlookChartPoint,
   type UtilisationTrendPoint,
 } from '@/components/bank-balance/dashboard-charts';
 import { cn } from '@/lib/utils';
 import { getApplicableCcLimit } from '@/lib/bank-balance-limit';
-import { normaliseDashboardDesign, type BankDashboardDesign } from '@/lib/bank-balance-dashboard';
+import {
+  accountPositions,
+  ccHeadroom,
+  flowBetween,
+  flowDatedAhead,
+  monthlyFlows,
+  normaliseDashboardDesign,
+  positionTotals,
+  type BankDashboardDesign,
+} from '@/lib/bank-balance-dashboard';
 import {
   DashboardDesignView,
   DesignPreviewBanner,
@@ -144,6 +152,8 @@ export default function BankBalanceDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [refreshing, setRefreshing] = useState(false);
+  // Nothing has been read yet and the last try failed: the page says so instead of showing zeros.
+  const [failed, setFailed] = useState(false);
   // The layout chosen on Bank Balance › Settings, and one opened from there with `?design=` to
   // preview it (shown to this viewer only, nothing saved).
   const [design, setDesign] = useState<BankDashboardDesign>('classic');
@@ -182,8 +192,11 @@ export default function BankBalanceDashboard() {
       setAllTransactions(expensesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as BankExpense)));
       setVouchers(vouchersSnap ? vouchersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as BankPaymentVoucher)) : null);
       setLastRefreshed(new Date());
+      setFailed(false);
     } catch (error) {
       console.error('Error fetching data:', error);
+      // A refresh that fails keeps the figures already on screen; the message below says it failed.
+      if (!silent) setFailed(true);
       toast({ title: 'Error', description: 'Failed to fetch bank data.', variant: 'destructive' });
     } finally {
       setIsLoading(false);
@@ -267,50 +280,45 @@ export default function BankBalanceDashboard() {
     },
   ] as const;
 
-  const totalConsolidatedBalance = useMemo(() => {
-    let total = 0;
-    activeAccounts.forEach(account => {
-      const balance = calculatedBalances[account.id] || 0;
-      total += account.accountType === 'Cash Credit'
-        ? getLatestDp(account) - balance
-        : balance;
-    });
-    return total;
-  }, [activeAccounts, calculatedBalances]);
+  // Every active account's position and their totals, worked out as in the other designs.
+  const positions = useMemo(
+    () => accountPositions(activeAccounts, calculatedBalances, account => getApplicableCcLimit(account, new Date())),
+    [activeAccounts, calculatedBalances],
+  );
+  const totals = useMemo(() => positionTotals(positions), [positions]);
+  const totalConsolidatedBalance = totals.available;
+
+  // The active accounts' ledgers: the one set of entries behind today's and the month's figures here
+  // and in the other designs.
+  const activeLedgers = useMemo(
+    () => activeAccounts.flatMap(account => {
+      const ledger = ledgers.get(account.id);
+      return ledger ? [ledger] : [];
+    }),
+    [activeAccounts, ledgers],
+  );
 
   // Today's totals
-  const todayStats = useMemo(() => {
-    const today = allTransactions.filter(t => {
-      try { return isToday(t.date.toDate()); } catch { return false; }
-    });
-    return {
-      debits: today.filter(t => t.type === 'Debit' && !t.isContra).reduce((s, t) => s + t.amount, 0),
-      credits: today.filter(t => t.type === 'Credit' && !t.isContra).reduce((s, t) => s + t.amount, 0),
-      count: today.filter(t => !t.isContra).length,
-    };
-  }, [allTransactions]);
+  const todayStats = useMemo(() => flowBetween(activeLedgers, new Date(), new Date()), [activeLedgers]);
 
-  // Cash Credit position today: limit (DP + TOD) against utilisation, per account and in total.
+  // Cash Credit position today: limit (DP + OD + TOD) against utilisation, per account and in total.
   const ccPosition = useMemo(() => {
-    const rows = ccAccounts.map(account => ({
-      id: account.id,
-      name: (account.shortName || account.bankName || '').trim(),
-      limit: getLatestDp(account),
-      utilised: calculatedBalances[account.id] || 0,
+    const rows = positions.filter(row => row.cc).map(row => ({
+      id: row.account.id,
+      name: (row.account.shortName || row.account.bankName || '').trim(),
+      limit: row.limit,
+      utilised: row.figure,
     }));
-    const limit = rows.reduce((sum, row) => sum + row.limit, 0);
-    const utilised = rows.reduce((sum, row) => sum + Math.max(0, row.utilised), 0);
-    const currentBalance = currentAccounts.reduce((sum, account) => sum + (calculatedBalances[account.id] || 0), 0);
     return {
       rows,
-      limit,
-      utilised,
-      available: Math.max(0, limit - utilised),
-      pct: limit > 0 ? (utilised / limit) * 100 : 0,
+      limit: totals.ccLimit,
+      utilised: totals.ccDrawn,
+      available: totals.ccHeadroom,
+      pct: totals.drawnPct,
       withoutLimit: rows.filter(row => row.limit <= 0).length,
-      currentBalance,
+      currentBalance: totals.currentBalance,
     };
-  }, [ccAccounts, currentAccounts, calculatedBalances]);
+  }, [positions, totals]);
 
   // Each of the last 30 days' closing utilisation across CC accounts, against the limit in force
   // that day. An account contributes nothing before its opening date.
@@ -338,37 +346,17 @@ export default function BankBalanceDashboard() {
   // Only entries dated up to today count, as in the balances above: a post-dated cheque's Debit sits
   // on its instrument date and must not swell this month before then. What is dated ahead is
   // totalled for the note under the chart.
-  const monthlyFlow = useMemo<{ points: MonthlyFlowPoint[]; datedAhead: FlowDatedAhead }>(() => {
+  const monthlyFlow = useMemo(() => {
     const now = new Date();
-    const cutoff = endOfDay(now);
-    const months = Array.from({ length: 6 }, (_, i) => startOfMonth(subMonths(now, 5 - i)));
-    const points = months.map(month => ({ key: format(month, 'yyyy-MM'), month: format(month, 'MMM yy'), receipts: 0, payments: 0 }));
-    const byKey = new Map(points.map(point => [point.key, point]));
-    const datedAhead: FlowDatedAhead = { payments: 0, paymentCount: 0, receipts: 0, receiptCount: 0 };
-    allTransactions.forEach(t => {
-      if (t.isContra) return;
-      // Guarded like today's totals above: a row whose date cannot be read is left out rather than
-      // throwing out of this useMemo and blanking the dashboard.
-      let at: Date;
-      try {
-        at = t.date.toDate();
-      } catch {
-        return;
-      }
-      if (!at || Number.isNaN(at.getTime())) return;
-      const amount = Number(t.amount) || 0;
-      if (at > cutoff) {
-        if (t.type === 'Credit') { datedAhead.receipts += amount; datedAhead.receiptCount += 1; }
-        else { datedAhead.payments += amount; datedAhead.paymentCount += 1; }
-        return;
-      }
-      const point = byKey.get(format(at, 'yyyy-MM'));
-      if (!point) return;
-      if (t.type === 'Credit') point.receipts += amount;
-      else point.payments += amount;
-    });
-    return { points: points.map(({ key: _key, ...point }) => point), datedAhead };
-  }, [allTransactions]);
+    return {
+      points: monthlyFlows(activeLedgers, now, 6).map(flow => ({
+        month: format(flow.month, 'MMM yy'),
+        receipts: flow.receipts,
+        payments: flow.payments,
+      })),
+      datedAhead: flowDatedAhead(activeLedgers, now),
+    };
+  }, [activeLedgers]);
 
   // The Cheque Register's buckets, read through the same displayStatus, so these tiles and the
   // register always agree: post-dated, issued (awaiting clearing), stale, cleared this month.
@@ -425,10 +413,6 @@ export default function BankBalanceDashboard() {
   // Total spendable money over the next 30 days as already booked — post-dated cheques dip the
   // curve on their instrument dates.
   const outlook = useMemo(() => {
-    const activeLedgers = activeAccounts.flatMap(account => {
-      const ledger = ledgers.get(account.id);
-      return ledger ? [ledger] : [];
-    });
     const { points, lowest } = cashOutlook(activeLedgers, getApplicableCcLimit, new Date(), 30);
     return {
       points: points.map<OutlookChartPoint>(point => ({
@@ -439,7 +423,7 @@ export default function BankBalanceDashboard() {
       })),
       lowest: lowest ? { date: format(lowest.day, 'dd MMM'), available: lowest.available } : null,
     };
-  }, [activeAccounts, ledgers]);
+  }, [activeLedgers]);
 
   // Everything on the books that needs a decision, worst first.
   const attention = useMemo(() => attentionItems({
@@ -539,6 +523,10 @@ export default function BankBalanceDashboard() {
     );
   }
 
+  if (failed && accounts.length === 0) {
+    return <BankLoadError title="Bank Balance" onRetry={() => void fetchData()} backHref="/" backLabel="Home" />;
+  }
+
   const previewing = preview && preview !== design ? preview : null;
   const shown = previewing ?? design;
   const previewBanner = previewing ? <DesignPreviewBanner previewing={previewing} saved={design} /> : null;
@@ -627,22 +615,23 @@ export default function BankBalanceDashboard() {
           <div className="absolute inset-0 overflow-hidden pointer-events-none">
             <div className="animate-bb-shimmer absolute top-0 bottom-0 w-1/3 bg-gradient-to-r from-transparent via-white/20 to-transparent skew-x-12" />
           </div>
-          <div className="relative p-5">
-            <div className="flex items-start justify-between">
-              <div>
+          <div className="relative p-4 [container-type:inline-size] sm:p-5">
+            {/* On a phone the badge sits on its own line under the total, which needs the full width. */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0">
                 <div className="flex items-center gap-2 text-primary/70 mb-1">
                   <Scale className="h-4 w-4" />
                   <span className="text-xs font-medium uppercase tracking-wider">Total Consolidated Balance</span>
                 </div>
-                <p className="text-4xl font-bold text-primary animate-bb-count">
-                  {formatCurrency(totalConsolidatedBalance)}
+                <p className="text-[1.65rem] font-bold leading-tight text-primary animate-bb-count sm:text-4xl sm:leading-tight">
+                  <FitFigure value={formatCurrency(totalConsolidatedBalance)} />
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
                   Across {activeAccounts.length} active account{activeAccounts.length !== 1 ? 's' : ''} &nbsp;·&nbsp;
                   {ccAccounts.length} CC &nbsp;·&nbsp; {currentAccounts.length} Current
                 </p>
               </div>
-              <div className="flex flex-col items-end gap-1">
+              <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
                 <StatusBadge status="Live" tone="success" dot />
                 <span className="text-xs text-muted-foreground">{format(lastRefreshed, 'HH:mm:ss')}</span>
               </div>
@@ -701,42 +690,42 @@ export default function BankBalanceDashboard() {
         )}
 
         {/* ── Today's Stats Row ── */}
-        <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-green-200/60 bg-green-50/70 dark:bg-green-950/20 dark:border-green-800/30 p-3 flex items-center gap-3 shadow-sm">
-            <div className="rounded-full bg-green-100 dark:bg-green-900/40 p-2">
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
+          <div className="min-w-0 [container-type:inline-size] rounded-xl border border-green-200/60 bg-green-50/70 dark:bg-green-950/20 dark:border-green-800/30 p-3 flex items-center gap-3 shadow-sm">
+            <div className="hidden rounded-full bg-green-100 dark:bg-green-900/40 p-2 sm:block">
               <ArrowUp className="h-4 w-4 text-green-600 dark:text-green-400" />
             </div>
-            <div>
-              <p className="text-xs text-green-700/70 dark:text-green-400/70 font-medium">Today&apos;s Receipts</p>
-              <p className="text-sm font-bold text-green-700 dark:text-green-400">{formatCurrency(todayStats.credits)}</p>
+            <div className="min-w-0">
+              <p className="truncate text-xs text-green-700/70 dark:text-green-400/70 font-medium">Today&apos;s Receipts</p>
+              <p className="truncate text-sm font-bold text-green-700 dark:text-green-400"><FitFigure value={formatCurrency(todayStats.receipts)} /></p>
             </div>
           </div>
-          <div className="rounded-xl border border-red-200/60 bg-red-50/70 dark:bg-red-950/20 dark:border-red-800/30 p-3 flex items-center gap-3 shadow-sm">
-            <div className="rounded-full bg-red-100 dark:bg-red-900/40 p-2">
+          <div className="min-w-0 [container-type:inline-size] rounded-xl border border-red-200/60 bg-red-50/70 dark:bg-red-950/20 dark:border-red-800/30 p-3 flex items-center gap-3 shadow-sm">
+            <div className="hidden rounded-full bg-red-100 dark:bg-red-900/40 p-2 sm:block">
               <ArrowDown className="h-4 w-4 text-red-600 dark:text-red-400" />
             </div>
-            <div>
-              <p className="text-xs text-red-700/70 dark:text-red-400/70 font-medium">Today&apos;s Payments</p>
-              <p className="text-sm font-bold text-red-700 dark:text-red-400">{formatCurrency(todayStats.debits)}</p>
+            <div className="min-w-0">
+              <p className="truncate text-xs text-red-700/70 dark:text-red-400/70 font-medium">Today&apos;s Payments</p>
+              <p className="truncate text-sm font-bold text-red-700 dark:text-red-400"><FitFigure value={formatCurrency(todayStats.payments)} /></p>
             </div>
           </div>
-          <div className="rounded-xl border border-blue-200/60 bg-blue-50/70 dark:bg-blue-950/20 dark:border-blue-800/30 p-3 flex items-center gap-3 shadow-sm">
-            <div className="rounded-full bg-blue-100 dark:bg-blue-900/40 p-2">
+          <div className="col-span-2 min-w-0 rounded-xl border border-blue-200/60 bg-blue-50/70 dark:bg-blue-950/20 dark:border-blue-800/30 p-3 flex items-center gap-3 shadow-sm sm:col-span-1">
+            <div className="hidden rounded-full bg-blue-100 dark:bg-blue-900/40 p-2 sm:block">
               <Activity className="h-4 w-4 text-blue-600 dark:text-blue-400" />
             </div>
-            <div>
-              <p className="text-xs text-blue-700/70 dark:text-blue-400/70 font-medium">Today&apos;s Transactions</p>
-              <p className="text-sm font-bold text-blue-700 dark:text-blue-400">{todayStats.count} entries</p>
+            <div className="flex min-w-0 flex-1 items-center justify-between gap-2 sm:block">
+              <p className="truncate text-xs text-blue-700/70 dark:text-blue-400/70 font-medium">Today&apos;s Transactions</p>
+              <p className="whitespace-nowrap text-sm font-bold text-blue-700 dark:text-blue-400">{todayStats.receiptCount + todayStats.paymentCount} entries</p>
             </div>
           </div>
         </div>
 
         {/* ── This month ── (the flow chart's current-month bar, so the two always agree) */}
         <SectionHeader title="This month" description={`${format(new Date(), 'MMMM yyyy')} to date — internal transfers excluded.`} />
-        <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiGrid className="mb-4 !grid-cols-2 max-sm:[&_.kpi-card-icon]:hidden xl:!grid-cols-4">
           <KpiCard
             label="Receipts (MTD)"
-            value={formatCurrency(mtd.receipts)}
+            value={<FitFigure value={formatCurrency(mtd.receipts)} />}
             hint="money in this month"
             icon={ArrowUp}
             tone="emerald"
@@ -744,7 +733,7 @@ export default function BankBalanceDashboard() {
           />
           <KpiCard
             label="Payments (MTD)"
-            value={formatCurrency(mtd.payments)}
+            value={<FitFigure value={formatCurrency(mtd.payments)} />}
             hint="money out this month"
             icon={ArrowDown}
             tone="rose"
@@ -752,7 +741,7 @@ export default function BankBalanceDashboard() {
           />
           <KpiCard
             label="Net flow (MTD)"
-            value={`${mtdNet < 0 ? '−' : '+'}${formatCurrency(Math.abs(mtdNet))}`}
+            value={<FitFigure value={`${mtdNet < 0 ? '−' : '+'}${formatCurrency(Math.abs(mtdNet))}`} />}
             hint="receipts less payments"
             icon={Scale}
             tone={mtdNet < 0 ? 'amber' : 'teal'}
@@ -760,7 +749,7 @@ export default function BankBalanceDashboard() {
           />
           <KpiCard
             label="Interest accrued (est.)"
-            value={formatCurrency(interestMtd)}
+            value={<FitFigure value={formatCurrency(interestMtd)} />}
             hint="Cash Credit, day by day at the rate in force"
             icon={Percent}
             tone="violet"
@@ -771,14 +760,14 @@ export default function BankBalanceDashboard() {
                 : canViewReports ? '/bank-balance/reports/interest-accrual' : undefined
             }
           />
-        </div>
+        </KpiGrid>
 
         {/* ── Cash Credit: DP & utilisation ── */}
-        <SectionHeader title="DP & utilisation" description="Cash Credit limits (DP + TOD) in force today, against what is drawn." />
-        <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <SectionHeader title="DP & utilisation" description="Cash Credit limits (DP + OD + TOD) in force today, against what is drawn." />
+        <KpiGrid className="mb-4 !grid-cols-2 max-sm:[&_.kpi-card-icon]:hidden xl:!grid-cols-4">
           <KpiCard
-            label="Total limit (DP + TOD)"
-            value={formatCurrency(ccPosition.limit)}
+            label="Total limit (DP + OD + TOD)"
+            value={<FitFigure value={formatCurrency(ccPosition.limit)} />}
             hint={
               ccPosition.withoutLimit
                 ? `${ccPosition.withoutLimit} of ${ccAccounts.length} CC account${ccAccounts.length !== 1 ? 's' : ''} without a limit`
@@ -791,7 +780,7 @@ export default function BankBalanceDashboard() {
           />
           <KpiCard
             label="Utilised"
-            value={formatCurrency(ccPosition.utilised)}
+            value={<FitFigure value={formatCurrency(ccPosition.utilised)} />}
             hint={ccPosition.limit > 0 ? `${ccPosition.pct.toFixed(1)}% of limit` : 'No limit set'}
             icon={Gauge}
             tone={ccPosition.pct >= 90 ? 'rose' : ccPosition.pct >= 70 ? 'amber' : 'blue'}
@@ -800,21 +789,21 @@ export default function BankBalanceDashboard() {
           />
           <KpiCard
             label="Available headroom"
-            value={formatCurrency(ccPosition.available)}
-            hint={ccPosition.limit > 0 ? `${compactInr(ccPosition.available)} left to draw` : '—'}
+            value={<FitFigure value={formatCurrency(ccPosition.available)} />}
+            hint={ccPosition.available < 0 ? 'More is drawn than the limits allow' : ccPosition.limit > 0 ? `${compactInr(ccPosition.available)} left to draw` : '—'}
             icon={TrendingUp}
-            tone="emerald"
+            tone={ccPosition.available < 0 ? 'rose' : 'emerald'}
             accent
           />
           <KpiCard
             label="Current account balance"
-            value={formatCurrency(ccPosition.currentBalance)}
+            value={<FitFigure value={formatCurrency(ccPosition.currentBalance)} />}
             hint={`${currentAccounts.length} current account${currentAccounts.length !== 1 ? 's' : ''}`}
             icon={Wallet}
             tone="cyan"
             accent
           />
-        </div>
+        </KpiGrid>
 
         {/* ── Account Cards ── */}
         <SectionHeader title="Accounts" badge={<Badge variant="neutral">{displayAccounts.length}</Badge>} />
@@ -826,11 +815,11 @@ export default function BankBalanceDashboard() {
               const isCC = account.accountType === 'Cash Credit';
               const currentBalance = calculatedBalances[account.id] || 0;
               const latestDp = getLatestDp(account);
-              const displayBalance = isCC ? latestDp - currentBalance : currentBalance;
-              // Clamped at both ends: a Cash Credit account in credit gives a negative percentage,
-              // and `width: -5%` is invalid CSS — the browser dropped the declaration and drew the
-              // progress bar FULL.
-              const utilizationPct = isCC && latestDp > 0 ? Math.min(100, Math.max(0, (currentBalance / latestDp) * 100)) : 0;
+              const displayBalance = isCC ? ccHeadroom(latestDp, currentBalance) : currentBalance;
+              // Nothing below 0: a Cash Credit account in credit gives a negative percentage, and
+              // `width: -5%` is invalid CSS — the browser dropped the declaration and drew the progress
+              // bar FULL. The bar stops at 100; the figure beside it says how far over the limit it is.
+              const utilizationPct = isCC && latestDp > 0 ? Math.max(0, (currentBalance / latestDp) * 100) : 0;
 
               const utilizationColor =
                 utilizationPct >= 90 ? 'text-red-600 dark:text-red-400' :
@@ -907,18 +896,18 @@ export default function BankBalanceDashboard() {
                     {isCC && (
                       <>
                         <div className="flex justify-between text-xs text-muted-foreground">
-                          <span>Utilization: <span className={cn('font-semibold', utilizationColor)}>{formatCurrency(currentBalance)}</span></span>
+                          <span>Utilisation: <span className={cn('font-semibold', utilizationColor)}>{formatCurrency(currentBalance)}</span></span>
                           <span className={cn('font-semibold', utilizationColor)}>{utilizationPct.toFixed(1)}%</span>
                         </div>
                         <div className="relative h-1.5 w-full rounded-full bg-muted overflow-hidden">
                           <div
                             className={cn('h-full rounded-full transition-all duration-700', progressColor)}
-                            style={{ width: `${utilizationPct}%` }}
+                            style={{ width: `${Math.min(100, utilizationPct)}%` }}
                           />
                         </div>
                         <div className="flex justify-between text-[10px] text-muted-foreground">
                           <span>Total Limit: <span className="font-medium text-foreground">{formatCurrency(latestDp)}</span></span>
-                          <span>Limit Left: <span className={cn('font-medium', utilizationColor)}>{formatCurrency(Math.max(0, displayBalance))}</span></span>
+                          <span>Limit Left: <span className={cn('font-medium', utilizationColor)}>{formatCurrency(displayBalance)}</span></span>
                         </div>
                       </>
                     )}
@@ -973,10 +962,10 @@ export default function BankBalanceDashboard() {
           {canViewCheques && chequeSummary && (
             <>
               <SectionHeader title="Cheques & payments" description="Payment vouchers in the Cheque Register — dated ahead, awaiting clearing, past validity, and cleared." />
-              <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiGrid className="mb-4 !grid-cols-2 max-sm:[&_.kpi-card-icon]:hidden xl:!grid-cols-4">
                 <KpiCard
                   label="Post-dated"
-                  value={formatCurrency(chequeSummary.postDated.amount)}
+                  value={<FitFigure value={formatCurrency(chequeSummary.postDated.amount)} />}
                   hint={
                     chequeSummary.postDated.nextDue
                       ? `${voucherCount(chequeSummary.postDated.count)} · next ${formatDay(chequeSummary.postDated.nextDue)}`
@@ -989,7 +978,7 @@ export default function BankBalanceDashboard() {
                 />
                 <KpiCard
                   label="Issued, not cleared"
-                  value={formatCurrency(chequeSummary.issued.amount)}
+                  value={<FitFigure value={formatCurrency(chequeSummary.issued.amount)} />}
                   hint={voucherCount(chequeSummary.issued.count)}
                   icon={Hourglass}
                   tone="violet"
@@ -1011,14 +1000,14 @@ export default function BankBalanceDashboard() {
                 />
                 <KpiCard
                   label="Cleared this month"
-                  value={formatCurrency(chequeSummary.cleared.amount)}
+                  value={<FitFigure value={formatCurrency(chequeSummary.cleared.amount)} />}
                   hint={voucherCount(chequeSummary.cleared.count)}
                   icon={CheckCircle2}
                   tone="emerald"
                   accent
                   href="/bank-balance/cheques"
                 />
-              </div>
+              </KpiGrid>
             </>
           )}
 

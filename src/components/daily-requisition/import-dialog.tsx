@@ -56,6 +56,7 @@ import {
   parseDelimitedGrid,
   parseRequisitionImportRows,
   planExpenseRequestLinks,
+  planImportBatches,
   readRequisitionSheet,
   REQUISITION_IMPORT_COLUMNS,
   REQUISITION_IMPORT_TEMPLATE_HEADERS,
@@ -67,6 +68,7 @@ import {
   type RequisitionImportExpenseRequest,
   type RequisitionImportFieldKey,
   type RequisitionImportResult,
+  type RequisitionImportRow,
   type RequisitionStatus,
 } from '@/lib/daily-requisition-import';
 import { resolveDateWindow, todayLocal, validateReceptionDate } from '@/lib/daily-requisition-settings';
@@ -137,6 +139,37 @@ async function fetchExpenseRequestsFor(depNos: readonly string[]): Promise<Requi
       return { id: entry.id, requestNo: data.requestNo ?? '', receptionNo: data.receptionNo ?? '' };
     }),
   );
+}
+
+/** Which of these reception numbers the sheet already has, read now: someone may have added one since the page loaded. */
+async function receptionNosInUse(receptionNos: readonly string[]): Promise<string[]> {
+  const chunks: string[][] = [];
+  for (let index = 0; index < receptionNos.length; index += IN_QUERY_LIMIT) {
+    chunks.push(receptionNos.slice(index, index + IN_QUERY_LIMIT));
+  }
+  const snapshots = await Promise.all(
+    chunks.map((chunk) => getDocs(query(collection(db, 'dailyRequisitions'), where('receptionNo', 'in', chunk)))),
+  );
+  return Array.from(new Set(snapshots.flatMap((snapshot) => snapshot.docs.map((entry) => String(entry.data().receptionNo ?? '')))));
+}
+
+/**
+ * An import under way: its rows with the numbers and documents they were given, and how many are
+ * saved. Kept when a batch fails, so carrying on writes the rest and never a saved row again.
+ */
+interface ImportRun {
+  /** The preview it was started from. */
+  source: RequisitionImportResult | null;
+  rows: RequisitionImportRow[];
+  receptionNos: string[];
+  /** Each row's requisition document, fixed before the first try. */
+  ids: string[];
+  importedAt: Timestamp;
+  saved: number;
+  linked: number;
+  skipped: number;
+  gross: number;
+  net: number;
 }
 
 /** Why a row that names an expense request will not receive it, for the preview. */
@@ -232,6 +265,7 @@ export function DailyRequisitionImportDialog({
   const [partyFromDescription, setPartyFromDescription] = useState(true);
   const [isImporting, setIsImporting] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [run, setRun] = useState<ImportRun | null>(null);
   const [summary, setSummary] = useState<{
     imported: number;
     skipped: number;
@@ -353,6 +387,7 @@ export function DailyRequisitionImportDialog({
     setStatus('Pending');
     setPartyFromDescription(true);
     setProgress(0);
+    setRun(null);
     setSummary(null);
   }, []);
 
@@ -457,20 +492,34 @@ export function DailyRequisitionImportDialog({
   /* ---- import ---- */
 
   const runImport = async () => {
-    if (!result?.rows.length || !user) return;
+    if (!user || (!run?.saved && !result?.rows.length)) return;
     setIsImporting(true);
-    setProgress(0);
+    // Numbers taken by a try that saved nothing serve again — unless the preview has changed since.
+    let current: ImportRun | null = run && (run.saved > 0 || run.source === result) ? run : null;
+    setProgress(current?.saved ?? 0);
     try {
-      const rows = result.rows;
-      // Read before any number is allocated, so a failed read cannot leave a gap in the counter.
-      const links = planExpenseRequestLinks(
-        rows.map((row) => row.draft.depNo),
-        await fetchExpenseRequestsFor(rows.map((row) => row.draft.depNo)),
-      );
+      const rows = current?.rows ?? result?.rows ?? [];
+      // Only the rows still to save. Read before any number is allocated, so a failed read cannot
+      // leave a gap in the counter.
+      const from = current?.saved ?? 0;
+      const depNos = rows.slice(from).map((row) => row.draft.depNo);
+      const links = planExpenseRequestLinks(depNos, await fetchExpenseRequestsFor(depNos));
+      // Verification steps before Finance: a row still Pending starts at the first that names
+      // someone for it, like any new requisition (history past Pending is left where it is).
+      const workflowSteps = await readDailyRequisitionWorkflowSteps();
 
       let receptionNos: string[];
-      if (receptionNoSource === 'file') {
+      if (current) {
+        receptionNos = current.receptionNos;
+      } else if (receptionNoSource === 'file') {
         receptionNos = rows.map((row) => row.draft.receptionNo as string);
+        const inUse = await receptionNosInUse(receptionNos);
+        if (inUse.length) {
+          onImported();
+          throw new Error(
+            `${inUse.slice(0, 5).join(', ')}${inUse.length > 5 ? ` and ${inUse.length - 5} more` : ''} ${inUse.length === 1 ? 'was' : 'were'} added to the sheet since this page loaded. The preview now leaves ${inUse.length === 1 ? 'it' : 'them'} out — check it and import again.`,
+          );
+        }
       } else {
         const configRef = doc(db, 'serialNumberConfigs', 'daily-requisition');
         // One transaction for the whole block. The entry sheet's per-entry transaction run hundreds
@@ -490,104 +539,109 @@ export function DailyRequisitionImportDialog({
         });
       }
 
-      // Verification steps before Finance: a row still Pending starts at the first that names
-      // someone for it, like any new requisition (history past Pending is left where it is).
-      const workflowSteps = await readDailyRequisitionWorkflowSteps();
-      const importedAt = Timestamp.now();
+      current ??= {
+        source: result,
+        rows,
+        receptionNos,
+        ids: rows.map(() => doc(collection(db, 'dailyRequisitions')).id),
+        importedAt: Timestamp.now(),
+        saved: 0,
+        linked: 0,
+        skipped: (result?.issues.length ?? 0) + (result?.duplicates.length ?? 0),
+        gross: result?.totalGross ?? 0,
+        net: result?.totalNet ?? 0,
+      };
+      setRun(current);
+      const { importedAt, ids } = current;
 
-      let batch = writeBatch(db);
-      let writes = 0;
-      let linked = 0;
-      for (let index = 0; index < rows.length; index += 1) {
-        const { draft } = rows[index];
-        const link = links[index];
-        // The requisition, its "Import" log, and the linked expense request when there is one.
-        const needed = link.kind === 'link' ? 3 : 2;
-        if (writes + needed > WRITES_PER_BATCH) {
-          await batch.commit();
-          setProgress(index);
-          batch = writeBatch(db);
-          writes = 0;
-        }
-
-        const receptionNo = receptionNos[index];
-        const requisitionRef = doc(collection(db, 'dailyRequisitions'));
-        const requisition = {
-          receptionNo,
-          depNo: draft.depNo,
-          date: Timestamp.fromDate(new Date(draft.date)),
-          projectId: draft.projectId,
-          departmentId: draft.departmentId,
-          description: draft.description,
-          partyName: draft.partyName,
-          grossAmount: draft.grossAmount,
-          netAmount: draft.netAmount,
-          // The keying time from the sheet, not the import time — otherwise a year of history all
-          // lands today and every monthly-trend report shows one enormous spike.
-          createdAt: Timestamp.fromDate(new Date(draft.createdAt)),
-          status: draft.status,
-          documentStatus: 'Pending' as const,
-          attachments: [],
-          // History imported as Paid was paid outside Bank Balance: paid in full, by hand.
-          ...importedPaymentFields(draft),
-        };
-        batch.set(requisitionRef, { ...requisition, ...holdForCreate(workflowSteps, requisition, importedAt) });
-        writes += 1;
-
-        // Each imported requisition's own "created" line in its history, written with it.
-        const importLog = logEntry(
-          'Import Daily Requisition',
-          {
-            source: sourceLabel ?? '',
+      // The requisition, its "Import" log, and the linked expense request when there is one.
+      const writesPerRow = rows.map((_, index) => (index >= from && links[index - from].kind === 'link' ? 3 : 2));
+      for (const { start, end } of planImportBatches(writesPerRow, WRITES_PER_BATCH, from)) {
+        const batch = writeBatch(db);
+        let linked = 0;
+        for (let index = start; index < end; index += 1) {
+          const { draft } = rows[index];
+          const link = links[index - from];
+          const receptionNo = receptionNos[index];
+          const requisitionRef = doc(db, 'dailyRequisitions', ids[index]);
+          const requisition = {
             receptionNo,
-            depNo: draft.depNo ?? '',
-            partyName: draft.partyName ?? '',
-            grossAmount: Number(draft.grossAmount) || 0,
-            netAmount: Number(draft.netAmount) || 0,
-            status: draft.status ?? '',
-          },
-          { recordId: requisitionRef.id, recordRef: receptionNo },
-        );
-        if (importLog) {
-          batch.set(doc(collection(db, 'userLogs')), importLog);
-          writes += 1;
-        }
+            depNo: draft.depNo,
+            date: Timestamp.fromDate(new Date(draft.date)),
+            projectId: draft.projectId,
+            departmentId: draft.departmentId,
+            description: draft.description,
+            partyName: draft.partyName,
+            grossAmount: draft.grossAmount,
+            netAmount: draft.netAmount,
+            // The keying time from the sheet, not the import time — otherwise a year of history all
+            // lands today and every monthly-trend report shows one enormous spike.
+            createdAt: Timestamp.fromDate(new Date(draft.createdAt)),
+            status: draft.status,
+            documentStatus: 'Pending' as const,
+            attachments: [],
+            // History imported as Paid was paid outside Bank Balance: paid in full, by hand.
+            ...importedPaymentFields(draft),
+          };
+          batch.set(requisitionRef, { ...requisition, ...holdForCreate(workflowSteps, requisition, importedAt) });
 
-        // The expense request this row was raised as is received by it, exactly as when the DEP No
-        // is picked on the entry sheet — otherwise it stays in the unassigned list for ever.
-        if (link.kind === 'link') {
-          batch.update(doc(db, 'expenseRequests', link.expenseRequestId), {
-            receptionNo,
-            receptionDate: localDateKeyOf(draft.date),
-          });
-          writes += 1;
-          linked += 1;
+          // Each imported requisition's own "created" line in its history, written with it.
+          const importLog = logEntry(
+            'Import Daily Requisition',
+            {
+              source: sourceLabel ?? '',
+              receptionNo,
+              depNo: draft.depNo ?? '',
+              partyName: draft.partyName ?? '',
+              grossAmount: Number(draft.grossAmount) || 0,
+              netAmount: Number(draft.netAmount) || 0,
+              status: draft.status ?? '',
+            },
+            { recordId: requisitionRef.id, recordRef: receptionNo },
+          );
+          if (importLog) {
+            batch.set(doc(collection(db, 'userLogs')), importLog);
+          }
+
+          // The expense request this row was raised as is received by it, exactly as when the DEP No
+          // is picked on the entry sheet — otherwise it stays in the unassigned list for ever.
+          if (link.kind === 'link') {
+            batch.update(doc(db, 'expenseRequests', link.expenseRequestId), {
+              receptionNo,
+              receptionDate: localDateKeyOf(draft.date),
+            });
+            linked += 1;
+          }
         }
+        await batch.commit();
+        // Counted only once the batch is in, so a failure after this carries on from the next row.
+        current = { ...current, saved: end, linked: current.linked + linked };
+        setRun(current);
+        setProgress(end);
       }
-      if (writes > 0) await batch.commit();
-      setProgress(rows.length);
 
-      const skipped = result.issues.length + result.duplicates.length;
       await log('Import Daily Requisitions', {
         source: sourceLabel,
         imported: rows.length,
-        skipped,
-        totalGross: result.totalGross,
-        totalNet: result.totalNet,
+        skipped: current.skipped,
+        totalGross: current.gross,
+        totalNet: current.net,
         receptionNoSource,
         status,
-        linkedExpenseRequests: linked,
+        linkedExpenseRequests: current.linked,
       });
 
-      setSummary({ imported: rows.length, skipped, gross: result.totalGross, linked });
+      setSummary({ imported: rows.length, skipped: current.skipped, gross: current.gross, linked: current.linked });
+      setRun(null);
       setStep('summary');
       onImported();
     } catch (error: unknown) {
       console.error('Failed to import daily requisitions:', error);
+      const why = error instanceof Error ? error.message : 'Something went wrong.';
       toast({
         variant: 'destructive',
-        title: 'Import failed',
-        description: error instanceof Error ? error.message : 'Something went wrong.',
+        title: current?.saved ? `Import stopped — ${current.saved} of ${current.rows.length} entries saved` : 'Import failed — nothing was saved',
+        description: why,
       });
     } finally {
       setIsImporting(false);
@@ -606,7 +660,11 @@ export function DailyRequisitionImportDialog({
       open={open}
       onOpenChange={(next) => {
         if (isImporting) return;
-        if (!next) reset();
+        if (!next) {
+          // Left part-way: the sheet shows what was saved, and a new preview leaves it out.
+          if (run?.saved) onImported();
+          reset();
+        }
         onOpenChange(next);
       }}
     >
@@ -690,7 +748,20 @@ export function DailyRequisitionImportDialog({
             </>
           )}
 
-          {step === 'preview' && result && (
+          {step === 'preview' && run && run.saved > 0 && !isImporting && (
+            <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+              <p>
+                <span className="font-semibold">
+                  {run.saved} of {run.rows.length} entries are saved.
+                </span>{' '}
+                The last one is {run.receptionNos[run.saved - 1]} (row {run.rows[run.saved - 1]?.row}). Resume to save the other{' '}
+                {run.rows.length - run.saved}; the saved ones are not added again.
+              </p>
+            </div>
+          )}
+
+          {step === 'preview' && result && !(run && run.saved > 0) && (
             <>
               {/* Mapping. Shown even when everything matched, because "it guessed right" is only
                   believable if you can see what it guessed. */}
@@ -948,10 +1019,18 @@ export function DailyRequisitionImportDialog({
                 </section>
               )}
 
-              {isImporting && (
-                <Progress value={result.rows.length ? (progress / result.rows.length) * 100 : 0} className="h-2" />
-              )}
             </>
+          )}
+
+          {step === 'preview' && isImporting && (
+            <div className="space-y-1.5">
+              <Progress value={(progress / Math.max(1, run?.rows.length ?? result?.rows.length ?? 0)) * 100} className="h-2" />
+              {run ? (
+                <p className="text-xs tabular-nums text-muted-foreground">
+                  {progress} of {run.rows.length} entries saved
+                </p>
+              ) : null}
+            </div>
           )}
 
           {step === 'summary' && summary && (
@@ -973,16 +1052,31 @@ export function DailyRequisitionImportDialog({
         <DialogFooter className="border-t px-4 py-3">
           {step === 'preview' && (
             <>
-              <Button variant="outline" onClick={() => setStep('input')} disabled={isImporting}>
+              {/* Once some rows are saved the only ways on are to resume or to close. */}
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setRun(null);
+                  setStep('input');
+                }}
+                disabled={isImporting || Boolean(run?.saved)}
+              >
                 Back
               </Button>
-              <Button
-                onClick={() => void runImport()}
-                disabled={isImporting || !result?.rows.length || missingRequired.length > 0}
-              >
-                {isImporting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-                Import {result?.rows.length ?? 0} entr{(result?.rows.length ?? 0) === 1 ? 'y' : 'ies'}
-              </Button>
+              {run?.saved ? (
+                <Button onClick={() => void runImport()} disabled={isImporting}>
+                  {isImporting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Resume — {run.rows.length - run.saved} left
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => void runImport()}
+                  disabled={isImporting || !result?.rows.length || missingRequired.length > 0}
+                >
+                  {isImporting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Import {result?.rows.length ?? 0} entr{(result?.rows.length ?? 0) === 1 ? 'y' : 'ies'}
+                </Button>
+              )}
             </>
           )}
           {step !== 'preview' && (

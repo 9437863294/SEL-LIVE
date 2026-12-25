@@ -6,12 +6,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { endOfDay, format, startOfDay } from 'date-fns';
 import { ArrowLeft, Check, Copy, History, Info, Loader2, Plus, Receipt, RotateCcw, Save, Trash2, X } from 'lucide-react';
-import { collection, doc, getDocs, runTransaction, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, runTransaction, Timestamp } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
 import { BANK_PAGE, BankAccessDenied, BankPageSkeleton, accountLabel } from '@/components/bank-balance/page-kit';
-import { AccountPicker, Message, Tile, tileColours } from '@/components/bank-balance/account-picker';
+import { AccountPicker, LoadFailed, Message, Tile, tileColours } from '@/components/bank-balance/account-picker';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
 import { useBBFieldControl } from '@/components/bank-balance/controls/use-field-control';
 import { useToast } from '@/hooks/use-toast';
@@ -38,6 +38,7 @@ import {
   type ChargeType,
   type GstSplit,
 } from '@/lib/bank-balance-charges';
+import { commitOnce, createSubmitGuard } from '@/lib/submit-once';
 import type { BankAccount, BankExpense } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -143,8 +144,9 @@ export default function NewBankChargesPage() {
   const [focused, setFocused] = useState<string | null>(null);
   const [showErrors, setShowErrors] = useState(false);
   const [saving, setSaving] = useState<'save' | 'new' | null>(null);
-  const savingRef = useRef(false);
+  const [guard] = useState(createSubmitGuard);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   // This page renders in the browser only once data is in (the server sends the skeleton), so
   // reading storage on the first render cannot disagree with server markup.
   const [draft, setDraft] = useState<Draft | null>(() => (typeof window === 'undefined' ? null : readDraft()));
@@ -171,10 +173,13 @@ export default function NewBankChargesPage() {
         if (cancelled) return;
         setBankAccounts(accountsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)));
         setTransactions(txnSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
+        setLoadFailed(false);
       })
       .catch((error) => {
         console.error('Error loading bank charge data:', error);
-        if (!cancelled) toast({ title: 'Error', description: 'Failed to load the bank accounts.', variant: 'destructive' });
+        if (cancelled) return;
+        setLoadFailed(true);
+        toast({ title: 'Error', description: 'Failed to load the bank accounts.', variant: 'destructive' });
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -295,10 +300,9 @@ export default function NewBankChargesPage() {
     { ok: !beforeOpening, text: 'The account was open on this date' },
     { ok: !dateAhead && (dateCheck?.ok ?? false), text: 'The date is allowed (Date Control, Month Closure)' },
   ];
-  const ready = checks.every((check) => check.ok) && missingAt.every((m) => !m.negative) && activeAccounts.length > 0;
+  const ready = checks.every((check) => check.ok) && missingAt.every((m) => !m.negative) && activeAccounts.length > 0 && !loadFailed;
 
   const save = async (then: 'save' | 'new') => {
-    if (savingRef.current) return;
     if (!canAdd) {
       toast({ title: 'Not allowed', description: 'You do not have permission to add payments, which bank charges are.', variant: 'destructive' });
       return;
@@ -347,11 +351,14 @@ export default function NewBankChargesPage() {
       return;
     }
 
-    savingRef.current = true;
+    if (!guard.tryBegin()) return;
     setSaving(then);
-    const planned = rows.map((row, index) => ({ row, f: all[index], ref: doc(collection(db, 'bankExpenses')) }));
+    // Each charge's id comes from its card, so trying again can only write the same charge; the
+    // rules refuse to overwrite a ledger entry.
+    const planned = rows.map((row, index) => ({ row, f: all[index], ref: doc(db, 'bankExpenses', row.id) }));
+    let leaving = false;
     try {
-      await runTransaction(db, async (tx) => {
+      const write = () => runTransaction(db, async (tx) => {
         for (const { row, f, ref } of planned) {
           const otherLabel = row.otherLabel.trim();
           const reference = show.ref ? row.ref.trim() : '';
@@ -380,13 +387,16 @@ export default function NewBankChargesPage() {
           });
         }
       });
-      toast({
-        title: 'Saved',
-        description: `${rows.length} bank charge${rows.length === 1 ? '' : 's'} of ${formatInr(totals.total)} debited from ${accountLabel(account)}. They are on Payments.`,
-      });
+      const outcome = await commitOnce(write, async () => (await getDoc(planned[0].ref)).exists());
+      toast(
+        outcome === 'saved'
+          ? { title: 'Saved', description: `${rows.length} bank charge${rows.length === 1 ? '' : 's'} of ${formatInr(totals.total)} debited from ${accountLabel(account)}. They are on Payments.` }
+          : { title: 'Already saved', description: 'An earlier attempt had gone through, so nothing was written twice. Check the amounts on Payments.' },
+      );
       void log(
         'Add Bank Charges',
         {
+          ...(outcome === 'already-saved' ? { note: 'Saved by an earlier attempt whose answer was lost' } : {}),
           count: planned.length,
           total: totals.total,
           gst: totals.gst,
@@ -406,6 +416,9 @@ export default function NewBankChargesPage() {
       setDraft(null);
       setShowErrors(false);
       if (then === 'save' && canViewList) {
+        // The rows stay on screen until the list opens; the guard keeps them from being saved again.
+        leaving = true;
+        guard.finish();
         router.push('/bank-balance/expenses');
         return;
       }
@@ -416,8 +429,10 @@ export default function NewBankChargesPage() {
       console.error('Error saving bank charges:', error);
       toast({ title: 'Save failed', description: 'Nothing was saved. Please try again.', variant: 'destructive' });
     } finally {
-      savingRef.current = false;
-      setSaving(null);
+      if (!leaving) {
+        guard.release();
+        setSaving(null);
+      }
     }
   };
 
@@ -533,6 +548,12 @@ export default function NewBankChargesPage() {
           </Link>
         )}
       </section>
+
+      {loadFailed && (
+        <LoadFailed what="The bank accounts" onRetry={() => { setIsLoading(true); setReloadKey((k) => k + 1); }}>
+          Nothing can be saved until they load.
+        </LoadFailed>
+      )}
 
       {draft && (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm text-sky-950 dark:border-sky-800/50 dark:bg-sky-950/30 dark:text-sky-100">

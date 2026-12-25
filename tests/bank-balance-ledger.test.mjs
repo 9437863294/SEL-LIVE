@@ -11,6 +11,7 @@ import {
   getApplicableRate,
   lowestAvailableFrom,
   normaliseDatedLog,
+  spendableFrom,
   utilisationLevel,
 } from '../src/lib/bank-balance-ledger.ts';
 
@@ -51,6 +52,18 @@ test('internal transfers count toward Cash Credit utilisation', () => {
 test('an account without an opening date counts every entry', () => {
   const ledgers = buildLedgers([cc, ca], txns);
   assert.equal(balanceAt(ledgers.get('ca'), at('2026-09-30')), 560);
+});
+
+test('what an account can pay out allows for a post-dated cheque already issued', () => {
+  const account = { id: 'x', accountType: 'Current Account', openingBalance: 1000000, openingDate: '' };
+  const cheque = { accountId: 'x', amount: 800000, type: 'Debit', date: at('2026-10-05') };
+  const free = spendableFrom(account, [cheque], at('2026-09-20'), () => 0);
+  assert.equal(free.amount, 200000); // not the ₹10 lakh in the bank that day
+  assert.equal(free.day.getDate(), 5);
+  // Cash Credit: the limit in force on each day, less what is drawn by then.
+  const limit = (_, day) => (day < at('2026-10-01') ? 5000 : 4000);
+  const drawn = { accountId: 'cc', amount: 2000, type: 'Debit', date: at('2026-10-05') };
+  assert.equal(spendableFrom(cc, [...txns, drawn], at('2026-09-20'), limit).amount, 4000 - 1120 - 2000);
 });
 
 test('daily rows split receipts, payments and transfers and carry the balance', () => {

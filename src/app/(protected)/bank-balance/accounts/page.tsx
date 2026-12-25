@@ -29,6 +29,7 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankPageSkeleton,
   accountLabel,
   useBankData,
@@ -94,7 +95,7 @@ export default function BankAccountsPage() {
   const canEdit = !authLoading && can('Edit', 'Bank Balance.Accounts');
   const canDelete = !authLoading && can('Delete', 'Bank Balance.Accounts');
 
-  const { accounts, isLoading, refresh } = useBankData({ enabled: canView });
+  const { accounts, isLoading, isRefreshing, failed, refresh } = useBankData({ enabled: canView });
 
   const [editing, setEditing] = useState<BankAccount | 'new' | null>(null);
   const [form, setForm] = useState<AccountForm>(EMPTY_FORM);
@@ -107,6 +108,7 @@ export default function BankAccountsPage() {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} />;
   if (!canView) return <BankAccessDenied title="Bank Accounts" backHref="/bank-balance/settings" backLabel="Back to settings" />;
+  if (failed) return <BankLoadError title="Bank Accounts" onRetry={refresh} retrying={isRefreshing} backHref="/bank-balance/settings" backLabel="Back to settings" />;
 
   const openForm = (account?: BankAccount) => {
     if (account) {

@@ -16,6 +16,8 @@
  * Pure — no Firebase or React — so it runs under plain node for tests.
  */
 
+import type { ExpenseBankDetails } from './expenses-bank';
+
 export type PaymentModeKind = 'cheque' | 'transfer' | 'draft';
 
 export interface PaymentModeConfig {
@@ -85,6 +87,38 @@ export function instrumentKey(accountId: string, mode: string, instrumentNo: str
   return `${accountId}_${kind}_${number}`;
 }
 
+/** Leading zeros dropped from an all-digit number: cheque 000451 is cheque 451. */
+const bareNumber = (number: string) => (/^[0-9]+$/.test(number) ? number.replace(/^0+(?=[0-9])/, '') : number);
+
+/** The widest a cheque or DD number is printed; older reservations may carry any padding up to it. */
+const WIDEST_NUMBER = 8;
+
+/**
+ * Every reservation id that means this same cheque or DD, whatever zeros it was typed with. Before
+ * issuing, all of them must be free; when a voucher is cancelled, whichever of them it holds is
+ * freed. New reservations are still written under `instrumentKey`, the number as typed.
+ */
+export function instrumentKeyForms(accountId: string, mode: string, instrumentNo: string): string[] {
+  const typed = instrumentKey(accountId, mode, instrumentNo);
+  if (!typed) return [];
+  const prefix = typed.slice(0, typed.lastIndexOf('_') + 1);
+  const number = typed.slice(prefix.length);
+  const bare = bareNumber(number);
+  if (!/^[0-9]+$/.test(bare)) return [typed];
+  const forms = new Set([typed]);
+  for (let width = bare.length; width <= Math.max(WIDEST_NUMBER, number.length); width += 1) forms.add(`${prefix}${bare.padStart(width, '0')}`);
+  return [...forms];
+}
+
+/** Whether two vouchers would carry the same cheque or DD: same account, same series, same number. */
+export function sameInstrument(
+  a: { accountId: string; mode: string; instrumentNo: string },
+  b: { accountId: string; mode: string; instrumentNo: string },
+): boolean {
+  const key = instrumentKey(a.accountId, a.mode, a.instrumentNo);
+  return !!key && instrumentKeyForms(b.accountId, b.mode, b.instrumentNo).includes(key);
+}
+
 export interface VoucherLine {
   lineId: string;
   /** The Daily Requisition this line settles, if any. */
@@ -93,6 +127,11 @@ export interface VoucherLine {
   partyName: string;
   projectId?: string;
   projectName?: string;
+  /** The department the payment is for, copied from the requisition. Absent on older vouchers. */
+  departmentId?: string;
+  departmentName?: string;
+  /** The account to pay into, as verified on the requisition when the voucher was issued. */
+  payTo?: ExpenseBankDetails;
   description: string;
   amount: number;
   utrNumber?: string;
@@ -116,6 +155,9 @@ export interface BankPaymentVoucher {
   status: VoucherStatus;
   transferCopyUrl?: string;
   remarks?: string;
+  /** Issued again in place of this cancelled or bounced voucher. */
+  reissueOfId?: string;
+  reissueOfNo?: string;
   createdById?: string;
   createdByName?: string;
   clearedDate?: string;
@@ -184,6 +226,12 @@ export const PAYMENT_STAGE_STATUSES: readonly string[] = ['Received for Payment'
 export const isPaymentStageStatus = (status: string | undefined) => !!status && PAYMENT_STAGE_STATUSES.includes(status);
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A payment line's amount as it is stored: whole paise. */
+export const lineAmount = (amount: number) => round2(Number(amount) || 0);
+
+/** A voucher's total: the sum of its lines as stored, never of the unrounded figures typed. */
+export const voucherTotal = (amounts: readonly number[]) => amounts.reduce((paise, amount) => paise + Math.round(lineAmount(amount) * 100), 0) / 100;
 
 export const requisitionBalance = (req: PayableRequisition) => round2(Math.max(0, (Number(req.netAmount) || 0) - (Number(req.paidAmount) || 0)));
 

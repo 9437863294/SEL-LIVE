@@ -23,7 +23,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { collection, getDocs, query, where, type DocumentData, type QueryDocumentSnapshot } from 'firebase/firestore';
+import { collection, getDocs } from 'firebase/firestore';
 import {
   BarChart3,
   Download,
@@ -36,7 +36,7 @@ import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useExpensesActor } from '@/components/expenses/use-expenses-actor';
 import { useToast } from '@/hooks/use-toast';
-import { exportRowsToExcel } from '@/lib/report-excel';
+import { exportWorkbook } from '@/lib/report-excel';
 import type { Department, ExpenseRequest, Project } from '@/lib/types';
 import { requisitionsByRequestNo, type ProgressRequisition } from '@/lib/requisition-progress';
 import {
@@ -47,14 +47,18 @@ import {
   filterExpensesForReport,
   formatReportCell,
   isNumericReportColumn,
+  reportSheet,
   type EnrichedExpense,
   type ExpenseReportColumn,
   type ExpenseReportRow,
   type PaymentStageFilter,
   type PaymentSummaryGrouping,
 } from '@/lib/expenses-reports';
+import { buildPivot, pivotSheet } from '@/lib/expenses-pivot';
 import { useExpensesSettings } from '@/components/expenses/use-expenses-settings';
-import { PivotReport } from '@/components/expenses/pivot-report';
+import { getDocsWhereIn } from '@/components/expenses/use-visible-expenses';
+import { LoadError } from '@/components/expenses/load-error';
+import { PivotReport, usePivotConfig } from '@/components/expenses/pivot-report';
 import { ExpenseReportsHub, PIVOT_REPORT_ID, ReportSwitcher, hubReportById } from '@/components/expenses/reports-hub';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -74,32 +78,12 @@ import type { DateRange } from 'react-day-picker';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/shared/page-header';
 
-/** Firestore's cap on the values of one `in` filter. */
-const IN_QUERY_LIMIT = 30;
+const dayLabel = (date: Date) => format(date, 'dd MMM yyyy');
 
-/** Every document whose `field` is one of `values`, in as many `in` queries as that takes. */
-async function getDocsWhereIn(
-  collectionName: string,
-  field: string,
-  values: readonly string[],
-): Promise<QueryDocumentSnapshot<DocumentData>[]> {
-  const unique = Array.from(new Set(values.filter(Boolean)));
-  const chunks: string[][] = [];
-  for (let index = 0; index < unique.length; index += IN_QUERY_LIMIT) chunks.push(unique.slice(index, index + IN_QUERY_LIMIT));
-  const snapshots = await Promise.all(
-    chunks.map(chunk => getDocs(query(collection(db, collectionName), where(field, 'in', chunk)))),
-  );
-  return snapshots.flatMap(snapshot => snapshot.docs);
-}
-
-/** Column headings as an export keys its cells: a repeated heading would overwrite the first. */
-function exportHeadings(columns: readonly ExpenseReportColumn[]): string[] {
-  const seen = new Map<string, number>();
-  return columns.map(column => {
-    const count = (seen.get(column.label) ?? 0) + 1;
-    seen.set(column.label, count);
-    return count === 1 ? column.label : `${column.label} (${count})`;
-  });
+/** The period as the button and the printed page name it. A start date alone runs from then on. */
+function periodLabelOf(range: DateRange | undefined): string {
+  if (range?.from && range.to) return `${dayLabel(range.from)} – ${dayLabel(range.to)}`;
+  return range?.from ? `From ${dayLabel(range.from)}` : 'All time';
 }
 
 /** One body cell: text, a link across to the module that holds the record, or a stage badge. */
@@ -158,6 +142,9 @@ function ReportCentre() {
   const canViewAll = can('View All', 'Expenses.Expense Requests');
 
   const [isLoading, setIsLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt(n => n + 1);
   const [expenses, setExpenses] = useState<EnrichedExpense[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -191,6 +178,7 @@ function ReportCentre() {
     let cancelled = false;
     const fetchData = async () => {
       setIsLoading(true);
+      setFailed(false);
       try {
         const mastersPromise = Promise.all([
           getDocs(collection(db, 'projects')),
@@ -252,7 +240,7 @@ function ReportCentre() {
         }
       } catch (error) {
         console.error('Error loading report data:', error);
-        if (!cancelled) toast({ title: 'Error', description: 'Failed to load expense data.', variant: 'destructive' });
+        if (!cancelled) setFailed(true);
       }
       if (!cancelled) setIsLoading(false);
     };
@@ -260,7 +248,7 @@ function ReportCentre() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthLoading, isActorLoading, canViewPage, seesEveryDepartment, canViewDepartment, toast]);
+  }, [isAuthLoading, isActorLoading, canViewPage, seesEveryDepartment, canViewDepartment, attempt]);
 
   /**
    * The only requests any report, the pivot or an export ever sees. The fetch is already scoped;
@@ -297,14 +285,17 @@ function ReportCentre() {
       definition
         ? definition.build({
             expenses: scoped,
+            period: { from: dateRange?.from, to: dateRange?.to },
             highValueThreshold: threshold,
             requisitions,
             paymentStage,
             paymentGroupBy,
           })
         : null,
-    [definition, scoped, threshold, requisitions, paymentStage, paymentGroupBy],
+    [definition, scoped, dateRange, threshold, requisitions, paymentStage, paymentGroupBy],
   );
+  const isPivot = reportId === PIVOT_REPORT_ID;
+  const [pivotConfig, setPivotConfig] = usePivotConfig(isPivot);
 
   const scopeLabel = useMemo(() => {
     const parts: string[] = [
@@ -313,13 +304,10 @@ function ReportCentre() {
         : departments.find(entry => entry.id === departmentId)?.name ?? 'Department',
     ];
     if (projectId !== 'all') parts.push(projects.find(entry => entry.id === projectId)?.projectName ?? 'Project');
-    parts.push(
-      dateRange?.from && dateRange?.to
-        ? `${format(dateRange.from, 'dd MMM yyyy')} – ${format(dateRange.to, 'dd MMM yyyy')}`
-        : 'All time',
-    );
+    parts.push(periodLabelOf(dateRange));
+    if (search.trim()) parts.push(`Search: ${search.trim()}`);
     return parts.join(' · ');
-  }, [departmentId, projectId, dateRange, departments, projects, allDepartmentsLabel]);
+  }, [departmentId, projectId, dateRange, search, departments, projects, allDepartmentsLabel]);
 
   const activeFilterCount =
     (departmentId !== 'all' ? 1 : 0) + (projectId !== 'all' ? 1 : 0) + (search ? 1 : 0) + (dateRange?.from ? 1 : 0);
@@ -331,28 +319,27 @@ function ReportCentre() {
     setDateRange(undefined);
   };
 
+  const reportTitle = hubReportById(reportId)?.title ?? 'Report';
+  const hasRows = isPivot ? scoped.length > 0 : !!result?.rows.length;
+
   const handleExport = async () => {
-    if (!definition || !result?.rows.length) return;
+    if (!hasRows) return;
     if (!canExport) {
       toast({ title: 'Not allowed', description: exportDecision.reason, variant: 'destructive' });
       return;
     }
-    // Exported with the same formatter the screen uses, so a figure in the workbook reads exactly
-    // as it did in the report it came from.
-    const headings = exportHeadings(result.columns);
-    const toRecord = (row: ExpenseReportRow) => {
-      const record: Record<string, string> = {};
-      result.columns.forEach((column, index) => {
-        record[headings[index]] = formatReportCell(row[column.key] ?? null, column.type);
-      });
-      return record;
-    };
-    const rows = result.rows.map(toRecord);
-    if (result.total) rows.push(toRecord(result.total));
-    await exportRowsToExcel(definition.title, rows, {
-      filename: `${definition.id}-${new Date().toISOString().slice(0, 10)}.xlsx`,
-      sheetName: definition.title,
-    });
+    // Figures and dates go out as values, so Excel can add them up; the formats keep them reading
+    // as they do here.
+    const sheet = isPivot ? pivotSheet(buildPivot(scoped, pivotConfig), pivotConfig) : result ? reportSheet(result) : null;
+    if (!sheet) return;
+    const department = departmentId === 'all' ? '' : departments.find(entry => entry.id === departmentId)?.name ?? '';
+    const slug = `${reportTitle} ${department}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    try {
+      await exportWorkbook(`${slug}-${format(new Date(), 'yyyy-MM-dd')}.xlsx`, [{ name: reportTitle.slice(0, 31), ...sheet }]);
+    } catch (error) {
+      console.error('Report export failed:', error);
+      toast({ title: 'Export failed', description: 'The workbook could not be made. Try again.', variant: 'destructive' });
+    }
   };
 
   // Settings a report takes beyond the shared filters, in the card's toolbar row.
@@ -402,9 +389,10 @@ function ReportCentre() {
   const scopeQuery = scopedDepartmentId ? `departmentId=${encodeURIComponent(scopedDepartmentId)}` : '';
   const reportHref = (id: string) => `/expenses/reports?report=${encodeURIComponent(id)}${scopeQuery ? `&${scopeQuery}` : ''}`;
   const hubHref = `/expenses/reports${scopeQuery ? `?${scopeQuery}` : ''}`;
-  const reportTitle = hubReportById(reportId)?.title ?? 'Report';
+  /** A Payments report has nothing to say when Daily Requisition could not be read. */
+  const needsRequisitions = definition?.group === 'Payments' && !isLoading && !requisitions;
 
-  if (isAuthLoading) {
+  if (isAuthLoading || isActorLoading) {
     return (
       <div className="w-full space-y-4">
         <Skeleton className="h-16 w-full rounded-xl" />
@@ -447,7 +435,6 @@ function ReportCentre() {
         icon={BarChart3}
         breadcrumbs={[{ label: 'Expenses', href: '/expenses' }, { label: 'Reports', href: hubHref }, { label: reportTitle }]}
         title={reportTitle}
-        description={scopeLabel}
         backHref={hubHref}
         backLabel="All reports"
         actions={
@@ -460,7 +447,7 @@ function ReportCentre() {
               size="sm"
               className="gap-2 print:hidden"
               onClick={() => void handleExport()}
-              disabled={!canExport || !definition || !result?.rows.length}
+              disabled={!canExport || isLoading || failed || !hasRows}
               title={canExport ? undefined : exportDecision.reason}
             >
               <Download className="h-3.5 w-3.5" /> Export
@@ -468,6 +455,9 @@ function ReportCentre() {
           </>
         }
       />
+
+      {/* The filters are not printed, so the page says what they were. */}
+      <p className="hidden text-sm print:block">{scopeLabel}</p>
 
       {/* Filters — one set, applied to whichever report is showing. */}
       <FilterBar
@@ -503,9 +493,7 @@ function ReportCentre() {
               className={cn('w-full justify-start text-left font-normal', !dateRange && 'text-muted-foreground')}
             >
               <CalendarIcon className="mr-2 h-3.5 w-3.5" />
-              {dateRange?.from && dateRange?.to
-                ? `${format(dateRange.from, 'dd MMM yyyy')} – ${format(dateRange.to, 'dd MMM yyyy')}`
-                : 'All time'}
+              <span className="truncate">{periodLabelOf(dateRange)}</span>
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-auto p-0" align="start">
@@ -528,8 +516,12 @@ function ReportCentre() {
 
       {/* The selected report, at the page's full width; the switcher in the header moves to another. */}
       <div className="min-w-0 space-y-4">
-        {reportId === PIVOT_REPORT_ID ? (
-          <PivotReport expenses={scoped} isLoading={isLoading} />
+        {failed ? (
+          <LoadError what="The expense requests" onRetry={retry} retrying={isLoading} />
+        ) : needsRequisitions ? (
+          <LoadError what="Daily Requisition" onRetry={retry} />
+        ) : isPivot ? (
+          <PivotReport expenses={scoped} isLoading={isLoading} config={pivotConfig} onConfigChange={setPivotConfig} />
         ) : definition && result ? (
           <>
             <TableCard

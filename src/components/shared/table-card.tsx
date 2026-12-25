@@ -109,11 +109,11 @@ export function TableCard({
           scroll === 'contained' &&
             // One scroller: the table's own wrapper steps aside so the pinned header is pinned to
             // this box, which scrolls both ways.
-            'max-h-[min(70vh,42rem)] overflow-auto [&>div]:overflow-visible [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-slate-100 print:max-h-none',
+            'max-h-[min(70vh,42rem)] overflow-auto [&>div]:overflow-visible [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-slate-100 dark:[&_thead_th]:bg-muted print:max-h-none',
           scroll === 'fill' &&
             // The same single scroller, reaching one level deeper: a `DataList` puts its own
             // sideways-scrolling wrapper around the table's, and either would capture the header.
-            'min-h-0 flex-1 overflow-auto [&>div]:overflow-visible [&_[data-slot=data-list-table]]:overflow-visible [&_[data-slot=table-container]]:overflow-visible [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-slate-100 print:overflow-visible',
+            'min-h-0 flex-1 overflow-auto [&>div]:overflow-visible [&_[data-slot=data-list-table]]:overflow-visible [&_[data-slot=table-container]]:overflow-visible [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-slate-100 dark:[&_thead_th]:bg-muted print:overflow-visible',
         )}
       >
         {children}

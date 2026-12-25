@@ -53,6 +53,8 @@ export interface RequisitionProgress {
   net: number;
   paid: number;
   balance: number;
+  /** `YYYY-MM-DD` of the last post-dated cheque still to fall due, when one paid it. */
+  postDated?: string;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -99,14 +101,48 @@ export const REQUISITION_STAGES: ReadonlyArray<{ stage: ProgressStage; label: st
   ({ stage, label, tone }) => ({ stage, label, tone }),
 );
 
+const dayKey = (day: Date) =>
+  `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dayLabel = (key: string) => `${key.slice(8, 10)} ${MONTHS[Number(key.slice(5, 7)) - 1] ?? key.slice(5, 7)} ${key.slice(0, 4)}`;
+
+/**
+ * The date of the last cheque on a requisition that cannot be banked yet, or '' when none is.
+ * Bank Balance settles a requisition the day the cheque is written; the party has no money until
+ * the date on it. Only cheques can be dated ahead.
+ */
+export function postDatedUntil(req: Pick<ProgressRequisition, 'payments'>, today: Date = new Date()): string {
+  const todayKey = dayKey(today);
+  let last = '';
+  for (const payment of req.payments ?? []) {
+    const key = String(payment?.instrumentDate ?? '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(key) && key > todayKey && key > last) last = key;
+  }
+  return last;
+}
+
 /** The stage of a requisition — or of an expense request that has none yet (`undefined`). */
-export function requisitionProgress(req: ProgressRequisition | undefined): RequisitionProgress {
+export function requisitionProgress(req: ProgressRequisition | undefined, today?: Date): RequisitionProgress {
   if (!req) return { stage: 'not-received', label: 'Not received', tone: 'neutral', net: 0, paid: 0, balance: 0 };
   const known = STAGES[req.status ?? ''] ?? { stage: 'pending' as const, label: req.status || 'Pending', tone: 'neutral' as const };
   // Held at an approval step: named as Daily Requisition names it. The stage stays the status's.
   const held = (req.heldStepName || '').trim();
-  const label = held && req.status !== 'Cancelled' ? `At ${held}` : known.label;
-  return { ...known, label, net: round2(Number(req.netAmount) || 0), paid: paidOf(req), balance: balanceOf(req) };
+  const isPaidStage = known.stage === 'paid' || known.stage === 'part-paid';
+  const postDated = isPaidStage ? postDatedUntil(req, today) : '';
+  const label = postDated
+    ? `${known.label} · cheque dated ${dayLabel(postDated)}`
+    : held && req.status !== 'Cancelled'
+      ? `At ${held}`
+      : known.label;
+  return {
+    ...known,
+    label,
+    net: round2(Number(req.netAmount) || 0),
+    paid: paidOf(req),
+    balance: balanceOf(req),
+    ...(postDated ? { postDated } : {}),
+  };
 }
 
 const createdMillis = (value: unknown): number => {
@@ -119,9 +155,19 @@ const createdMillis = (value: unknown): number => {
   return 0;
 };
 
+/** Whether `a` speaks for the request rather than `b`: live first, then paid, then newest. */
+function outranks(a: ProgressRequisition, b: ProgressRequisition): boolean {
+  const live = (req: ProgressRequisition) => req.status !== 'Cancelled';
+  if (live(a) !== live(b)) return live(a);
+  if (isPaymentLocked(a) !== isPaymentLocked(b)) return isPaymentLocked(a);
+  return createdMillis(a.createdAt) > createdMillis(b.createdAt);
+}
+
 /**
  * The requisition each expense request (by requestNo = depNo) turned into. When one request was
- * received more than once, the live one wins over a cancelled one, then the newest.
+ * received more than once, the live one wins over a cancelled one, then the one money has gone out
+ * on, then the newest: a second, unpaid receipt must not make a paid request read as unpaid.
+ * `duplicateRequisitions` finds those requests.
  */
 export function requisitionsByRequestNo<T extends ProgressRequisition>(requisitions: T[]): Map<string, T> {
   const map = new Map<string, T>();
@@ -129,15 +175,27 @@ export function requisitionsByRequestNo<T extends ProgressRequisition>(requisiti
     const key = (req.depNo || '').trim();
     if (!key) continue;
     const existing = map.get(key);
-    if (!existing) {
-      map.set(key, req);
-      continue;
-    }
-    const liveNew = req.status !== 'Cancelled';
-    const liveOld = existing.status !== 'Cancelled';
-    if (liveNew !== liveOld ? liveNew : createdMillis(req.createdAt) > createdMillis(existing.createdAt)) map.set(key, req);
+    if (!existing || outranks(req, existing)) map.set(key, req);
   }
   return map;
+}
+
+/**
+ * The requests with more than one live requisition, each of which can be paid: request no → its
+ * requisitions, the one `requisitionsByRequestNo` picks first. Cancelled ones do not count.
+ */
+export function duplicateRequisitions<T extends ProgressRequisition>(requisitions: readonly T[]): Map<string, T[]> {
+  const live = new Map<string, T[]>();
+  for (const req of requisitions) {
+    const key = (req.depNo || '').trim();
+    if (!key || req.status === 'Cancelled') continue;
+    live.set(key, [...(live.get(key) ?? []), req]);
+  }
+  for (const [key, list] of live) {
+    if (list.length < 2) live.delete(key);
+    else list.sort((a, b) => Number(outranks(b, a)) - Number(outranks(a, b)));
+  }
+  return live;
 }
 
 /* ── The links between the modules. One definition, so every page points at the same place. ── */

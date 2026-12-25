@@ -2,15 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   approvalActionsOf,
+  arrivalAfter,
+  arrivalNotices,
   claimedRoles,
   canTakeInto,
+  figuresMoved,
   handBackOf,
   handOverCandidates,
   heldStep,
   holdAfterVerify,
   holdForCreate,
   holdForMove,
+  holdsAffectedBy,
   isHeld,
+  longestWaitingFirst,
+  receivedStampOn,
+  shortHolders,
   PAYMENT_PAGE_NAME,
   pipelineKeyOf,
   pipelineOf,
@@ -22,16 +29,21 @@ import {
   positionOf,
   renumberSteps,
   resolveStepAssignees,
+  sameWorkflowSteps,
   STAGE_PERMISSION_PAGES,
   stagePermissionPage,
   STEP_ACTIONS,
   stepAfterVerify,
+  stepNameAt,
   stageWorkProblems,
   stepNamesUser,
+  stepNamesUserFor,
   stepWorkLabel,
   takeSourcesOf,
   upgradeWorkflowSteps,
   verificationPlacementProblem,
+  waitingForUser,
+  waitingSince,
   waitingStatusesAt,
   withDerivedKind,
   withStepKeys,
@@ -590,4 +602,163 @@ test('Finance’s Revise sends an unreceived requisition back to the last step b
   assert.equal(planReviseToApproval(steps, entry({ status: 'Received' }), NOW).ok, false, 'received already');
   assert.equal(planReviseToApproval(steps, entry({ status: 'Pending', heldAt: 'a3', heldAssignees: ['last'] }), NOW).ok, false, 'still held');
   assert.equal(planReviseToApproval([financeDesk], entry({ status: 'Pending' }), NOW).ok, false, 'nothing before Finance');
+});
+
+/* ── saving a changed workflow while its steps hold requisitions ── */
+
+test('deleting an approval step, or moving it past the next stage, is counted by what it holds', () => {
+  const held = [
+    entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit', 'alt'] }),
+    entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit', 'alt'] }),
+    entry({ status: 'Received', heldAt: 'vb', heldAssignees: ['pm1'] }),
+    // Released, or moved on since: held by nothing.
+    entry({ status: 'Verified', heldAt: 'va', heldAssignees: ['amit'] }),
+    entry({ status: 'Received', heldAt: null, heldAssignees: [] }),
+  ];
+  assert.deepEqual(holdsAffectedBy(steps, [receiving, checkB, gst, audit], held), [
+    { key: 'va', stepName: 'Site Check', released: 2, stranded: 0, holders: [] },
+  ]);
+  assert.deepEqual(holdsAffectedBy(steps, [receiving, checkB, gst, checkA, audit], held).map((i) => [i.key, i.released]), [['va', 2]]);
+  assert.deepEqual(holdsAffectedBy(steps, steps, held), [], 'nothing changed');
+  assert.deepEqual(holdsAffectedBy(steps, [receiving, checkB, checkA, gst, audit], held), [], 'reordered within the same stretch');
+});
+
+test('people taken off a step still hold what they had; someone it was handed to does not count', () => {
+  const after = [receiving, { ...checkA, assignedTo: ['ravi'] }, checkB, gst, audit];
+  assert.deepEqual(
+    holdsAffectedBy(steps, after, [
+      entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit', 'alt'] }),
+      entry({ status: 'Received', heldAt: 'va', heldAssignees: ['someone-else'] }),
+    ]),
+    [{ key: 'va', stepName: 'Site Check', released: 0, stranded: 1, holders: ['amit', 'alt'] }],
+  );
+  // One of the holders is still on the step: they can act, so nothing is stranded.
+  const kept = [receiving, { ...checkA, assignedTo: ['alt', 'ravi'] }, checkB, gst, audit];
+  assert.deepEqual(holdsAffectedBy(steps, kept, [entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit', 'alt'] })]), []);
+  // Another project's people changing does not touch this project's.
+  const other = [receiving, checkA, { ...checkB, assignedTo: { ...checkB.assignedTo, p2: { primary: 'pm2', alternative: '' } } }, gst, audit];
+  assert.deepEqual(holdsAffectedBy(steps, other, [entry({ status: 'Received', heldAt: 'vb', heldAssignees: ['pm1'] })]), []);
+});
+
+test('two copies of the workflow compare equal whatever order their fields are stored in', () => {
+  const stored = [{ name: 'A', id: '1', assignedTo: { p2: { primary: 'x', alternative: '' }, p1: { alternative: '', primary: 'y' } } }];
+  const local = [{ id: '1', name: 'A', description: undefined, assignedTo: { p1: { primary: 'y', alternative: '' }, p2: { primary: 'x', alternative: '' } } }];
+  assert.equal(sameWorkflowSteps(stored, local), true);
+  assert.equal(sameWorkflowSteps(stored, [{ ...local[0], name: 'B' }]), false);
+  assert.equal(sameWorkflowSteps([receiving, gst], [gst, receiving]), false, 'the order of the steps matters');
+  assert.equal(sameWorkflowSteps(undefined, []), true);
+});
+
+/* ── what was on screen, and how long it has waited ── */
+
+const stamp = (iso) => ({ toMillis: () => Date.parse(iso) });
+
+test('a verification or approval is refused once gross or net has changed under it', () => {
+  const seen = { grossAmount: 100000, netAmount: 116000, verifiedAt: null };
+  assert.equal(figuresMoved(seen, { grossAmount: 100000, netAmount: 116000 }), null);
+  assert.equal(figuresMoved(seen, { grossAmount: '100000', netAmount: 116000.001 }), null, 'the same to the paisa');
+  assert.equal(
+    figuresMoved(seen, { grossAmount: 100000, netAmount: 90000 }),
+    'its net was changed from ₹1,16,000.00 to ₹90,000.00 while this was open',
+  );
+  assert.match(figuresMoved(seen, { grossAmount: 80000, netAmount: 90000 }), /its gross was changed .* and its net was changed/);
+  // Someone verified it in between, to the same net.
+  assert.match(figuresMoved(seen, { ...seen, verifiedAt: stamp('2026-12-24T10:00:00Z') }), /someone else changed its verification/);
+  const at = stamp('2026-12-24T10:00:00Z');
+  assert.equal(figuresMoved({ ...seen, verifiedAt: at }, { ...seen, verifiedAt: new Date('2026-12-24T10:00:00Z') }), null, 'the same moment');
+});
+
+test('waiting is counted from when it got to where it is', () => {
+  const placed = placeSteps(steps);
+  const ms = (iso) => Date.parse(iso);
+  const created = stamp('2026-12-01T04:00:00Z');
+  const received = stamp('2026-12-05T04:00:00Z');
+  const base = { createdAt: created, date: stamp('2026-11-01T00:00:00Z') };
+  assert.equal(waitingSince(placed, entry({ ...base, status: 'Pending' })), ms('2026-12-01T04:00:00Z'), 'since it was keyed in, not its own date');
+  assert.equal(waitingSince(placed, entry({ status: 'Pending', date: '2026-11-01T00:00:00Z' })), ms('2026-11-01T00:00:00Z'), 'an old one without a keyed-in time');
+  // Held at an approval step, then released to GST & TDS: since the approval, not since it was received.
+  const held = { ...base, status: 'Received', receivedAt: received, heldAt: 'va', heldAssignees: ['amit'], heldSince: stamp('2026-12-06T04:00:00Z') };
+  assert.equal(waitingSince(placed, entry(held)), ms('2026-12-06T04:00:00Z'));
+  const released = { ...held, heldAt: null, heldAssignees: [], flowTrail: [{ at: stamp('2026-12-08T04:00:00Z') }] };
+  assert.equal(waitingSince(placed, entry(released)), ms('2026-12-08T04:00:00Z'));
+  assert.equal(waitingSince(placed, entry({ ...base, status: 'Received for Payment', receivedAt: received, verifiedAt: stamp('2026-12-09T04:00:00Z') })), ms('2026-12-09T04:00:00Z'));
+  assert.equal(waitingSince(placed, entry({ ...base, status: 'Paid' })), null);
+  assert.equal(waitingSince(placed, entry({ status: 'Pending', createdAt: undefined, date: undefined })), null, 'never recorded');
+  assert.deepEqual([{ since: null }, { since: 5 }, { since: 2 }, { since: null }].sort(longestWaitingFirst).map((r) => r.since), [2, 5, null, null]);
+});
+
+test('named on a step for one project is no authority over another', () => {
+  assert.equal(stepNamesUserFor(checkB, entry({ projectId: 'p1' }), 'pm1'), true);
+  assert.equal(stepNamesUserFor(checkB, entry({ projectId: 'p-other' }), 'pm1'), false);
+  assert.equal(stepNamesUserFor(checkB, entry({ projectId: 'p1' }), ''), false);
+  assert.equal(stepNamesUserFor(null, entry({ projectId: 'p1' }), 'pm1'), false);
+});
+
+test('an arrival is a new step or new people, never a move within the same one', () => {
+  const pending = entry({ status: 'Pending' });
+  const held = entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit', 'alt'] });
+  assert.deepEqual(arrivalAfter(steps, pending, held), { stepName: 'Site Check', userIds: ['amit', 'alt'] });
+  assert.equal(arrivalAfter(steps, held, held), null);
+  assert.deepEqual(arrivalAfter(steps, held, { ...held, heldAssignees: ['ravi'] }), { stepName: 'Site Check', userIds: ['ravi'] }, 'handed over');
+  assert.equal(arrivalAfter(steps, held, entry({ status: 'Cancelled' })), null);
+  assert.equal(arrivalAfter(steps, held, entry({ status: 'Paid' })), null);
+  const named = [{ ...receiving, assignmentType: 'User-based', assignedTo: ['fin'] }, gst];
+  assert.deepEqual(arrivalAfter(named, null, pending), { stepName: receiving.name, userIds: ['fin'] }, 'a new requisition');
+  assert.deepEqual(arrivalAfter(named, pending, entry({ status: 'Received' })), { stepName: gst.name, userIds: ['tax'] });
+  assert.equal(arrivalAfter(named, entry({ status: 'Received' }), entry({ status: 'Received for Payment' })), null, 'nobody is named on the payment page');
+});
+
+test('a save’s "waiting at your step" notice names the step, its people and the requisition', () => {
+  const held = { id: 'r1', receptionNo: 'SEL/1', depNo: '', partyName: 'Acme', netAmount: '500', ...entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit'] }) };
+  assert.deepEqual(arrivalNotices(steps, entry({ status: 'Pending' }), held), [
+    { event: 'step-arrival', requisition: { id: 'r1', receptionNo: 'SEL/1', partyName: 'Acme', netAmount: 500 }, stepName: 'Site Check', toUserIds: ['amit'] },
+  ]);
+  assert.deepEqual(arrivalNotices(steps, held, held), []);
+});
+
+test('what waits for a person: held by them, handed to them, or theirs by the step’s own assignment', () => {
+  const at = stamp('2026-12-06T04:00:00Z');
+  const rows = [
+    entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit'], heldSince: at, netAmount: 100.1 }),
+    entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit', 'alt'], netAmount: 200.2 }),
+    entry({ status: 'Received', heldAt: 'va', heldAssignees: ['alt'], netAmount: 900 }),
+    // Handed to Amit at GST & TDS, where the step names someone else.
+    entry({ status: 'Received', assignedStage: 'gst', assignedTo: ['amit'], assignedSince: at, netAmount: 50 }),
+    entry({ status: 'Received', netAmount: 70 }),
+    entry({ status: 'Paid', heldAt: 'va', heldAssignees: ['amit'], netAmount: 1 }),
+  ];
+  assert.deepEqual(waitingForUser(steps, rows, 'amit'), [
+    { stepIndex: 1, stepName: 'Site Check', count: 2, amount: 300.3, since: [Date.parse('2026-12-06T04:00:00Z')] },
+    { stepIndex: 3, stepName: 'GST & TDS Verification', count: 1, amount: 50, since: [Date.parse('2026-12-06T04:00:00Z')] },
+  ]);
+  assert.deepEqual(waitingForUser(steps, rows, 'tax').map((w) => [w.stepName, w.count]), [['GST & TDS Verification', 1]], 'not the one handed to Amit');
+  assert.deepEqual(waitingForUser(steps, rows, ''), []);
+});
+
+test('a return from verification keeps the received stamp; only Finance receiving it writes one', () => {
+  assert.equal(receivedStampOn('Pending', 'Received'), 'set');
+  assert.equal(receivedStampOn(undefined, 'Received'), 'set', 'an old entry with no status is Pending');
+  assert.equal(receivedStampOn('Verified', 'Received'), 'keep');
+  assert.equal(receivedStampOn('Needs Review', 'Received'), 'keep');
+  assert.equal(receivedStampOn('Received', 'Pending'), 'clear');
+  assert.equal(receivedStampOn('Received', 'Cancelled'), 'keep');
+  assert.equal(receivedStampOn('Verified', 'Received for Payment'), 'keep');
+});
+
+test('whom a requisition is with, short enough for a column', () => {
+  assert.equal(shortHolders([]), '');
+  assert.equal(shortHolders(['Ramesh Kumar']), 'Ramesh');
+  assert.equal(shortHolders(['Ramesh Kumar', 'Sita Devi', 'Arun Das']), 'Ramesh +2');
+  assert.equal(shortHolders(['Mr. Ramesh Kumar', 'Sita Devi']), 'Ramesh +1', 'a title is not a name');
+  assert.equal(shortHolders(['A. K. Sharma']), 'Sharma', 'nor is an initial');
+  assert.equal(shortHolders(['K.']), 'K.', 'nothing else to show');
+  assert.equal(shortHolders(['Ramesh Kumar', 'Sita Devi'], true), 'You +1');
+  assert.equal(shortHolders(['Sita Devi'], true), 'You');
+});
+
+test('the step a requisition is at, by name', () => {
+  assert.equal(stepNameAt(steps, entry({ status: 'Pending' })), receiving.name);
+  assert.equal(stepNameAt(steps, entry({ status: 'Received', heldAt: 'va', heldAssignees: ['amit'] })), 'Site Check');
+  assert.equal(stepNameAt(steps, entry({ status: 'Received for Payment' })), PAYMENT_PAGE_NAME);
+  assert.equal(stepNameAt(steps, entry({ status: 'Cancelled' })), '');
 });

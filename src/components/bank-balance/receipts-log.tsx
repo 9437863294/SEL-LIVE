@@ -33,7 +33,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
-import { BANK_PAGE, BankAccessDenied, BankPageSkeleton, accountLabel } from '@/components/bank-balance/page-kit';
+import { BANK_PAGE, BankAccessDenied, BankLoadError, BankPageSkeleton, accountLabel } from '@/components/bank-balance/page-kit';
 import { TILE_COLOURS, Tile, tileColours } from '@/components/bank-balance/account-picker';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
 import { useToast } from '@/hooks/use-toast';
@@ -111,6 +111,9 @@ export function ReceiptsLog() {
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [entries, setEntries] = useState<BankExpense[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** Moves on each "Try again". */
+  const [attempt, setAttempt] = useState(0);
   const [period, setPeriod] = useState<ReceiptPeriod>('month');
   const [custom, setCustom] = useState<{ from?: string; to?: string }>({});
   const [bank, setBank] = useState('all');
@@ -136,10 +139,11 @@ export function ReceiptsLog() {
         if (cancelled) return;
         setAccounts(accountsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)).sort((a, b) => accountLabel(a).localeCompare(accountLabel(b))));
         setEntries(entriesSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
+        setLoadFailed(false);
       })
       .catch((error) => {
         console.error('Error loading receipts:', error);
-        if (!cancelled) toast({ title: 'Error', description: 'Failed to load receipt data.', variant: 'destructive' });
+        if (!cancelled) setLoadFailed(true);
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -147,7 +151,7 @@ export function ReceiptsLog() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, canView, toast]);
+  }, [authLoading, canView, attempt]);
 
   const todayKey = dayKey(new Date());
   const range = useMemo(() => periodRange(period, todayKey, custom), [period, todayKey, custom]);
@@ -171,6 +175,8 @@ export function ReceiptsLog() {
         .sort((a, b) => b.day.localeCompare(a.day) || b.amount - a.amount),
     [entries],
   );
+
+  const undated = entries.length - items.length;
 
   const term = search.trim().toLowerCase();
   const inPeriod = useMemo(
@@ -256,6 +262,18 @@ export function ReceiptsLog() {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} />;
   if (!canView) return <BankAccessDenied title="Receipts" />;
+  // Never an empty register: "no receipts yet" would invite entering them a second time.
+  if (loadFailed) {
+    return (
+      <BankLoadError
+        title="Receipts"
+        onRetry={() => {
+          setIsLoading(true);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
+  }
 
   const fyLabel = `FY ${fyOf(todayKey).slice(2)}`;
   const PERIODS: Array<{ key: ReceiptPeriod; label: string }> = [
@@ -439,6 +457,12 @@ export function ReceiptsLog() {
           )}
         </div>
       </section>
+
+      {undated > 0 && (
+        <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
+          {undated} receipt{undated === 1 ? ' has' : 's have'} no date that can be read, so {undated === 1 ? 'it is' : 'they are'} not listed here or counted in any balance.
+        </p>
+      )}
 
       {/* ── The figures ── */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">

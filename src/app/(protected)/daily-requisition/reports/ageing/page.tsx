@@ -1,67 +1,57 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import ExcelJS from 'exceljs';
-import { collection, getDocs } from 'firebase/firestore';
-import { AlertTriangle, Clock, Download, FileText, Hourglass } from 'lucide-react';
-import { db } from '@/lib/firebase';
+import { useMemo, useState } from 'react';
+import { Clock } from 'lucide-react';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { KpiCard } from '@/components/shared/kpi-card';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
 import { BtToolbar, ToolbarSearch, ToolbarSelect } from '@/components/bill-tracking/bt-toolbar';
 import type { DailyRequisitionEntry } from '@/lib/types';
+import { HUB_AGEING, HUB_BACKLOG_DAYS, ageInDays, ageingBucketOf } from '@/lib/daily-requisition-report-hub';
 import { balanceOf, paidOf } from '@/lib/requisition-progress';
 import { DAILY_STATUS_TONE, dailyPageContainerClass } from '@/components/daily-requisition/module-shell';
-import { PageHeader } from '@/components/shared/page-header';
 import {
+  CellName,
   ChipStrip,
-  KpiRow,
+  EXCEL_MONEY,
+  ExportExcelButton,
+  REPORT_ROW,
+  REPORT_TABLE,
   ReportAccessDenied,
+  ReportHeaderCard,
+  ReportLoadError,
   ReportSkeleton,
+  dateKeyOf,
   formatDay,
   inr,
   inrWhole,
   localDateKey,
   pctOf,
-  toJsDate,
+  round2,
+  useReportExport,
+  useRequisitionReportData,
 } from '../_components/report-kit';
 
 /** Settled: nothing more will be paid. Partially Paid stays open — its balance is what ages. */
 const CLOSED_STATUSES: readonly string[] = ['Paid', 'Cancelled'];
 
-const DAY_MS = 1000 * 60 * 60 * 24;
-
-const ageInDays = (value: unknown, now: number): number => {
-  const d = toJsDate(value);
-  return d ? Math.max(0, Math.floor((now - d.getTime()) / DAY_MS)) : 0;
-};
-
 interface AgeBracket {
   label: string;
-  min: number;
-  max: number;
   tone: StatusTone;
 }
 
-const BRACKETS: AgeBracket[] = [
-  { label: '0–3 days', min: 0, max: 3, tone: 'success' },
-  { label: '4–7 days', min: 4, max: 7, tone: 'info' },
-  { label: '8–15 days', min: 8, max: 15, tone: 'warning' },
-  { label: '16–30 days', min: 16, max: 30, tone: 'warning' },
-  { label: '30+ days', min: 31, max: Infinity, tone: 'danger' },
-];
-
-function getBracket(age: number): AgeBracket {
-  return BRACKETS.find((b) => age >= b.min && age <= b.max) ?? BRACKETS[BRACKETS.length - 1];
-}
+/** The hub's brackets (`HUB_AGEING`), so its card and this report count the same requisitions. */
+const TONES: readonly StatusTone[] = ['success', 'info', 'warning', 'danger'];
+const BRACKETS: AgeBracket[] = HUB_AGEING.map((bucket, index) => ({ label: `${bucket.label} days`, tone: TONES[index] }));
+/** An open requisition without a reception date has no age, rather than an age of 0. */
+const NO_DATE: AgeBracket = { label: 'No date', tone: 'neutral' };
 
 interface AgeingRow {
   entry: DailyRequisitionEntry;
-  age: number;
+  /** Days since the reception date; null when it has none. */
+  age: number | null;
   bracket: AgeBracket;
   /** What is still to pay — the net, less any part payment. */
   outstanding: number;
@@ -71,12 +61,10 @@ export default function AgeingReportPage() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const canView = can('View', 'Daily Requisition.Reports') || can('View', 'Daily Requisition.Entry Sheet');
 
-  const [entries, setEntries] = useState<DailyRequisitionEntry[]>([]);
-  const [deptNameMap, setDeptNameMap] = useState<Record<string, string>>({});
-  const [isLoading, setIsLoading] = useState(true);
-  const [isExporting, setIsExporting] = useState(false);
-  // Every row ages against the same clock: when the page opened.
-  const [now] = useState(() => Date.now());
+  const { entries, departmentNames, isLoading, failed, retry } = useRequisitionReportData(!isAuthLoading && canView);
+  const { isExporting, exportSheets } = useReportExport();
+  // Every row ages against the same day: the one the page opened on.
+  const [todayKey] = useState(() => localDateKey(new Date()));
 
   // Bill Tracking's filter toolbar, as on the Bill Register. Filters narrow the table, its totals,
   // the figures above it and the export alike.
@@ -85,57 +73,31 @@ export default function AgeingReportPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [bracketFilter, setBracketFilter] = useState('');
 
-  useEffect(() => {
-    // Until permissions load `can` answers false — wait for them rather than fetch without them.
-    if (isAuthLoading || !canView) return;
-    let active = true;
-    const load = async () => {
-      try {
-        const [snap, deptsSnap] = await Promise.all([
-          getDocs(collection(db, 'dailyRequisitions')),
-          // Names are a nicety: without them the column falls back to the department id.
-          getDocs(collection(db, 'departments')).catch(() => null),
-        ]);
-        if (!active) return;
-        setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyRequisitionEntry)));
-        const names: Record<string, string> = {};
-        deptsSnap?.docs.forEach((d) => {
-          names[d.id] = (d.data().name as string) || d.id;
-        });
-        setDeptNameMap(names);
-      } catch (err) {
-        console.error('Failed to load daily requisitions for ageing report', err);
-      } finally {
-        if (active) setIsLoading(false);
-      }
-    };
-    load();
-    return () => {
-      active = false;
-    };
-  }, [isAuthLoading, canView]);
-
   const openRows = useMemo(
     (): AgeingRow[] =>
       entries
         .filter((e) => !CLOSED_STATUSES.includes(e.status))
         .map((e) => {
-          const age = ageInDays(e.createdAt, now);
-          return { entry: e, age, bracket: getBracket(age), outstanding: balanceOf(e) };
+          // From the reception date, as the hub and the dashboard count it: `createdAt` is when the
+          // entry was typed in, which for a back-dated or imported one is another day altogether.
+          const age = ageInDays(dateKeyOf(e.date), todayKey);
+          return { entry: e, age, bracket: age === null ? NO_DATE : BRACKETS[ageingBucketOf(age)], outstanding: balanceOf(e) };
         })
-        .sort((a, b) => b.age - a.age || b.outstanding - a.outstanding),
-    [entries, now]
+        .sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || b.outstanding - a.outstanding),
+    [entries, todayKey]
   );
+  const undated = openRows.some((r) => r.age === null);
+  const brackets = undated ? [...BRACKETS, NO_DATE] : BRACKETS;
 
-  const deptName = (id: string) => (id ? deptNameMap[id] || id : '—');
+  const deptName = (id: string) => (id ? departmentNames[id] || id : '—');
 
   // Only what the open requisitions carry, so no choice comes up empty.
   const departmentOptions = useMemo(
     () =>
       [...new Set(openRows.map((r) => r.entry.departmentId).filter(Boolean))]
-        .map((id) => ({ value: id, label: deptNameMap[id] || id }))
+        .map((id) => ({ value: id, label: departmentNames[id] || id }))
         .sort((a, b) => a.label.localeCompare(b.label)),
-    [openRows, deptNameMap]
+    [openRows, departmentNames]
   );
   const statusOptions = useMemo(
     () => [...new Set(openRows.map((r) => r.entry.status).filter(Boolean))].sort().map((status) => ({ value: status, label: status })),
@@ -151,10 +113,10 @@ export default function AgeingReportPage() {
           (!statusFilter || r.entry.status === statusFilter) &&
           (!bracketFilter || r.bracket.label === bracketFilter) &&
           (!needle ||
-            [r.entry.receptionNo, r.entry.partyName, deptNameMap[r.entry.departmentId], r.entry.status]
+            [r.entry.receptionNo, r.entry.partyName, departmentNames[r.entry.departmentId], r.entry.status]
               .some((text) => String(text ?? '').toLowerCase().includes(needle)))
       ),
-    [openRows, departmentFilter, statusFilter, bracketFilter, needle, deptNameMap]
+    [openRows, departmentFilter, statusFilter, bracketFilter, needle, departmentNames]
   );
   const activeFilterCount = [needle, departmentFilter, statusFilter, bracketFilter].filter(Boolean).length;
   const clearFilters = () => {
@@ -166,7 +128,7 @@ export default function AgeingReportPage() {
 
   const summary = useMemo(() => {
     const byBracket = new Map(
-      BRACKETS.map((b): [string, { count: number; outstanding: number }] => [b.label, { count: 0, outstanding: 0 }])
+      [...BRACKETS, NO_DATE].map((b): [string, { count: number; outstanding: number }] => [b.label, { count: 0, outstanding: 0 }])
     );
     let outstanding = 0;
     let net = 0;
@@ -174,6 +136,7 @@ export default function AgeingReportPage() {
     let critical = 0;
     let criticalOutstanding = 0;
     let ageSum = 0;
+    let dated = 0;
     for (const r of rows) {
       const bucket = byBracket.get(r.bracket.label);
       if (bucket) {
@@ -183,10 +146,12 @@ export default function AgeingReportPage() {
       outstanding += r.outstanding;
       net += Number(r.entry.netAmount) || 0;
       if (r.entry.status === 'Partially Paid') partPaid += 1;
-      if (r.age > 30) {
+      if (r.age === null) continue;
+      if (r.age > HUB_BACKLOG_DAYS) {
         critical += 1;
         criticalOutstanding += r.outstanding;
       }
+      dated += 1;
       ageSum += r.age;
     }
     return {
@@ -196,156 +161,103 @@ export default function AgeingReportPage() {
       partPaid,
       critical,
       criticalOutstanding,
-      avgAge: rows.length > 0 ? Math.round(ageSum / rows.length) : 0,
+      avgAge: dated > 0 ? Math.round(ageSum / dated) : 0,
       oldestAge: rows[0]?.age ?? 0,
     };
   }, [rows]);
 
-  const exportExcel = async () => {
-    if (isExporting) return;
-    setIsExporting(true);
-    try {
-      const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet('Ageing Report');
-      ws.columns = [
-        { header: 'Reception No', key: 'receptionNo', width: 18 },
-        { header: 'Party Name', key: 'partyName', width: 26 },
-        { header: 'Department', key: 'department', width: 22 },
-        { header: 'Status', key: 'status', width: 22 },
-        { header: 'Created Date', key: 'createdDate', width: 16 },
-        { header: 'Age (days)', key: 'age', width: 12 },
-        { header: 'Net Amount (INR)', key: 'netAmount', width: 18 },
-        { header: 'Paid (INR)', key: 'paid', width: 16 },
-        { header: 'Outstanding (INR)', key: 'outstanding', width: 18 },
-        { header: 'Age Bracket', key: 'bracket', width: 14 },
-      ];
-      rows.forEach((r) =>
-        ws.addRow({
+  const exportExcel = () => {
+    if (rows.length === 0) return;
+    void exportSheets(`ageing-report-${todayKey}.xlsx`, [
+      {
+        name: 'Ageing Report',
+        columns: [
+          { header: 'Reception No', key: 'receptionNo', width: 18 },
+          { header: 'Party Name', key: 'partyName', width: 26 },
+          { header: 'Department', key: 'department', width: 22 },
+          { header: 'Status', key: 'status', width: 22 },
+          { header: 'Reception Date', key: 'date', width: 16 },
+          { header: 'Age (days)', key: 'age', width: 12 },
+          { header: 'Net Amount (INR)', key: 'netAmount', width: 18, numFmt: EXCEL_MONEY },
+          { header: 'Paid (INR)', key: 'paid', width: 16, numFmt: EXCEL_MONEY },
+          { header: 'Outstanding (INR)', key: 'outstanding', width: 18, numFmt: EXCEL_MONEY },
+          { header: 'Age Bracket', key: 'bracket', width: 14 },
+        ],
+        rows: rows.map((r) => ({
           receptionNo: r.entry.receptionNo,
           partyName: r.entry.partyName,
           department: deptName(r.entry.departmentId),
           status: r.entry.status,
-          createdDate: toJsDate(r.entry.createdAt)?.toLocaleDateString('en-IN') ?? '—',
-          age: r.age,
-          netAmount: r.entry.netAmount || 0,
-          paid: paidOf(r.entry),
-          outstanding: r.outstanding,
+          date: dateKeyOf(r.entry.date) || 'Not recorded',
+          age: r.age ?? '',
+          netAmount: round2(Number(r.entry.netAmount)),
+          paid: round2(paidOf(r.entry)),
+          outstanding: round2(r.outstanding),
           bracket: r.bracket.label,
-        })
-      );
-      const buffer = await wb.xlsx.writeBuffer();
-      const blob = new Blob([buffer], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `ageing-report-${localDateKey(new Date())}.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsExporting(false);
-    }
+        })),
+      },
+    ]);
   };
 
   if (isAuthLoading || (isLoading && canView)) return <ReportSkeleton strip />;
 
-  if (!canView) {
-    return (
-      <ReportAccessDenied
-        title="Ageing Report"
-        description="Open requisitions bucketed by age — spot what is stuck, for how long, and what is still owed."
-      />
-    );
-  }
+  if (!canView) return <ReportAccessDenied title="Ageing Report" />;
+
+  if (failed) return <ReportLoadError title="Ageing Report" onRetry={retry} />;
 
   return (
-    <div className={dailyPageContainerClass}>
-      <PageHeader eyebrow="Daily Requisition"
+    <div className={`${dailyPageContainerClass} space-y-3`}>
+      <ReportHeaderCard
+        icon={Clock}
         title="Ageing Report"
-        description="Open requisitions (excluding Paid and Cancelled; Partially Paid stays open for its balance) sorted by age — oldest first. Live snapshot, no date filter."
-        backHref="/daily-requisition/reports"
-        meta={
-          <Badge variant="neutral">
-            Live — as of today
-          </Badge>
-        }
-        actions={
-          <Button
-            variant="outline"
-            onClick={exportExcel}
-            disabled={isExporting || rows.length === 0}
-            className="bg-white/80 hover:bg-white border-white/70"
-          >
-            <Download className="mr-2 h-4 w-4" />
-            {isExporting ? 'Exporting…' : 'Export Excel'}
-          </Button>
-        }
+        description="Everything open today, oldest first, by days since the reception date. Paid and cancelled ones are left out; a part paid one stays for its balance. Always as of today, so there is no date filter."
+        actions={<ExportExcelButton onClick={exportExcel} busy={isExporting} disabled={rows.length === 0} />}
+        stats={[
+          {
+            label: 'Open requisitions',
+            value: rows.length.toLocaleString('en-IN'),
+            hint: summary.partPaid > 0 ? `${summary.partPaid.toLocaleString('en-IN')} part paid` : 'None part paid',
+          },
+          {
+            label: 'Outstanding',
+            value: inrWhole(summary.outstanding),
+            hint: `of ${inrWhole(summary.net)} net`,
+            tone: summary.outstanding > 0 ? 'text-amber-700' : undefined,
+          },
+          {
+            label: `Over ${HUB_BACKLOG_DAYS} days`,
+            value: summary.critical.toLocaleString('en-IN'),
+            hint: rows.length > 0 ? `${pctOf(summary.critical, rows.length)} of open · ${inrWhole(summary.criticalOutstanding)}` : undefined,
+            tone: summary.critical > 0 ? 'text-rose-700' : undefined,
+          },
+          { label: 'Average age', value: `${summary.avgAge.toLocaleString('en-IN')} days`, hint: `Oldest ${summary.oldestAge.toLocaleString('en-IN')} days` },
+        ]}
       />
 
-      <div className="mb-4">
-        <BtToolbar
-          search={
-            <ToolbarSearch
-              className="flex-1 sm:w-64 sm:flex-none"
-              value={search}
-              onChange={setSearch}
-              placeholder="Search reception no, party, department…"
-            />
-          }
-          controls={
-            <>
-              <ToolbarSelect label="Department" value={departmentFilter} onChange={setDepartmentFilter} options={departmentOptions} allLabel="All departments" />
-              <ToolbarSelect label="Status" value={statusFilter} onChange={setStatusFilter} options={statusOptions} />
-              <ToolbarSelect label="Age" value={bracketFilter} onChange={setBracketFilter} options={BRACKETS.map((b) => ({ value: b.label, label: b.label }))} allLabel="Any age" />
-            </>
-          }
-          activeCount={activeFilterCount}
-          onClear={clearFilters}
-          summary={activeFilterCount > 0 ? `${rows.length.toLocaleString('en-IN')} of ${openRows.length.toLocaleString('en-IN')} open` : undefined}
-        />
-      </div>
-
-      <KpiRow>
-        <KpiCard
-          label="Open requisitions"
-          value={rows.length}
-          hint={summary.partPaid > 0 ? `${summary.partPaid} part paid` : 'None part paid'}
-          icon={FileText}
-          tone="blue"
-          accent
-        />
-        <KpiCard
-          label="Outstanding"
-          value={inrWhole(summary.outstanding)}
-          hint={`of ${inrWhole(summary.net)} net`}
-          icon={Hourglass}
-          tone="amber"
-          accent
-        />
-        <KpiCard
-          label="Critical (30+ days)"
-          value={summary.critical}
-          hint={rows.length > 0 ? `${pctOf(summary.critical, rows.length)} of open · ${inrWhole(summary.criticalOutstanding)}` : undefined}
-          icon={AlertTriangle}
-          tone="rose"
-          accent
-        />
-        <KpiCard
-          label="Average age"
-          value={`${summary.avgAge} days`}
-          hint={`Oldest ${summary.oldestAge} days`}
-          icon={Clock}
-          tone="violet"
-          accent
-        />
-      </KpiRow>
+      <BtToolbar
+        search={
+          <ToolbarSearch
+            className="flex-1 sm:w-64 sm:flex-none"
+            value={search}
+            onChange={setSearch}
+            placeholder="Search reception no, party, department…"
+          />
+        }
+        controls={
+          <>
+            <ToolbarSelect label="Department" value={departmentFilter} onChange={setDepartmentFilter} options={departmentOptions} allLabel="All departments" />
+            <ToolbarSelect label="Status" value={statusFilter} onChange={setStatusFilter} options={statusOptions} />
+            <ToolbarSelect label="Age" value={bracketFilter} onChange={setBracketFilter} options={brackets.map((b) => ({ value: b.label, label: b.label }))} allLabel="Any age" />
+          </>
+        }
+        activeCount={activeFilterCount}
+        onClear={clearFilters}
+        summary={activeFilterCount > 0 ? `${rows.length.toLocaleString('en-IN')} of ${openRows.length.toLocaleString('en-IN')} open` : undefined}
+      />
 
       <ChipStrip
         label="Open requisitions by age"
-        chips={BRACKETS.map((b) => {
+        chips={brackets.map((b) => {
           const bucket = summary.byBracket.get(b.label);
           return { key: b.label, label: b.label, count: bucket?.count ?? 0, tone: b.tone, hint: inrWhole(bucket?.outstanding ?? 0) };
         })}
@@ -354,7 +266,7 @@ export default function AgeingReportPage() {
       {/* Ageing table */}
       <TableCard
         title="Open Requisitions"
-        description="Sorted oldest first. Age calculated from created date to today; Outstanding is the net less any part payment."
+        description="Oldest first. Age is the days from the reception date to today; Outstanding is the net less any part payment."
         descriptionAs="info"
         count={rows.length}
       >
@@ -365,14 +277,14 @@ export default function AgeingReportPage() {
                 : 'No open requisitions found — everything is up to date.'}
             </div>
           ) : (
-              <Table>
+              <Table className={REPORT_TABLE}>
                 <TableHeader>
                   <TableRow>
                     <TableHead className="min-w-[120px]">Reception No</TableHead>
                     <TableHead className="min-w-[160px]">Party</TableHead>
                     <TableHead className="min-w-[130px]">Department</TableHead>
                     <TableHead className="min-w-[160px]">Status</TableHead>
-                    <TableHead className="min-w-[120px]">Created Date</TableHead>
+                    <TableHead className="min-w-[120px]">Reception Date</TableHead>
                     <TableHead className="text-right min-w-[90px]">Age (days)</TableHead>
                     <TableHead className="text-right min-w-[120px]">Net Amount</TableHead>
                     <TableHead className="text-right min-w-[120px]">Outstanding</TableHead>
@@ -380,17 +292,21 @@ export default function AgeingReportPage() {
                 </TableHeader>
                 <TableBody>
                   {rows.map(({ entry: e, age, bracket, outstanding }) => (
-                    <TableRow key={e.id}>
+                    <TableRow key={e.id} className={REPORT_ROW}>
                       <TableCell className="whitespace-nowrap font-mono">{e.receptionNo}</TableCell>
-                      <TableCell className="font-medium">{e.partyName}</TableCell>
-                      <TableCell>{deptName(e.departmentId)}</TableCell>
+                      <TableCell className="font-medium">
+                        <CellName text={e.partyName || '—'} />
+                      </TableCell>
+                      <TableCell>
+                        <CellName text={deptName(e.departmentId)} className="max-w-[180px]" />
+                      </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <StatusBadge status={e.status} tone={DAILY_STATUS_TONE[e.status]}>{e.status}</StatusBadge>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">{formatDay(e.createdAt)}</TableCell>
+                      <TableCell className="whitespace-nowrap">{formatDay(e.date)}</TableCell>
                       <TableCell className="text-right">
                         <Badge variant={bracket.tone} className="tabular-nums">
-                          {age}
+                          {age ?? '—'}
                         </Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(e.netAmount)}</TableCell>

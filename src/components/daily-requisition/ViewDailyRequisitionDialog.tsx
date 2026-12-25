@@ -40,6 +40,8 @@ import {
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { CompanyLetterhead } from '@/components/shared/company-letterhead';
@@ -69,8 +71,10 @@ import { useToast } from '@/hooks/use-toast';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { formatDay, formatInr } from '@/lib/bank-balance-ledger';
 import { isPaymentStageStatus } from '@/lib/bank-payments';
+import { documentStatusOf } from '@/lib/daily-requisition-dashboard';
 import { amountInWords } from '@/lib/daily-requisition-print';
 import { db } from '@/lib/firebase';
+import { sendPaymentNotices } from '@/lib/payment-notices';
 import { personOptionLabel } from '@/lib/people-directory';
 import { balanceOf, isPaymentLocked, paidOf, voucherHref } from '@/lib/requisition-progress';
 import { registrationLabel } from '@/lib/gst-registrations';
@@ -80,14 +84,17 @@ import type { BankAccount, DailyRequisitionEntry, Department, ExpenseRequest, Pr
 import { cn } from '@/lib/utils';
 import {
   approvalActionsOf,
+  arrivalNotices,
   assignedStageOf,
   heldStep,
   holdForMove,
   isHeld,
+  noticeRequisition,
   placeSteps,
   positionOf,
   resolveStepAssignees,
   stageOfStatus,
+  stepNameAt,
   verifiesGst,
   type PlacedStep,
 } from '@/lib/daily-requisition-flow';
@@ -173,6 +180,10 @@ interface StatusChange {
   fields: (userId: string, current: DailyRequisitionEntry) => Record<string, unknown>;
   /** Unlink the expense request (DEP) this requisition was received from, so it can be received again. */
   releaseExpenseRequest?: boolean;
+  /** Why: kept in the activity log, and told to whoever raised the request. */
+  reason?: string;
+  /** What the requester is told of. */
+  notice?: 'sent-back' | 'cancelled';
   done: string;
 }
 
@@ -291,7 +302,9 @@ export default function ViewDailyRequisitionDialog({
   const { toast } = useToast();
   const { log } = useActivityLogger(ACTIVITY_MODULES.DAILY_REQUISITION);
   const [busy, setBusy] = useState<BusyAction | null>(null);
-  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  /** The change being asked about (cancel, or return to Pending), and the reason typed for it. */
+  const [asking, setAsking] = useState<'cancel' | 'return' | null>(null);
+  const [reason, setReason] = useState('');
   /** The workflow, for its Verification steps: receiving one here lands it at the first of them. */
   const { steps: workflowSteps } = useDailyRequisitionWorkflowSteps();
 
@@ -300,7 +313,10 @@ export default function ViewDailyRequisitionDialog({
   const deadline = useStepDeadline(progress?.since ?? null, Number(currentStep?.step.tat) || 0);
 
   const handleOpenChange = (open: boolean) => {
-    if (!open) setConfirmCancelOpen(false);
+    if (!open) {
+      setAsking(null);
+      setReason('');
+    }
     onOpenChange(open);
   };
 
@@ -354,15 +370,34 @@ export default function ViewDailyRequisitionDialog({
         }
         const expenseSnaps = await Promise.all(expenseRefs.map((ref) => tx.get(ref)));
 
-        tx.update(requisitionRef, change.fields(user.id, current));
+        const update = change.fields(user.id, current);
+        tx.update(requisitionRef, update);
         const released: string[] = [];
         for (const expenseSnap of expenseSnaps) {
           if (!expenseSnap.exists() || expenseSnap.get('receptionNo') !== receptionNo) continue;
           tx.update(expenseSnap.ref, { receptionNo: '', receptionDate: '' });
           released.push(expenseSnap.id);
         }
-        return { from: current.status || '', released };
+        const after = { ...current, ...update, id: entry.id };
+        return { from: current.status || '', released, arrivals: arrivalNotices(workflowSteps, current, after), nowAt: stepNameAt(workflowSteps, after) };
       });
+
+      void sendPaymentNotices(
+        [
+          ...(change.notice
+            ? [
+                {
+                  event: change.notice,
+                  requisition: noticeRequisition(entry),
+                  ...(change.reason ? { reason: change.reason } : {}),
+                  ...(change.notice === 'sent-back' && result.nowAt ? { stepName: result.nowAt } : {}),
+                },
+              ]
+            : []),
+          ...result.arrivals,
+        ],
+        { id: user.id, name: user.name || user.email || '' },
+      );
 
       void log(
         change.action,
@@ -374,6 +409,7 @@ export default function ViewDailyRequisitionDialog({
           from: result.from,
           to: change.to,
           ...(change.releaseExpenseRequest ? { releasedExpenseRequestIds: result.released } : {}),
+          ...(change.reason ? { reason: change.reason } : {}),
         },
         { recordId: entry.id, recordRef: receptionNo },
       );
@@ -396,7 +432,8 @@ export default function ViewDailyRequisitionDialog({
       }
     } finally {
       setBusy(null);
-      setConfirmCancelOpen(false);
+      setAsking(null);
+      setReason('');
     }
   };
 
@@ -430,6 +467,8 @@ export default function ViewDailyRequisitionDialog({
         receivedById: null,
         ...holdForMove(workflowSteps, current, 'Pending', Timestamp.now()),
       }),
+      reason: reason.trim(),
+      notice: 'sent-back',
       done: `${entry.receptionNo} returned to pending.`,
     });
   };
@@ -443,6 +482,8 @@ export default function ViewDailyRequisitionDialog({
       allowedFrom: (status) => status !== 'Cancelled',
       fields: (_userId, current) => ({ status: 'Cancelled', ...holdForMove(workflowSteps, current, 'Cancelled', Timestamp.now()) }),
       releaseExpenseRequest: true,
+      reason: reason.trim(),
+      notice: 'cancelled',
       done: `${entry.receptionNo} cancelled.`,
     });
   };
@@ -485,9 +526,11 @@ export default function ViewDailyRequisitionDialog({
 
   const canReceive = can('Mark as Received', 'Daily Requisition.Receiving at Finance');
   const canReturn = can('Return to Pending', 'Daily Requisition.Receiving at Finance');
-  const canCancel = can('Cancel', 'Daily Requisition.Receiving at Finance');
+  // Cancelling is offered as Cancel or Reject, and Not Required under either name: whichever a role was given.
+  const canCancel = can('Cancel', 'Daily Requisition.Receiving at Finance') || can('Reject', 'Daily Requisition.Receiving at Finance');
   const canMarkMissing = can('Mark as Missing', 'Daily Requisition.Manage Documents');
-  const canMarkNotRequired = can('Mark as Not Required', 'Daily Requisition.Manage Documents');
+  const canMarkNotRequired =
+    can('Not Required', 'Daily Requisition.Manage Documents') || can('Mark as Not Required', 'Daily Requisition.Manage Documents');
   const canUpload = can('Upload', 'Daily Requisition.Manage Documents');
 
   // Mark as Received is the Receiving at Finance step, so only for a requisition waiting there —
@@ -975,7 +1018,7 @@ export default function ViewDailyRequisitionDialog({
           {offerCancel && (
             <Button
               variant="outline"
-              onClick={() => setConfirmCancelOpen(true)}
+              onClick={() => setAsking('cancel')}
               disabled={busy !== null}
               size="sm"
               className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
@@ -993,13 +1036,13 @@ export default function ViewDailyRequisitionDialog({
               <X className="mr-1.5 h-4 w-4" /> {stepActions.reject.label}
             </Button>
           )}
-          {entry.documentStatus === 'Pending' && canMarkMissing && (
+          {documentStatusOf(entry) === 'Pending' && canMarkMissing && (
             <Button variant="outline" onClick={() => handleDocumentStatusUpdate('Missing')} disabled={busy !== null} size="sm">
               {spinner('missing')}
               Mark as Missing
             </Button>
           )}
-          {entry.documentStatus === 'Pending' && canMarkNotRequired && (
+          {documentStatusOf(entry) === 'Pending' && canMarkNotRequired && (
             <Button variant="outline" onClick={() => handleDocumentStatusUpdate('Not Required')} disabled={busy !== null} size="sm">
               {spinner('not-required')}
               Mark as Not Required
@@ -1012,7 +1055,7 @@ export default function ViewDailyRequisitionDialog({
             </Button>
           </DialogClose>
           {offerReturn && (
-            <Button variant="outline" onClick={handleReturnToPending} disabled={busy !== null} size="sm">
+            <Button variant="outline" onClick={() => setAsking('return')} disabled={busy !== null} size="sm">
               {spinner('return')}
               Return to Pending
             </Button>
@@ -1046,26 +1089,51 @@ export default function ViewDailyRequisitionDialog({
         </footer>
 
         <AlertDialog
-          open={confirmCancelOpen}
+          open={asking !== null}
           onOpenChange={(open) => {
-            if (busy !== 'cancel') setConfirmCancelOpen(open);
+            if (!open && busy === null) {
+              setAsking(null);
+              setReason('');
+            }
           }}
         >
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Cancel {entry.receptionNo}?</AlertDialogTitle>
+              <AlertDialogTitle>
+                {asking === 'return' ? `Return ${entry.receptionNo} to Pending?` : `Cancel ${entry.receptionNo}?`}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                {entry.depNo
-                  ? `It will be marked Cancelled, and expense request ${entry.depNo} released so it can be received again.`
-                  : 'It will be marked Cancelled.'}
+                {asking === 'return'
+                  ? 'It goes back to be received at Finance again.'
+                  : entry.depNo
+                    ? `It will be marked Cancelled, and expense request ${entry.depNo} released so it can be received again.`
+                    : 'It will be marked Cancelled.'}
               </AlertDialogDescription>
             </AlertDialogHeader>
+            <div className="space-y-1.5">
+              <Label htmlFor="requisition-change-reason">Reason</Label>
+              <Textarea
+                id="requisition-change-reason"
+                rows={2}
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder={asking === 'return' ? 'Why it goes back' : 'Why it is cancelled'}
+                className="resize-none"
+              />
+            </div>
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={busy === 'cancel'}>Keep it</AlertDialogCancel>
-              <Button variant="destructive" onClick={handleCancel} disabled={busy === 'cancel'}>
-                {spinner('cancel')}
-                Cancel requisition
-              </Button>
+              <AlertDialogCancel disabled={busy !== null}>Keep it</AlertDialogCancel>
+              {asking === 'return' ? (
+                <Button onClick={handleReturnToPending} disabled={busy !== null || !reason.trim()}>
+                  {spinner('return')}
+                  Return to Pending
+                </Button>
+              ) : (
+                <Button variant="destructive" onClick={handleCancel} disabled={busy !== null || !reason.trim()}>
+                  {spinner('cancel')}
+                  Cancel requisition
+                </Button>
+              )}
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

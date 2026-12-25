@@ -37,6 +37,15 @@ export interface HubGroup {
   outstanding: number;
 }
 
+export interface HubMoney {
+  gross: number;
+  net: number;
+  gst: number;
+  tds: number;
+  retention: number;
+  other: number;
+}
+
 export interface HubFigures {
   /** In the range, cancelled ones left out. */
   totals: { count: number; net: number; paid: number; outstanding: number; open: number; overBacklog: number; overBacklogBalance: number };
@@ -46,18 +55,26 @@ export interface HubFigures {
   pipeline: Array<{ key: string; count: number; balance: number }>;
   /** Net received each of the last 12 months (by reception date), oldest first — whatever the range. */
   monthly: Array<{ key: string; label: string; net: number }>;
+  /** Net received this month up to today, and on the same days of last month — whatever the range. */
+  toDate: { net: number; previousNet: number; previousLabel: string };
   /** Everything open now, by how long it has waited since its reception date — whatever the range. */
   ageing: Array<{ label: string; count: number; balance: number }>;
-  money: { gross: number; net: number; gst: number; tds: number; retention: number; other: number };
+  money: HubMoney;
+  /** The same for the verified ones (`SETTLED_STATUSES`), as the Financial Breakdown counts them. */
+  settled: HubMoney;
   departments: HubGroup[];
   projects: HubGroup[];
   parties: HubGroup[];
   tax: { igst: number; cgst: number; sgst: number; tds: number; bills: number };
 }
 
-/** Open past this many days is backlog: the Ageing report's last bucket. */
+/** Open past this many days is backlog: the last ageing bucket. */
 export const HUB_BACKLOG_DAYS = 180;
 
+/**
+ * How long an open requisition has waited since its reception date — the one bracket list, used by
+ * the hub's card, the Ageing report and (with its own labels) the module's dashboard.
+ */
 export const HUB_AGEING = [
   { label: '0–15', min: 0, max: 15 },
   { label: '16–60', min: 16, max: 60 },
@@ -73,6 +90,74 @@ const dayNumber = (key: string) => {
   return Math.round(Date.UTC(y, m - 1, d) / 86_400_000);
 };
 const isOpen = (status: string) => status !== 'Paid' && status !== 'Cancelled';
+
+/** A cancelled requisition pays nothing: it is left out of every total, on screen and exported. */
+export const isCancelled = (status: string | null | undefined): boolean => (status || '').trim() === 'Cancelled';
+
+/**
+ * Verified and on: GST and TDS are settled, and the requisition is payable, part paid or paid. What
+ * the Financial Breakdown covers, and the hub's card for it.
+ */
+export const SETTLED_STATUSES: readonly string[] = ['Verified', 'Received for Payment', 'Partially Paid', 'Paid'];
+
+/** Whole days from a reception date to today; null without a date, 0 for one dated ahead. */
+export function ageInDays(dateKey: string, todayKey: string): number | null {
+  return isKey(dateKey) ? Math.max(0, dayNumber(todayKey) - dayNumber(dateKey)) : null;
+}
+
+/** Which of `HUB_AGEING` an age falls in. */
+export const ageingBucketOf = (age: number): number => HUB_AGEING.findIndex((b) => age >= b.min && (b.max === null || age <= b.max));
+
+/* ── the hub's range, carried to the report it opens ─────────────────────── */
+
+/** The range as a report's address carries it: `?period=all`, or `?from=…&to=…` (either end may be left out). */
+export function reportRangeQuery(range: { from: string; to: string }): string {
+  const params = [
+    ...(isKey(range.from) ? [`from=${range.from}`] : []),
+    ...(isKey(range.to) ? [`to=${range.to}`] : []),
+  ];
+  return `?${params.length ? params.join('&') : 'period=all'}`;
+}
+
+/** The range an address carries, or null when it carries none and the report opens on its own. */
+export function readReportRange(get: (name: string) => string | null): { from: string; to: string } | null {
+  if (get('period') === 'all') return { from: '', to: '' };
+  const from = get('from') ?? '';
+  const to = get('to') ?? '';
+  const range = { from: isKey(from) ? from : '', to: isKey(to) ? to : '' };
+  return range.from || range.to ? range : null;
+}
+
+/* ── this month so far, against the same days of last month ──────────────── */
+
+export interface MonthToDate {
+  current: { from: string; to: string };
+  previous: { from: string; to: string };
+  /** The days compared with, "1–24 Nov". */
+  previousLabel: string;
+}
+
+/**
+ * This month up to today, and the same days of last month: a month that has run for four days is
+ * not compared with a whole one. A shorter last month ends on its own last day, and on this month's
+ * last day the whole of last month counts.
+ */
+export function monthToDate(todayKey: string): MonthToDate {
+  const [y, m, d] = todayKey.split('-').map(Number);
+  const daysIn = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const [py, pm] = m === 1 ? [y - 1, 12] : [y, m - 1];
+  const lastDay = daysIn(py, pm);
+  const until = d >= daysIn(y, m) ? lastDay : Math.min(d, lastDay);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    current: { from: `${y}-${pad(m)}-01`, to: todayKey },
+    previous: { from: `${py}-${pad(pm)}-01`, to: `${py}-${pad(pm)}-${pad(until)}` },
+    previousLabel: until === 1 ? `1 ${MONTHS[pm - 1]}` : `1–${until} ${MONTHS[pm - 1]}`,
+  };
+}
+
+/** The change from `previous` to `current` in percent; null when there was nothing to compare with. */
+export const changePct = (current: number, previous: number): number | null => (previous > 0 ? ((current - previous) / previous) * 100 : null);
 
 /** The 12 months ending with today's, oldest first. */
 function last12(todayKey: string): Array<{ key: string; label: string }> {
@@ -104,14 +189,17 @@ export function hubFigures(
   const thisMonth = todayKey.slice(0, 7);
   const months = last12(todayKey);
   const monthIndex = new Map(months.map((month, index) => [month.key, index]));
+  const compare = monthToDate(todayKey);
 
   const figures: HubFigures = {
     totals: { count: 0, net: 0, paid: 0, outstanding: 0, open: 0, overBacklog: 0, overBacklogBalance: 0 },
     thisMonthCount: 0,
     pipeline: options.stages.map((key) => ({ key, count: 0, balance: 0 })),
     monthly: months.map((month) => ({ ...month, net: 0 })),
+    toDate: { net: 0, previousNet: 0, previousLabel: compare.previousLabel },
     ageing: HUB_AGEING.map((bucket) => ({ label: bucket.label, count: 0, balance: 0 })),
     money: { gross: 0, net: 0, gst: 0, tds: 0, retention: 0, other: 0 },
+    settled: { gross: 0, net: 0, gst: 0, tds: 0, retention: 0, other: 0 },
     departments: [],
     projects: [],
     parties: [],
@@ -124,17 +212,19 @@ export function hubFigures(
 
   for (const row of rows) {
     const status = (row.status || 'Pending').trim();
-    if (status === 'Cancelled') continue;
+    if (isCancelled(status)) continue;
     const dated = isKey(row.dateKey);
-    const age = dated ? Math.max(0, dayNumber(todayKey) - dayNumber(row.dateKey)) : null;
+    const age = ageInDays(row.dateKey, todayKey);
     const open = isOpen(status);
 
     // Whatever the range: this month's count, the 12 months, and the age of everything open now.
     if (dated && row.dateKey.slice(0, 7) === thisMonth) figures.thisMonthCount += 1;
     const month = dated ? monthIndex.get(row.dateKey.slice(0, 7)) : undefined;
     if (month !== undefined) figures.monthly[month].net = round2(figures.monthly[month].net + row.net);
+    if (dated && row.dateKey >= compare.current.from && row.dateKey <= compare.current.to) figures.toDate.net = round2(figures.toDate.net + row.net);
+    if (dated && row.dateKey >= compare.previous.from && row.dateKey <= compare.previous.to) figures.toDate.previousNet = round2(figures.toDate.previousNet + row.net);
     if (open && age !== null) {
-      const bucket = HUB_AGEING.findIndex((b) => age >= b.min && (b.max === null || age <= b.max));
+      const bucket = ageingBucketOf(age);
       figures.ageing[bucket].count += 1;
       figures.ageing[bucket].balance = round2(figures.ageing[bucket].balance + row.balance);
     }
@@ -164,13 +254,14 @@ export function hubFigures(
     }
 
     const gst = round2(row.igst + row.cgst + row.sgst);
-    const m = figures.money;
-    m.gross = round2(m.gross + row.gross);
-    m.net = round2(m.net + row.net);
-    m.gst = round2(m.gst + gst);
-    m.tds = round2(m.tds + row.tds);
-    m.retention = round2(m.retention + row.retention);
-    m.other = round2(m.other + row.other);
+    for (const m of SETTLED_STATUSES.includes(status) ? [figures.money, figures.settled] : [figures.money]) {
+      m.gross = round2(m.gross + row.gross);
+      m.net = round2(m.net + row.net);
+      m.gst = round2(m.gst + gst);
+      m.tds = round2(m.tds + row.tds);
+      m.retention = round2(m.retention + row.retention);
+      m.other = round2(m.other + row.other);
+    }
 
     const x = figures.tax;
     x.igst = round2(x.igst + row.igst);

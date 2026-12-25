@@ -49,7 +49,8 @@ export function Tag({ tone = 'grey', children, className }: { tone?: TagTone; ch
 export function LiveStatus({ live, updatedAt }: { live: boolean; updatedAt: Date | null }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground"
+      // A line of its own on a phone: sharing one with the buttons cut it off behind them.
+      className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground max-sm:!min-w-full"
       title={live ? 'Changes made by anyone show here as they happen.' : 'Not connected — the figures may be out of date.'}
     >
       <span
@@ -319,14 +320,14 @@ export function StageFlow({
   const totalOpen = stages.reduce((sum, stage) => sum + stage.profile.count, 0);
   const arrow = (
     <span className="hidden shrink-0 items-center justify-center text-muted-foreground/60 lg:flex" aria-hidden="true">
-      <ChevronRight className="h-5 w-5" />
+      <ChevronRight className="h-4 w-4" />
     </span>
   );
 
-  // As many cards as the workflow has places to wait, then Paid: in a row that scrolls sideways when
-  // they do not fit, one under another on a phone.
+  // As many cards as the workflow has places to wait, then Paid: one under another on a phone, else in
+  // a row. Four and Paid fit a laptop's panel (about 1,066px); past that the row scrolls sideways.
   return (
-    <div className="flex flex-col gap-2 sm:flex-row sm:overflow-x-auto sm:pb-1">
+    <div className="flex flex-col gap-2 sm:flex-row sm:gap-1.5 sm:overflow-x-auto sm:pb-1">
       {stages.map(({ key, name, profile }, index) => {
         const on = selected === key;
         const hot = profile.bands.some((band) => band.key === 'stale' && band.count > 0);
@@ -339,17 +340,14 @@ export function StageFlow({
               onClick={() => onSelect(on ? null : key)}
               title={on ? 'Show every stage in Needs action' : `Show only ${name} in Needs action`}
               className={cn(
-                'min-w-0 rounded-lg border bg-card p-3 text-left transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[210px] sm:flex-1',
-                hot && 'border-red-200 bg-[linear-gradient(hsl(var(--card)),color-mix(in_srgb,#ef4444_6%,hsl(var(--card))))]',
+                'min-w-0 rounded-lg border bg-card p-3 text-left transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-[176px] sm:flex-1',
+                hot && 'border-red-200 bg-red-50',
                 on && 'border-emerald-500 ring-2 ring-emerald-500/30',
               )}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={name}>
-                  {index + 1} · {name}
-                </span>
-                <span className="shrink-0 text-[11px] font-medium text-muted-foreground">{share}% of open</span>
-              </div>
+              <span className="block truncate text-sm font-semibold text-foreground" title={name}>
+                {index + 1} · {name}
+              </span>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="text-2xl font-bold leading-none tracking-tight tabular-nums text-foreground">{profile.count.toLocaleString('en-IN')}</span>
                 <span className="truncate text-sm font-semibold tabular-nums text-muted-foreground" title={formatInr(profile.balance)}>
@@ -358,6 +356,8 @@ export function StageFlow({
               </div>
               <BandBar bands={profile.bands} className="mt-2.5" />
               <dl className="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+                <dt className="text-muted-foreground">Share of open</dt>
+                <dd className="text-right font-medium tabular-nums text-foreground">{share}%</dd>
                 <dt className="text-muted-foreground">Median wait</dt>
                 <dd className="text-right font-medium tabular-nums text-foreground">{days(profile.medianDays)}</dd>
                 <dt className="text-muted-foreground">Oldest</dt>
@@ -374,7 +374,7 @@ export function StageFlow({
           </div>
         );
       })}
-      <div className="min-w-0 rounded-lg border border-emerald-200 bg-emerald-50 p-3 sm:min-w-[190px] sm:flex-1">
+      <div className="min-w-0 rounded-lg border border-emerald-200 bg-emerald-50 p-3 sm:min-w-[160px] sm:flex-1">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1 text-sm font-semibold text-emerald-800">
             <Check className="h-4 w-4" aria-hidden="true" /> Paid

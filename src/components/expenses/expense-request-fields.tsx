@@ -71,9 +71,8 @@ export interface ExpenseFormRules {
   /** Shown but not editable, so not judged either — the user could not correct them. */
   locked?: readonly LockableExpenseField[];
   /**
-   * Editing: the amount the request already carries. The amount must then stay above zero, and the
-   * largest-amount rule judges only a new figure — a request raised before the limit was lowered can
-   * still have its remarks corrected.
+   * Editing: the amount the request already carries. The largest-amount rule then judges only a new
+   * figure — a request raised before the limit was lowered can still have its remarks corrected.
    */
   openedAmount?: number;
 }
@@ -115,7 +114,7 @@ export const buildExpenseFormSchema = (
     .superRefine((values, ctx) => {
       const amount = Number(values.amount) || 0;
       if (!isLocked('amount')) {
-        if (openedAmount !== undefined && !(amount > 0)) {
+        if (!(amount > 0)) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['amount'], message: 'Enter an amount above zero.' });
         }
         const tooMuch = openedAmount !== undefined && amount === openedAmount ? undefined : requestAmountError(amount, settings.data);

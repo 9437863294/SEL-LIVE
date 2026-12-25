@@ -1,4 +1,4 @@
-import { addDays, endOfDay, endOfMonth, startOfDay } from 'date-fns';
+import { addDays, endOfDay, endOfMonth, startOfDay, startOfMonth, subMonths } from 'date-fns';
 import {
   type AccountLedger,
   type LedgerAccount,
@@ -97,6 +97,14 @@ export function bankInitials(account: { shortName?: string | null; bankName?: st
     .toUpperCase();
 }
 
+/**
+ * What a Cash Credit account can still draw: its limit less its utilisation. The one headroom
+ * formula — every dashboard design and report uses it. A credit balance adds to it, and an account
+ * over its limit is below zero rather than "nothing left", so headroom and the current account
+ * balances always add up to the headline figure.
+ */
+export const ccHeadroom = (limit: number, utilised: number): number => (Number(limit) || 0) - (Number(utilised) || 0);
+
 export interface AccountPosition<A extends LedgerAccount = LedgerAccount> {
   account: A;
   cc: boolean;
@@ -123,7 +131,7 @@ export function accountPositions<A extends LedgerAccount>(
     if (!isCashCredit(account)) return { account, cc: false, limit: 0, figure, drawn: 0, available: figure, pct: 0 };
     const limit = Number(limitOf(account)) || 0;
     const drawn = Math.max(0, figure);
-    return { account, cc: true, limit, figure, drawn, available: limit - figure, pct: limit > 0 ? (drawn / limit) * 100 : 0 };
+    return { account, cc: true, limit, figure, drawn, available: ccHeadroom(limit, figure), pct: limit > 0 ? (drawn / limit) * 100 : 0 };
   });
 }
 
@@ -242,6 +250,28 @@ export function flowBetween(ledgers: Array<AccountLedger>, from: Date, to: Date)
   totals.net = totals.receipts - totals.payments;
   return totals;
 }
+
+export interface MonthFlow extends FlowTotals {
+  /** The first day of the month. */
+  month: Date;
+}
+
+/**
+ * Money in and out for the last `months` calendar months, oldest first. The current month stops at
+ * `today`: a post-dated cheque's Debit sits on its instrument date and must not swell the month
+ * before then (`flowDatedAhead` totals those).
+ */
+export function monthlyFlows(ledgers: Array<AccountLedger>, today: Date, months: number): MonthFlow[] {
+  const current = startOfMonth(today);
+  return Array.from({ length: Math.max(0, months) }, (_, index) => {
+    const month = subMonths(current, months - 1 - index);
+    return { month, ...flowBetween(ledgers, month, month < current ? endOfMonth(month) : today) };
+  });
+}
+
+/** What is on the books after `today`. */
+export const flowDatedAhead = (ledgers: Array<AccountLedger>, today: Date): FlowTotals =>
+  flowBetween(ledgers, addDays(today, 1), new Date(9999, 11, 31));
 
 /** The account's latest entry dated up to `cutoff`; null when it has none yet. */
 export function lastEntryAt(ledger: AccountLedger | undefined, cutoff: Date): Date | null {

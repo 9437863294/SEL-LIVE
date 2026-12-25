@@ -7,10 +7,13 @@ import {
   buildExpenseColumnMap,
   buildExpenseTemplateInstructions,
   buildReceptionRegister,
+  departmentsSharingSeries,
   detectHeaderRow,
   expenseFingerprint,
   formatRequestNo,
   localDateKeyOf,
+  newImportRun,
+  numbersInUse,
   parseExpenseAmount,
   parseExpenseDate,
   parseExpenseImportRows,
@@ -20,6 +23,7 @@ import {
   resolveSubAccountHead,
   toDateKey,
   unmappedHeadings,
+  writeImportRows,
 } from '../src/lib/expenses-import.ts';
 
 const MASTERS = {
@@ -586,4 +590,98 @@ test('numbers already in use are stepped over and the counter lands past them', 
     requestNos: ['ACC/0007'],
     nextIndex: 8,
   });
+});
+
+/* ── writing the rows, and carrying on after a failure ────────────────────── */
+
+const numbers = (count) => Array.from({ length: count }, (_, i) => `ACC/${String(i + 1).padStart(4, '0')}`);
+const ids = (count) => Array.from({ length: count }, (_, i) => `id${i}`);
+
+/** A register that commits a batch whole, or refuses it; `lose` saves it but loses the answer. */
+function register(run, faults) {
+  const saved = [];
+  let sent = 0;
+  return {
+    saved,
+    io: {
+      size: 4,
+      exists: async (id) => saved.some((row) => row.id === id),
+      commit: async (from, to) => {
+        const fault = faults[sent];
+        sent += 1;
+        if (fault === 'fail') throw new Error('offline');
+        for (let i = from; i < to; i += 1) saved.push({ id: run.ids[i], requestNo: run.requestNos[i] });
+        if (fault === 'lose') throw new Error('no answer');
+      },
+    },
+  };
+}
+
+test('an import that stops part-way resumes with the rows still missing, each written once', async () => {
+  const run = newImportRun(numbers(10), ids(10));
+  const { saved, io } = register(run, [null, 'fail']);
+  await assert.rejects(writeImportRows(run, io), /offline/);
+  assert.equal(run.done, 4);
+  await writeImportRows(run, io);
+  assert.equal(run.done, 10);
+  assert.deepEqual(saved.map((row) => row.requestNo), numbers(10));
+});
+
+test('a batch that was saved without an answer is not written again', async () => {
+  const run = newImportRun(numbers(10), ids(10));
+  const { saved, io } = register(run, [null, 'lose']);
+  await assert.rejects(writeImportRows(run, io), /no answer/);
+  assert.equal(run.unsure, true);
+  const progress = [];
+  await writeImportRows(run, { ...io, onProgress: (done) => progress.push(done) });
+  assert.equal(new Set(saved.map((row) => row.id)).size, 10);
+  assert.equal(saved.length, 10);
+  assert.deepEqual(progress, [8, 10]);
+});
+
+/* ── numbers already on a request the register did not load ───────────────── */
+
+test('a series behind its own numbers is walked forward until it is clear', async () => {
+  const config = { prefix: 'ACC/', startingIndex: 1 };
+  const onRequests = new Set(['ACC/0001', 'ACC/0002', 'ACC/0003', 'ACC/0004', 'ACC/0005']);
+  const asked = [];
+  const lookUp = async (nos) => {
+    asked.push(nos);
+    return nos.filter(no => onRequests.has(no));
+  };
+
+  const found = await numbersInUse(config, ['ACC/0001'], lookUp, { batch: 2 });
+  assert.deepEqual(found, ['ACC/0002', 'ACC/0003', 'ACC/0004', 'ACC/0005']);
+  assert.deepEqual(asked, [['ACC/0002', 'ACC/0003'], ['ACC/0004', 'ACC/0005'], ['ACC/0006', 'ACC/0007']]);
+  // The number then given is one nothing carries.
+  assert.deepEqual(allocateRequestNos(config, 1, ['ACC/0001', ...found]).requestNos, ['ACC/0006']);
+});
+
+test('a series that never clears stops with a reason instead of asking for ever', async () => {
+  let asked = 0;
+  await assert.rejects(
+    numbersInUse({ prefix: 'ACC/' }, [], async (nos) => { asked += 1; return nos; }, { batch: 5, rounds: 3 }),
+    /number series is far behind/,
+  );
+  assert.equal(asked, 3);
+});
+
+test('a look-up that fails is not read as a number being free', async () => {
+  await assert.rejects(numbersInUse({}, [], async () => { throw new Error('offline'); }), /offline/);
+});
+
+/* ── one series, one department ───────────────────────────────────────────── */
+
+test('two departments may not number their requests the same way', () => {
+  const saved = {
+    projects: { prefix: 'PRO/', format: '2026-27/', suffix: '', startingIndex: 40 },
+    procurement: { prefix: 'pro-', format: '2026-27/', suffix: '', startingIndex: 3 },
+    accounts: { prefix: 'ACC/', format: '2026-27/', suffix: '', startingIndex: 1 },
+    old: undefined,
+  };
+  assert.deepEqual(departmentsSharingSeries('projects', saved.projects, saved), ['procurement']);
+  assert.deepEqual(departmentsSharingSeries('accounts', saved.accounts, saved), []);
+  assert.deepEqual(departmentsSharingSeries('projects', { ...saved.projects, suffix: '/P' }, saved), []);
+  // The index is not part of the series: a different starting point still runs into the other's numbers.
+  assert.deepEqual(departmentsSharingSeries('new', { prefix: 'ACC/', format: '2026-27/', startingIndex: 900 }, saved), ['accounts']);
 });

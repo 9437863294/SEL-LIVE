@@ -9,6 +9,7 @@ import {
   parseRequisitionDateTime,
   parseRequisitionImportRows,
   planExpenseRequestLinks,
+  planImportBatches,
   readRequisitionSheet,
   requisitionFingerprint,
   resolveRequisitionDepartment,
@@ -539,4 +540,26 @@ test('the real register links the rows whose requests are still waiting, and onl
   assert.deepEqual(links[2], { kind: 'received', receptionNo: 'SEL/2025-26/9' });
   assert.deepEqual(links[7], { kind: 'link', expenseRequestId: 'e-tnd1' });
   assert.equal(links.filter((link) => link.kind === 'link').length, 2);
+});
+
+/* ── carrying on after a part failure ── */
+
+test('batches hold whole rows, within the write limit', () => {
+  assert.deepEqual(planImportBatches([2, 3, 2, 2, 3], 5), [
+    { start: 0, end: 2 },
+    { start: 2, end: 4 },
+    { start: 4, end: 5 },
+  ]);
+  assert.deepEqual(planImportBatches([], 5), []);
+  assert.deepEqual(planImportBatches([9], 5), [{ start: 0, end: 1 }], 'a row over the limit still goes, alone');
+});
+
+test('an import that stopped part-way resumes at the first unsaved row and saves none twice', () => {
+  const writes = Array.from({ length: 450 }, (_, i) => (i % 3 ? 2 : 3));
+  const all = planImportBatches(writes, 400);
+  const saved = all[0].end;
+  const rest = planImportBatches(writes, 400, saved);
+  assert.equal(rest[0].start, saved);
+  assert.deepEqual([all[0], ...rest].flatMap(({ start, end }) => Array.from({ length: end - start }, (_, i) => start + i)), writes.map((_, i) => i));
+  assert.deepEqual(planImportBatches(writes, 400, writes.length), [], 'nothing left to save');
 });

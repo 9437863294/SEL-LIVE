@@ -22,6 +22,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogHeader, AlertDialogFooter, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useExpensesActor } from '@/components/expenses/use-expenses-actor';
+import { LoadError } from '@/components/expenses/load-error';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { diffFields, logUserActivity } from '@/lib/activity-logger';
 
@@ -49,6 +50,8 @@ export default function ManageAccountsPage() {
   const [heads, setHeads] = useState<AccountHead[]>([]);
   const [subHeads, setSubHeads] = useState<SubAccountHead[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  /** Kept apart from "no heads": an unread chart must not offer to seed a second one. */
+  const [failed, setFailed] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
 
   // Dialog State
@@ -69,6 +72,7 @@ export default function ManageAccountsPage() {
   
   const fetchData = async () => {
     setIsLoading(true);
+    setFailed(false);
     try {
       const [headsSnap, subHeadsSnap] = await Promise.all([
         getDocs(collection(db, 'accountHeads')),
@@ -79,7 +83,8 @@ export default function ManageAccountsPage() {
       setHeads(headsData);
       setSubHeads(subHeadsData);
     } catch (error) {
-      toast({ title: 'Error', description: 'Failed to fetch account data.', variant: 'destructive' });
+      console.error('Could not read the account heads:', error);
+      setFailed(true);
     }
     setIsLoading(false);
   };
@@ -309,7 +314,7 @@ export default function ManageAccountsPage() {
           backHref="/expenses/settings"
           backLabel="Back to settings"
           actions={
-            <Button onClick={() => openDialog('addHead')}>
+            <Button onClick={() => openDialog('addHead')} disabled={failed}>
               <Plus className="mr-2 h-4 w-4" /> Add Head of A/c
             </Button>
           }
@@ -321,6 +326,8 @@ export default function ManageAccountsPage() {
                 <Skeleton className="h-12 w-full" />
                 <Skeleton className="h-12 w-full" />
             </div>
+        ) : failed ? (
+            <LoadError what="The heads of account" onRetry={() => void fetchData()} />
         ) : heads.length === 0 ? (
             <Card className="text-center py-12">
                 <CardContent>

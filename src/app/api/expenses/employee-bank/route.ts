@@ -8,14 +8,8 @@ import {
   type AccessRequestContext,
 } from '@/lib/access-control-server';
 import { hasPermission } from '@/lib/access-control';
-import {
-  assignmentFor,
-  expensesAction,
-  mayAct,
-  resolveExpensesRolesDoc,
-  viewableDepartmentsFor,
-  type ExpensesActionKey,
-} from '@/lib/expenses-roles';
+import { expensesActorFor } from '@/lib/expenses-actor-server';
+import type { ExpensesActionKey } from '@/lib/expenses-roles';
 import {
   EMPTY_BANK,
   cleanBank,
@@ -65,52 +59,15 @@ import { lookupBranchNames, normaliseIfsc } from '@/lib/ifsc-directory';
 
 export const runtime = 'nodejs';
 
-/** `expensesSettings/user-roles` (src/components/expenses/use-expenses-roles.ts). */
-const ROLES_DOC = { collection: 'expensesSettings', doc: 'user-roles' } as const;
-
 /** The actions that put someone in front of a request's bank details. */
 const DEPARTMENT_ACTIONS: readonly ExpensesActionKey[] = ['raise-request', 'edit-request'];
 
 async function mayLookUp(db: Firestore, context: AccessRequestContext, departmentId: string): Promise<boolean> {
   if (hasPermission(context.access, 'Employee.Personal Data', 'View')) return true;
 
-  const rolesSnap = await db.collection(ROLES_DOC.collection).doc(ROLES_DOC.doc).get();
-  const rolesDoc = resolveExpensesRolesDoc(rolesSnap.exists ? rolesSnap.data() : null);
-
-  /**
-   * Every role the caller holds, by name and by id — a by-role assignment stores ids, the session
-   * knows names. The same bridge `useExpensesActor` builds in the browser, read only when some
-   * assignment is by role.
-   */
-  const roleNames = context.roleNames ?? [];
-  let roleIds = [...roleNames];
-  const byRole = DEPARTMENT_ACTIONS.some((key) => assignmentFor(rolesDoc, key).type === 'roles');
-  if (byRole && roleNames.length) {
-    const wanted = new Set(roleNames.map((name) => name.trim().toLowerCase()));
-    const roles = await db.collection('roles').select('name').get();
-    for (const role of roles.docs) {
-      if (wanted.has(String(role.get('name') ?? '').trim().toLowerCase())) roleIds.push(role.id);
-    }
-    roleIds = [...new Set(roleIds)];
-  }
-  const actor = { userId: context.userId, roleIds };
-
   // Someone User Roles places in particular departments is not let into the others.
-  const viewAll = hasPermission(context.access, 'Expenses.Expense Requests', 'View All');
-  const limitedTo = viewAll ? null : viewableDepartmentsFor(rolesDoc, actor);
-  if (limitedTo && !limitedTo.includes(departmentId)) return false;
-
-  return DEPARTMENT_ACTIONS.some((key) => {
-    const def = expensesAction(key);
-    if (!def) return false;
-    const permitted = hasPermission(
-      context.access,
-      def.permission.section,
-      def.permission.action,
-      def.departmentScoped ? departmentId : undefined,
-    );
-    return mayAct(assignmentFor(rolesDoc, key), actor, permitted, { departmentId }).allowed;
-  });
+  const actor = await expensesActorFor(db, context, [...DEPARTMENT_ACTIONS, 'import-requests']);
+  return actor.withinViewLimit(departmentId) && DEPARTMENT_ACTIONS.some((key) => actor.may(key, { departmentId }).allowed);
 }
 
 /* ── finding the employee ─────────────────────────────────────────────────────────────────────── */

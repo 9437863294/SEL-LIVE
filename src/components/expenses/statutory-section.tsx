@@ -30,9 +30,11 @@ import {
   computeStatutory,
   isValidPan,
   normaliseTaxId,
+  panAfterGstinChange,
   statutoryErrors,
   suggestGstType,
   tdsSection,
+  withoutHiddenFields,
   type GstType,
   type StatutoryInput,
 } from '@/lib/statutory';
@@ -241,29 +243,31 @@ export function StatutorySection({
   /** "194C", for the chip — the section's code without its description. */
   const sectionCode = tdsOn && value.tdsSection ? tdsSection(value.tdsSection).label.split(' · ')[0] : '';
 
+  // Switching a part of the bill off clears the boxes that go with it (`withoutHiddenFields`).
   const toggleGst = () =>
     gstOn
-      ? set({ gstType: 'none', gstRate: 0, gstNo: '', reverseCharge: false, hsnSac: '', gstRegistrationId: '' })
+      ? onChange(withoutHiddenFields({ ...value, gstType: 'none', gstRegistrationId: '' }, deductionsOn))
       : set({ gstType: 'cgst-sgst', gstRate: value.gstRate || 18 });
   const toggleTds = () =>
-    tdsOn ? set({ tdsSection: 'none', tdsRate: 0, tdsOverride: null }) : set({ tdsSection: '', tdsRate: 0, tdsOverride: null });
+    tdsOn
+      ? onChange(withoutHiddenFields({ ...value, tdsSection: 'none' }, deductionsOn))
+      : // The GSTIN already says whose bill it is, so its PAN is filled in.
+        set({ tdsSection: '', tdsRate: 0, tdsOverride: null, panNo: panAfterGstinChange(value.panNo, '', value.gstNo) });
   const toggleDeductions = () => {
     if (deductionsOn) {
       setDeductionsSwitch(false);
-      set({ retentionAmount: 0, otherDeduction: 0, otherDeductionReason: '' });
+      onChange(withoutHiddenFields(value, false));
     } else setDeductionsSwitch(true);
   };
 
   const onGstinChange = (raw: string) => {
     const next = normaliseTaxId(raw);
     const check = checkGstin(next);
-    const patch: Partial<StatutoryValue> = { gstNo: next };
-    if (check.valid) {
-      // A valid GSTIN settles the treatment — same state as the buying registration → CGST + SGST,
-      // any other state → IGST — and gives the PAN.
-      patch.gstType = suggestGstType(check.stateCode, bill.companyStateCode);
-      if (!normaliseTaxId(value.panNo) && check.pan) patch.panNo = check.pan;
-    }
+    // The PAN follows the GSTIN it came from: another supplier's never stays behind.
+    const patch: Partial<StatutoryValue> = { gstNo: next, panNo: panAfterGstinChange(value.panNo, value.gstNo, next) };
+    // A valid GSTIN settles the treatment — same state as the buying registration → CGST + SGST, any
+    // other state → IGST. With no registration to judge against, what was chosen stays.
+    if (check.valid && bill.companyStateCode !== '') patch.gstType = suggestGstType(check.stateCode, bill.companyStateCode);
     set(patch);
   };
 

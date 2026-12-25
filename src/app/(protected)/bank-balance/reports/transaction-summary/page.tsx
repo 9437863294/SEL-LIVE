@@ -17,15 +17,13 @@ export const dynamic = 'force-dynamic';
 
 import { Fragment, useMemo, useState } from 'react';
 import { eachMonthOfInterval, endOfDay, endOfMonth, format, isSameMonth, parse, startOfMonth, subMonths } from 'date-fns';
-import { ArrowDownLeft, ArrowUpRight, Building2, CalendarClock, CalendarRange, CreditCard, Download, LayoutGrid, RefreshCw, Scale } from 'lucide-react';
+import { Building2, CalendarClock, CreditCard, Download, LayoutGrid, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableEmpty, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { PageHeader } from '@/components/shared/page-header';
-import { KpiCard } from '@/components/shared/kpi-card';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
@@ -33,7 +31,9 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankPageSkeleton,
+  BankReportHeader,
   accountLabel,
   useBankData,
 } from '@/components/bank-balance/page-kit';
@@ -88,7 +88,7 @@ export default function TransactionSummaryPage() {
   const { toast } = useToast();
   const { can, isLoading: authLoading } = useAuthorization();
   const canView = !authLoading && can('View', 'Bank Balance.Reports');
-  const { accounts, transactions, isLoading, isRefreshing, refresh } = useBankData({ enabled: canView, transactions: true });
+  const { accounts, transactions, isLoading, isRefreshing, failed, refresh } = useBankData({ enabled: canView, transactions: true });
 
   const [rangeOption, setRangeOption] = useState<RangeOption>('6');
   const [customFrom, setCustomFrom] = useState(() => monthKey(subMonths(new Date(), 2)));
@@ -175,6 +175,7 @@ export default function TransactionSummaryPage() {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} blocks={2} />;
   if (!canView) return <BankAccessDenied title="Transaction Summary" what="this report" />;
+  if (failed) return <BankLoadError title="Transaction Summary" onRetry={refresh} retrying={isRefreshing} />;
 
   const today = new Date();
   const isCurrentMonth = (month: Date) => isSameMonth(month, today);
@@ -299,40 +300,32 @@ export default function TransactionSummaryPage() {
     <>
       <BankBalanceBackground tone="sky" />
       <div className={BANK_PAGE}>
-        <PageHeader
+        <BankReportHeader
           title="Transaction Summary"
           icon={LayoutGrid}
-          description="Account-wise monthly receipts, payments and net, with the month-by-month cashflow statement."
-          backHref="/bank-balance"
-          backLabel="Back to dashboard"
+          about="Every account's receipts, payments and net by month, with the month-by-month cashflow statement below. Receipts are credits, payments are debits. An entry dated before its account's opening date is already inside the opening figure and is not counted. Inactive accounts appear only when they moved money in the period."
+          stats={[
+            { label: 'Receipts', value: formatInr(grandTotal.receipts), hint: periodLabel, tone: 'text-emerald-700' },
+            { label: 'Payments', value: formatInr(grandTotal.payments), hint: periodLabel, tone: 'text-rose-700' },
+            {
+              label: 'Net cashflow',
+              value: formatInr(grandNet),
+              hint: excludeContra ? 'Internal transfers excluded' : 'Internal transfers included',
+              tone: netClass(grandNet),
+            },
+            {
+              label: 'Entries',
+              value: grandTotal.count.toLocaleString('en-IN'),
+              hint: `${summaryRows.length} account${summaryRows.length === 1 ? '' : 's'}, ${months.length} month${months.length === 1 ? '' : 's'}`,
+            },
+          ]}
           actions={
-            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isRefreshing}>
+            <Button variant="outline" size="sm" onClick={refresh} disabled={isRefreshing}>
               <RefreshCw className={cn('mr-2 h-4 w-4', isRefreshing && 'animate-spin')} />
               Refresh
             </Button>
           }
         />
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <KpiCard label="Receipts" value={formatInr(grandTotal.receipts)} hint={periodLabel} icon={ArrowDownLeft} tone="emerald" accent />
-          <KpiCard label="Payments" value={formatInr(grandTotal.payments)} hint={periodLabel} icon={ArrowUpRight} tone="rose" accent />
-          <KpiCard
-            label="Net cashflow"
-            value={formatInr(grandNet)}
-            hint={excludeContra ? 'Internal transfers excluded' : 'Internal transfers included'}
-            icon={Scale}
-            tone={grandNet < 0 ? 'rose' : 'indigo'}
-            accent
-          />
-          <KpiCard
-            label="Months covered"
-            value={months.length}
-            hint={`${grandTotal.count} entr${grandTotal.count === 1 ? 'y' : 'ies'} · ${summaryRows.length} account${summaryRows.length === 1 ? '' : 's'}`}
-            icon={CalendarRange}
-            tone="cyan"
-            accent
-          />
-        </div>
 
         {postDatedNote && (
           <p className="flex items-start gap-2 rounded-md bg-sky-50 px-3 py-2 text-sm text-sky-800">
@@ -354,6 +347,7 @@ export default function TransactionSummaryPage() {
               {excludeContra ? ' · Internal transfers excluded' : ' · Internal transfers included'} · Receipts are credits, payments are debits
             </>
           }
+          descriptionAs="info"
           count={summaryRows.length}
           noun="account"
           actions={
@@ -369,6 +363,9 @@ export default function TransactionSummaryPage() {
               <TableRow>
                 <TableHead rowSpan={2} className="sticky left-0 !z-30 min-w-[180px] border-r">
                   Account
+                </TableHead>
+                <TableHead rowSpan={2} className="min-w-[150px]">
+                  Bank
                 </TableHead>
                 {months.map((m) => (
                   <TableHead key={monthKey(m)} colSpan={3} className="border-l text-center">
@@ -392,7 +389,7 @@ export default function TransactionSummaryPage() {
             </TableHeader>
             <TableBody>
               {summaryRows.length === 0 ? (
-                <TableEmpty colSpan={1 + months.length * 3 + 3}>No accounts found.</TableEmpty>
+                <TableEmpty colSpan={2 + months.length * 3 + 3}>No accounts found.</TableEmpty>
               ) : (
                 summaryRows.map((row) => (
                   <TableRow key={row.account.id}>
@@ -403,15 +400,13 @@ export default function TransactionSummaryPage() {
                         ) : (
                           <Building2 className="h-3.5 w-3.5 shrink-0 text-sky-500" />
                         )}
-                        <div className="min-w-0">
-                          <p className="leading-none">
-                            {accountLabel(row.account)}
-                            {row.account.status !== 'Active' && <span className="ml-1 text-[10px] text-muted-foreground">(inactive)</span>}
-                          </p>
-                          <p className="mt-0.5 text-[10px] leading-none text-muted-foreground">{row.account.bankName}</p>
-                        </div>
+                        <span className="whitespace-nowrap">
+                          {accountLabel(row.account)}
+                          {row.account.status !== 'Active' && <span className="ml-1 text-xs font-normal text-muted-foreground">(inactive)</span>}
+                        </span>
                       </div>
                     </TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">{row.account.bankName || '—'}</TableCell>
                     {[...months.map(monthKey), 'total'].map((key) => {
                       const cell = key === 'total' ? row.total : row.months[key];
                       const net = cell.receipts - cell.payments;
@@ -438,6 +433,7 @@ export default function TransactionSummaryPage() {
               <TableFooter>
                 <TableRow>
                   <TableCell className="sticky left-0 z-[1] border-r bg-muted">Grand total</TableCell>
+                  <TableCell />
                   {[...months.map(monthKey), 'total'].map((key) => {
                     const cell = key === 'total' ? grandTotal : grandMonths[key];
                     const net = cell.receipts - cell.payments;
@@ -458,6 +454,7 @@ export default function TransactionSummaryPage() {
         <TableCard
           title="Cashflow statement"
           description="All accounts together, month by month — the grand-total rows above, newest month first."
+          descriptionAs="info"
           count={cashflowRows.length}
           noun="month"
           scroll="natural"

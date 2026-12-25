@@ -7,7 +7,8 @@
  */
 
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import { AlertTriangle, ArrowRight, ChevronDown, Info, Landmark, Plus, Search, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronDown, Info, Landmark, Plus, RotateCcw, Search, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
@@ -200,6 +201,28 @@ export function AccountPicker({
           </div>
         </PopoverContent>
       </Popover>
+    </div>
+  );
+}
+
+/**
+ * Shown when a page's figures could not be read, in place of a list that would otherwise look
+ * empty: what failed, what that means here, and a way to try again.
+ */
+export function LoadFailed({ what, onRetry, children }: { what: string; onRetry: () => void; children?: ReactNode }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-100"
+    >
+      <AlertTriangle aria-hidden className="h-4 w-4 shrink-0" />
+      <span className="min-w-0 flex-1 basis-56">
+        <b>{what} could not be loaded.</b> {children}
+      </span>
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        <RotateCcw aria-hidden className="mr-1.5 h-3.5 w-3.5" />
+        Try again
+      </Button>
     </div>
   );
 }

@@ -19,6 +19,7 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankPageSkeleton,
   accountLabel,
   useBankData,
@@ -82,7 +83,7 @@ export default function DpManagementPage() {
   const canDelete = !authLoading && can('Delete', 'Bank Balance.DP Management');
   const canViewReports = can('View', 'Bank Balance.Reports');
 
-  const { accounts, setAccounts, isLoading, loadedAt } = useBankData({ enabled: canView });
+  const { accounts, setAccounts, isLoading, isRefreshing, failed, refresh, loadedAt } = useBankData({ enabled: canView });
 
   const [form, setForm] = useState<EntryForm>(EMPTY_FORM);
   const [formOpen, setFormOpen] = useState(false);
@@ -219,6 +220,7 @@ export default function DpManagementPage() {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} blocks={1} />;
   if (!canView) return <BankAccessDenied title="DP Management" backHref="/bank-balance/settings" backLabel="Back to settings" />;
+  if (failed) return <BankLoadError title="DP Management" onRetry={refresh} retrying={isRefreshing} backHref="/bank-balance/settings" backLabel="Back to settings" />;
 
   const amountCell = (row: Row, value: (entry: DpLogEntry) => number, strong = false) =>
     row.entry ? <span className={strong ? 'font-semibold tabular-nums' : 'tabular-nums'}>{formatInr(value(row.entry))}</span> : <span className="text-muted-foreground">—</span>;

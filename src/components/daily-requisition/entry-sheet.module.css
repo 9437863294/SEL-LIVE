@@ -36,6 +36,8 @@
   /* A high-value row, solid so the pinned cells still cover what scrolls under them. */
   --es-high: color-mix(in srgb, #f59e0b 10%, hsl(var(--card)));
   --es-high-hover: color-mix(in srgb, #f59e0b 18%, hsl(var(--card)));
+  /* A ticked row: solid for the same reason. */
+  --es-selected: var(--es-primary-soft);
   --es-row: 48px;
 
   container-type: inline-size;
@@ -61,6 +63,31 @@
   --es-orange: #fb923c;
   --es-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
   color-scheme: dark;
+}
+
+/*
+ * Without color-mix() (Chrome before 111; the Windows 7 PCs stop at 109) every rule using a mixed
+ * token above is dropped. These stand in: the same colours as transparency over the card, except
+ * where the register's pinned cells need something solid to cover what scrolls under them.
+ */
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  .root {
+    --es-surface-2: hsl(var(--muted));
+    --es-line-2: hsl(var(--border));
+    --es-primary-soft: hsl(var(--primary) / 0.1);
+    --es-primary-ink: hsl(var(--primary));
+    --es-high: #fef6e7;
+    --es-high-hover: #fdeed3;
+    --es-selected: hsl(var(--muted));
+  }
+
+  :global(.dark) .root {
+    --es-primary-soft: hsl(var(--primary) / 0.2);
+    /* The dark accent is too dim to read as text unmixed with white. */
+    --es-primary-ink: var(--es-text);
+    --es-high: #2b2210;
+    --es-high-hover: #3a2d13;
+  }
 }
 
 .compact {
@@ -647,6 +674,12 @@
   background: color-mix(in srgb, var(--es-primary) 15%, transparent);
 }
 
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  .chip button:hover {
+    background: var(--es-primary-soft);
+  }
+}
+
 .chip svg {
   width: 12px;
   height: 12px;
@@ -826,7 +859,7 @@
 
 .table tbody tr.rowPicked td,
 .table tbody tr.rowPicked:hover td {
-  background: var(--es-primary-soft);
+  background: var(--es-selected);
 }
 
 .table .right {
@@ -854,8 +887,17 @@
   box-shadow: 1px 0 0 var(--es-line-2);
 }
 
+/* The row's actions stay put at the right edge, wherever the saved column order has them. */
+.table .pinEnd {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  box-shadow: -1px 0 0 var(--es-line);
+}
+
 .table th.ck,
-.table th.pin {
+.table th.pin,
+.table th.pinEnd {
   z-index: 3;
 }
 
@@ -872,7 +914,8 @@
 }
 
 .table tfoot td.ck,
-.table tfoot td.pin {
+.table tfoot td.pin,
+.table tfoot td.pinEnd {
   z-index: 3;
 }
 
@@ -968,23 +1011,11 @@
   color: var(--es-muted);
 }
 
-/* Row actions: revealed on hover where there is hover, always there on a touch screen. */
+/* Row actions: always shown, as their column is pinned — an empty strip there would read as a fault. */
 .actions {
   display: flex;
   justify-content: flex-end;
   gap: 2px;
-}
-
-@media (hover: hover) {
-  .actions {
-    opacity: 0;
-    transition: opacity 0.15s;
-  }
-
-  .table tbody tr:hover .actions,
-  .table tbody tr:focus-within .actions {
-    opacity: 1;
-  }
 }
 
 .act {

@@ -286,14 +286,44 @@ export function statutoryErrors(
     // '' = TDS switched on but no section chosen yet.
     if (!input.tdsSection) errors.tdsSection = 'Choose the TDS section.';
     const pan = normaliseTaxId(input.panNo);
+    const gstinPan = hasGst ? checkGstin(input.gstNo).pan : undefined;
     if (input.tdsSection !== '206AA' && !isValidPan(pan)) errors.panNo = 'A valid PAN is needed for TDS (without one, TDS is 20% under 206AA).';
+    // Characters 3–12 of a GSTIN are its holder's PAN, so two different ones are two different suppliers.
+    else if (pan && gstinPan && pan !== gstinPan) errors.panNo = `This is not the PAN in the supplier’s GSTIN (${gstinPan}).`;
     if (!(Number(input.tdsRate) > 0) && input.tdsOverride === null) errors.tdsRate = 'Enter the TDS rate.';
-  } else if (input.panNo.trim() && !isValidPan(input.panNo)) {
-    errors.panNo = 'Not a PAN: 5 letters, 4 digits and a letter.';
   }
+  // With TDS off the PAN is not on the form, so it is not judged: nobody could correct it. What is
+  // stored then is the GSTIN's own PAN (`buildExpenseStatutory`).
   if ((Number(input.otherDeduction) || 0) > 0 && !input.otherDeductionReason.trim()) errors.otherDeductionReason = 'Say what the other deduction is for.';
   if (computeStatutory(taxableAmount, input).net < 0) errors.net = 'Deductions come to more than the invoice value.';
   return errors;
+}
+
+/**
+ * The PAN after the GSTIN box changed. A PAN that came from the old GSTIN goes with it, and a valid
+ * new GSTIN brings its own; one typed by hand for this supplier stays, and `statutoryErrors` says
+ * when the two disagree.
+ */
+export function panAfterGstinChange(pan: string, gstinBefore: string, gstinAfter: string): string {
+  const kept = normaliseTaxId(pan) === (checkGstin(gstinBefore).pan ?? '') ? '' : normaliseTaxId(pan);
+  return kept || checkGstin(gstinAfter).pan || '';
+}
+
+/**
+ * The inputs with everything no longer on the form cleared: switching GST off takes away the GSTIN,
+ * switching TDS off the PAN, and a plain bill has no invoice boxes at all. Left behind, they would
+ * be saved unseen, or stop the save over a box nobody can find.
+ */
+export function withoutHiddenFields<T extends StatutoryInput>(input: T, deductionsOn: boolean): T {
+  const gstOn = input.gstType !== 'none';
+  const tdsOn = input.tdsSection !== 'none';
+  return {
+    ...input,
+    ...(gstOn ? {} : { gstRate: 0, gstNo: '', hsnSac: '', reverseCharge: false }),
+    ...(tdsOn ? {} : { tdsRate: 0, tdsOverride: null, panNo: '' }),
+    ...(deductionsOn ? {} : { retentionAmount: 0, otherDeduction: 0, otherDeductionReason: '' }),
+    ...(gstOn || tdsOn || deductionsOn ? {} : { invoiceNo: '', invoiceDate: '' }),
+  };
 }
 
 /** Whether anything statutory has been entered at all (otherwise nothing is stored). */
@@ -349,11 +379,14 @@ export function buildExpenseStatutory(taxableAmount: number, input: StatutoryInp
   // Kept even without GST (an unregistered-supply record may still note it) — normalised either way.
   const gstNo = normaliseTaxId(input.gstNo);
   const derivedPan = checkGstin(gstNo).pan ?? '';
+  // With TDS off the PAN box is not shown: only a real PAN that agrees with the GSTIN is kept.
+  const typedPan = normaliseTaxId(input.panNo);
+  const keepPan = input.tdsSection !== 'none' || (isValidPan(typedPan) && (!derivedPan || typedPan === derivedPan));
   return {
     ...input,
     invoiceNo: input.invoiceNo.trim(),
     gstNo,
-    panNo: normaliseTaxId(input.panNo) || derivedPan,
+    panNo: (keepPan ? typedPan : '') || derivedPan,
     hsnSac: input.hsnSac.trim(),
     gstRate: input.gstType === 'none' ? 0 : Number(input.gstRate) || 0,
     tdsRate: input.tdsSection === 'none' ? 0 : Number(input.tdsRate) || 0,

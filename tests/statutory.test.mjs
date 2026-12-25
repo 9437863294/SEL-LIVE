@@ -5,13 +5,16 @@ import {
   buildExpenseStatutory,
   checkGstin,
   computeStatutory,
+  gstinCheckChar,
   hasStatutory,
   isValidPan,
+  panAfterGstinChange,
   requisitionStatutoryFields,
   statutoryErrors,
   statutoryInputFrom,
   suggestGstType,
   verificationTotals,
+  withoutHiddenFields,
 } from '../src/lib/statutory.ts';
 
 const withInput = (patch) => ({ ...EMPTY_STATUTORY, ...patch });
@@ -180,4 +183,30 @@ test('verification: TDS and retention on the taxable value, by rate or as typed'
   assert.deepEqual([v.tds, v.retention, v.other, v.net], [2000, 5000, 500, 110500]);
   const typed = verificationTotals(verifying({ gross: 118000, gstType: 'igst', gstRate: 18, tdsRate: 2, tdsOverride: 1999, retentionOverride: 0 }));
   assert.deepEqual([typed.tds, typed.retention, typed.net], [1999, 0, 116001]);
+});
+
+test('another supplier’s GSTIN brings its own PAN; one typed by hand stays and is checked', () => {
+  const other = '21BBBBB2222B1Z' + gstinCheckChar('21BBBBB2222B1Z');
+  // Replaced in one go, and typed over a character at a time.
+  assert.equal(panAfterGstinChange('AAPFU0939F', '27AAPFU0939F1ZV', other), 'BBBBB2222B');
+  const partly = panAfterGstinChange('AAPFU0939F', '27AAPFU0939F1ZV', '21B');
+  assert.equal(partly, '');
+  assert.equal(panAfterGstinChange(partly, '21BBBBB2222B1Z', other), 'BBBBB2222B');
+  assert.equal(panAfterGstinChange('CCCCC3333C', '', other), 'CCCCC3333C');
+
+  const bill = withInput({ gstType: 'igst', gstRate: 18, gstNo: other, invoiceNo: '1', invoiceDate: '2026-12-01', tdsSection: '194C-OTH', tdsRate: 2 });
+  assert.match(statutoryErrors(1000, { ...bill, panNo: 'AAPFU0939F' }, '').panNo, /BBBBB2222B/);
+  assert.deepEqual(statutoryErrors(1000, { ...bill, panNo: 'BBBBB2222B' }, ''), {});
+});
+
+test('what is no longer on the form neither stops the save nor is saved', () => {
+  assert.deepEqual(statutoryErrors(1000, withInput({ panNo: 'ABC' })), {}, 'the PAN box is only shown with TDS');
+  assert.equal(buildExpenseStatutory(1000, withInput({ retentionAmount: 10, panNo: 'ABC' })).panNo, '');
+
+  const bill = withInput({ gstType: 'igst', gstRate: 18, gstNo: '27AAPFU0939F1ZV', hsnSac: '9954', panNo: 'ABC', invoiceNo: 'INV-1', invoiceDate: '2026-12-01', retentionAmount: 5 });
+  const gstOff = withoutHiddenFields({ ...bill, gstType: 'none' }, true);
+  assert.equal(gstOff.gstNo, '');
+  assert.equal(gstOff.panNo, '');
+  assert.equal(gstOff.invoiceNo, 'INV-1', 'still asked for beside the deductions');
+  assert.equal(hasStatutory(withoutHiddenFields({ ...bill, gstType: 'none' }, false)), false, 'a plain bill stores nothing');
 });

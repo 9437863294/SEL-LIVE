@@ -787,6 +787,31 @@ export function importedPaymentFields(
   return { paidAmount: Math.round((Number(draft.netAmount) || 0) * 100) / 100, manualPaid: true };
 }
 
+/**
+ * The rows still to save, as the batches they go in: whole rows (one row's writes never straddle two
+ * batches), none over `limit` writes. `from` is the first row not saved yet, so an import that broke
+ * off carries on there instead of creating the saved rows a second time.
+ */
+export function planImportBatches(
+  writesPerRow: readonly number[],
+  limit: number,
+  from = 0,
+): Array<{ start: number; end: number }> {
+  const batches: Array<{ start: number; end: number }> = [];
+  let start = Math.max(0, from);
+  let writes = 0;
+  for (let index = start; index < writesPerRow.length; index += 1) {
+    if (index > start && writes + writesPerRow[index] > limit) {
+      batches.push({ start, end: index });
+      start = index;
+      writes = 0;
+    }
+    writes += writesPerRow[index];
+  }
+  if (start < writesPerRow.length) batches.push({ start, end: writesPerRow.length });
+  return batches;
+}
+
 /** An expense request, as far as linking one to an imported entry needs it. */
 export interface RequisitionImportExpenseRequest {
   id: string;

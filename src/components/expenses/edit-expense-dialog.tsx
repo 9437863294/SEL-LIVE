@@ -6,8 +6,11 @@
  * the two screens show the same fields, under the same Field Control labels and rules.
  *
  * What may change is the page's call (`lock`, worked out from Daily Requisition): this dialog shows
- * it and checks the form the way New Request does before handing the values over. The page's save
- * is still the gate — it re-reads the request and its requisition before writing.
+ * it and checks the form the way New Request does before handing the values over. The save is still
+ * the gate — it re-reads the request and its requisition before writing.
+ *
+ * The bank account belongs to the party, so the two are handed over together: changing the party
+ * takes the old one's account off the form, and Save waits while the new party is looked up.
  */
 
 import { useState } from 'react';
@@ -27,6 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import { Form } from '@/components/ui/form';
 import { useToast } from '@/hooks/use-toast';
+import { BankDetailsSection } from '@/components/expenses/bank-details-section';
 import { useBillRegistration } from '@/components/expenses/bill-registration';
 import { StatutorySection, type StatutoryValue } from '@/components/expenses/statutory-section';
 import { ShownField } from '@/components/expenses/expense-form-ui';
@@ -39,30 +43,29 @@ import {
   type LockableExpenseField,
 } from '@/components/expenses/expense-request-fields';
 import { formatExpenseTimestamp } from '@/components/expenses/expense-details-dialog';
+import {
+  bankChanged,
+  bankErrors,
+  bankIsForParty,
+  bankValueOf,
+  employeeNameKey,
+  hasBank,
+  toStoredBank,
+  type ExpenseBankValue,
+} from '@/lib/expenses-bank';
+import { PAYMENT_LOCKED_FIELDS, type EditLock, type ExpenseEditInput } from '@/lib/expenses-edit';
 import type { ExpensesModuleSettings } from '@/lib/expenses-settings';
 import { computeStatutory, hasStatutory, statutoryErrors, statutoryInputFrom } from '@/lib/statutory';
 import type { AccountHead, ExpenseRequest, Project, SubAccountHead } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-export interface EditLock {
-  /** Nothing may change: received, and the data rules keep received requests closed. */
-  locked: boolean;
-  /** Amount, party and project may not change: the requisition has been paid, in part or in full. */
-  paymentLocked: boolean;
-  /**
-   * GST, TDS and deductions may not change: paid, or received while Data Control keeps them fixed
-   * after reception ("Allow GST & TDS editing after reception").
-   */
-  statutoryLocked: boolean;
-  /** Why, in the words the row's button and the dialog show. */
-  reason: string;
-  /** Why the GST & TDS are fixed, when they are. */
-  statutoryReason: string;
-  receptionNo: string;
+/** What the dialog hands over beside the fields: only the parts that were changed in it. */
+export interface EditExtras {
+  /** Null when the GST & TDS were left as they were. */
+  statutory: StatutoryValue | null;
+  /** Null when neither the account nor the party was changed. */
+  bank: NonNullable<ExpenseEditInput['bank']> | null;
 }
-
-/** Once money has gone out against the requisition, these belong to the payment record. */
-export const PAYMENT_LOCKED_FIELDS: readonly LockableExpenseField[] = ['amount', 'partyName', 'projectId'];
 
 /** The request's GST & TDS as the section edits them, with the registration chosen on the bill. */
 const statutoryValueOf = (expense: ExpenseRequest): StatutoryValue => ({
@@ -107,8 +110,7 @@ export function EditExpenseDialog({
   subAccountHeads: readonly SubAccountHead[];
   recordedParties: readonly string[];
   isSaving: boolean;
-  /** `statutory` is null when the GST & TDS were left as they were. */
-  onSave: (values: ExpenseFormValues, statutory: StatutoryValue | null) => void | Promise<void>;
+  onSave: (values: ExpenseFormValues, extras: EditExtras) => void | Promise<void>;
 }) {
   return (
     <Dialog open={open} onOpenChange={next => { if (!isSaving) onOpenChange(next); }}>
@@ -155,7 +157,7 @@ function EditExpenseForm({
   subAccountHeads: readonly SubAccountHead[];
   recordedParties: readonly string[];
   isSaving: boolean;
-  onSave: (values: ExpenseFormValues, statutory: StatutoryValue | null) => void | Promise<void>;
+  onSave: (values: ExpenseFormValues, extras: EditExtras) => void | Promise<void>;
 }) {
   const { toast } = useToast();
   const locked: readonly LockableExpenseField[] = lock.paymentLocked ? PAYMENT_LOCKED_FIELDS : [];
@@ -177,6 +179,11 @@ function EditExpenseForm({
 
   const [statutory, setStatutory] = useState<StatutoryValue>(() => statutoryValueOf(expense));
   const [showStatutoryErrors, setShowStatutoryErrors] = useState(false);
+  const [bank, setBank] = useState<ExpenseBankValue>(() => bankValueOf(expense.bankDetails, expense.partyName));
+  const [showBankErrors, setShowBankErrors] = useState(false);
+  const [checkingBank, setCheckingBank] = useState(false);
+  /** Paid, or received and closed: where the money went, or is going, is no longer this form's. */
+  const bankLocked = lock.locked || lock.paymentLocked;
 
   /**
    * Shown wherever New Request would show it, and also on a request that already carries GST & TDS
@@ -211,7 +218,29 @@ function EditExpenseForm({
       (settings.data.restrictPartyToExisting && data.partyName
         ? findRecordedParty(data.partyName, recordedParties)
         : undefined) ?? data.partyName;
-    void onSave({ ...data, partyName }, changed ? statutory : null);
+    const party = partyName ?? '';
+    let bankToSave: EditExtras['bank'] = null;
+    if (!bankLocked) {
+      if (checkingBank) {
+        toast({ title: 'Checking the bank details', description: 'The new party is being looked up in the Employee module. Save again in a moment.' });
+        return;
+      }
+      if (!bankIsForParty(bank, party)) {
+        toast({ title: 'Check the bank details', description: 'The bank account on the form was entered for another party.', variant: 'destructive' });
+        return;
+      }
+      const details = toStoredBank(bank);
+      if (bankChanged(expense.bankDetails, details) || employeeNameKey(party) !== employeeNameKey(expense.partyName)) {
+        const problem = Object.values(bankErrors(bank))[0];
+        if (problem) {
+          setShowBankErrors(true);
+          toast({ title: 'Check the bank details', description: problem, variant: 'destructive' });
+          return;
+        }
+        bankToSave = { party, details };
+      }
+    }
+    void onSave({ ...data, partyName }, { statutory: changed ? statutory : null, bank: bankToSave });
   };
 
   return (
@@ -265,6 +294,23 @@ function EditExpenseForm({
                 <span>{departmentName || expense.generatedByDepartment || '—'}</span>
               </ShownField>
             }
+            bank={
+              // Nothing to show on a paid request that never carried an account.
+              (!bankLocked || hasBank(bank)) && (
+                <fieldset disabled={bankLocked} className={cn('min-w-0', bankLocked && 'pointer-events-none')}>
+                  <BankDetailsSection
+                    partyName={form.watch('partyName') ?? ''}
+                    departmentId={text(expense.departmentId)}
+                    value={bank}
+                    onChange={setBank}
+                    showErrors={showBankErrors}
+                    onBusyChange={setCheckingBank}
+                    savedParty={text(expense.partyName)}
+                    disabled={bankLocked}
+                  />
+                </fieldset>
+              )
+            }
             statutory={
               showStatutory && (
                 // A disabled fieldset turns every control inside off — inputs, pickers and the
@@ -292,9 +338,9 @@ function EditExpenseForm({
             <DialogClose asChild>
               <Button type="button" variant="outline" size="sm" disabled={isSaving}>Cancel</Button>
             </DialogClose>
-            <Button type="submit" size="sm" disabled={isSaving || lock.locked} className="min-w-[120px] gap-2">
-              {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-              {isSaving ? 'Saving...' : 'Save Changes'}
+            <Button type="submit" size="sm" disabled={isSaving || checkingBank || lock.locked} className="min-w-[120px] gap-2">
+              {isSaving || checkingBank ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              {isSaving ? 'Saving...' : checkingBank ? 'Checking bank details…' : 'Save Changes'}
             </Button>
           </div>
         </DialogFooter>

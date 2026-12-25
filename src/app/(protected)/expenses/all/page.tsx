@@ -15,7 +15,7 @@
 
 import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import Link from 'next/link';
-import { format, formatDistanceStrict, startOfMonth, startOfWeek } from 'date-fns';
+import { format, formatDistanceStrict } from 'date-fns';
 import {
   ArrowDown,
   ArrowLeft,
@@ -53,23 +53,23 @@ import { db } from '@/lib/firebase';
 import type { DailyRequisitionEntry, Department, ExpenseRequest, Project } from '@/lib/types';
 import {
   ExpenseDetailsDialog,
-  PaidBalanceCell,
   RemarksCell,
   STAGE_FILTERS,
-  formatExpenseTimestamp,
   formatReceptionDate,
   receptionOf,
   requisitionOf,
-  stageFilterOf,
-  withProgressColumns,
   type StageFilter,
 } from '@/components/expenses/expense-details-dialog';
+import { RegisterCards } from '@/components/expenses/register-cards';
+import { DescriptionCell, NameCell, RegisterCell, TimestampCell, exportRegister } from '@/components/expenses/register-cells';
+import { LoadError } from '@/components/expenses/load-error';
 import {
   ByDepartmentCard,
   ByHeadCard,
   DEPARTMENT_ACCENTS,
   KpiTile,
   PALETTE,
+  Segmented,
   TONE_ACCENT,
   WorthALookCard,
   accentVars,
@@ -81,36 +81,28 @@ import {
 } from '@/components/expenses/consolidated-insights';
 import { useExpensesSettings } from '@/components/expenses/use-expenses-settings';
 import { useLiveRequisitions } from '@/components/expenses/use-live-requisitions';
+import { useIsPhone } from '@/components/expenses/use-phone';
 import { applyColumnSettings } from '@/lib/expenses-settings';
-import { formatInr } from '@/lib/bank-balance-ledger';
 import {
-  requisitionProgress,
-  requisitionsByRequestNo,
-  type ProgressStage,
-  type ProgressTone,
-  type RequisitionProgress,
-} from '@/lib/requisition-progress';
+  figureRow,
+  foldHeads,
+  periodStart as startOfPeriod,
+  registerFigures,
+  type FigurePeriod,
+  type FigureRow,
+  type StageGroup,
+} from '@/lib/expenses-figures';
+import { DESCENDING_FIRST_COLUMNS, MONEY_COLUMNS, registerColumnTotal, registerValue } from '@/lib/expenses-register';
+import { formatInr } from '@/lib/bank-balance-ledger';
+import { requisitionsByRequestNo, type ProgressStage, type ProgressTone } from '@/lib/requisition-progress';
 import { cn } from '@/lib/utils';
 
 /* ── the register's rows ───────────────────────────────────────────────────────────────────────── */
 
-type StageGroup = Exclude<StageFilter, 'all'>;
-type Period = 'week' | 'month' | 'all';
 type GroupBy = 'none' | 'department' | 'project' | 'stage';
 
-/** A request with everything the page reads about it worked out once. */
-interface RegisterRow {
-  expense: ExpenseRequest;
-  amount: number;
-  project: string;
-  department: string;
-  requisition: DailyRequisitionEntry | undefined;
-  progress: RequisitionProgress;
-  /** The stage as the Stage filter folds it. */
-  stageGroup: StageGroup;
-  createdMs: number;
-  test: boolean;
-}
+/** A request with everything the page reads about it worked out once (src/lib/expenses-figures.ts). */
+type RegisterRow = FigureRow<ExpenseRequest, DailyRequisitionEntry>;
 
 const EMPTY_FILTERS = {
   requestNo: '',
@@ -122,11 +114,18 @@ const EMPTY_FILTERS = {
 
 const DAY = 86_400_000;
 
-/** Head and Sub-head, when both are shown, share one column: the sub-head over its head. */
-const HEAD_PAIR = 'Head / Sub-head of A/c';
 /** Columns that sort largest / newest first on the first click. */
-const DESCENDING_FIRST = new Set(['Timestamp', 'Amount', 'Paid / Balance']);
-const RIGHT_ALIGNED = new Set(['Amount', 'Paid / Balance']);
+const DESCENDING_FIRST = new Set(DESCENDING_FIRST_COLUMNS);
+const RIGHT_ALIGNED = new Set(MONEY_COLUMNS);
+
+/** What a phone sorts by: its cards have no column headings to press. */
+const PHONE_SORTS: { value: string; label: string; column: string; dir: 1 | -1 }[] = [
+  { value: 'newest', label: 'Newest first', column: 'Timestamp', dir: -1 },
+  { value: 'oldest', label: 'Oldest first', column: 'Timestamp', dir: 1 },
+  { value: 'amount', label: 'Largest amount', column: 'Amount', dir: -1 },
+  { value: 'balance', label: 'Largest balance', column: 'Balance', dir: -1 },
+  { value: 'party', label: 'Party A to Z', column: 'Name of the party', dir: 1 },
+];
 
 /** Workflow order, for sorting by Stage. */
 const STAGE_ORDER: ProgressStage[] = [
@@ -157,19 +156,6 @@ const uniqueSorted = (values: string[]) => [...new Set(values)].sort(collator.co
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const sumOf = (rows: RegisterRow[]) => rows.reduce((total, row) => total + row.amount, 0);
 
-const TEST_WORD = /\btest(ing)?\b/i;
-
-/**
- * Rows someone raised to try the system out: a project or party with "test" in its name, or a
- * description that is just "test" / "testing". Only ever a hint — the page offers to hide them.
- */
-function looksLikeTest(expense: ExpenseRequest, project: string): boolean {
-  return (
-    TEST_WORD.test(project) ||
-    TEST_WORD.test(expense.partyName || '') ||
-    /^\s*test(ing)?\s*$/i.test(expense.description || '')
-  );
-}
 
 /**
  * Same party, same amount, raised within a month of each other — each set, largest first. Monthly
@@ -199,82 +185,18 @@ function possibleDuplicates(rows: RegisterRow[]): RegisterRow[][] {
   return sets.sort((a, b) => b[0].amount - a[0].amount);
 }
 
-/** One header list for the table: Head and Sub-head folded into one column when both are shown. */
-function displayColumns(headers: string[]): string[] {
-  if (!headers.includes('Head of A/c') || !headers.includes('Sub-Head of A/c')) return headers;
-  const out: string[] = [];
-  for (const header of headers) {
-    if (header === 'Head of A/c' || header === 'Sub-Head of A/c') {
-      if (!out.includes(HEAD_PAIR)) out.push(HEAD_PAIR);
-    } else {
-      out.push(header);
-    }
-  }
-  return out;
-}
-
+/** What a column sorts by. A cell with nothing in it sorts below every one that has something. */
 function sortValue(column: string, row: RegisterRow): string | number {
-  const e = row.expense;
-  switch (column) {
-    case 'Request No': return e.requestNo || '';
-    case 'Timestamp': return row.createdMs;
-    case 'Department': return row.department;
-    case 'Project Name': return row.project;
-    case 'Amount': return row.amount;
-    case 'Head of A/c': return e.headOfAccount || '';
-    case 'Sub-Head of A/c': return e.subHeadOfAccount || '';
-    case HEAD_PAIR: return `${e.headOfAccount || ''} ${e.subHeadOfAccount || ''}`;
-    case 'Remarks': return e.remarks || '';
-    case 'Description': return e.description || '';
-    case 'Name of the party': return e.partyName || '';
-    case 'Reception No': return receptionOf(e, row.requisition).receptionNo;
-    case 'Reception Date': return receptionOf(e, row.requisition).receptionDate;
-    case 'Stage': return STAGE_ORDER.indexOf(row.progress.stage);
-    case 'Paid / Balance': return row.progress.paid;
-    default: return '';
-  }
+  if (column === 'Timestamp') return row.createdMs;
+  if (column === 'Stage') return STAGE_ORDER.indexOf(row.progress.stage);
+  const value = registerValue(column, row);
+  if (MONEY_COLUMNS.includes(column)) return typeof value === 'number' ? value : -Infinity;
+  if (column === 'Reception Date') return value instanceof Date ? value.getTime() : 0;
+  return typeof value === 'string' ? value : '';
 }
 
 const compareValues = (a: string | number, b: string | number) =>
-  typeof a === 'number' && typeof b === 'number' ? a - b : collator.compare(String(a), String(b));
-
-/* ── export ────────────────────────────────────────────────────────────────────────────────────── */
-
-/** A row's cells for one configured column; Paid / Balance exports as two numeric columns. */
-function exportCells(column: string, row: RegisterRow, unavailable: boolean): Array<string | number> {
-  const e = row.expense;
-  switch (column) {
-    case 'Request No': return [e.requestNo || ''];
-    case 'Timestamp': return [e.createdAt ? formatExpenseTimestamp(e.createdAt) : ''];
-    case 'Department': return [row.department];
-    case 'Project Name': return [row.project];
-    case 'Amount': return [row.amount];
-    case 'Head of A/c': return [e.headOfAccount || ''];
-    case 'Sub-Head of A/c': return [e.subHeadOfAccount || ''];
-    case 'Remarks': return [e.remarks || ''];
-    case 'Description': return [e.description || ''];
-    case 'Name of the party': return [e.partyName || ''];
-    case 'Reception No': return [receptionOf(e, row.requisition).receptionNo];
-    case 'Reception Date': {
-      const { receptionDate } = receptionOf(e, row.requisition);
-      return [receptionDate ? formatReceptionDate(receptionDate) : ''];
-    }
-    case 'Stage': return [unavailable ? '' : row.progress.label];
-    case 'Paid / Balance':
-      return unavailable || !row.requisition ? ['', ''] : [row.progress.paid, row.progress.balance];
-    default: return [''];
-  }
-}
-
-/**
- * One CSV cell. Text that a spreadsheet would read as a formula (=, +, -, @) is prefixed with an
- * apostrophe — these are free-text fields anyone raising a request can type into.
- */
-function csvCell(value: string | number): string {
-  let text = typeof value === 'number' ? value.toFixed(2) : value;
-  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
+  typeof a === 'number' && typeof b === 'number' ? (a === b ? 0 : a < b ? -1 : 1) : collator.compare(String(a), String(b));
 
 /* ── small cells ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -303,36 +225,6 @@ function StageChip({ row, unavailable }: { row: RegisterRow; unavailable: boolea
   );
 }
 
-function Segmented<T extends string>({
-  options,
-  value,
-  onChange,
-  label,
-  hero,
-}: {
-  options: ReadonlyArray<{ value: T; label: string; disabled?: boolean }>;
-  value: T;
-  onChange: (value: T) => void;
-  label: string;
-  hero?: boolean;
-}) {
-  return (
-    <div className={cn(cx.seg, hero && cx.segHero)} role="group" aria-label={label}>
-      {options.map(option => (
-        <button
-          key={option.value}
-          type="button"
-          className={cx.segBtn}
-          aria-pressed={value === option.value}
-          disabled={option.disabled}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /* ── the page ──────────────────────────────────────────────────────────────────────────────────── */
 
@@ -341,15 +233,20 @@ export default function AllExpensesPage() {
   const { loading: isAuthLoading } = useAuth();
   const { can } = useAuthorization();
   const { settings } = useExpensesSettings();
+  const isPhone = useIsPhone();
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** Goes up by one each time "Try again" is pressed. */
+  const [attempt, setAttempt] = useState(0);
+  const [isExporting, setIsExporting] = useState(false);
   const [detailsExpense, setDetailsExpense] = useState<ExpenseRequest | null>(null);
 
   const [filters, setFilters] = useState(EMPTY_FILTERS);
-  const [period, setPeriod] = useState<Period>('all');
+  const [period, setPeriod] = useState<FigurePeriod>('all');
   const [hideTests, setHideTests] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>('none');
   const [sort, setSort] = useState<{ column: string; dir: 1 | -1 }>({ column: 'Timestamp', dir: -1 });
@@ -384,14 +281,15 @@ export default function AllExpensesPage() {
         setProjects(projectsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Project)));
         setDepartments(deptsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Department)));
         setExpenses(expensesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ExpenseRequest)));
+        setLoadFailed(false);
       } catch (error: unknown) {
         console.error('Error fetching data:', error);
-        toast({ title: 'Error', description: 'Failed to fetch consolidated expenses.', variant: 'destructive' });
+        setLoadFailed(true);
       }
       setIsLoading(false);
     };
     fetchData();
-  }, [toast, isAuthLoading, canViewPage]);
+  }, [isAuthLoading, canViewPage, attempt]);
 
   /* ── rows ── */
 
@@ -400,26 +298,10 @@ export default function AllExpensesPage() {
   const projectNameById = useMemo(() => new Map(projects.map(p => [p.id, p.projectName])), [projects]);
   const projectNameOf = (projectId: string) => projectNameById.get(projectId) || 'Unknown Project';
 
-  const rows = useMemo<RegisterRow[]>(
-    () =>
-      expenses.map(expense => {
-        const requisition = requisitionOf(requisitionByRequestNo, expense);
-        const progress = requisitionProgress(requisition);
-        const project = projectNameById.get(expense.projectId) || 'Unknown Project';
-        return {
-          expense,
-          amount: Number(expense.amount) || 0,
-          project,
-          department: (expense.generatedByDepartment || '').trim() || 'Unassigned',
-          requisition,
-          progress,
-          stageGroup: stageFilterOf(progress.stage),
-          createdMs: expense.createdAt ? new Date(expense.createdAt).getTime() || 0 : 0,
-          test: looksLikeTest(expense, project),
-        };
-      }),
-    [expenses, requisitionByRequestNo, projectNameById],
-  );
+  const rows = useMemo<RegisterRow[]>(() => {
+    const names = { projects: projectNameById, departments: new Map(departments.map(d => [d.id, d.name])) };
+    return expenses.map(expense => figureRow(expense, requisitionOf(requisitionByRequestNo, expense), names));
+  }, [expenses, requisitionByRequestNo, projectNameById, departments]);
 
   /** Departments take colours in name order, so each keeps its own whatever is filtered. */
   const departmentAccent = useMemo(() => {
@@ -431,12 +313,7 @@ export default function AllExpensesPage() {
   const projectOptions = useMemo(() => uniqueSorted(rows.map(r => r.project)), [rows]);
   const departmentOptions = useMemo(() => uniqueSorted(rows.map(r => r.department)), [rows]);
 
-  const periodStart =
-    period === 'week'
-      ? startOfWeek(now, { weekStartsOn: 1 }).getTime()
-      : period === 'month'
-        ? startOfMonth(now).getTime()
-        : 0;
+  const periodStart = startOfPeriod(period, now);
   const periodLabel = period === 'week' ? 'This week' : period === 'month' ? format(now, 'MMMM') : 'All time';
 
   const filtered = useMemo(() => {
@@ -466,49 +343,22 @@ export default function AllExpensesPage() {
   /* ── figures, from the requests in view ── */
 
   const figures = useMemo(() => {
-    const byDepartment = new Map<string, { amount: number; count: number }>();
-    const byHead = new Map<string, number>();
-    let total = 0;
-    let largest = 0;
-    let unpaidCount = 0;
-    let unpaidAmount = 0;
-    for (const row of filtered) {
-      total += row.amount;
-      largest = Math.max(largest, row.amount);
-      const dept = byDepartment.get(row.department) ?? { amount: 0, count: 0 };
-      dept.amount += row.amount;
-      dept.count += 1;
-      byDepartment.set(row.department, dept);
-      const head = (row.expense.headOfAccount || '').trim() || 'No head of A/c';
-      byHead.set(head, (byHead.get(head) ?? 0) + row.amount);
-      if (row.stageGroup !== 'paid' && row.stageGroup !== 'cancelled') {
-        unpaidCount += 1;
-        // Once received, what is still due is the requisition's balance; before that, the request.
-        unpaidAmount += row.requisition ? row.progress.balance : row.amount;
-      }
-    }
-    const departmentShares: DepartmentShare[] = [...byDepartment.entries()]
-      .map(([name, { amount, count }]) => ({
-        name,
-        code: departmentCode(name),
-        accent: departmentAccent.get(name) ?? PALETTE.slate,
-        amount,
-        count,
-      }))
-      .sort((a, b) => b.amount - a.amount);
-    const heads = [...byHead.entries()].map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount);
-    const SHOWN = 6;
-    const headsShown =
-      heads.length > SHOWN
-        ? [
-            ...heads.slice(0, SHOWN - 1),
-            {
-              name: `${heads.length - SHOWN + 1} other heads`,
-              amount: heads.slice(SHOWN - 1).reduce((sum, h) => sum + h.amount, 0),
-            },
-          ]
-        : heads;
-    return { total, largest, unpaidCount, unpaidAmount, departmentShares, heads: headsShown };
+    const worked = registerFigures(filtered);
+    const departmentShares: DepartmentShare[] = worked.departments.map(({ name, amount, count }) => ({
+      name,
+      code: departmentCode(name),
+      accent: departmentAccent.get(name) ?? PALETTE.slate,
+      amount,
+      count,
+    }));
+    return {
+      total: worked.raised.amount,
+      largest: worked.largest,
+      unpaidCount: worked.unpaid.count,
+      unpaidAmount: worked.unpaid.amount,
+      departmentShares,
+      heads: foldHeads(worked.heads),
+    };
   }, [filtered, departmentAccent]);
 
   /* ── worth a look, across the whole register ── */
@@ -610,11 +460,10 @@ export default function AllExpensesPage() {
 
   /* ── table layout ── */
 
-  const visibleHeaders = useMemo(() => {
+  const columns = useMemo(() => {
     const { order, visibility } = applyColumnSettings(settings.registers.all);
-    return withProgressColumns(order, visibility);
+    return order.filter(key => visibility[key]);
   }, [settings]);
-  const columns = useMemo(() => displayColumns(visibleHeaders), [visibleHeaders]);
   const maxAmount = Math.max(0, ...filtered.map(r => r.amount));
 
   const groups = useMemo(() => {
@@ -668,25 +517,22 @@ export default function AllExpensesPage() {
 
   /* ── export ── */
 
-  const exportCsv = () => {
-    const header = visibleHeaders.flatMap(column => (column === 'Paid / Balance' ? ['Paid', 'Balance'] : [column]));
-    const lines = [
-      header.map(csvCell).join(','),
-      ...sorted.map(row =>
-        visibleHeaders.flatMap(column => exportCells(column, row, requisitionsUnavailable)).map(csvCell).join(','),
-      ),
-    ];
-    const fileName = `consolidated-expenses-${format(new Date(), 'yyyy-MM-dd')}.csv`;
-    // The byte-order mark makes Excel read the file as UTF-8 (₹, names in other scripts).
-    const url = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-    toast({ title: 'Exported', description: `${plural(sorted.length, 'request')} saved to ${fileName}.` });
+  const exportRows = async () => {
+    setIsExporting(true);
+    try {
+      const fileName = await exportRegister({
+        name: 'Consolidated Expenses',
+        columns,
+        entries: sorted,
+        unavailable: requisitionsUnavailable,
+      });
+      toast({ title: 'Exported', description: `${plural(sorted.length, 'request')} saved to ${fileName}.` });
+    } catch (error) {
+      console.error('Could not export the register:', error);
+      toast({ title: 'Not exported', description: 'The Excel file could not be made. Try again.', variant: 'destructive' });
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   /* ── loading and access ── */
@@ -722,16 +568,28 @@ export default function AllExpensesPage() {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <div className="w-full space-y-4">
+        <PageHeader icon={Layers} title="Consolidated Expenses" backHref="/expenses" />
+        <LoadError what="The consolidated register" onRetry={() => setAttempt(n => n + 1)} />
+      </div>
+    );
+  }
+
   /* ── the register's rows ── */
+
+  const testTag = (row: RegisterRow) =>
+    row.test ? (
+      <span className={cx.testTag} title="Looks like a test entry">
+        TEST?
+      </span>
+    ) : null;
 
   const renderCell = (column: string, row: RegisterRow) => {
     const e = row.expense;
     switch (column) {
-      case 'Request No': {
-        // "SEL/EXP/IT/2026-27/0004" reads as "IT/2026-27/0004" with the series prefix under it.
-        const no = e.requestNo || '—';
-        const parts = no.split('/');
-        const [main, prefix] = parts.length > 3 ? [parts.slice(2).join('/'), parts.slice(0, 2).join('/')] : [no, ''];
+      case 'Request No':
         // The row as a whole opens the details; this button is the keyboard's way in, so the
         // row keeps its table semantics.
         return (
@@ -741,21 +599,11 @@ export default function AllExpensesPage() {
             onClick={() => setDetailsExpense(e)}
             aria-label={`View full details of expense request ${e.requestNo}`}
           >
-            {main}
-            {prefix && <small>{prefix}</small>}
+            {e.requestNo || '—'}
           </button>
         );
-      }
-      case 'Timestamp': {
-        if (!e.createdAt) return <span className={cx.muted}>—</span>;
-        const [day, time] = formatExpenseTimestamp(e.createdAt).split(', ');
-        return (
-          <div className={cx.stacked}>
-            <b>{day}</b>
-            {time && <small>{time}</small>}
-          </div>
-        );
-      }
+      case 'Timestamp':
+        return <TimestampCell value={e.createdAt} />;
       case 'Department':
         return (
           <span className={cx.dchip}>
@@ -764,15 +612,11 @@ export default function AllExpensesPage() {
           </span>
         );
       case 'Project Name':
+        // Two lines, the rest on hover: on one line a long name put Paid and Balance off the screen.
         return (
-          <>
-            <span className={cx.strong}>{row.project}</span>
-            {row.test && (
-              <span className={cx.testTag} title="Looks like a test entry">
-                TEST?
-              </span>
-            )}
-          </>
+          <NameCell text={row.project} className={cn(cx.strong, 'sm:max-w-[10.5rem]')}>
+            {testTag(row)}
+          </NameCell>
         );
       case 'Amount':
         return (
@@ -783,37 +627,20 @@ export default function AllExpensesPage() {
             </div>
           </div>
         );
-      case HEAD_PAIR:
-        return (
-          <div className={cx.stacked}>
-            <b>{e.subHeadOfAccount || '—'}</b>
-            <small>{e.headOfAccount || '—'}</small>
-          </div>
-        );
-      case 'Head of A/c':
-        return e.headOfAccount || <span className={cx.muted}>—</span>;
-      case 'Sub-Head of A/c':
-        return e.subHeadOfAccount || <span className={cx.muted}>—</span>;
       case 'Remarks':
         return <RemarksCell remarks={e.remarks} />;
       case 'Description':
-        return (
-          <span className={cx.desc} title={e.description}>
-            {e.description || '—'}
-          </span>
-        );
+        return <DescriptionCell text={e.description} />;
       case 'Name of the party':
-        return <span className={cx.strong}>{e.partyName || '—'}</span>;
+        return <NameCell text={e.partyName} className={cx.strong} />;
       case 'Reception No':
         return receptionOf(e, row.requisition).receptionNo || <span className={cx.muted}>—</span>;
       case 'Reception Date':
         return formatReceptionDate(receptionOf(e, row.requisition).receptionDate);
       case 'Stage':
         return <StageChip row={row} unavailable={requisitionsUnavailable} />;
-      case 'Paid / Balance':
-        return <PaidBalanceCell requisition={row.requisition} unavailable={requisitionsUnavailable} />;
       default:
-        return '';
+        return <RegisterCell column={column} entry={row} unavailable={requisitionsUnavailable} />;
     }
   };
 
@@ -832,6 +659,23 @@ export default function AllExpensesPage() {
     </tr>
   );
 
+  /** A phone's cards. A group's heading stands above them, so each group is a list of its own. */
+  const renderCards = (list: RegisterRow[]) => (
+    <RegisterCards
+      rows={list}
+      visible={columns}
+      unavailable={requisitionsUnavailable}
+      onOpen={setDetailsExpense}
+      projectNote={testTag}
+    />
+  );
+  const phoneSort = PHONE_SORTS.find(option => option.column === sort.column && option.dir === sort.dir);
+
+  const totals = new Map(
+    columns
+      .filter(column => RIGHT_ALIGNED.has(column) && column !== 'Amount')
+      .map(column => [column, registerColumnTotal(column, sorted, requisitionsUnavailable)]),
+  );
   const amountIndex = columns.indexOf('Amount');
   const totalLabelIndex = amountIndex === 0 ? 1 : 0;
   const departmentsInView = figures.departmentShares;
@@ -871,7 +715,7 @@ export default function AllExpensesPage() {
                 { value: 'all', label: 'All' },
               ]}
             />
-            <button type="button" className={cx.heroBtn} onClick={exportCsv} disabled={!sorted.length}>
+            <button type="button" className={cx.heroBtn} onClick={() => void exportRows()} disabled={!sorted.length || isExporting}>
               <Download aria-hidden="true" />
               Export
             </button>
@@ -961,7 +805,9 @@ export default function AllExpensesPage() {
                 {sorted.length !== rows.length ? `${sorted.length} of ${rows.length}` : plural(rows.length, 'request')}
               </span>
             </h2>
-            <p className={cx.cardNote}>{sortNote} · click a row for details</p>
+            <p className={cx.cardNote}>
+              {sortNote} · {isPhone ? 'tap a request number' : 'click a row'} for details
+            </p>
           </div>
           <span className={cx.spacer} />
           <span className={cx.groupLabel}>Group by</span>
@@ -1051,6 +897,26 @@ export default function AllExpensesPage() {
               ))}
             </SelectContent>
           </Select>
+          {isPhone && (
+            <Select
+              value={phoneSort?.value ?? ''}
+              onValueChange={value => {
+                const option = PHONE_SORTS.find(candidate => candidate.value === value);
+                if (option) setSort({ column: option.column, dir: option.dir });
+              }}
+            >
+              <SelectTrigger aria-label="Sort" className={cx.sel} style={accentVars(PALETTE.blue)}>
+                <SelectValue placeholder="Sort by" />
+              </SelectTrigger>
+              <SelectContent>
+                {PHONE_SORTS.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <span className={cx.spacer} />
           <label className={cx.check}>
             <input type="checkbox" checked={hideTests} onChange={event => setHideTests(event.target.checked)} />
@@ -1078,6 +944,35 @@ export default function AllExpensesPage() {
           <p className={cx.unavailable}>Stage and payments could not be loaded from Daily Requisition.</p>
         )}
 
+        {isPhone ? (
+          <div className={cx.phoneList}>
+            {sorted.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 py-8 text-center text-sm text-muted-foreground">
+                <Receipt className="h-8 w-8 opacity-40" aria-hidden="true" />
+                <p>{rows.length ? 'No requests match these filters.' : 'No expense requests yet.'}</p>
+                {pills.length > 0 && (
+                  <button type="button" className={cx.plainBtn} onClick={clearAll}>
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            ) : groups ? (
+              groups.map(group => (
+                <section key={`${groupBy}-${group.key}`} style={{ '--dc': group.accent[1] } as CSSProperties}>
+                  <h3 className={cx.phoneGroup}>
+                    {group.label}
+                    <small>
+                      {plural(group.rows.length, 'request')} · {formatInr(group.total)}
+                    </small>
+                  </h3>
+                  {renderCards(group.rows)}
+                </section>
+              ))
+            ) : (
+              <div>{renderCards(sorted)}</div>
+            )}
+          </div>
+        ) : (
         <div className={cx.tableBox}>
           <table className={cx.table}>
             <thead>
@@ -1140,6 +1035,10 @@ export default function AllExpensesPage() {
                       <td key={column} className={cn(cx.right, cx.num, cx.totalAmt)}>
                         {formatInr(figures.total)}
                       </td>
+                    ) : RIGHT_ALIGNED.has(column) && i !== totalLabelIndex ? (
+                      <td key={column} className={cn(cx.right, cx.num)}>
+                        {totals.get(column) == null ? '' : formatInr(totals.get(column) ?? 0)}
+                      </td>
                     ) : i === totalLabelIndex ? (
                       <td key={column}>Total · {plural(sorted.length, 'request')}</td>
                     ) : (
@@ -1151,10 +1050,11 @@ export default function AllExpensesPage() {
             )}
           </table>
         </div>
+        )}
 
         <div className={cx.foot}>
           <span>
-            Showing {sorted.length} of {rows.length} · {plural(visibleHeaders.length, 'column')}
+            Showing {sorted.length} of {rows.length} · {isPhone ? formatInr(figures.total) : plural(columns.length, 'column')}
           </span>
           <span className={cx.spacer} />
           <span>

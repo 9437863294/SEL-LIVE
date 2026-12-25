@@ -11,18 +11,22 @@
  * - Paid and still due, always through `paidOf` / `balanceOf` (src/lib/requisition-progress.ts),
  *   the one reading Daily Requisition and Bank Balance share — so a requisition part paid through a
  *   voucher counts here exactly as it does on the entry sheet and in the cheque register.
- * - The loading, access-denied, KPI-row and chip-strip frames.
+ * - The loading, access-denied, could-not-load, KPI-row and chip-strip frames.
  * - The redesigned report's parts, as on the Entry Sheet: one header card with the totals, a Period
  *   filter (the Entry Sheet's presets or a range of your own), and tight striped table rows.
+ * - Reading the requisitions (`useRequisitionReportData`) and exporting them (`useReportExport`), both
+ *   of which say so when they fail: an empty report means there is nothing, never that a read failed.
  */
 
-import { useMemo, useState, type ReactNode } from 'react';
-import { Timestamp } from 'firebase/firestore';
-import { Download, ShieldAlert, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Timestamp, collection, getDocs } from 'firebase/firestore';
+import { AlertTriangle, Download, RefreshCw, ShieldAlert, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { BtToolbar, ToolbarDate, ToolbarSelect } from '@/components/bill-tracking/bt-toolbar';
+import { InfoTip } from '@/components/shared/info-tip';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import {
@@ -31,11 +35,17 @@ import {
   dailySurfaceCardClass,
   type DailyStat,
 } from '@/components/daily-requisition/module-shell';
+import { useToast } from '@/hooks/use-toast';
+import { readReportRange } from '@/lib/daily-requisition-report-hub';
 import { DR_DATE_PRESETS, resolveDatePreset, type DRDatePreset } from '@/lib/daily-requisition-settings';
-import { balanceOf, paidOf } from '@/lib/requisition-progress';
+import { db } from '@/lib/firebase';
+import { exportWorkbook, type ExcelSheet } from '@/lib/report-excel';
 import type { DailyRequisitionEntry } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { recordExport } from './hub-parts';
+
+// The totals themselves are a plain library, so they are tested; the reports take them from here.
+export { addTo, emptyTotals, groupTotals, totalsOf, type GroupTotals, type RequisitionTotals } from '@/lib/daily-requisition-report-totals';
 
 /* ── Money ────────────────────────────────────────────────────────────────────────────────── */
 
@@ -112,59 +122,115 @@ export function formatDay(value: unknown): string {
   return d ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 }
 
-/* ── Paid and still due ───────────────────────────────────────────────────────────────────── */
+/* ── Reading the requisitions ──────────────────────────────────────────────────────────────── */
 
-export interface RequisitionTotals {
-  count: number;
-  gross: number;
-  net: number;
-  /** Σ paidOf: what vouchers have paid, and a Paid requisition in full. */
-  paid: number;
-  /** Σ balanceOf: what is still to pay. A cancelled requisition owes nothing. */
-  outstanding: number;
-  /** How many are Partially Paid. */
-  partPaid: number;
+export interface RequisitionReportData {
+  entries: DailyRequisitionEntry[];
+  /** Department and project names by id; empty when they could not be read (ids then show). */
+  departmentNames: Record<string, string>;
+  projectNames: Record<string, string>;
 }
 
-export const emptyTotals = (): RequisitionTotals => ({ count: 0, gross: 0, net: 0, paid: 0, outstanding: 0, partPaid: 0 });
+const NO_DATA: RequisitionReportData = { entries: [], departmentNames: {}, projectNames: {} };
 
-/** Adds one requisition to running totals, and returns them. */
-export function addTo(totals: RequisitionTotals, entry: DailyRequisitionEntry): RequisitionTotals {
-  totals.count += 1;
-  totals.gross += Number(entry.grossAmount) || 0;
-  totals.net += Number(entry.netAmount) || 0;
-  totals.paid += paidOf(entry);
-  totals.outstanding += balanceOf(entry);
-  if (entry.status === 'Partially Paid') totals.partPaid += 1;
-  return totals;
+/**
+ * Every requisition, with the department and project names they point at. Pass the report's own view
+ * permission once it is known: nothing is read before that. `failed` when the requisitions could not
+ * be read — show `ReportLoadError`, not an empty report — and `retry` reads them again.
+ */
+export function useRequisitionReportData(enabled: boolean): RequisitionReportData & { isLoading: boolean; failed: boolean; retry: () => void } {
+  const [data, setData] = useState<RequisitionReportData | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    // Names are a nicety: without them a report falls back to the id.
+    const names = (name: string, nameOf: (data: Record<string, unknown>) => unknown) =>
+      getDocs(collection(db, name))
+        .then((snap) => Object.fromEntries(snap.docs.map((d) => [d.id, String(nameOf(d.data()) || d.id)])))
+        .catch(() => ({}) as Record<string, string>);
+    Promise.all([
+      getDocs(collection(db, 'dailyRequisitions')),
+      names('departments', (d) => d.name),
+      names('projects', (d) => d.projectName || d.name),
+    ])
+      .then(([snap, departmentNames, projectNames]) => {
+        if (!active) return;
+        setData({ entries: snap.docs.map((d) => ({ id: d.id, ...d.data() }) as DailyRequisitionEntry), departmentNames, projectNames });
+        setFailed(false);
+      })
+      .catch((error) => {
+        console.error('Could not read the daily requisitions', error);
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [enabled, attempt]);
+
+  const retry = useCallback(() => {
+    setFailed(false);
+    setAttempt((n) => n + 1);
+  }, []);
+
+  return { ...(data ?? NO_DATA), isLoading: data === null && !failed, failed: data === null && failed, retry };
 }
 
-export const totalsOf = (entries: readonly DailyRequisitionEntry[]): RequisitionTotals =>
-  entries.reduce((totals, entry) => addTo(totals, entry), emptyTotals());
-
-export interface GroupTotals extends RequisitionTotals {
-  key: string;
-  name: string;
+/** The report could not be read: its header, what happened, and a way to try again. */
+export function ReportLoadError({ title, onRetry }: { title: string; onRetry: () => void }) {
+  return (
+    <div className={dailyPageContainerClass}>
+      <PageHeader eyebrow="Daily Requisition" title={title} backHref="/daily-requisition/reports" />
+      <Card className={dailySurfaceCardClass}>
+        <CardContent className="flex flex-col items-center gap-3 p-8 text-center" role="alert">
+          <AlertTriangle className="h-10 w-10 text-amber-600" aria-hidden="true" />
+          <p className="font-medium">The requisitions could not be read.</p>
+          <p className="max-w-md text-sm text-muted-foreground">
+            This is not an empty report. Check your connection and try again; if it keeps failing, your access may have changed.
+          </p>
+          <Button variant="outline" size="sm" className="gap-1.5" onClick={onRetry}>
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            Try again
+          </Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
 }
 
-/** Requisitions grouped by department, project or party, each group with its totals. */
-export function groupTotals(
-  entries: readonly DailyRequisitionEntry[],
-  keyOf: (entry: DailyRequisitionEntry) => string,
-  nameOf: (key: string) => string,
-): GroupTotals[] {
-  const groups = new Map<string, GroupTotals>();
-  for (const entry of entries) {
-    const key = keyOf(entry);
-    let group = groups.get(key);
-    if (!group) {
-      group = { key, name: nameOf(key), ...emptyTotals() };
-      groups.set(key, group);
+/* ── Exporting ────────────────────────────────────────────────────────────────────────────── */
+
+/** An amount column's Excel format: a number Excel can add up, shown to the paisa. */
+export const EXCEL_MONEY = '#,##0.00';
+
+/**
+ * A report's Excel export: one at a time, noted for the hub's "Recently exported" only once the file
+ * is made, and a message when it could not be.
+ */
+export function useReportExport(): { isExporting: boolean; exportSheets: (filename: string, sheets: ExcelSheet[]) => Promise<void> } {
+  const { toast } = useToast();
+  const [isExporting, setIsExporting] = useState(false);
+  const exportSheets = async (filename: string, sheets: ExcelSheet[]) => {
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      await exportWorkbook(filename, sheets);
+      recordExport(window.location.pathname);
+      toast({ title: 'Exported', description: filename });
+    } catch (error) {
+      console.error('Could not export the report', error);
+      toast({ title: 'Could not export', description: 'The Excel file was not made. Try again.', variant: 'destructive' });
+    } finally {
+      setIsExporting(false);
     }
-    addTo(group, entry);
-  }
-  return Array.from(groups.values());
+  };
+  return { isExporting, exportSheets };
 }
+
+/** "2026-04-01-to-2026-12-24", or "all-time", for an export's file name. */
+export const rangeSuffix = (from: string, to: string): string => (from || to ? `${from || 'start'}-to-${to || 'today'}` : 'all-time');
 
 /* ── Period ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -192,11 +258,17 @@ export interface ReportPeriodState {
   clear: () => void;
 }
 
-/** A report's period: a preset, or a from / to of your own. */
+/**
+ * A report's period: a preset, or a from / to of your own. Opened from the Reports hub it starts on
+ * the hub's range (`reportRangeQuery`), so the card's figure and the report agree; opened any other
+ * way, on `initial`.
+ */
 export function useReportPeriod(initial: ReportPeriod = 'all'): ReportPeriodState {
-  const [period, setPeriod] = useState<ReportPeriod>(initial);
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo, setCustomTo] = useState('');
+  const params = useSearchParams();
+  const [carried] = useState(() => readReportRange((name) => params.get(name)));
+  const [period, setPeriod] = useState<ReportPeriod>(carried ? (carried.from || carried.to ? 'custom' : 'all') : initial);
+  const [customFrom, setCustomFrom] = useState(carried?.from ?? '');
+  const [customTo, setCustomTo] = useState(carried?.to ?? '');
 
   const { dateFrom, dateTo } = useMemo(() => {
     if (period === 'custom') return { dateFrom: customFrom, dateTo: customTo };
@@ -224,11 +296,55 @@ export function useReportPeriod(initial: ReportPeriod = 'all'): ReportPeriodStat
   return { period, setPeriod, customFrom, setCustomFrom, customTo, setCustomTo, dateFrom, dateTo, label, clear };
 }
 
+/* ── Department ───────────────────────────────────────────────────────────────────────────── */
+
+/** The filter's choice for requisitions with no department on them. */
+const NO_DEPARTMENT = '__none__';
+
+export interface ReportDepartmentState {
+  value: string;
+  setValue: (value: string) => void;
+  options: Array<{ value: string; label: string }>;
+  /** Whether a requisition is in the department chosen; every one is until one is chosen. */
+  matches: (entry: DailyRequisitionEntry) => boolean;
+  /** The department chosen, by name; '' for all. */
+  label: string;
+}
+
+/** A report's department filter: only the departments its requisitions carry, so no choice comes up empty. */
+export function useReportDepartment(entries: readonly DailyRequisitionEntry[], names: Record<string, string>): ReportDepartmentState {
+  const [value, setValue] = useState('');
+  const options = useMemo(() => {
+    const ids = new Set(entries.map((e) => e.departmentId || ''));
+    return [
+      ...[...ids]
+        .filter(Boolean)
+        .map((id) => ({ value: id, label: names[id] || id }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+      ...(ids.has('') ? [{ value: NO_DEPARTMENT, label: '(No department)' }] : []),
+    ];
+  }, [entries, names]);
+  const matches = useCallback(
+    (entry: DailyRequisitionEntry) => !value || (entry.departmentId || NO_DEPARTMENT) === value,
+    [value],
+  );
+  return { value, setValue, options, matches, label: value ? (options.find((o) => o.value === value)?.label ?? '') : '' };
+}
+
 /**
  * The filter row under the header card — Bill Tracking's filter toolbar, as on the Bill Register:
- * Period, its own From / To when custom, any `children` controls, and Clear.
+ * Period, its own From / To when custom, Department when the report has one, any `children` controls,
+ * and Clear.
  */
-export function ReportPeriodFilter({ state, children }: { state: ReportPeriodState; children?: ReactNode }) {
+export function ReportPeriodFilter({
+  state,
+  department,
+  children,
+}: {
+  state: ReportPeriodState;
+  department?: ReportDepartmentState;
+  children?: ReactNode;
+}) {
   return (
     <BtToolbar
       controls={
@@ -246,11 +362,17 @@ export function ReportPeriodFilter({ state, children }: { state: ReportPeriodSta
               <ToolbarDate label="To" value={state.customTo} onChange={state.setCustomTo} />
             </>
           ) : null}
+          {department ? (
+            <ToolbarSelect label="Department" value={department.value} onChange={department.setValue} options={department.options} allLabel="All departments" />
+          ) : null}
           {children}
         </>
       }
-      activeCount={state.period !== 'all' ? 1 : 0}
-      onClear={state.clear}
+      activeCount={(state.period !== 'all' ? 1 : 0) + (department?.value ? 1 : 0)}
+      onClear={() => {
+        state.clear();
+        department?.setValue('');
+      }}
     />
   );
 }
@@ -258,8 +380,8 @@ export function ReportPeriodFilter({ state, children }: { state: ReportPeriodSta
 /* ── The redesigned report's frame ────────────────────────────────────────────────────────── */
 
 /**
- * One card, as on the Entry Sheet: the report — back, icon, title, what it shows, its actions —
- * then its totals as a strip of figures.
+ * One card, as on the Entry Sheet: the report — back, icon, title, its actions, with what it shows
+ * behind an (i) beside the title — then its totals as a strip of figures.
  */
 export function ReportHeaderCard({
   icon,
@@ -282,7 +404,7 @@ export function ReportHeaderCard({
           eyebrow="Daily Requisition"
           icon={icon}
           title={title}
-          description={description}
+          badge={description ? <InfoTip label={`About ${typeof title === 'string' ? title : 'this report'}`}>{description}</InfoTip> : undefined}
           backHref="/daily-requisition/reports"
           actions={actions}
         />
@@ -292,17 +414,14 @@ export function ReportHeaderCard({
   );
 }
 
-/** The header card's export button. Each export is noted for the Reports hub's "Recently exported". */
+/** The header card's export button (see `useReportExport`). */
 export function ExportExcelButton({ onClick, busy, disabled = false }: { onClick: () => void; busy: boolean; disabled?: boolean }) {
   return (
     <Button
       size="sm"
       variant="outline"
       className="gap-1.5"
-      onClick={() => {
-        recordExport(window.location.pathname);
-        onClick();
-      }}
+      onClick={onClick}
       disabled={busy || disabled}
     >
       <Download className="h-4 w-4" />

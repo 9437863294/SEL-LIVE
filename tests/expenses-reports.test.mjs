@@ -18,7 +18,10 @@ import {
   isAwaitingReception,
   isNumericReportColumn,
   monthKeyOf,
+  reportSheet,
 } from '../src/lib/expenses-reports.ts';
+import { buildPivot, pivotSheet, savedPivot } from '../src/lib/expenses-pivot.ts';
+import { buildWorkbookBuffer } from '../src/lib/report-excel.ts';
 import { requisitionHref, requisitionsByRequestNo } from '../src/lib/requisition-progress.ts';
 
 const MASTERS = {
@@ -116,6 +119,16 @@ test('a date range includes requests raised on its last day', () => {
   assert.deepEqual(filtered.map(row => row.requestNo), ['ACC/0002', 'STO/0001', 'STO/0002']);
 });
 
+test('a period with one end left open runs from, or up to, the other', () => {
+  const nos = filters => filterExpensesForReport(rows, filters).map(row => row.requestNo);
+  assert.deepEqual(nos({ from: new Date(2026, 7, 10) }), ['ACC/0002', 'STO/0001', 'STO/0002'], 'the start day itself counts');
+  assert.deepEqual(nos({ to: new Date(2026, 6, 15) }), ['ACC/0001', 'OLD/0001']);
+  assert.equal(nos({}).length, 5);
+  const undated = enrichExpenses([{ id: 'u', requestNo: 'U/1', amount: 5, createdAt: '' }], MASTERS);
+  assert.equal(filterExpensesForReport(undated, { from: new Date(2026, 0, 1) }).length, 0, 'no date is in no period');
+  assert.equal(filterExpensesForReport(undated, {}).length, 1);
+});
+
 test('scope filters compose, and "all" is a no-op', () => {
   assert.equal(filterExpensesForReport(rows, { departmentId: 'd1' }).length, 2);
   assert.equal(filterExpensesForReport(rows, { departmentId: 'all' }).length, 5);
@@ -162,7 +175,65 @@ test('the party summary reports first and last payment dates', () => {
   assert.equal(abc.last, '2026-08-10');
 });
 
+test('a party is one party whatever capitals or spacing it was typed in', () => {
+  const typed = (id, partyName, amount, day) => ({ id, requestNo: `P/${id}`, partyName, amount, createdAt: at(2026, 8, day) });
+  const expenses = enrichExpenses(
+    [
+      typed('1', 'asha traders', 100, 3),
+      typed('2', 'ASHA TRADERS', 200, 9),
+      typed('3', ' ASHA  TRADERS ', 300, 1),
+      typed('4', 'Asha Trading', 50, 2),
+      typed('5', '   ', 10, 4),
+    ],
+    MASTERS,
+  );
+  const result = expenseReportById('party-summary').build({ expenses, today: TODAY });
+  assert.deepEqual(
+    result.rows.map(row => [row.party, row.requests, row.total]),
+    [['ASHA TRADERS', 3, 600], ['Asha Trading', 1, 50], ['(not recorded)', 1, 10]],
+    'one row, under the spelling most used; a different name stays apart',
+  );
+  assert.equal(result.rows[0].first, '2026-08-01');
+  assert.equal(result.stats.find(stat => stat.label === 'Parties').value, '3');
+});
+
+test('no report calls a request raised money spent or paid, except the Payments ones', () => {
+  for (const report of EXPENSE_REPORTS.filter(entry => entry.group !== 'Payments')) {
+    assert.doesNotMatch(report.description, /\b(spen[dt]\w*|paid)\b/i, report.id);
+  }
+});
+
 /* ── trend ───────────────────────────────────────────────────────────────── */
+
+test('a month still running is compared with the same days of the month before', () => {
+  const on = (month, day, amount) => ({ id: `${month}-${day}`, amount, createdAt: at(2026, month, day) });
+  const expenses = enrichExpenses(
+    [on(7, 5, 1000), on(7, 30, 1000), on(8, 4, 1000), on(8, 17, 1000), on(8, 18, 8000), on(9, 2, 1000), on(9, 17, 2000)],
+    MASTERS,
+  );
+  const changes = input => expenseReportById('monthly-trend').build({ expenses, today: TODAY, ...input }).rows.map(row => row.change);
+
+  // To 17 Sep: 3,000 against the 2,000 of 1–17 Aug, not the whole month's 10,000.
+  assert.deepEqual(changes(), [null, 400, 50]);
+  // On the last day of a month it is a whole month again, though August is a day longer.
+  assert.deepEqual(changes({ today: new Date(2026, 8, 30) }), [null, 400, -70]);
+  // A finished month stays compared in full.
+  assert.deepEqual(changes({ today: new Date(2026, 10, 5) }), [null, 400, -70]);
+});
+
+test('a period that cuts a month short is compared over the days both months cover', () => {
+  const on = (month, day, amount) => ({ id: `${month}-${day}`, amount, createdAt: at(2026, month, day) });
+  const all = enrichExpenses([on(7, 5, 700), on(7, 20, 1000), on(8, 4, 5000), on(8, 12, 500), on(8, 20, 1500)], MASTERS);
+  const change = period => {
+    const expenses = filterExpensesForReport(all, period);
+    return expenseReportById('monthly-trend').build({ expenses, today: TODAY, period }).rows[1].change;
+  };
+  // From 10 Jul: August's first nine days have nothing in July to stand against.
+  assert.equal(change({ from: new Date(2026, 6, 10) }), 100);
+  // Up to 15 Aug: 5,500 against 1–15 Jul.
+  assert.ok(Math.abs(change({ to: new Date(2026, 7, 15) }) - ((5500 - 700) / 700) * 100) < 1e-9);
+});
+
 
 test('the monthly trend runs in date order, not by size, and accumulates', () => {
   const result = build('monthly-trend');
@@ -294,6 +365,119 @@ test('undated requests bucket as Undated instead of Invalid Date', () => {
   assert.equal(dayKeyOf('not a date'), 'Undated');
   assert.equal(monthKeyOf(at(2026, 9, 1)), '2026-09');
   assert.equal(ageInDays('nonsense', TODAY), 0);
+});
+
+/* ── export ──────────────────────────────────────────────────────────────── */
+
+test('a report goes to Excel as figures and dates, not as text', () => {
+  const party = reportSheet(build('party-summary'));
+  assert.deepEqual(party.columns.map(column => column.header), [
+    'Party', 'Requests', 'Total (₹)', 'Average (₹)', 'First raised', 'Last raised', 'Share',
+  ]);
+  const abc = party.rows.find(row => row.party === 'ABC Traders');
+  assert.equal(abc.total, 150000);
+  assert.equal(abc.requests, 2);
+  assert.equal(abc.first.toISOString(), '2026-07-15T00:00:00.000Z', 'the day itself, in every time zone');
+  assert.equal(abc.share, 0.2994, 'a fraction, for Excel to show as 29.9%');
+  assert.equal(party.columns.find(column => column.key === 'share').numFmt, '0.0%');
+  assert.equal(party.columns.find(column => column.key === 'total').numFmt, '#,##0.00');
+
+  const total = party.rows.at(-1);
+  assert.equal(total.party, 'Total');
+  assert.equal(total.total, 501000);
+  assert.equal(total.first, null, 'a column with no total is left blank');
+});
+
+test('every report exports a row per line and its total, with nothing Excel would read as a rupee string', () => {
+  for (const report of EXPENSE_REPORTS) {
+    const result = build(report.id, { requisitions: new Map() });
+    const sheet = reportSheet(result);
+    assert.equal(sheet.rows.length, result.rows.length + (result.total ? 1 : 0), report.id);
+    assert.deepEqual(sheet.columns.map(column => column.key), result.columns.map(column => column.key), report.id);
+    for (const row of sheet.rows) {
+      for (const [key, value] of Object.entries(row)) {
+        assert.ok(value !== undefined && value !== '—' && !String(value).includes('₹'), `${report.id} · ${key}`);
+      }
+    }
+  }
+});
+
+test('what is not a date stays as it was recorded', () => {
+  const sheet = reportSheet({
+    columns: [{ key: 'day', label: 'Date', type: 'date' }, { key: 'month', label: 'Month', type: 'month' }],
+    rows: [{ day: 'Undated', month: 'Undated' }, { day: '2026-02-31', month: '2026-07' }, { day: '—', month: null }],
+  });
+  assert.deepEqual(sheet.rows[0], { day: 'Undated', month: 'Undated' });
+  assert.equal(sheet.rows[1].day, '2026-02-31');
+  assert.equal(sheet.rows[1].month.toISOString(), '2026-07-01T00:00:00.000Z');
+  assert.deepEqual(sheet.rows[2], { day: null, month: null });
+});
+
+test('the workbook itself holds numbers and dates', async () => {
+  const { default: ExcelJS } = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await buildWorkbookBuffer([{ name: 'Party', ...reportSheet(build('party-summary')) }]));
+  const row = workbook.getWorksheet('Party').getRow(2);
+  assert.equal(row.getCell(3).value, 350000);
+  assert.equal(row.getCell(3).numFmt, '#,##0.00');
+  assert.ok(row.getCell(5).value instanceof Date);
+});
+
+/* ── the custom pivot ────────────────────────────────────────────────────── */
+
+const PIVOT = { rows: ['departmentName', 'projectName'], columns: ['month'], value: 'amount' };
+
+test('the pivot adds up both ways and agrees with the register', () => {
+  const pivot = buildPivot(rows, PIVOT);
+  assert.deepEqual(pivot.columns.map(column => column.labels), [['May 2026'], ['Jul 2026'], ['Aug 2026']]);
+  assert.equal(pivot.total, 501000);
+  assert.deepEqual(pivot.columns.map(column => pivot.figures[column.id]), [1000, 100000, 400000]);
+  assert.deepEqual(pivot.rows.map(row => [row.label, row.total]), [['Accounts', 150000], ['Legacy Dept', 1000], ['Stores', 350000]]);
+  const accounts = pivot.rows[0];
+  assert.deepEqual(accounts.under.map(row => [row.label, row.level, row.total]), [['Bhadla Line', 1, 150000]]);
+  assert.equal(buildPivot(rows, { ...PIVOT, value: 'count' }).total, 5);
+});
+
+test('two fields across the top nest, and each heading spans what is under it', () => {
+  const pivot = buildPivot(rows, { rows: ['projectName'], columns: ['month', 'headOfAccount'], value: 'amount' });
+  const august = pivot.headings.find(heading => heading.label === 'Aug 2026');
+  assert.equal(august.span, 2);
+  assert.deepEqual(august.under.map(heading => heading.label), ['Admin', 'Direct']);
+  assert.equal(new Set(pivot.columns.map(column => column.id)).size, pivot.columns.length);
+  const jaipur = pivot.rows.find(row => row.label === 'Jaipur Substation');
+  assert.equal(jaipur.figures[august.under[0].id], 350000);
+  assert.equal(jaipur.figures[august.under[1].id], undefined, 'nothing raised there');
+});
+
+test('the pivot exports row for row, with fields named in words', () => {
+  const sheet = pivotSheet(buildPivot(rows, PIVOT), PIVOT);
+  assert.deepEqual(sheet.columns.map(column => column.header), [
+    'Department', 'Project', 'May 2026 (₹)', 'Jul 2026 (₹)', 'Aug 2026 (₹)', 'Row total (₹)',
+  ]);
+  const lines = sheet.rows.map(row => sheet.columns.map(column => row[column.key]));
+  assert.deepEqual(lines[0], ['Accounts', 'Total', 0, 100000, 50000, 150000]);
+  assert.deepEqual(lines[1], ['Accounts', 'Bhadla Line', 0, 100000, 50000, 150000]);
+  assert.deepEqual(lines.at(-1), ['Grand total', 'Total', 1000, 100000, 400000, 501000]);
+});
+
+test('a pivot with one side empty still exports its total', () => {
+  const across = { rows: [], columns: ['departmentName'], value: 'count' };
+  const sheet = pivotSheet(buildPivot(rows, across), across);
+  assert.deepEqual(sheet.columns.map(column => column.header), ['Summary', 'Accounts', 'Legacy Dept', 'Stores', 'Row total']);
+  assert.deepEqual(sheet.columns.map(column => sheet.rows[0][column.key]), ['Grand total', 2, 1, 2, 5]);
+
+  const down = { rows: ['projectName'], columns: [], value: 'amount' };
+  const plain = pivotSheet(buildPivot(rows, down), down);
+  assert.deepEqual(plain.columns.map(column => column.header), ['Project', 'Amount raised (₹)']);
+  assert.equal(plain.rows.at(-1).figure0, 501000);
+});
+
+test('a saved pivot layout is read back without fields the pivot does not have', () => {
+  assert.equal(savedPivot(undefined), null);
+  assert.equal(savedPivot({ value: 'amount' }), null);
+  assert.deepEqual(savedPivot({ rows: ['projectName', 'gone', 'projectName'], columns: 'month', value: 'sum' }), {
+    rows: ['projectName'], columns: [], value: 'amount',
+  });
 });
 
 /* ── payments ────────────────────────────────────────────────────────────── */

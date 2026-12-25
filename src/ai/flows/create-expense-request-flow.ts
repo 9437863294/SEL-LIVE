@@ -8,6 +8,7 @@ import { ai } from '@/ai/genkit';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import type { SerialNumberConfig, Department, CreateExpenseRequestInput, CreateExpenseRequestOutput } from '@/lib/types';
 import { CreateExpenseRequestInputSchema, CreateExpenseRequestOutputSchema } from '@/lib/types';
+import { nextFreeRequestNo } from '@/lib/expense-request-number';
 
 
 const createExpenseRequestFlow = ai.defineFlow(
@@ -37,10 +38,12 @@ const createExpenseRequestFlow = ai.defineFlow(
           throw new Error(`Serial number configuration for ${selectedDept.name} not found!`);
         }
         const configData = configDoc.data() as SerialNumberConfig;
-        const newIndex = configData.startingIndex;
-        const formattedIndex = String(newIndex).padStart(4, '0');
-        const requestNo = `${configData.prefix || ''}${configData.format || ''}${formattedIndex}${configData.suffix || ''}`;
-        transaction.update(configRef, { startingIndex: newIndex + 1 });
+        // Steps over numbers already recorded: an import that kept its own leaves the counter behind.
+        const { requestNo, nextIndex } = await nextFreeRequestNo(configData, async (candidates) => {
+          const used = await transaction.get(db.collection('expenseRequests').where('requestNo', 'in', candidates).select('requestNo'));
+          return used.docs.map((request) => String(request.data().requestNo ?? ''));
+        });
+        transaction.update(configRef, { startingIndex: nextIndex });
         transaction.set(requestRef, buildRequest(requestNo));
         return requestNo;
       });

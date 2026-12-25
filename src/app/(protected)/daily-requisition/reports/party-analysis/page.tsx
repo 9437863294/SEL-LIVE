@@ -1,22 +1,20 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import ExcelJS from 'exceljs';
-import { collection, getDocs } from 'firebase/firestore';
+import { useMemo } from 'react';
 import { Users } from 'lucide-react';
-import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableCard } from '@/components/shared/table-card';
-import type { DailyRequisitionEntry } from '@/lib/types';
 import { dailyPageContainerClass } from '@/components/daily-requisition/module-shell';
 import {
   CellName,
+  EXCEL_MONEY,
   ExportExcelButton,
   REPORT_ROW,
   REPORT_TABLE,
   ReportAccessDenied,
   ReportHeaderCard,
+  ReportLoadError,
   ReportPeriodFilter,
   ReportSkeleton,
   ValueBar,
@@ -25,9 +23,13 @@ import {
   inDateRange,
   inr,
   inrWhole,
+  rangeSuffix,
   round2,
   totalsOf,
+  useReportDepartment,
+  useReportExport,
   useReportPeriod,
+  useRequisitionReportData,
 } from '../_components/report-kit';
 
 const UNKNOWN_PARTY = '(Unknown)';
@@ -36,35 +38,16 @@ export default function PartyAnalysisReportPage() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const canView = can('View', 'Daily Requisition.Reports') || can('View', 'Daily Requisition.Entry Sheet');
 
-  const [entries, setEntries] = useState<DailyRequisitionEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isExporting, setIsExporting] = useState(false);
+  const { entries, departmentNames, isLoading, failed, retry } = useRequisitionReportData(!isAuthLoading && canView);
+  const { isExporting, exportSheets } = useReportExport();
   const period = useReportPeriod();
   const { dateFrom, dateTo } = period;
-
-  useEffect(() => {
-    // Until permissions load `can` answers false — wait for them rather than fetch without them.
-    if (isAuthLoading || !canView) return;
-    let active = true;
-    const load = async () => {
-      try {
-        const snap = await getDocs(collection(db, 'dailyRequisitions'));
-        if (active) setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyRequisitionEntry)));
-      } catch (err) {
-        console.error('Failed to load daily requisitions for party analysis', err);
-      } finally {
-        if (active) setIsLoading(false);
-      }
-    };
-    load();
-    return () => {
-      active = false;
-    };
-  }, [isAuthLoading, canView]);
+  const department = useReportDepartment(entries, departmentNames);
+  const inDepartment = department.matches;
 
   const filtered = useMemo(
-    () => entries.filter((e) => inDateRange(dateKeyOf(e.date), dateFrom, dateTo)),
-    [entries, dateFrom, dateTo]
+    () => entries.filter((e) => inDateRange(dateKeyOf(e.date), dateFrom, dateTo) && inDepartment(e)),
+    [entries, dateFrom, dateTo, inDepartment]
   );
 
   // Largest net first. Paid counts part payments; Outstanding is what is still to pay.
@@ -80,73 +63,62 @@ export default function PartyAnalysisReportPage() {
   const maxNet = useMemo(() => rows.reduce((m, r) => Math.max(m, r.net), 0), [rows]);
   const topParty = rows[0] ?? null;
 
-  const exportExcel = async () => {
-    if (isExporting) return;
-    setIsExporting(true);
-    try {
-      const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet('Party Analysis');
-      ws.columns = [
-        { header: 'Party Name', key: 'partyName', width: 30 },
-        { header: 'Count', key: 'count', width: 10 },
-        { header: 'Total Gross (INR)', key: 'totalGross', width: 20 },
-        { header: 'Total Net (INR)', key: 'totalNet', width: 20 },
-        { header: 'Paid (INR)', key: 'paid', width: 18 },
-        { header: 'Outstanding (INR)', key: 'outstanding', width: 20 },
-        { header: 'Part Paid', key: 'partPaid', width: 12 },
-        { header: 'Avg Net (INR)', key: 'avgNet', width: 18 },
-      ];
-      rows.forEach((r) =>
-        ws.addRow({
-          partyName: r.name,
-          count: r.count,
-          totalGross: round2(r.gross),
-          totalNet: round2(r.net),
-          paid: round2(r.paid),
-          outstanding: round2(r.outstanding),
-          partPaid: r.partPaid,
-          avgNet: round2(r.avgNet),
-        })
-      );
-      const buffer = await wb.xlsx.writeBuffer();
-      const blob = new Blob([buffer], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const suffix = dateFrom || dateTo ? `${dateFrom || 'all'}_to_${dateTo || 'all'}` : 'all';
-      a.download = `party-analysis-${suffix}.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsExporting(false);
-    }
+  const exportExcel = () => {
+    if (rows.length === 0) return;
+    void exportSheets(`party-analysis-${rangeSuffix(dateFrom, dateTo)}.xlsx`, [
+      {
+        name: 'Party Analysis',
+        columns: [
+          { header: 'Party Name', key: 'partyName', width: 30 },
+          { header: 'Count', key: 'count', width: 10 },
+          { header: 'Total Gross (INR)', key: 'totalGross', width: 20, numFmt: EXCEL_MONEY },
+          { header: 'Total Net (INR)', key: 'totalNet', width: 20, numFmt: EXCEL_MONEY },
+          { header: 'Paid (INR)', key: 'paid', width: 18, numFmt: EXCEL_MONEY },
+          { header: 'Outstanding (INR)', key: 'outstanding', width: 20, numFmt: EXCEL_MONEY },
+          { header: 'Part Paid', key: 'partPaid', width: 12 },
+          { header: 'Avg Net (INR)', key: 'avgNet', width: 18, numFmt: EXCEL_MONEY },
+        ],
+        rows: [
+          ...rows.map((r) => ({
+            partyName: r.name,
+            count: r.count,
+            totalGross: round2(r.gross),
+            totalNet: round2(r.net),
+            paid: round2(r.paid),
+            outstanding: round2(r.outstanding),
+            partPaid: r.partPaid,
+            avgNet: round2(r.avgNet),
+          })),
+          {
+            partyName: 'Total',
+            count: totals.count,
+            totalGross: round2(totals.gross),
+            totalNet: round2(totals.net),
+            paid: round2(totals.paid),
+            outstanding: round2(totals.outstanding),
+            partPaid: totals.partPaid,
+          },
+        ],
+      },
+    ]);
   };
 
   if (isAuthLoading || (isLoading && canView)) return <ReportSkeleton />;
 
-  if (!canView) {
-    return (
-      <ReportAccessDenied
-        title="Party Analysis"
-        description="Group requisitions by party and compare volumes and values."
-      />
-    );
-  }
+  if (!canView) return <ReportAccessDenied title="Party / Vendor Analysis" />;
+
+  if (failed) return <ReportLoadError title="Party / Vendor Analysis" onRetry={retry} />;
 
   return (
     <div className={`${dailyPageContainerClass} space-y-3`}>
       <ReportHeaderCard
         icon={Users}
         title="Party / Vendor Analysis"
-        description="Group requisitions by party name — count, gross, net, paid and still outstanding."
+        description="Requisitions grouped by party name, by reception date: count, gross, net, paid and still outstanding. Cancelled ones are left out."
         actions={<ExportExcelButton onClick={exportExcel} busy={isExporting} disabled={rows.length === 0} />}
         stats={[
           { label: 'Unique parties', value: rows.length.toLocaleString('en-IN'), hint: topParty ? `Top: ${topParty.name}` : undefined },
-          { label: 'Entries', value: totals.count.toLocaleString('en-IN'), hint: period.label },
+          { label: 'Entries', value: totals.count.toLocaleString('en-IN'), hint: department.label ? `${period.label} · ${department.label}` : period.label },
           { label: 'Net amount', value: inrWhole(totals.net), hint: `Gross ${inrWhole(totals.gross)}` },
           {
             label: 'Outstanding',
@@ -157,12 +129,12 @@ export default function PartyAnalysisReportPage() {
         ]}
       />
 
-      <ReportPeriodFilter state={period} />
+      <ReportPeriodFilter state={period} department={department} />
 
       <TableCard icon={Users} title="Party Breakdown" description="Largest net amount first; the bar compares each with the largest." descriptionAs="info">
           {rows.length === 0 ? (
             <div className="px-6 py-12 text-center text-sm text-muted-foreground">
-              No entries found for the selected period.
+              No requisitions match this period and department.
             </div>
           ) : (
               <Table className={REPORT_TABLE}>

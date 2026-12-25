@@ -95,6 +95,8 @@ export interface ExpenseReportInput {
   expenses: readonly EnrichedExpense[];
   /** Stands in for "now" when ageing an unreceived request. Injected so tests are stable. */
   today?: Date;
+  /** The period the requests were filtered to, so Monthly Trend knows which months it cut short. */
+  period?: { from?: Date; to?: Date };
   /** What counts as high value, in rupees. */
   highValueThreshold?: number;
   /**
@@ -173,7 +175,7 @@ export function enrichExpenses(
     amount: Number(expense.amount) || 0,
     headOfAccount: expense.headOfAccount || UNATTRIBUTED,
     subHeadOfAccount: expense.subHeadOfAccount || UNATTRIBUTED,
-    partyName: expense.partyName || UNATTRIBUTED,
+    partyName: String(expense.partyName ?? '').trim() || UNATTRIBUTED,
     description: expense.description ?? '',
     remarks: expense.remarks ?? '',
     receptionNo: expense.receptionNo ?? '',
@@ -209,9 +211,10 @@ export function filterExpensesForReport(
   const search = (filters.search ?? '').trim().toLowerCase();
 
   return expenses.filter(expense => {
-    if (from && to) {
+    // Either end may be left open: a start date alone means "from then on".
+    if (from || to) {
       const raised = new Date(expense.createdAt);
-      if (Number.isNaN(raised.getTime()) || raised < from || raised > to) return false;
+      if (Number.isNaN(raised.getTime()) || (from && raised < from) || (to && raised > to)) return false;
     }
     if (filters.departmentId && filters.departmentId !== 'all' && expense.departmentId !== filters.departmentId) {
       return false;
@@ -235,6 +238,45 @@ export function filterExpensesForReport(
 }
 
 /* ── small helpers ───────────────────────────────────────────────────────── */
+
+/** One party however it was typed: capitals and spacing do not make a second one. */
+export const partyKey = (name: string): string => name.replace(/\s+/g, ' ').trim().toUpperCase();
+
+/** The spelling most of these requests use; the first met when two are used equally. */
+function usualSpelling(rows: readonly EnrichedExpense[]): string {
+  const counts = new Map<string, number>();
+  rows.forEach(row => {
+    const name = row.partyName.replace(/\s+/g, ' ').trim();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  });
+  return Array.from(counts).reduce((best, entry) => (entry[1] > best[1] ? entry : best))[0];
+}
+
+/**
+ * Monthly Trend's change on the month before: only the days both months cover are compared. A month
+ * still running on the 10th is set against the first ten days of the last one, or every month would
+ * open with a fall that is not there. A period starting or ending mid-month cuts a month the same way.
+ */
+function changeOnMonth(
+  current: { key: string; rows: readonly EnrichedExpense[] },
+  previous: { key: string; rows: readonly EnrichedExpense[] },
+  period: { from?: Date; to: Date },
+): number | null {
+  const keyOf = (date: Date) => monthKeyOf(date.toISOString());
+  const lastDayOfMonth = (date: Date) => new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const endOf = (key: string) =>
+    key === keyOf(period.to) && period.to.getDate() < lastDayOfMonth(period.to) ? period.to.getDate() : 31;
+  const startOf = (key: string) => (period.from && key === keyOf(period.from) ? period.from.getDate() : 1);
+  const first = Math.max(startOf(current.key), startOf(previous.key));
+  const last = Math.min(endOf(current.key), endOf(previous.key));
+  const within = (rows: readonly EnrichedExpense[]) =>
+    sum(rows.filter(row => {
+      const day = new Date(row.createdAt).getDate();
+      return day >= first && day <= last;
+    }));
+  const before = within(previous.rows);
+  return before === 0 ? null : ((within(current.rows) - before) / before) * 100;
+}
 
 const sum = (rows: readonly EnrichedExpense[]) => rows.reduce((running, row) => running + row.amount, 0);
 
@@ -584,7 +626,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     id: 'department-summary',
     title: 'Department Summary',
     group: 'Summary',
-    description: 'What each department has spent, how many requests it raised, and its share of the total.',
+    description: 'What each department has raised: how many requests, for how much, and its share of the total.',
     build: ({ expenses }) =>
       groupedSummary(expenses, {
         keyOf: row => row.departmentName,
@@ -598,7 +640,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     id: 'project-summary',
     title: 'Project Summary',
     group: 'Summary',
-    description: 'Spend per project across every department in scope.',
+    description: 'What has been raised per project, across every department in scope.',
     build: ({ expenses }) =>
       groupedSummary(expenses, {
         keyOf: row => row.projectName,
@@ -612,7 +654,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     id: 'head-summary',
     title: 'Head of Account Summary',
     group: 'Breakdown',
-    description: 'Spend rolled up to the head of account — the view the ledger is posted against.',
+    description: 'What has been raised under each head of account, the view the ledger is posted against.',
     build: ({ expenses }) =>
       groupedSummary(expenses, {
         keyOf: row => row.headOfAccount,
@@ -648,22 +690,22 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     id: 'party-summary',
     title: 'Party Ledger Summary',
     group: 'Breakdown',
-    description: 'Spend per party, with the first and last time each was paid.',
+    description: 'What has been raised per party, with the dates of its first and last request.',
     build: ({ expenses }) => {
       const result = groupedSummary(expenses, {
-        keyOf: row => row.partyName,
+        keyOf: row => partyKey(row.partyName),
         columns: [
           { key: 'party', label: 'Party', type: 'text' },
           { key: 'requests', label: 'Requests', type: 'number' },
           { key: 'total', label: 'Total', type: 'currency' },
           { key: 'average', label: 'Average', type: 'currency' },
-          { key: 'first', label: 'First', type: 'date' },
-          { key: 'last', label: 'Last', type: 'date' },
+          { key: 'first', label: 'First raised', type: 'date' },
+          { key: 'last', label: 'Last raised', type: 'date' },
           { key: 'share', label: 'Share', type: 'percent' },
         ],
-        labelsOf: (key, groupRows) => {
+        labelsOf: (_key, groupRows) => {
           const days = groupRows.map(row => dayKeyOf(row.createdAt)).filter(day => day !== 'Undated').sort();
-          return { party: key, first: days[0] ?? '—', last: days[days.length - 1] ?? '—' };
+          return { party: usualSpelling(groupRows), first: days[0] ?? '—', last: days[days.length - 1] ?? '—' };
         },
         withAverage: true,
         emptyMessage: 'No requests in this selection.',
@@ -695,21 +737,25 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     id: 'monthly-trend',
     title: 'Monthly Trend',
     group: 'Trend',
-    description: 'Month by month, with the change on the previous month and a running total.',
-    build: ({ expenses }) => {
+    description:
+      'Month by month, with the change on the month before and a running total. A month not yet over is compared with the same days of the month before.',
+    build: ({ expenses, today, period }) => {
+      const now = today ?? new Date();
+      const cover = { from: period?.from, to: period?.to && period.to < now ? period.to : now };
       const grouped = groupBy(expenses, row => monthKeyOf(row.createdAt));
       const months = Array.from(grouped.keys()).sort();
       let running = 0;
-      let previous: number | null = null;
+      let previous: { key: string; rows: EnrichedExpense[] } | null = null;
 
       const rows: ExpenseReportRow[] = months.map(month => {
         const monthRows = grouped.get(month) ?? [];
         const total = sum(monthRows);
         running += total;
+        const current = { key: month, rows: monthRows };
         // No previous month means no change to report — 0% would read as "flat", which is a
-        // different and wrong claim.
-        const change = previous === null || previous === 0 ? null : ((total - previous) / previous) * 100;
-        previous = total;
+        // different and wrong claim. Nor has "Undated" one: it is not a month.
+        const change = previous && month !== 'Undated' ? changeOnMonth(current, previous, cover) : null;
+        previous = current;
         return { month, requests: monthRows.length, total, change, cumulative: running };
       });
 
@@ -798,7 +844,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     id: 'head-department-matrix',
     title: 'Head × Department',
     group: 'Trend',
-    description: 'Which department is spending against which head of account.',
+    description: 'Which department is raising requests under which head of account.',
     build: ({ expenses }) =>
       crossTab(expenses, {
         rowKeyOf: row => row.headOfAccount,
@@ -943,7 +989,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
           { label: 'Flagged', value: `${flagged.length} of ${expenses.length}` },
           { label: 'Flagged value', value: money(flaggedTotal) },
           {
-            label: 'Share of spend',
+            label: 'Share of value',
             value: grandTotal ? `${((flaggedTotal / grandTotal) * 100).toFixed(1)}%` : '—',
           },
         ],
@@ -960,7 +1006,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
     build: ({ expenses }) => {
       const grouped = groupBy(
         expenses,
-        row => [row.projectId, row.partyName.trim().toLowerCase(), row.amount.toFixed(2), dayKeyOf(row.createdAt)].join('|'),
+        row => [row.projectId, partyKey(row.partyName), row.amount.toFixed(2), dayKeyOf(row.createdAt)].join('|'),
       );
       const suspects = Array.from(grouped.values()).filter(group => group.length > 1);
 
@@ -1113,7 +1159,7 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
       const stages = PAYMENT_STAGES.filter(entry => lines.some(line => line.progress.stage === entry.stage));
       const stageColumns: ExpenseReportColumn[] = stages.map(entry => ({
         key: `stage:${entry.stage}`,
-        // "Paid" already heads the money column, and an export keys its cells by heading.
+        // "Paid" already heads the money column.
         label: entry.stage === 'paid' ? 'Paid in full' : entry.label,
         type: 'number' as const,
       }));
@@ -1208,7 +1254,75 @@ export const EXPENSE_REPORTS: ExpenseReportDefinition[] = [
 export const expenseReportById = (id: string): ExpenseReportDefinition | undefined =>
   EXPENSE_REPORTS.find(report => report.id === id);
 
-/** Formats a cell for display and for export, so a figure reads the same in both. */
+/* ── a report as a worksheet ─────────────────────────────────────────────── */
+
+export interface ReportSheet {
+  columns: Array<{ header: string; key: string; width: number; numFmt?: string }>;
+  rows: Array<Record<string, string | number | Date | null>>;
+}
+
+/** Two decimals and a thousands mark; the ₹ goes in the heading, where it does not make the figure text. */
+export const MONEY_NUMBER_FORMAT = '#,##0.00';
+
+const SHEET_FORMATS: Partial<Record<ExpenseReportColumnType, string>> = {
+  currency: MONEY_NUMBER_FORMAT,
+  number: '#,##0',
+  percent: '0.0%',
+  date: 'dd mmm yyyy',
+  month: 'mmm yyyy',
+};
+
+/** A day or month as Excel keeps one, with no time zone. Null when the text is not a date. */
+function sheetDate(value: string): Date | null {
+  const key = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(value);
+  if (key) {
+    const [year, month, day] = [Number(key[1]), Number(key[2]), Number(key[3] ?? 1)];
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
+  }
+  const date = /^\d{4}-\d{2}-\d{2}T/.test(value) ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
+    : null;
+}
+
+function sheetValue(value: ExpenseReportCell | undefined, type: ExpenseReportColumnType): string | number | Date | null {
+  if (value === null || value === undefined || value === '' || value === '—') return null;
+  if (type === 'date' || type === 'month') return sheetDate(String(value)) ?? String(value);
+  if (type === 'text') return value;
+  const figure = Number(value);
+  if (!Number.isFinite(figure)) return String(value);
+  // Excel shows 0.333 as 33.3%, so a share is written as the fraction it is.
+  if (type === 'percent') return Math.round(figure * 100) / 10000;
+  return type === 'currency' ? round2(figure) : figure;
+}
+
+/**
+ * A report as a worksheet: money, counts, shares and dates as values Excel can add up and sort,
+ * formatted to read as they do on screen, with the total row last.
+ */
+export function reportSheet(result: Pick<ExpenseReportResult, 'columns' | 'rows' | 'total'>): ReportSheet {
+  const lines = result.total ? [...result.rows, result.total] : result.rows;
+  const rows = lines.map(line =>
+    Object.fromEntries(result.columns.map(column => [column.key, sheetValue(line[column.key], column.type ?? 'text')])),
+  );
+  return {
+    columns: result.columns.map(column => {
+      const type = column.type ?? 'text';
+      const header = type === 'currency' ? `${column.label} (₹)` : column.label;
+      const longest = type === 'text' ? Math.max(0, ...rows.map(row => String(row[column.key] ?? '').length)) : 0;
+      return {
+        header,
+        key: column.key,
+        width: Math.min(48, Math.max(12, header.length + 4, longest + 2)),
+        ...(SHEET_FORMATS[type] ? { numFmt: SHEET_FORMATS[type] } : {}),
+      };
+    }),
+    rows,
+  };
+}
+
+/** Formats a cell for the screen. An export writes the value itself: see `reportSheet`. */
 export function formatReportCell(value: ExpenseReportCell, type: ExpenseReportColumnType = 'text'): string {
   if (value === null || value === undefined || value === '') return type === 'text' ? '' : '—';
   if (type === 'currency') return money(Number(value));

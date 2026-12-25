@@ -866,12 +866,97 @@
   height: 15px;
 }
 
+/* Where the floating bottom navigation shows (below Tailwind's `lg`), the bar stops above it and its
+   raised button: the same height the navigation keeps free at the end of a page (`.fbn-spacer`). */
+@media (max-width: 1023.98px) {
+  .bar {
+    bottom: calc(var(--fbn-h, 60px) + 48px + env(safe-area-inset-bottom, 0px));
+    transition: bottom 0.3s ease;
+  }
+
+  /* The navigation steps aside while the page scrolls down or the keyboard is up: the bar takes its
+     place, and goes back up with it. */
+  :global(body:has(.fbn[data-hidden='true'])) .bar {
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Two short lines and Save, so the lifted bar leaves the fields most of a phone's screen. */
 @media (max-width: 620px) {
-  .barSep {
+  .bar {
+    gap: 6px 16px;
+    padding: 10px 12px;
+    border-radius: 16px;
+  }
+
+  .barSep,
+  .barSpacer {
     display: none;
+  }
+
+  .figureLabel {
+    font-size: 9.5px;
+  }
+
+  .figureValue,
+  .figureBig .figureValue {
+    font-size: 14px;
+  }
+
+  .barMsg {
+    flex: 1 1 100%;
   }
 
   .save {
     width: 100%;
+  }
+}
+
+/*
+ * Chrome before 111 (the Windows 7 PCs stop at 109) has no color-mix(). A fallback line above each
+ * use would not help: with a var() inside, the browser accepts the line and only then blanks it. So
+ * those browsers get plain accents and the theme's own tints here instead.
+ */
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .scope .control {
+    border-left-color: var(--b);
+  }
+
+  .scope .control:hover:not(:disabled),
+  .scope .toggle:hover:not(:disabled) {
+    border-color: var(--b);
+  }
+
+  .scope .control:focus,
+  .scope .control:focus-visible,
+  .scope .control[data-state='open'],
+  .scope .toggle:focus-visible {
+    box-shadow: 0 0 0 2px var(--b);
+  }
+
+  .scope .control.set,
+  .scope .autoFixed {
+    background: var(--xr-soft);
+  }
+
+  .scope .subAccent,
+  .boxTitle,
+  .boxResult {
+    color: var(--b);
+  }
+
+  .toggleDot {
+    background: var(--xr-soft);
+  }
+
+  .box {
+    border-color: var(--xr-line) var(--xr-line) var(--xr-line) var(--b);
+    background: var(--xr-soft);
+  }
+
+  .chip {
+    border-color: var(--xr-line);
+    background: var(--xr-soft);
+    color: var(--b);
   }
 }

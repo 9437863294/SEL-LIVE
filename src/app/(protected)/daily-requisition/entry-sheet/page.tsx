@@ -120,14 +120,15 @@ import {
   query,
   where,
   orderBy,
-  writeBatch,
+  type DocumentReference,
 } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { format, parseISO, isSameDay } from 'date-fns';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import ViewDailyRequisitionDialog from '@/components/daily-requisition/ViewDailyRequisitionDialog';
-import { readDailyRequisitionWorkflowSteps } from '@/components/daily-requisition/nav';
-import { holdForCreate } from '@/lib/daily-requisition-flow';
+import { readDailyRequisitionWorkflowSteps, useDailyRequisitionWorkflowSteps } from '@/components/daily-requisition/nav';
+import { arrivalNotices, figuresMoved, heldStep, holdForCreate, noticeRequisition, placeSteps } from '@/lib/daily-requisition-flow';
+import { sendPaymentNotices } from '@/lib/payment-notices';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -156,7 +157,13 @@ import {
   voucherHref,
 } from '@/lib/requisition-progress';
 import { checklistPrintHref } from '@/lib/checklist-print-batch';
-import { ReceiveMultiplePanel, carriedBankDetails, carriedStatutory } from '@/components/daily-requisition/receive-multiple';
+import {
+  ReceiveMultiplePanel,
+  carriedBankDetails,
+  carriedStatutory,
+  entriesAlreadyOnSheet,
+} from '@/components/daily-requisition/receive-multiple';
+import { receiveProblem, requestsToReceive, unlinkedEntries, type ReceiveProblem } from '@/lib/daily-requisition-receive';
 import { maskedAccount, storedBankOf } from '@/lib/expenses-bank';
 import { FORM_LABEL } from '@/components/expenses/statutory-section';
 import { useForm } from 'react-hook-form';
@@ -174,6 +181,7 @@ import {
   describeDateWindow,
   fieldLabel,
   isHighValue,
+  netChangeCheck,
   receivedRuleBlock,
   resolveDatePreset,
   resolveDateWindow,
@@ -232,6 +240,9 @@ function Money({ value, dashWhenZero = false, tone }: { value: number; dashWhenZ
 /** The stage tabs, in workflow order: the stages `requisitionProgress` reads entries as. */
 const STAGES = REQUISITION_STAGES;
 const stageLabel = (stage: string) => STAGES.find((entry) => entry.stage === stage)?.label ?? stage;
+/** The tab for what an approval step of the workflow holds, whichever stage its status is at. */
+const HELD_TAB = 'held';
+const tabOf = (entry: EnrichedDailyRequisitionEntry): string => (entry.heldStepName ? HELD_TAB : requisitionProgress(entry).stage);
 
 /** More filters › Payment. */
 type PaymentFilter = '' | 'due' | 'paid';
@@ -307,6 +318,26 @@ const isLockedError = (error: unknown) => Boolean((error as { locked?: boolean }
 /** A Data Control rule refused the change (e.g. no edits once received). */
 const ruleError = (message: string) => Object.assign(new Error(message), { rule: true });
 const isRuleError = (error: unknown) => Boolean((error as { rule?: boolean } | null)?.rule);
+/** The amounts change what was verified, which has to be said before it is saved. */
+const askFirst = (message: string) => Object.assign(new Error(message), { askFirst: true });
+const isAskFirst = (error: unknown): error is Error => Boolean((error as { askFirst?: boolean } | null)?.askFirst);
+/** The expense request can no longer be received as the form shows it; `now` is the request as it stands. */
+const requestError = (problem: ReceiveProblem, now: ExpenseRequest | null) =>
+  Object.assign(new Error(problem.kind), { requestProblem: problem, requestNow: now });
+const requestErrorOf = (error: unknown) =>
+  error && typeof error === 'object' && 'requestProblem' in error
+    ? (error as { requestProblem: ReceiveProblem; requestNow: ExpenseRequest | null })
+    : null;
+
+/** What an expense request fills into Add New Entry: with GST & TDS captured on it, gross is its taxable value and net what is payable. */
+const formValuesOf = (request: ExpenseRequest) => ({
+  description: request.description || '',
+  partyName: request.partyName || '',
+  projectId: request.projectId || '',
+  departmentId: request.departmentId || '',
+  grossAmount: String(request.statutory?.taxableAmount ?? request.amount ?? ''),
+  netAmount: String(request.statutory?.netPayable ?? request.amount ?? ''),
+});
 
 /** The fields the edit form owns, in comparable form: the date as a day, amounts to the paisa. */
 const editableFields = (source: {
@@ -370,6 +401,8 @@ type EnrichedDailyRequisitionEntry = DailyRequisitionEntry & {
   verifiedAtText?: string;
   paidAtText?: string;
   documentStatusUpdatedAtText?: string;
+  /** The approval step of the workflow holding it, by name. */
+  heldStepName?: string;
 };
 
 const formSchema = z.object({
@@ -390,7 +423,7 @@ function EntrySheetPageComponent() {
   const { toast } = useToast();
   const { user } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
-  const { log } = useActivityLogger(ACTIVITY_MODULES.DAILY_REQUISITION);
+  const { log, entry: logEntry } = useActivityLogger(ACTIVITY_MODULES.DAILY_REQUISITION);
 
   // Other modules link here as `?q=<receptionNo>`: the sheet opens filtered to that requisition, and
   // a later link to another one (this page staying mounted) replaces the filter.
@@ -398,6 +431,18 @@ function EntrySheetPageComponent() {
   const queryParam = searchParams.get('q');
 
   const [entries, setEntries] = React.useState<EnrichedDailyRequisitionEntry[]>([]);
+  /** The workflow, live: which approval step holds an entry is worked out from it. */
+  const { steps: workflowSteps } = useDailyRequisitionWorkflowSteps();
+  const placedSteps = React.useMemo(() => placeSteps(workflowSteps), [workflowSteps]);
+  /** The entries, each with the approval step holding it: "At Verification", not "At finance". */
+  const rows = React.useMemo(
+    () =>
+      entries.map((entry) => {
+        const heldStepName = heldStep(placedSteps, entry)?.step.name;
+        return heldStepName ? { ...entry, heldStepName } : entry;
+      }),
+    [entries, placedSteps],
+  );
   const [sortKey, setSortKey] = React.useState<SortKey>('createdAt');
   const [sortDirection, setSortDirection] = React.useState<'asc' | 'desc'>('desc');
   const [filterText, setFilterText] = React.useState(() => queryParam ?? '');
@@ -451,6 +496,8 @@ function EntrySheetPageComponent() {
   const [addMode, setAddMode] = React.useState<'single' | 'multiple'>('single');
   const [isEditDialogOpen, setIsEditDialogOpen] = React.useState(false);
   const [editingEntry, setEditingEntry] = React.useState<EnrichedDailyRequisitionEntry | null>(null);
+  /** An edit waiting on a yes, because it changes amounts that were already verified. */
+  const [verifiedChange, setVerifiedChange] = React.useState<{ data: z.infer<typeof formSchema>; message: string } | null>(null);
 
   const [isImportOpen, setIsImportOpen] = React.useState(false);
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -669,6 +716,8 @@ function EntrySheetPageComponent() {
     }
     setIsLoading(false);
   }, [toast, form]);
+  /** The same with the page left on screen: the skeleton would close the import before it shows its result. */
+  const refreshQuietly = React.useCallback(() => void fetchAllData(true), [fetchAllData]);
 
   React.useEffect(() => {
     if (!isAuthLoading) {
@@ -680,23 +729,27 @@ function EntrySheetPageComponent() {
     }
   }, [isAuthLoading, canViewPage, fetchAllData]);
 
-  const unassignedExpenseRequests = React.useMemo(() => {
-    return expenseRequests.filter((req) => !req.receptionNo);
-  }, [expenseRequests]);
-  
+  // Not received, and with no entry of their number on the sheet already: an imported or hand-typed
+  // entry leaves its request unlinked, and receiving that request would put the bill up twice.
+  const unassignedExpenseRequests = React.useMemo(() => requestsToReceive(expenseRequests, entries), [expenseRequests, entries]);
+  /** How many requests that last rule keeps out of the list, to say so where they are looked for. */
+  const requestsOnSheet = React.useMemo(() => {
+    const onSheet = unlinkedEntries(expenseRequests, entries);
+    return expenseRequests.filter((req) => !String(req.receptionNo ?? '').trim() && onSheet.has(String(req.requestNo ?? '').trim())).length;
+  }, [expenseRequests, entries]);
+
+  /**
+   * The entry being added, across attempts: its document and the files already uploaded for it. A
+   * save tried again after a dropped connection finds the entry if the first try did reach the
+   * server, instead of writing a second one, and uploads nothing twice.
+   */
+  const draftEntry = React.useRef<{ ref: DocumentReference; files: Map<File, Attachment> } | null>(null);
+
   /** Picking a request fills in its details (marked AUTO until changed); clearing it only unlinks it. */
   const handleDepNoSelect = (value: string) => {
     const selectedRequest = unassignedExpenseRequests.find((req) => req.requestNo === value);
     if (selectedRequest) {
-      const filled = {
-        description: selectedRequest.description || '',
-        partyName: selectedRequest.partyName || '',
-        projectId: selectedRequest.projectId || '',
-        departmentId: selectedRequest.departmentId || '',
-        // With GST & TDS captured on the request, gross is its taxable value and net what is payable.
-        grossAmount: String(selectedRequest.statutory?.taxableAmount ?? selectedRequest.amount ?? ''),
-        netAmount: String(selectedRequest.statutory?.netPayable ?? selectedRequest.amount ?? ''),
-      };
+      const filled = formValuesOf(selectedRequest);
       form.reset({ ...form.getValues(), depNo: selectedRequest.requestNo, ...filled });
       setAutoFilled(new Set(Object.entries(filled).filter(([, text]) => text.trim() !== '').map(([key]) => key)));
     } else {
@@ -742,6 +795,7 @@ function EntrySheetPageComponent() {
       netAmount: '',
     });
     setSelectedFiles([]);
+    draftEntry.current = null;
     setAttachmentError(null);
     setAutoFilled(new Set());
     setMultiPreview(null);
@@ -769,114 +823,181 @@ function EntrySheetPageComponent() {
     });
   };
 
+  /**
+   * The chosen request was received, removed or edited while the form was open. An edited one is put
+   * back into the form — only the fields still marked AUTO, never what was typed over — to be looked
+   * at and saved again.
+   */
+  const showRequestProblem = (chosen: ExpenseRequest, problem: ReceiveProblem, now: ExpenseRequest | null) => {
+    if (problem.kind === 'changed' && now) {
+      setExpenseRequests((current) => current.map((req) => (req.id === now.id ? now : req)));
+      const filled = formValuesOf(now);
+      for (const key of Object.keys(filled) as Array<keyof typeof filled>) {
+        if (autoFilled.has(key)) form.setValue(key, filled[key], { shouldDirty: true });
+      }
+      toast({
+        title: `${chosen.requestNo} has changed`,
+        description: `Its ${problem.fields.join(', ')} ${problem.fields.length === 1 ? 'was' : 'were'} edited while this form was open. The form now shows the new details — check them and save again.`,
+        variant: 'destructive',
+      });
+      return;
+    }
+    toast({
+      title: problem.kind === 'received' ? 'Already received' : 'Request not found',
+      description:
+        problem.kind === 'received'
+          ? `${chosen.requestNo} was received as ${problem.receptionNo} while this form was open.`
+          : `${chosen.requestNo} no longer exists. Nothing was saved.`,
+      variant: 'destructive',
+    });
+    // Its number is cleared too, or saving again would add an entry that no request is linked to.
+    form.setValue('depNo', '');
+    setAutoFilled(new Set());
+    void fetchAllData(true);
+  };
+
   /** Saves the entry; `keepOpen` ("Save & add another") leaves the dialog open on a fresh form, same date. */
   const handleAddEntry = async (data: z.infer<typeof formSchema>, keepOpen = false) => {
     if (!user) {
       toast({ title: 'Authentication Error', description: 'User not found.', variant: 'destructive' });
       return;
     }
-    if (!passesEntryRules(form, data, { mode: 'add', attachmentCount: selectedFiles.length })) return;
-    setIsSaving(true);
-    const configRef = doc(db, 'serialNumberConfigs', 'daily-requisition');
+    const billGst = expenseRequests.find((req) => req.requestNo === data.depNo)?.statutory?.gstAmount;
+    if (!passesEntryRules(form, data, { mode: 'add', attachmentCount: selectedFiles.length, gst: billGst })) return;
     // Only a request not yet received can be picked — never another copy of the number already linked.
     const selectedExpenseRequest = unassignedExpenseRequests.find((req) => req.requestNo === data.depNo);
-
-    /** The request as it stands now, for the bank details it carries — not as the list loaded it. */
-    let freshRequest: { bankDetails?: unknown } | undefined;
+    if (data.depNo.trim() && !selectedExpenseRequest) {
+      // Received since it was picked, and the list has refreshed: saved now, it would be a second entry.
+      toast({
+        title: 'Pick the request again',
+        description: `${data.depNo} is no longer waiting to be received. Nothing was saved.`,
+        variant: 'destructive',
+      });
+      form.setValue('depNo', '');
+      setAutoFilled(new Set());
+      return;
+    }
+    setIsSaving(true);
+    const configRef = doc(db, 'serialNumberConfigs', 'daily-requisition');
 
     try {
-      if (selectedExpenseRequest) {
-        // Re-read before a number is allocated: someone may have received it since the page loaded.
-        const fresh = await getDoc(doc(db, 'expenseRequests', selectedExpenseRequest.id));
-        freshRequest = fresh.exists() ? fresh.data() : undefined;
-        const receivedAs = fresh.exists() ? String(fresh.data().receptionNo ?? '').trim() : '';
-        if (receivedAs) {
-          toast({
-            title: 'Already received',
-            description: `${selectedExpenseRequest.requestNo} was received as ${receivedAs} while this form was open.`,
-            variant: 'destructive',
-          });
-          fetchAllData();
-          return;
-        }
+      // The same number already on the sheet, by the server's copy: received by hand or imported.
+      const onSheet = data.depNo ? (await entriesAlreadyOnSheet([data.depNo])).get(data.depNo.trim()) : undefined;
+      if (onSheet !== undefined) {
+        toast({
+          title: 'Already on the sheet',
+          description: `${data.depNo} is already entered as ${onSheet || 'another entry'}. Nothing was saved.`,
+          variant: 'destructive',
+        });
+        void fetchAllData(true);
+        return;
       }
 
-      let generatedReceptionNo = '';
+      // The files first: an upload that fails then leaves no reception number spent and no request
+      // half received. Each goes under the entry's own id with its place in the list, so two files
+      // of one name are both kept.
+      const draft = (draftEntry.current ??= { ref: doc(collection(db, 'dailyRequisitions')), files: new Map() });
+      const attachments: Attachment[] = [];
+      for (const file of selectedFiles) {
+        let uploaded = draft.files.get(file);
+        if (!uploaded) {
+          const storageRef = ref(storage, `daily-requisitions/${draft.ref.id}/${draft.files.size + 1}-${file.name}`);
+          await uploadBytes(storageRef, file);
+          uploaded = { name: file.name, url: await getDownloadURL(storageRef) };
+          draft.files.set(file, uploaded);
+        }
+        attachments.push(uploaded);
+      }
 
-      await runTransaction(db, async (transaction) => {
+      const workflowSteps = await readDailyRequisitionWorkflowSteps();
+      const requestRef = selectedExpenseRequest ? doc(db, 'expenseRequests', selectedExpenseRequest.id) : null;
+
+      // One transaction re-reads the counter and the request, numbers the entry, creates it and links
+      // the request: two people receiving one request cannot both succeed, and a failure saves nothing.
+      const { receptionNo: savedAs, created } = await runTransaction(db, async (transaction) => {
         const configDoc = await transaction.get(configRef);
+        const existing = await transaction.get(draft.ref);
+        const requestSnap = requestRef ? await transaction.get(requestRef) : null;
+
+        // An earlier try did reach the server, though this browser never heard back.
+        if (existing.exists()) return { receptionNo: String(existing.data().receptionNo ?? ''), created: null };
         if (!configDoc.exists()) {
           throw new Error('Daily Requisition has no serial number configuration. Set one under Settings first.');
         }
+        let request: ExpenseRequest | null = null;
+        if (selectedExpenseRequest && requestSnap) {
+          request = requestSnap.exists() ? { ...(requestSnap.data() as ExpenseRequest), id: requestSnap.id } : null;
+          const problem = receiveProblem(selectedExpenseRequest, request);
+          if (problem) throw requestError(problem, request);
+        }
+
         // The same allocator the import and the multi-receive use: one definition of the format, and
         // a missing or non-numeric startingIndex falls back to 1 instead of writing NaN to the
         // counter — which would hand every entry after it a Reception No reading "…NaN".
         const { receptionNos, update } = allocateReceptionNos(configDoc.data() as SerialNumberConfig, 1);
-        generatedReceptionNo = receptionNos[0];
+        const receptionNo = receptionNos[0];
+        const now = Timestamp.now();
+        const newEntry = {
+          receptionNo,
+          depNo: data.depNo,
+          date: Timestamp.fromDate(data.date),
+          projectId: data.projectId,
+          departmentId: data.departmentId,
+          description: data.description,
+          partyName: data.partyName,
+          grossAmount: round2(parseFloat(data.grossAmount) || 0),
+          netAmount: round2(parseFloat(data.netAmount) || 0),
+          createdAt: now,
+          status: 'Pending' as const,
+          documentStatus: attachments.length ? ('Uploaded' as const) : ('Pending' as const),
+          ...(attachments.length ? { documentStatusUpdatedAt: now, documentStatusUpdatedById: user.id } : {}),
+          attachments,
+          // GST & TDS captured on the expense request travel with it, so verification starts filled in.
+          // Gross and net stay as entered on this form (verification flags any mismatch).
+          ...(request ? carriedStatutory(request) : {}),
+          // …and so does the account it is paid into, for verification to check.
+          ...(request ? carriedBankDetails(request) : {}),
+        };
         transaction.update(configRef, update);
+        // Verification steps before Finance: it starts at the first that names someone for it.
+        const placedEntry = { ...newEntry, ...holdForCreate(workflowSteps, newEntry, now) };
+        transaction.set(draft.ref, placedEntry);
+        if (requestRef) {
+          transaction.update(requestRef, { receptionNo, receptionDate: format(data.date, 'yyyy-MM-dd') });
+        }
+        const logRow = logEntry(
+          'Create Daily Requisition',
+          {
+            receptionNo,
+            depNo: data.depNo || null,
+            partyName: data.partyName ?? '',
+            amount: newEntry.netAmount,
+            attachments: attachments.map((file) => file.name),
+          },
+          { recordId: draft.ref.id, recordRef: receptionNo },
+        );
+        if (logRow) transaction.set(doc(collection(db, 'userLogs')), logRow);
+        return { receptionNo, created: { ...placedEntry, id: draft.ref.id } };
       });
-
-      const attachmentUrls: Attachment[] = [];
-      for (const file of selectedFiles) {
-        const storagePath = `daily-requisitions/${generatedReceptionNo}/${file.name}`;
-        const storageRef = ref(storage, storagePath);
-        await uploadBytes(storageRef, file);
-        const downloadURL = await getDownloadURL(storageRef);
-        attachmentUrls.push({ name: file.name, url: downloadURL });
+      draftEntry.current = null;
+      if (created) {
+        void sendPaymentNotices(
+          [{ event: 'received', requisition: noticeRequisition(created) }, ...arrivalNotices(workflowSteps, null, created)],
+          { id: user.id, name: user.name || user.email || '' },
+        );
       }
 
-      const newEntryData = {
-        receptionNo: generatedReceptionNo,
-        depNo: data.depNo,
-        date: Timestamp.fromDate(data.date),
-        projectId: data.projectId,
-        departmentId: data.departmentId,
-        description: data.description,
-        partyName: data.partyName,
-        grossAmount: parseFloat(data.grossAmount) || 0,
-        netAmount: parseFloat(data.netAmount) || 0,
-        createdAt: Timestamp.now(),
-        status: 'Pending' as const,
-        attachments: attachmentUrls,
-        // GST & TDS captured on the expense request travel with it, so verification starts filled in.
-        // Gross and net stay as entered on this form (verification flags any mismatch).
-        ...(selectedExpenseRequest ? carriedStatutory(selectedExpenseRequest) : {}),
-        // …and so does the account it is paid into, for verification to check.
-        ...(selectedExpenseRequest ? carriedBankDetails(freshRequest ?? selectedExpenseRequest) : {}),
-      };
-      // Verification steps before Finance: it starts at the first that names someone for it.
-      Object.assign(newEntryData, holdForCreate(await readDailyRequisitionWorkflowSteps(), newEntryData, Timestamp.now()));
-
-      const newEntryRef = doc(collection(db, 'dailyRequisitions'));
-      const batch = writeBatch(db);
-      batch.set(newEntryRef, newEntryData);
-
-      if (selectedExpenseRequest) {
-        const expenseRef = doc(db, 'expenseRequests', selectedExpenseRequest.id);
-        batch.update(expenseRef, {
-          receptionNo: generatedReceptionNo,
-          receptionDate: format(data.date, 'yyyy-MM-dd'),
-        });
-      }
-
-      await batch.commit();
-
-      await log(
-        'Create Daily Requisition',
-        {
-          receptionNo: generatedReceptionNo,
-          depNo: data.depNo || null,
-          partyName: data.partyName ?? '',
-          amount: parseFloat(data.netAmount) || 0,
-          attachments: selectedFiles.map((file) => file.name),
-        },
-        { recordId: newEntryRef.id, recordRef: generatedReceptionNo },
+      toast(
+        !created
+          ? {
+              title: 'Already saved',
+              description: `The earlier try had gone through: the entry is on the sheet as ${savedAs}. Check its details there.`,
+            }
+          : {
+              title: 'Entry added',
+              description: `${savedAs}${data.partyName ? ` · ${data.partyName}` : ''} · ${formatCurrency(data.netAmount || data.grossAmount)}`,
+            },
       );
-
-      toast({
-        title: 'Entry added',
-        description: `${generatedReceptionNo}${data.partyName ? ` · ${data.partyName}` : ''} · ${formatCurrency(data.netAmount || data.grossAmount)}`,
-      });
       if (!keepOpen) setIsAddDialogOpen(false);
       // The next one starts empty — on the same reception date when adding several in a row. The
       // Reception No is blank until the quiet reload below brings the next one.
@@ -896,7 +1017,12 @@ function EntrySheetPageComponent() {
       setAttachmentError(null);
       void fetchAllData(true);
     } catch (error: any) {
-      console.error('Error in transaction:', error);
+      const refused = requestErrorOf(error);
+      if (refused && selectedExpenseRequest) {
+        showRequestProblem(selectedExpenseRequest, refused.requestProblem, refused.requestNow);
+        return;
+      }
+      console.error('Could not save the entry:', error);
       toast({
         title: 'Save Failed',
         description: error.message || 'An error occurred while saving the entry.',
@@ -927,7 +1053,24 @@ function EntrySheetPageComponent() {
   const lockedFieldsMessage = (keys: string[]) =>
     `The ${keys.map((key) => LOCKED_FIELD_LABELS[key] ?? key).join(', ')} of a paid requisition cannot be changed — only its description.`;
 
-  const handleUpdateEntry = async (data: z.infer<typeof formSchema>) => {
+  /**
+   * What to say before saving amounts changed after they were verified; '' when nothing needs saying.
+   * Data Control may ask for more than a warning (back to review), but the Firestore rules keep the
+   * Entry Sheet to an entry's own fields: its status is GST & TDS Verification's to change.
+   */
+  const verifiedChangeWarning = (
+    before: Parameters<typeof netChangeCheck>[0],
+    after: Parameters<typeof netChangeCheck>[1],
+  ): string => {
+    if (dataControl.netChangeAfterVerified === 'allow') return '';
+    const check = netChangeCheck(before, after, { netChangeAfterVerified: 'warn' });
+    if (check.action !== 'warn') return '';
+    return before.status === 'Verified'
+      ? `${check.message} To have them checked again, return it on the GST & TDS Verification page once this is saved.`
+      : check.message;
+  };
+
+  const handleUpdateEntry = async (data: z.infer<typeof formSchema>, confirmed = false) => {
     if (!editingEntry) return;
     const entry = editingEntry;
     const statusBlock = receivedRuleBlock(entry.status, dataControl, 'edit');
@@ -941,6 +1084,7 @@ function EntrySheetPageComponent() {
       !passesEntryRules(editForm, data, {
         mode: 'edit',
         originalReceptionDate: entryDateKey,
+        gst: (entry.igstAmount || 0) + (entry.cgstAmount || 0) + (entry.sgstAmount || 0),
         // A paid entry's figures are read-only on the form, so they can never be made to comply.
         lockedKeys: paymentLocked ? ['receptionDate', 'partyName', 'projectId', 'departmentId', 'grossAmount', 'netAmount'] : [],
       })
@@ -967,21 +1111,38 @@ function EntrySheetPageComponent() {
       return;
     }
 
+    const amounts = {
+      ...(changed.includes('grossAmount') ? { grossAmount: next.grossAmount } : {}),
+      ...(changed.includes('netAmount') ? { netAmount: next.netAmount } : {}),
+    };
+    const amountsChanged = Object.keys(amounts).length > 0;
+    const warning = verifiedChangeWarning(entry, amounts);
+    if (warning && !confirmed) {
+      setVerifiedChange({ data, message: warning });
+      return;
+    }
+
     setIsSaving(true);
     try {
       const entryRef = doc(db, 'dailyRequisitions', entry.id);
       // The linked expense request carries the reception date, so a date change follows it there.
       const expenseRefs = changed.includes('date') ? await linkedExpenseRefs(entry) : [];
-      await runTransaction(db, async (transaction) => {
+      const { arrivals, afterVerified } = await runTransaction(db, async (transaction) => {
         const snap = await transaction.get(entryRef);
         if (!snap.exists()) throw new Error('This entry no longer exists.');
+        const current = snap.data() as DailyRequisitionEntry;
         // Re-checked here: a voucher may have paid it while the dialog was open.
-        if (isPaymentLocked(snap.data() as DailyRequisitionEntry) && lockedChanges.length) {
+        if (isPaymentLocked(current) && lockedChanges.length) {
           throw lockedError(lockedFieldsMessage(lockedChanges));
         }
         // And the status rule: it may have been received while the dialog was open.
-        const nowBlocked = receivedRuleBlock((snap.data() as DailyRequisitionEntry).status, dataControl, 'edit');
+        const nowBlocked = receivedRuleBlock(current.status, dataControl, 'edit');
         if (nowBlocked) throw ruleError(nowBlocked);
+        // Amounts typed over figures that are no longer there would undo someone else's change unseen.
+        const moved = amountsChanged ? figuresMoved(entry, current) : null;
+        if (moved) throw ruleError(`Nothing was saved: ${moved}. Open the entry again to edit it as it now stands.`);
+        const nowWarning = verifiedChangeWarning(current, amounts);
+        if (nowWarning && !confirmed) throw askFirst(nowWarning);
         const expenseSnaps = await Promise.all(expenseRefs.map((ref) => transaction.get(ref)));
 
         const update: Record<string, unknown> = {};
@@ -994,11 +1155,14 @@ function EntrySheetPageComponent() {
           if (String(expenseSnap.data().receptionNo ?? '').trim() !== String(entry.receptionNo ?? '').trim()) continue;
           transaction.update(expenseSnap.ref, { receptionDate: next.date });
         }
+        // Another project or department can be another person's to work.
+        return { arrivals: arrivalNotices(workflowSteps, current, { ...current, ...update, id: entry.id }), afterVerified: Boolean(nowWarning) };
       });
+      if (user) void sendPaymentNotices(arrivals, { id: user.id, name: user.name || user.email || '' });
 
       await log(
         'Update Daily Requisition',
-        { receptionNo: entry.receptionNo ?? '', changes },
+        { receptionNo: entry.receptionNo ?? '', changes, ...(afterVerified ? { changedAfterVerification: true } : {}) },
         { recordId: entry.id, recordRef: entry.receptionNo ?? '' },
       );
       toast({ title: 'Success', description: 'Entry updated successfully.' });
@@ -1006,6 +1170,10 @@ function EntrySheetPageComponent() {
       setEditingEntry(null);
       fetchAllData();
     } catch (error) {
+      if (isAskFirst(error)) {
+        setVerifiedChange({ data, message: error.message });
+        return;
+      }
       console.error('Error updating entry:', error);
       toast({
         title: isLockedError(error) ? 'Payment recorded' : isRuleError(error) ? 'Editing not allowed' : 'Update Failed',
@@ -1125,7 +1293,7 @@ function EntrySheetPageComponent() {
           return entry[key];
       }
     };
-    const sortedEntries = [...entries];
+    const sortedEntries = [...rows];
     if (sortKey) {
       sortedEntries.sort((a, b) => {
         const valA = valueOf(a, sortKey) as any;
@@ -1206,7 +1374,7 @@ function EntrySheetPageComponent() {
         );
     return matches.filter(inView);
   }, [
-    entries,
+    rows,
     sortKey,
     sortDirection,
     filterText,
@@ -1223,7 +1391,7 @@ function EntrySheetPageComponent() {
 
   /** What the register lists: the scope, at the stage tab's stage. */
   const filteredEntries = React.useMemo(
-    () => (statusFilter ? scopedEntries.filter((entry) => requisitionProgress(entry).stage === statusFilter) : scopedEntries),
+    () => (statusFilter ? scopedEntries.filter((entry) => tabOf(entry) === statusFilter) : scopedEntries),
     [scopedEntries, statusFilter],
   );
 
@@ -1231,11 +1399,21 @@ function EntrySheetPageComponent() {
   const stageCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const entry of scopedEntries) {
-      const { stage } = requisitionProgress(entry);
-      counts.set(stage, (counts.get(stage) ?? 0) + 1);
+      const tab = tabOf(entry);
+      counts.set(tab, (counts.get(tab) ?? 0) + 1);
     }
     return counts;
   }, [scopedEntries]);
+
+  /** The approval steps' tab: named after the step when there is only one. */
+  const approvalSteps = placedSteps.filter((placed) => placed.role === 'verification');
+  const heldLabel = approvalSteps.length === 1 ? `At ${approvalSteps[0].step.name}` : 'At approval steps';
+  const stageTabs = [
+    ...(approvalSteps.length > 0 || statusFilter === HELD_TAB
+      ? [{ value: HELD_TAB, label: heldLabel, tone: 'progress' as const, count: stageCounts.get(HELD_TAB) ?? 0 }]
+      : []),
+    ...STAGES.map(({ stage, label, tone }) => ({ value: stage as string, label, tone, count: stageCounts.get(stage) ?? 0 })),
+  ];
 
   // A narrower filter, or a longer page, must not leave the table on a page that no longer exists.
   React.useEffect(() => {
@@ -1330,7 +1508,7 @@ function EntrySheetPageComponent() {
   };
 
   /** The ticked entries, newest first — whichever page they are on. */
-  const selectedEntries = React.useMemo(() => entries.filter((entry) => selectedIds.has(entry.id)), [entries, selectedIds]);
+  const selectedEntries = React.useMemo(() => rows.filter((entry) => selectedIds.has(entry.id)), [rows, selectedIds]);
 
   /** Opens the checklists of these entries, in this order, in a new tab. */
   const printChecklists = (list: Array<{ id: string }>) => {
@@ -1492,7 +1670,7 @@ function EntrySheetPageComponent() {
   /** Every filter in force, as a chip that removes it. */
   const chips: FilterChip[] = [];
   if (filterText.trim()) chips.push({ key: 'q', label: `Search: “${filterText.trim()}”`, onRemove: () => setFilterText('') });
-  if (statusFilter) chips.push({ key: 'stage', label: `Stage: ${stageLabel(statusFilter)}`, onRemove: () => setStatusFilter('') });
+  if (statusFilter) chips.push({ key: 'stage', label: `Stage: ${statusFilter === HELD_TAB ? heldLabel : stageLabel(statusFilter)}`, onRemove: () => setStatusFilter('') });
   if (rangePreset !== 'all') chips.push({ key: 'period', label: `Period: ${rangeLabel}`, onRemove: () => setRangePreset('all') });
   if (projectFilter) {
     chips.push({ key: 'project', label: `Project: ${projectNameById.get(projectFilter) || projectFilter}`, onRemove: () => setProjectFilter('') });
@@ -1619,7 +1797,7 @@ function EntrySheetPageComponent() {
             total: <Money value={totals.balance} tone="due" />,
           };
         case 'actions':
-          return { ...base, header: <span className="sr-only">Actions</span>, cell: renderActions };
+          return { ...base, align: 'right', pinEnd: true, cell: renderActions };
         default:
           return { ...base, cell: () => null };
       }
@@ -1797,11 +1975,11 @@ function EntrySheetPageComponent() {
             value={statusFilter}
             onChange={setStatusFilter}
             total={scopedEntries.length}
-            stages={STAGES.map(({ stage, label, tone }) => ({ value: stage, label, tone, count: stageCounts.get(stage) ?? 0 }))}
+            stages={stageTabs}
           />
 
           <div className={es.toolbar}>
-            <SearchBox inputRef={searchRef} value={filterText} onChange={setFilterText} placeholder="Search reception no, party, project, amount…" />
+            <SearchBox inputRef={searchRef} value={filterText} onChange={setFilterText} placeholder="Search number, party, project, department…" />
             <FilterSelect
               label="Period"
               value={rangePreset === 'all' ? '' : rangePreset}
@@ -2035,6 +2213,28 @@ function EntrySheetPageComponent() {
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Amounts changed after they were verified: said before it is saved (Data Control). */}
+      <AlertDialog open={verifiedChange !== null} onOpenChange={(open) => { if (!open) setVerifiedChange(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change verified amounts?</AlertDialogTitle>
+            <AlertDialogDescription>{verifiedChange?.message}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep as it was</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const pending = verifiedChange;
+                setVerifiedChange(null);
+                if (pending) void handleUpdateEntry(pending.data, true);
+              }}
+            >
+              Save anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={confirmPrintAll} onOpenChange={setConfirmPrintAll}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -2082,7 +2282,8 @@ function EntrySheetPageComponent() {
               onCancel={() => setIsAddDialogOpen(false)}
               onDone={(refreshOnly) => {
                 if (!refreshOnly) setIsAddDialogOpen(false);
-                fetchAllData();
+                // Quietly when nothing was saved: the dialog stays open on the refreshed list.
+                void fetchAllData(refreshOnly === true);
               }}
             />
           ) : (
@@ -2128,7 +2329,14 @@ function EntrySheetPageComponent() {
                               name="depNo"
                               render={({ field, fieldState }) => (
                                 <FormItem className={item}>
-                                  <LabelRow about={fields.depNo.label} tip={fields.depNo.helpText || 'Choosing a request fills in the details below'}>
+                                  <LabelRow
+                                    about={fields.depNo.label}
+                                    tip={
+                                      requestsOnSheet
+                                        ? `${fields.depNo.helpText || 'Choosing a request fills in the details below'}. ${requestsOnSheet} ${requestsOnSheet === 1 ? 'request is' : 'requests are'} left out: an entry with ${requestsOnSheet === 1 ? 'its' : 'their'} number is already on the sheet.`
+                                        : fields.depNo.helpText || 'Choosing a request fills in the details below'
+                                    }
+                                  >
                                     <FormLabel className={ef.label}>
                                       <LabelText required={dataControl.requireExpenseRequest || fields.depNo.required}>{fields.depNo.label}</LabelText>
                                     </FormLabel>
@@ -2539,7 +2747,7 @@ function EntrySheetPageComponent() {
             </div>
           )}
           <Form {...editForm}>
-            <form onSubmit={editForm.handleSubmit(handleUpdateEntry)}>
+            <form onSubmit={editForm.handleSubmit((data) => handleUpdateEntry(data))}>
               {/* 4 columns: who and where · when, which department, how much · what for */}
               <div className={cn(ENTRY_GRID, 'border-t pt-4')}>
                  {fields.partyName.visible && (<FormField control={editForm.control} name="partyName" render={({ field }) => (<FormItem className="space-y-1.5 sm:col-span-2"><EditLabel about={fields.partyName.label} tip={fields.partyName.helpText}>{fieldLabel(fields.partyName)}</EditLabel><FormControl><Input {...field} readOnly={editLocked} className={cn(editLocked && lockedFieldClass)} /></FormControl><FormMessage className="text-[11px]" /></FormItem>)}/>)}
@@ -2588,7 +2796,7 @@ function EntrySheetPageComponent() {
         departments={departments}
         existing={importExisting}
         expenseRequests={expenseRequests}
-        onImported={fetchAllData}
+        onImported={refreshQuietly}
       />
     </>
   );

@@ -8,10 +8,12 @@ import {
   buildOverview,
   daysBetween,
   describePeriod,
+  documentStatusOf,
   filterRows,
   financialYearStart,
   lastMonths,
   monthEnd,
+  netAboveBill,
   periodRange,
   previousRange,
   rowStage,
@@ -265,4 +267,28 @@ test('possible duplicates: same party and amount within a week', () => {
     { todayKey: TODAY, range: { from: '', to: TODAY } },
   );
   assert.equal(overview.quality.possibleDuplicates, 2);
+});
+
+test('net above the bill: GST on top of the gross is expected, only more than that is flagged', () => {
+  // The browser case: gross is the taxable value, 18% GST on top.
+  assert.equal(netAboveBill({ gross: 100000, net: 118000, gst: 18000, gstKnown: true }), false);
+  assert.equal(netAboveBill({ gross: 100000, net: 125000, gst: 18000, gstKnown: true }), true);
+  assert.equal(netAboveBill({ gross: 100000, net: 100000, gst: 0, gstKnown: true }), false);
+  assert.equal(netAboveBill({ gross: 100000, net: 118000, gst: 0, gstKnown: true }), true, 'recorded as a bill without GST');
+  assert.equal(netAboveBill({ gross: 118000, net: 130000, gst: 18000, gstInclusive: true, gstKnown: true }), true, 'its GST is inside the gross already');
+  assert.equal(netAboveBill({ gross: 100000, net: 118000, gst: 18000, reverseCharge: true, gstKnown: true }), true, 'reverse charge is not paid to the party');
+  // GST not worked out yet: up to the highest slab it may still be GST.
+  assert.equal(netAboveBill({ gross: 100000, net: 118000 }), false);
+  assert.equal(netAboveBill({ gross: 100000, net: 150000 }), true);
+  assert.equal(netAboveBill({ gross: 0, net: 500 }), false, 'no gross recorded: nothing to compare with');
+  const options = { todayKey: TODAY, range: { from: '', to: TODAY } };
+  assert.equal(buildOverview([row({ gross: 100, net: 118 })], options).quality.netAboveBill, 0);
+  assert.equal(buildOverview([row({ netTooHigh: true }), row({ netTooHigh: true, status: 'Paid' })], options).quality.netAboveBill, 1, 'open ones only');
+});
+
+test('documents: an entry saved before the status existed is read from its files', () => {
+  assert.equal(documentStatusOf({ documentStatus: 'Missing', attachments: [{}] }), 'Missing');
+  assert.equal(documentStatusOf({ attachments: [{}] }), 'Uploaded');
+  assert.equal(documentStatusOf({ attachments: [] }), 'Pending');
+  assert.equal(documentStatusOf({}), 'Pending');
 });

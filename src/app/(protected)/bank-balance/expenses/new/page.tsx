@@ -5,10 +5,10 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
-  AlertTriangle, ArrowDown, ArrowLeft, BookOpenCheck, Check, CheckCircle2, FileText, History, Inbox, Info, Link2, ListPlus, Loader2, Plus, Printer, Save,
+  AlertTriangle, ArrowDown, ArrowLeft, BookOpenCheck, Check, CheckCircle2, FileText, History, Inbox, Info, Link2, ListPlus, Loader2, Mail, Plus, Printer, RotateCcw, Save,
   Search, Send, Stamp, Trash2, X,
 } from 'lucide-react';
-import { collection, doc, getDoc, getDocs, query, runTransaction, Timestamp, where, type DocumentReference } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocFromServer, getDocs, query, runTransaction, Timestamp, where, type DocumentReference } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, ref, uploadBytes, type StorageReference } from 'firebase/storage';
 import { differenceInCalendarDays, format } from 'date-fns';
 
@@ -18,7 +18,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { BANK_PAGE, BankAccessDenied, BankPageSkeleton, accountLabel } from '@/components/bank-balance/page-kit';
 import { FileCell, fileSize } from '@/components/bank-balance/entry-grid';
-import { AccountPicker, Tile, tileColours } from '@/components/bank-balance/account-picker';
+import { AccountPicker, LoadFailed, Tile, tileColours } from '@/components/bank-balance/account-picker';
+import { DirectPayeeFields, PayToText } from '@/components/bank-balance/payee-details';
+import { InfoTip } from '@/components/shared/info-tip';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
@@ -28,22 +30,41 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { db } from '@/lib/firebase';
 import { storage } from '@/lib/firebase-storage';
 import { getApplicableCcLimit } from '@/lib/bank-balance-limit';
-import { balanceAt, buildLedger, compactInr, formatDay, formatInr, isCashCredit, lowestAvailableFrom, parseDay } from '@/lib/bank-balance-ledger';
+import { balanceAt, buildLedger, compactInr, formatDay, formatInr, isCashCredit, lowestAvailableFrom, parseDay, spendableFrom } from '@/lib/bank-balance-ledger';
 import { rupeesInWords } from '@/lib/bank-balance-transfer';
 import {
   applyPayments,
   financialYear,
   instrumentKey,
+  instrumentKeyForms,
+  lineAmount,
   modeConfig,
   nextVoucherNo,
   paymentModes,
   requisitionBalance,
+  sameInstrument,
+  voucherTotal as totalOf,
   type BankPaymentVoucher,
   type PaymentModeConfig,
   type RequisitionPaymentRef,
   type VoucherLine,
 } from '@/lib/bank-payments';
+import {
+  directIdentity,
+  directRowProblem,
+  lineIdentity,
+  payeeChanged,
+  reissueLines,
+  reissueState,
+  voucherNotices,
+  type IdentityNames,
+  type NoticeRequisition,
+} from '@/lib/bank-voucher';
+import { EMPTY_BANK, bankErrors, hasBank, storedBankOf, type ExpenseBankDetails } from '@/lib/expenses-bank';
+import { sendPaymentNotices } from '@/lib/payment-notices';
+import { lookupRequisitions, type RequisitionLookupMatch } from '@/lib/requisition-lookup';
 import { voucherHref } from '@/lib/requisition-progress';
+import { commitOnce } from '@/lib/submit-once';
 import type { BankAccount, BankExpense, DailyRequisitionEntry, WorkflowStep } from '@/lib/types';
 import { isHeld } from '@/lib/daily-requisition-flow';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
@@ -55,7 +76,7 @@ type MandatoryFields = Record<MandatoryField, boolean>;
 
 
 /** A requisition that can still be paid (status Received for Payment or Partially Paid). */
-type Payable = DailyRequisitionEntry & { projectName: string; balance: number; dateText: string };
+type Payable = DailyRequisitionEntry & { projectName: string; departmentName: string; balance: number; dateText: string };
 
 type Line = {
   id: string;
@@ -63,25 +84,48 @@ type Line = {
   /** The requisition's Reception No. — or, on a manual row, whatever reference was typed. */
   ref: string;
   partyName: string;
+  /** Picked on a row without a requisition. A linked row's come from its requisition when it is issued. */
+  departmentId?: string;
   projectId?: string;
-  projectName?: string;
+  /** The account to pay into, typed on a row without a requisition. */
+  payTo: ExpenseBankDetails;
+  payToOpen?: boolean;
   description: string;
   amount: string;
   utr: string;
   approvalCopy: File | null;
+  /** The approval already on the voucher this one replaces. */
+  approvalUrl?: string;
   /** Shown under the reference cell after a lookup that found nothing payable. */
   refNote?: string;
+  /** The number is a real requisition's, so this row cannot be paid without it. */
+  refProblem?: boolean;
 };
+
+const DIRECT_OFF = 'No requisition waiting for payment has this number. Payments without a requisition are switched off in Settings › Field Control › Payment options.';
+
+/** Stops an issue with something to read: nothing has been saved. */
+class IssueStopped extends Error {
+  constructor(title: string, message: string) {
+    super(message);
+    this.title = title;
+  }
+  title: string;
+}
+/** Another voucher was issued between the funds being read and this one being saved. */
+class VoucherIssuedMeanwhile extends Error {}
 
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const todayKey = () => format(new Date(), 'yyyy-MM-dd');
-const newLine = (): Line => ({ id: makeId(), ref: '', partyName: '', description: '', amount: '', utr: '', approvalCopy: null });
+const newLine = (): Line => ({ id: makeId(), ref: '', partyName: '', payTo: EMPTY_BANK, description: '', amount: '', utr: '', approvalCopy: null });
+/** The amount as it is saved: whole paise. */
 const amountOf = (line: Line) => {
   const value = Number(line.amount);
-  return Number.isFinite(value) ? value : 0;
+  return Number.isFinite(value) ? lineAmount(value) : 0;
 };
 const norm = (value: string | undefined) => (value || '').trim().toLowerCase();
-const hasContent = (line: Line) => Boolean(line.ref || line.partyName || line.description || line.amount || line.utr || line.approvalCopy);
+const hasContent = (line: Line) =>
+  Boolean(line.ref || line.partyName || line.description || line.amount || line.utr || line.approvalCopy || line.departmentId || line.projectId || hasBank(line.payTo));
 
 const reqDateText = (value: DailyRequisitionEntry['date']) => {
   if (!value) return '—';
@@ -99,8 +143,7 @@ const lineFromPayable = (payable: Payable, id = makeId()): Line => ({
   requisitionId: payable.id,
   ref: payable.receptionNo,
   partyName: payable.partyName || '',
-  projectId: payable.projectId,
-  projectName: payable.projectName,
+  payTo: EMPTY_BANK,
   description: payable.description || '',
   amount: String(payable.balance),
   utr: '',
@@ -113,6 +156,8 @@ const spendable = (account: BankAccount) => (day: Date, figure: number) =>
 
 /** The printable voucher, opened from the success panel. */
 const voucherPrintHref = (voucherId: string) => `/bank-balance/cheques/${encodeURIComponent(voucherId)}/print`;
+/** The covering letter to the bank, listing every payee and account. */
+const voucherLetterHref = (voucherId: string) => `/bank-balance/cheques/${encodeURIComponent(voucherId)}/print/letter`;
 
 /** How many days a requisition has been waiting, or null when its date cannot be read. */
 const waitingDays = (value: DailyRequisitionEntry['date']): number | null => {
@@ -213,8 +258,14 @@ interface IssuedVoucher {
  * number (bankInstrumentNos) in ONE transaction, re-reading each requisition first so two people
  * cannot pay the same balance twice. See src/lib/bank-payments.ts.
  *
+ * Each line's department, project, payee and account to pay into are taken from the requisition as
+ * that transaction reads it, not from the list on screen. A line typed without a requisition is
+ * first looked up in Daily Requisition (src/lib/requisition-lookup.ts): a number that is a real
+ * requisition's is never paid directly, and if it cannot be looked up nothing is issued.
+ *
  * Daily Requisition's "Pay via voucher" opens this page with ?requisitions=<id,id,…>; those
- * requisitions start on the voucher for what is still due.
+ * requisitions start on the voucher for what is still due. The Cheque Register's "Issue again"
+ * opens it with ?reissue=<voucher id>, for a voucher that was cancelled or bounced.
  */
 function NewPaymentForm() {
   const { toast } = useToast();
@@ -224,6 +275,7 @@ function NewPaymentForm() {
   const { log } = useActivityLogger(ACTIVITY_MODULES.BANK_BALANCE);
   const searchParams = useSearchParams();
   const requestedIds = searchParams.get('requisitions') ?? '';
+  const reissueId = searchParams.get('reissue') ?? '';
 
   // Voucher header.
   const [mode, setMode] = useState('Cheque');
@@ -240,6 +292,16 @@ function NewPaymentForm() {
   const [transactions, setTransactions] = useState<BankExpense[]>([]);
   const [vouchers, setVouchers] = useState<BankPaymentVoucher[]>([]);
   const [payables, setPayables] = useState<Payable[]>([]);
+  /** Department and project names by id. Departments stay empty for someone who may not read them. */
+  const [names, setNames] = useState<{ departments: Map<string, string>; projects: Map<string, string> }>({ departments: new Map(), projects: new Map() });
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** The cancelled or bounced voucher this one replaces. */
+  const [reissueOf, setReissueOf] = useState<{ id: string; voucherNo: string } | null>(null);
+  /**
+   * This voucher's id, fixed until it is issued: trying again after a save whose answer was lost
+   * finds the voucher already there instead of writing a second one.
+   */
+  const voucherIdRef = useRef('');
   /*
    * Field Control: each field's label, whether it is shown and whether it is required. Payment
    * Entry's old mandatory switches are its defaults until Field Control is saved, so `mandatory`
@@ -269,6 +331,7 @@ function NewPaymentForm() {
 
   // Requisitions sent by "Pay via voucher": which ?requisitions= value has been applied, and what was left off.
   const preloadedFor = useRef<string | null>(null);
+  const reissuedFor = useRef<string | null>(null);
   /**
    * Daily Requisition's workflow, for its Verification steps: a requisition one of them holds before
    * payment is not payable until it is verified (src/lib/daily-requisition-flow.ts).
@@ -280,6 +343,7 @@ function NewPaymentForm() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerProject, setPickerProject] = useState('all');
+  const [pickerDepartment, setPickerDepartment] = useState('all');
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
   // A row with no requisition behind it has been asked for, so the table shows though it is empty.
@@ -294,7 +358,7 @@ function NewPaymentForm() {
   const load = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [accountSnap, txnSnap, voucherSnap, reqSnap, projectSnap, settingsSnap, methodSnap, requisitionWorkflowSnap] = await Promise.all([
+      const [accountSnap, txnSnap, voucherSnap, reqSnap, projectSnap, settingsSnap, methodSnap, requisitionWorkflowSnap, departmentSnap] = await Promise.all([
         getDocs(collection(db, 'bankAccounts')),
         getDocs(collection(db, 'bankExpenses')),
         getDocs(collection(db, 'bankPayments')),
@@ -304,25 +368,83 @@ function NewPaymentForm() {
         getDocs(collection(db, 'paymentMethods')),
         // Without it nothing counts as held, as before Verification steps existed.
         getDoc(doc(db, 'workflows', 'daily-requisition-workflow')).catch(() => null),
+        // Names only: without them the payment keeps the department's id and shows its name later.
+        getDocs(collection(db, 'departments')).catch(() => null),
       ]);
       const requisitionSteps = requisitionWorkflowSnap?.exists() ? requisitionWorkflowSnap.data().steps : [];
       requisitionStepsRef.current = Array.isArray(requisitionSteps) ? (requisitionSteps as WorkflowStep[]) : [];
       const projectNames = new Map(projectSnap.docs.map((d) => [d.id, String(d.data().projectName ?? '')]));
+      const departmentNames = new Map((departmentSnap?.docs ?? []).map((d) => [d.id, String(d.data().name ?? '')]));
       const payable: Payable[] = reqSnap.docs
         .map((d) => {
           const entry = { id: d.id, ...d.data() } as DailyRequisitionEntry;
-          return { ...entry, projectName: projectNames.get(entry.projectId) || '—', balance: requisitionBalance(entry), dateText: reqDateText(entry.date) };
+          return {
+            ...entry,
+            projectName: projectNames.get(entry.projectId) || '—',
+            departmentName: departmentNames.get(entry.departmentId) || '',
+            balance: requisitionBalance(entry),
+            dateText: reqDateText(entry.date),
+          };
         })
         .filter((entry) => entry.balance > 0 && !isHeld(requisitionStepsRef.current, entry))
         .sort((a, b) => (a.receptionNo || '').localeCompare(b.receptionNo || ''));
-      setAccounts(accountSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)).sort((a, b) => accountLabel(a).localeCompare(accountLabel(b))));
+      const loadedAccounts = accountSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)).sort((a, b) => accountLabel(a).localeCompare(accountLabel(b)));
+      const loadedVouchers = voucherSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankPaymentVoucher));
+      setAccounts(loadedAccounts);
       setTransactions(txnSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
-      setVouchers(voucherSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankPaymentVoucher)));
+      setVouchers(loadedVouchers);
+      setNames({ departments: departmentNames, projects: projectNames });
       setPayables(payable);
       // Absent means allowed, so nothing changes for a site that has never opened the setting.
       setAllowDirect(settingsSnap.exists() ? settingsSnap.data().allowDirectPayments !== false : true);
       setCustomMethods(methodSnap.docs.map((d) => String(d.data().name ?? '')));
       setHasLoaded(true);
+      setLoadFailed(false);
+
+      // "Issue again" on a cancelled or bounced voucher (?reissue=<id>): its payees come back, each
+      // requisition for no more than is still due. Once, like the requisitions below.
+      if (reissueId && reissuedFor.current !== reissueId) {
+        reissuedFor.current = reissueId;
+        const old = loadedVouchers.find((v) => v.id === reissueId);
+        const state = old ? reissueState(old, loadedVouchers) : null;
+        if (!old || !state?.can) {
+          setPreloadNote(
+            !old
+              ? 'The voucher to issue again was not found.'
+              : state?.reissuedAs
+                ? `Voucher ${old.voucherNo} was already issued again as ${state.reissuedAs.voucherNo}.`
+                : `Voucher ${old.voucherNo} is ${old.status.toLowerCase()}. Only a cancelled or bounced voucher can be issued again.`,
+          );
+        } else {
+          const byId = new Map(payable.map((p) => [p.id, p]));
+          const again = reissueLines(old, byId);
+          const back = again.lines.map(({ requisitionId, line, amount }): Line => {
+            const base = requisitionId ? lineFromPayable(byId.get(requisitionId)!) : newLine();
+            return {
+              ...base,
+              ...(requisitionId
+                ? {}
+                : {
+                    ref: line.receptionNo ?? '',
+                    partyName: line.partyName,
+                    ...(line.departmentId ? { departmentId: line.departmentId } : {}),
+                    ...(line.projectId ? { projectId: line.projectId } : {}),
+                    payTo: { ...EMPTY_BANK, ...line.payTo },
+                  }),
+              description: line.description,
+              amount: String(amount),
+              ...(line.approvalCopyUrl ? { approvalUrl: line.approvalCopyUrl } : {}),
+            };
+          });
+          setMode(old.mode);
+          if (loadedAccounts.some((a) => a.id === old.accountId && a.status === 'Active')) setAccountId(old.accountId);
+          setRemarks(old.remarks ?? '');
+          if (back.length) setLines(back);
+          if (back.some((line) => !line.requisitionId)) setManualOpen(true);
+          setReissueOf({ id: old.id, voucherNo: old.voucherNo });
+          setPreloadNote(again.leftOff.length ? `Left off, as no longer waiting for payment: ${again.leftOff.join(', ')}.` : '');
+        }
+      }
 
       // Requisitions sent by "Pay via voucher" (?requisitions=<id,id,…>) go on the voucher for what is still due —
       // once, not again each time the data reloads (after a save, say). Ids not waiting for payment are left off.
@@ -346,11 +468,12 @@ function NewPaymentForm() {
       }
     } catch (error) {
       console.error('Error loading payment data:', error);
+      setLoadFailed(true);
       toast({ title: 'Error', description: 'Failed to load accounts, requisitions and payment settings.', variant: 'destructive' });
     } finally {
       setIsLoading(false);
     }
-  }, [toast, requestedIds]);
+  }, [toast, requestedIds, reissueId]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -425,27 +548,32 @@ function NewPaymentForm() {
   }, [account, transactions, instrumentDay, beforeOpening]);
   const fundsLabel = account && isCashCredit(account) ? 'Available limit' : 'Available balance';
 
-  const total = lines.reduce((sum, line) => sum + amountOf(line), 0);
+  // The sum of the lines as they are saved, so the voucher and its payments always agree.
+  const total = totalOf(lines.map(amountOf));
   const remaining = funds ? funds.lowest - total : null;
   const overBy = remaining !== null && remaining < -0.004 ? -remaining : 0;
 
   const duplicateInstrument =
     instrumentNo.trim() && cfg.kind !== 'transfer'
-      ? vouchers.find((v) => v.accountId === accountId && v.mode === mode && norm(v.instrumentNo) === norm(instrumentNo) && v.status !== 'Cancelled')
+      ? vouchers.find((v) => v.status !== 'Cancelled' && sameInstrument({ accountId, mode, instrumentNo }, { accountId: v.accountId, mode: v.mode, instrumentNo: v.instrumentNo || '' }))
       : undefined;
 
   /** Why a line cannot be saved yet, per column. */
   const lineErrors = (line: Line) => {
     const payable = line.requisitionId ? payableById.get(line.requisitionId) : undefined;
     const amount = amountOf(line);
+    const direct = !line.requisitionId;
     return {
       // With direct payments off, a reference alone is not enough — the row must settle a requisition.
-      ref: (mandatory.paymentRequestRefNo && !line.ref.trim()) || (!allowDirect && !line.requisitionId),
-      party: !line.partyName.trim(),
+      ref: (mandatory.paymentRequestRefNo && !line.ref.trim()) || (!allowDirect && direct) || (direct && Boolean(line.refProblem)),
+      party: !(payable?.partyName ?? line.partyName).trim(),
+      department: direct && need('departmentId') && !line.departmentId,
+      project: direct && need('projectId') && !line.projectId,
+      payTo: direct && fc.field('payTo').visible && (hasBank(line.payTo) ? Object.keys(bankErrors(line.payTo)).length > 0 : need('payTo')),
       description: !line.description.trim(),
       amount: !(amount > 0) || (payable ? amount > payable.balance + 0.01 : false),
       utr: cfg.utrPerLine && mandatory.utrNumber && !line.utr.trim(),
-      approval: mandatory.approvalCopy && !line.approvalCopy,
+      approval: mandatory.approvalCopy && !line.approvalCopy && !line.approvalUrl,
     };
   };
   const incomplete = lines.filter((line) => Object.values(lineErrors(line)).some(Boolean));
@@ -466,17 +594,49 @@ function NewPaymentForm() {
 
   const linkedIds = new Set(lines.map((line) => line.requisitionId).filter(Boolean) as string[]);
 
+  /** Marks the rows whose numbers turned out to be real requisitions. Rows changed meanwhile are left alone. */
+  const markRefs = (asked: Line[], found: Map<string, RequisitionLookupMatch[]>) => {
+    const problems = new Map<string, string>();
+    for (const line of asked) {
+      const problem = directRowProblem(line.ref, found.get(line.ref) ?? []);
+      if (problem) problems.set(line.id, problem);
+    }
+    setLines((prev) =>
+      prev.map((line) => {
+        const was = asked.find((entry) => entry.id === line.id);
+        if (!was || line.requisitionId || line.ref !== was.ref) return line;
+        const problem = problems.get(line.id);
+        return { ...line, refProblem: Boolean(problem), refNote: problem ?? (allowDirect ? 'No requisition has this number. This row is paid directly.' : DIRECT_OFF) };
+      }),
+    );
+    return problems;
+  };
+
+  /**
+   * A number no waiting requisition carries may still be a real one: at verification, say, or paid
+   * already. Asked as the row is typed, and again on issue, where the answer decides.
+   */
+  const askAbout = async (line: Line) => {
+    update(line.id, { refNote: 'Checking Daily Requisition…', refProblem: false });
+    try {
+      markRefs([line], await lookupRequisitions([line.ref]));
+    } catch (error) {
+      console.warn('Could not check a reference in Daily Requisition:', error);
+      setLines((prev) =>
+        prev.map((l) => (l.id === line.id && l.ref === line.ref && !l.requisitionId ? { ...l, refNote: 'Daily Requisition could not be checked for this number. It is checked again on issue.' } : l)),
+      );
+    }
+  };
+
   /** Typing a Reception No. and leaving the cell (or Enter) links that requisition and fills the row. */
   const lookup = (line: Line) => {
     const code = norm(line.ref);
     if (!code || line.requisitionId) return;
     const match = payables.find((p) => norm(p.receptionNo) === code || (p.depNo && norm(p.depNo) === code));
     if (!match) {
-      update(line.id, {
-        refNote: allowDirect
-          ? 'Not waiting for payment in the system — this row will be paid directly against this reference.'
-          : 'No requisition waiting for payment has this number. Payments without a requisition are switched off in Settings › Field Control › Payment options.',
-      });
+      // Leaving the cell again without changing it has already been answered.
+      if (line.refNote) return;
+      void askAbout(line);
       return;
     }
     if (linkedIds.has(match.id)) {
@@ -486,7 +646,7 @@ function NewPaymentForm() {
     setLines((prev) => prev.map((l) => (l.id === line.id ? { ...lineFromPayable(match, line.id), utr: l.utr, approvalCopy: l.approvalCopy } : l)));
   };
 
-  const unlink = (line: Line) => update(line.id, { requisitionId: undefined, projectId: undefined, projectName: undefined, refNote: undefined });
+  const unlink = (line: Line) => update(line.id, { requisitionId: undefined, refNote: undefined, refProblem: false });
 
   const addPicked = () => {
     const chosen = payables.filter((p) => picked.has(p.id) && !linkedIds.has(p.id));
@@ -544,8 +704,12 @@ function NewPaymentForm() {
     const issueDay = todayKey();
     const instrument = instrumentNo.trim();
     const reservationKey = instrumentKey(accountId, mode, instrument);
-    const voucherTotal = Math.round(total * 100) / 100;
+    // Cheque 451 may have been reserved as 000451, or the other way round: every form has to be free.
+    const reservationKeys = instrumentKeyForms(accountId, mode, instrument);
+    const voucherTotal = total;
     const payees = lines.length;
+    const fieldShown = { department: fc.field('departmentId').visible, project: fc.field('projectId').visible, payTo: fc.field('payTo').visible };
+    const nameOf: IdentityNames = { department: (id) => names.departments.get(id), project: (id) => names.projects.get(id) };
     const reqIds = [...new Set(lines.flatMap((line) => (line.requisitionId ? [line.requisitionId] : [])))];
 
     setIsSaving(true);
@@ -553,11 +717,74 @@ function NewPaymentForm() {
     // Every file uploaded for this voucher, so a save that fails can take them back out of Storage.
     const uploaded: StorageReference[] = [];
     let issued: IssuedVoucher | null = null;
-    try {
-      const voucherRef = doc(collection(db, 'bankPayments'));
-      const counterRef = doc(db, 'bankBalanceCounters', 'paymentVoucher');
+    let earlierAttempt = false;
+    // What each requisition became, for the notices to those who asked for the payments.
+    let paidReqs: NoticeRequisition[] = [];
+    let issuedNo = '';
+    const retrying = voucherIdRef.current !== '';
+    if (!voucherIdRef.current) voucherIdRef.current = doc(collection(db, 'bankPayments')).id;
+    const voucherRef = doc(db, 'bankPayments', voucherIdRef.current);
+    const counterRef = doc(db, 'bankBalanceCounters', 'paymentVoucher');
+
+    /**
+     * The figures on screen may be hours old, so the account, its entries and (for a reissue) the
+     * voucher being replaced are read again now. The voucher counter is read first: the transaction
+     * refuses if it has moved since, as another voucher may then have taken the same money.
+     */
+    const checkNow = async (): Promise<string> => {
+      const counterSnap = await getDoc(counterRef);
+      const [accountSnap, entrySnap, againSnap] = await Promise.all([
+        getDoc(doc(db, 'bankAccounts', accountId)),
+        getDocs(query(collection(db, 'bankExpenses'), where('accountId', '==', accountId))),
+        reissueOf ? getDocs(query(collection(db, 'bankPayments'), where('reissueOfId', '==', reissueOf.id))) : Promise.resolve(null),
+      ]);
+      const other = againSnap?.docs.find((d) => d.id !== voucherRef.id);
+      if (other && reissueOf) throw new IssueStopped('Already issued again', `Voucher ${reissueOf.voucherNo} was already issued again as ${String(other.data().voucherNo ?? 'another voucher')}. Nothing was issued.`);
+      const now = accountSnap.exists() ? ({ id: accountSnap.id, ...accountSnap.data() } as BankAccount) : null;
+      if (!now || now.status !== 'Active') throw new IssueStopped('Account not available', `${accountLabel(account)} is no longer an active account. Nothing was issued.`);
+      const start = parseDay(now.openingDate);
+      if (start && day < start) throw new IssueStopped('Date before the account opened', `${accountLabel(now)} now opens on ${formatDay(now.openingDate)}. Nothing was issued.`);
+      const free = spendableFrom(now, entrySnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)), day, getApplicableCcLimit);
+      if (voucherTotal > free.amount + 0.004) {
+        throw new IssueStopped(
+          'Insufficient funds',
+          free.day > day
+            ? `The balance has changed. The voucher totals ${formatInr(voucherTotal)}, but ${accountLabel(now)} is down to ${formatInr(free.amount)} on ${formatDay(free.day)}, when payments already dated ahead are drawn. Nothing was issued.`
+            : `The balance has changed. The voucher totals ${formatInr(voucherTotal)}; ${accountLabel(now)} now has ${formatInr(free.amount)} available on ${formatDay(instrumentDate)}. Nothing was issued.`,
+        );
+      }
+      return counterSnap.exists() ? `${counterSnap.data().fy}|${counterSnap.data().next}` : '';
+    };
+
+    /** Checks, uploads and books the voucher. Throws with nothing saved, or leaves it issued. */
+    const issueNow = async () => {
+      // 0) A row without a requisition must not carry a real requisition's number: paid this way it
+      //    would stay unpaid in Daily Requisition and be paid again. No answer, no payment.
+      const direct = lines.filter((line) => !line.requisitionId && line.ref.trim());
+      if (direct.length) {
+        let found: Map<string, RequisitionLookupMatch[]>;
+        try {
+          found = await lookupRequisitions(direct.map((line) => line.ref));
+        } catch (error) {
+          throw new IssueStopped(
+            'Voucher not issued',
+            `Daily Requisition could not be checked for ${direct.map((line) => line.ref.trim()).join(', ')}, so it is not known whether ${direct.length === 1 ? 'it is a requisition' : 'they are requisitions'}. Nothing was issued. ${error instanceof Error ? error.message : ''}`.trim(),
+          );
+        }
+        const problems = markRefs(direct, found);
+        const [firstProblem] = problems.values();
+        if (firstProblem) {
+          throw new IssueStopped(
+            problems.size === 1 ? 'This is a requisition' : `${problems.size} rows are requisitions`,
+            `${firstProblem} Nothing was issued.`,
+          );
+        }
+      }
+      let seenCounter = await checkNow();
+
       // A cheque, e-cheque or DD reserves its number on the account; a transfer's batch reference is free text.
       const reservationRef = reservationKey ? doc(db, 'bankInstrumentNos', reservationKey) : null;
+      const reservationRefs = reservationKeys.map((key) => doc(db, 'bankInstrumentNos', key));
       const stamp = Date.now();
 
       // 1) Uploads first — Storage is outside the transaction. allSettled, so every upload has finished (and is
@@ -571,7 +798,7 @@ function NewPaymentForm() {
       const settled = await Promise.allSettled([
         transferCopy ? upload(`bank-payments/${voucherRef.id}/${stamp}-transfer-${transferCopy.name}`, transferCopy) : Promise.resolve(''),
         ...lines.map((line) =>
-          line.approvalCopy ? upload(`bank-payments/${voucherRef.id}/${line.id}-approval-${line.approvalCopy.name}`, line.approvalCopy) : Promise.resolve(''),
+          line.approvalCopy ? upload(`bank-payments/${voucherRef.id}/${stamp}-${line.id}-approval-${line.approvalCopy.name}`, line.approvalCopy) : Promise.resolve(''),
         ),
       ]);
       const failedUpload = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
@@ -580,21 +807,27 @@ function NewPaymentForm() {
 
       // 2) One transaction. Every read first — the voucher itself, the counter, the instrument number's
       //    reservation and each requisition once — then every write.
-      const voucherNo = await runTransaction(db, async (tx) => {
+      const book = () => runTransaction(db, async (tx) => {
         const existingSnap = await tx.get(voucherRef);
         const counterSnap = await tx.get(counterRef);
-        const reservationSnap = reservationRef ? await tx.get(reservationRef) : null;
+        const reservationSnaps = await Promise.all(reservationRefs.map((key) => tx.get(key)));
         const reqSnaps = await Promise.all(reqIds.map((id) => tx.get(doc(db, 'dailyRequisitions', id))));
 
         // A retry after a commit that did land (only its reply was lost) must not book the voucher twice.
-        if (existingSnap.exists()) return String(existingSnap.data().voucherNo ?? '');
-        if (reservationSnap?.exists()) {
-          const taken = reservationSnap.data() as { voucherNo?: string };
-          throw new Error(`${cfg.instrumentLabel} ${instrument} is already used on voucher ${taken.voucherNo || '(number not recorded)'}.`);
+        // (Within one attempt the SDK may run this twice; then `issuedNo` is already this voucher's.)
+        if (existingSnap.exists()) {
+          if (!issuedNo) earlierAttempt = true;
+          return;
+        }
+        const taken = reservationSnaps.find((snap) => snap.exists())?.data() as { voucherNo?: string; instrumentNo?: string } | undefined;
+        if (taken) {
+          const as = taken.instrumentNo && taken.instrumentNo !== instrument ? ` as ${taken.instrumentNo}` : '';
+          throw new Error(`${cfg.instrumentLabel} ${instrument} is already used${as} on voucher ${taken.voucherNo || '(number not recorded)'}.`);
         }
 
         const reqById = new Map(reqSnaps.map((snap) => [snap.id, snap]));
         const storedCounter = counterSnap.exists() ? (counterSnap.data() as { fy?: string; next?: number }) : undefined;
+        if ((storedCounter ? `${storedCounter.fy}|${storedCounter.next}` : '') !== seenCounter) throw new VoucherIssuedMeanwhile();
         // The number series restarts at 1 each financial year and must never run backwards: on a
         // device whose date is behind (a day either side of 1 April), numbering into the closed year
         // would re-issue a number already used AND reset the shared counter, so the next voucher of
@@ -615,9 +848,19 @@ function NewPaymentForm() {
 
         lines.forEach((line, index) => {
           const expenseRef = doc(collection(db, 'bankExpenses'));
-          const amount = Math.round(amountOf(line) * 100) / 100;
-          const party = line.partyName.trim();
+          const amount = amountOf(line);
           const description = line.description.trim();
+          // Who, for which department and project, and into which account.
+          let identity = directIdentity(
+            {
+              partyName: line.partyName,
+              ...(fieldShown.department ? { departmentId: line.departmentId } : {}),
+              ...(fieldShown.project ? { projectId: line.projectId } : {}),
+              ...(fieldShown.payTo ? { payTo: line.payTo } : {}),
+            },
+            nameOf,
+          );
+          let receptionNo = line.ref.trim();
 
           if (line.requisitionId) {
             const snap = reqById.get(line.requisitionId);
@@ -629,12 +872,22 @@ function NewPaymentForm() {
             if (isHeld(requisitionStepsRef.current, req)) {
               throw new Error(`Row ${index + 1}: ${line.ref} is waiting at a Daily Requisition verification step and cannot be paid until it is verified.`);
             }
+            // The requisition as it is now decides who is paid. If that is not who was on screen,
+            // it is looked at again first: the cheque may already be written.
+            const shown = payableById.get(line.requisitionId);
+            const changed = shown ? payeeChanged(shown, req) : null;
+            if (changed) throw new IssueStopped('The requisition changed', `Row ${index + 1}: on ${line.ref} ${changed}. Nothing was issued. The row now shows the change; check it and issue again.`);
+            identity = lineIdentity(req, nameOf);
+            if (!identity.partyName) throw new Error(`Row ${index + 1}: ${line.ref} has no party name in Daily Requisition.`);
+            receptionNo = (req.receptionNo || line.ref).trim();
             // Lines grouped by requisition, in line order — folded into one update below.
-            const group = byRequisition.get(line.requisitionId) ?? { req, receptionNo: line.ref.trim(), rows: [], refs: [] };
+            const group = byRequisition.get(line.requisitionId) ?? { req, receptionNo, rows: [], refs: [] };
             group.rows.push(index + 1);
             group.refs.push({ bankPaymentId: voucherRef.id, voucherNo: number, lineId: line.id, amount, mode, instrumentNo: instrument, instrumentDate, accountId });
             byRequisition.set(line.requisitionId, group);
           }
+          const { payTo, ...tags } = identity;
+          const party = tags.partyName;
 
           expenses.push({
             docRef: expenseRef,
@@ -645,11 +898,12 @@ function NewPaymentForm() {
               amount,
               type: 'Debit',
               isContra: false,
-              paymentRequestRefNo: line.ref.trim(),
+              ...tags,
+              paymentRequestRefNo: receptionNo,
               utrNumber: line.utr.trim(),
               paymentMethod: mode,
               paymentRefNo: instrument,
-              approvalCopyUrl: approvalUrls[index] ?? '',
+              approvalCopyUrl: approvalUrls[index] || line.approvalUrl || '',
               bankTransferCopyUrl: transferCopyUrl,
               bankPaymentId: voucherRef.id,
               voucherNo: number,
@@ -661,13 +915,13 @@ function NewPaymentForm() {
           voucherLines.push({
             lineId: line.id,
             ...(line.requisitionId ? { requisitionId: line.requisitionId } : {}),
-            receptionNo: line.ref.trim(),
-            partyName: party,
-            ...(line.projectId ? { projectId: line.projectId, projectName: line.projectName || '' } : {}),
+            receptionNo,
+            ...tags,
+            ...(payTo ? { payTo } : {}),
             description,
             amount,
             utrNumber: line.utr.trim(),
-            approvalCopyUrl: approvalUrls[index] ?? '',
+            approvalCopyUrl: approvalUrls[index] || line.approvalUrl || '',
             expenseId: expenseRef.id,
           });
         });
@@ -690,6 +944,7 @@ function NewPaymentForm() {
           status: 'Issued',
           transferCopyUrl,
           remarks: remarks.trim(),
+          ...(reissueOf ? { reissueOfId: reissueOf.id, reissueOfNo: reissueOf.voucherNo } : {}),
           createdById: user?.id || '',
           createdByName: user?.name || '',
           createdAt: now,
@@ -702,49 +957,122 @@ function NewPaymentForm() {
           tx.set(reservationRef, { voucherId: voucherRef.id, voucherNo: number, accountId, mode, instrumentNo: instrument, createdAt: now });
         }
         tx.set(counterRef, counter);
-        return number;
+        issuedNo = number;
+        paidReqs = [...byRequisition].map(([id, group], index) => ({
+          id,
+          receptionNo: group.receptionNo,
+          depNo: group.req.depNo,
+          partyName: group.req.partyName,
+          netAmount: Number(group.req.netAmount) || 0,
+          amount: totalOf(group.refs.map((entry) => entry.amount)),
+          status: reqUpdates[index].data.status,
+        }));
       });
 
-      issued = {
-        id: voucherRef.id,
-        voucherNo,
-        total: voucherTotal,
-        payees,
-        mode,
-        instrumentNo: instrument,
-        instrumentDate,
-        postDated: cfg.allowsFutureDate && instrumentDate > issueDay,
-      };
+      // Another voucher issued in the last moments may have used the same money: look again, then try again.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const outcome = await commitOnce(book, async () => (await getDoc(voucherRef)).exists());
+          if (outcome === 'already-saved' && !issuedNo) earlierAttempt = true;
+          break;
+        } catch (error) {
+          if (!(error instanceof VoucherIssuedMeanwhile) || attempt >= 4) throw error;
+          seenCounter = await checkNow();
+        }
+      }
+    };
+
+    try {
+      // An earlier attempt may have gone through though its answer was lost.
+      earlierAttempt = retrying && (await getDoc(voucherRef)).exists();
+      if (!earlierAttempt) await issueNow();
+
+      if (earlierAttempt) {
+        // Issued by an earlier attempt whose answer was lost: show that voucher, not this form's figures.
+        const stored = (await getDoc(voucherRef)).data() as BankPaymentVoucher;
+        issued = {
+          id: voucherRef.id,
+          voucherNo: stored.voucherNo,
+          total: stored.total,
+          payees: stored.lines?.length ?? 0,
+          mode: stored.mode,
+          instrumentNo: stored.instrumentNo,
+          instrumentDate: stored.instrumentDate,
+          postDated: stored.instrumentDate > issueDay,
+        };
+      } else {
+        issued = {
+          id: voucherRef.id,
+          voucherNo: issuedNo,
+          total: voucherTotal,
+          payees,
+          mode,
+          instrumentNo: instrument,
+          instrumentDate,
+          postDated: cfg.allowsFutureDate && instrumentDate > issueDay,
+        };
+      }
     } catch (error) {
       console.error('Error issuing payment voucher:', error);
-      // Nothing was saved, so the files uploaded for it belong to nothing: take them back out (best effort).
-      if (uploaded.length) void Promise.allSettled(uploaded.map((fileRef) => deleteObject(fileRef)));
-      toast({ title: 'Voucher not saved', description: error instanceof Error ? error.message : 'Nothing was saved. Please try again.', variant: 'destructive' });
+      // Files uploaded for a voucher that was not saved belong to nothing: take them back out (best
+      // effort), once the server confirms it is not there. If only the answer was lost, they are its own.
+      if (uploaded.length) {
+        void getDocFromServer(voucherRef)
+          .then((snap) => (snap.exists() ? undefined : Promise.allSettled(uploaded.map((fileRef) => deleteObject(fileRef)))))
+          .catch(() => undefined);
+      }
+      const stopped = error instanceof IssueStopped ? error : null;
+      // The list is read again when the requisitions themselves turned out to have changed.
+      if (stopped || error instanceof Error) void load();
+      toast({
+        title: stopped?.title ?? 'Voucher not saved',
+        description:
+          error instanceof VoucherIssuedMeanwhile
+            ? 'Other vouchers are being issued at this moment, so the funds could not be confirmed. Nothing was saved. Please try again.'
+            : error instanceof Error
+              ? error.message
+              : 'Nothing was saved. Please try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSaving(false);
     }
     if (!issued) return;
 
-    const paidBy = `${mode}${instrument ? ` ${instrument}` : ''}`;
-    toast({
-      title: `Voucher ${issued.voucherNo} issued`,
-      description: `${payees} payment${payees === 1 ? '' : 's'} of ${formatInr(voucherTotal)} by ${paidBy}${
-        issued.postDated ? ` — post-dated to ${formatDay(instrumentDate)}` : ''
-      }.`,
+    voucherIdRef.current = '';
+    const paidBy = `${issued.mode}${issued.instrumentNo ? ` ${issued.instrumentNo}` : ''}`;
+    toast(
+      earlierAttempt
+        ? {
+            title: `Voucher ${issued.voucherNo} was already issued`,
+            description: `An earlier attempt had gone through, for ${formatInr(issued.total)}. Nothing was issued twice; check it in the Cheque Register.`,
+          }
+        : {
+            title: `Voucher ${issued.voucherNo} issued`,
+            description: `${payees} payment${payees === 1 ? '' : 's'} of ${formatInr(voucherTotal)} by ${paidBy}${
+              issued.postDated ? ` — post-dated to ${formatDay(instrumentDate)}` : ''
+            }.`,
+          },
+    );
+    void sendPaymentNotices(voucherNotices('issued', { voucherNo: issued.voucherNo, mode: issued.mode, instrumentDate: issued.instrumentDate }, paidReqs), {
+      id: user?.id || '',
+      name: user?.name || '',
     });
     void log(
       'Issue Payment Voucher',
       {
-        summary: `${issued.voucherNo}: ${payees} payee${payees === 1 ? '' : 's'}, ${formatInr(voucherTotal)} by ${paidBy}`,
+        summary: `${issued.voucherNo}: ${issued.payees} payee${issued.payees === 1 ? '' : 's'}, ${formatInr(issued.total)} by ${paidBy}`,
         voucherNo: issued.voucherNo,
         account: accountLabel(account),
         accountId,
-        mode,
-        instrumentNo: instrument,
-        instrumentDate,
-        payees,
-        total: voucherTotal,
+        mode: issued.mode,
+        instrumentNo: issued.instrumentNo,
+        instrumentDate: issued.instrumentDate,
+        payees: issued.payees,
+        total: issued.total,
         requisitions: reqIds.length,
+        ...(reissueOf ? { reissueOf: reissueOf.voucherNo } : {}),
+        ...(earlierAttempt ? { note: 'Saved by an earlier attempt whose answer was lost' } : {}),
       },
       { recordId: issued.id, recordRef: issued.voucherNo },
     );
@@ -756,6 +1084,7 @@ function NewPaymentForm() {
     setTransferCopy(null);
     setShowErrors(false);
     setPreloadNote('');
+    setReissueOf(null);
     setManualOpen(false);
     writePaymentDraft(null);
     setDraft(null);
@@ -806,7 +1135,7 @@ function NewPaymentForm() {
     }
   };
   const issueBlocked =
-    isSaving || isLoading || activeAccounts.length === 0 || overBy > 0 || Boolean(dateCheck && !dateCheck.ok) || !lines.some(hasContent);
+    isSaving || isLoading || loadFailed || activeAccounts.length === 0 || overBy > 0 || Boolean(dateCheck && !dateCheck.ok) || !lines.some(hasContent);
 
   // Ctrl+Enter issues the voucher. Read through refs, so the listener stays one.
   const issueRef = useRef(issue);
@@ -833,10 +1162,12 @@ function NewPaymentForm() {
 
   const err = (flag: boolean | undefined) => Boolean(showErrors && flag);
   const projects = [...new Map(payables.map((p) => [p.projectId, p.projectName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const pickerDepartments = [...new Map(payables.flatMap((p) => (p.departmentId && p.departmentName ? [[p.departmentId, p.departmentName] as const] : []))).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const pickerRows = payables.filter((p) => {
     if (pickerProject !== 'all' && p.projectId !== pickerProject) return false;
+    if (pickerDepartment !== 'all' && p.departmentId !== pickerDepartment) return false;
     const q = norm(pickerSearch);
-    return !q || [p.receptionNo, p.depNo, p.partyName, p.description, p.projectName].some((field) => norm(field).includes(q));
+    return !q || [p.receptionNo, p.depNo, p.partyName, p.description, p.projectName, p.departmentName].some((field) => norm(field).includes(q));
   });
   const pickedTotal = payables.filter((p) => picked.has(p.id)).reduce((sum, p) => sum + p.balance, 0);
   const waiting = payables.filter((p) => !linkedIds.has(p.id));
@@ -860,11 +1191,16 @@ function NewPaymentForm() {
     if (!code) return;
     const match = payables.find((p) => norm(p.receptionNo) === code || (p.depNo && norm(p.depNo) === code));
     if (!match) {
-      toast({
-        title: 'Not waiting for payment',
-        description: `No requisition ${quickRef.trim()} is waiting for payment.${allowDirect ? ' Use “Payment without a requisition” to pay it directly.' : ''}`,
-        variant: 'destructive',
-      });
+      // Say where it is, when it is a real requisition: "still at Verification", "already paid by BP/…".
+      const typed = quickRef.trim();
+      const say = (title: string, description: string) => toast({ title, description, variant: 'destructive' });
+      void lookupRequisitions([typed])
+        .then((found) => {
+          const problem = directRowProblem(typed, found.get(typed) ?? []);
+          if (problem) say('Not on the waiting list', problem);
+          else say('No such requisition', `No requisition has the number ${typed}.${allowDirect ? ' Use “Payment without a requisition” to pay it directly.' : ''}`);
+        })
+        .catch(() => say('Not waiting for payment', `No requisition ${typed} is waiting for payment, and Daily Requisition could not be asked where it is.`));
       return;
     }
     if (linkedIds.has(match.id)) {
@@ -930,11 +1266,25 @@ function NewPaymentForm() {
   if (!allowDirect && lines.some((line) => hasContent(line) && !line.requisitionId)) {
     messages.push({ tone: 'bad', text: 'Every row has to settle a requisition waiting for payment. Payments without a requisition are switched off in Settings › Field Control › Payment options.' });
   }
+  for (const line of payeeLines) {
+    if (line.requisitionId || !line.partyName.trim() || !(amountOf(line) > 0)) continue;
+    const twin = waiting.find((p) => norm(p.partyName) === norm(line.partyName) && Math.abs(p.balance - amountOf(line)) < 0.01);
+    if (twin) {
+      messages.push({
+        tone: 'warn',
+        text: `${twin.receptionNo} is waiting for payment to ${twin.partyName} for the same amount, ${formatInr(twin.balance)}. If row ${lines.indexOf(line) + 1} is that payment, link it so the requisition is settled.`,
+        action: {
+          label: 'Link it',
+          run: () => setLines((prev) => prev.map((l) => (l.id === line.id ? { ...lineFromPayable(twin, l.id), utr: l.utr, approvalCopy: l.approvalCopy } : l))),
+        },
+      });
+    }
+  }
   if (duplicateInstrument) messages.push({ tone: 'warn', text: `${cfg.instrumentLabel} ${instrumentNo} is already on voucher ${duplicateInstrument.voucherNo} (${formatDay(duplicateInstrument.instrumentDate)}) for this account.` });
   if (cfg.kind !== 'transfer' && payeeLines.length > 1) {
     messages.push({
       tone: 'info',
-      text: `One ${mode} for ${payeeLines.length} payees needs a covering letter to the bank. Paying them as a transfer batch is usually easier.`,
+      text: `One ${mode} for ${payeeLines.length} payees needs a covering letter to the bank, which can be printed once it is issued. Paying them as a transfer batch is usually easier.`,
       ...(batchMode ? { action: { label: `Switch to ${batchMode.mode}`, run: () => setMode(batchMode.mode) } } : {}),
     });
   }
@@ -951,7 +1301,13 @@ function NewPaymentForm() {
     { ok: Boolean(account) && overBy === 0 && !beforeOpening, text: 'Enough funds on the instrument date' },
     { ok: !headerErrors.instrumentDate && !(dateCheck && !dateCheck.ok), text: 'The date is allowed' },
   ];
-  const singlePayee = payeeLines.length === 1 ? payeeLines[0].partyName.trim() : '';
+  /** The payee as the requisition has it now, so a change found on issue shows on the row. */
+  const partyOf = (line: Line) => (line.requisitionId ? payableById.get(line.requisitionId)?.partyName : undefined) ?? line.partyName;
+  const byName = (map: Map<string, string>) => [...map].filter(([, name]) => name).sort((a, b) => a[1].localeCompare(b[1]));
+  const departmentOptions = byName(names.departments);
+  const projectOptions = byName(names.projects);
+  const showDirectDetails = fc.field('departmentId').visible || fc.field('projectId').visible || fc.field('payTo').visible;
+  const singlePayee = payeeLines.length === 1 ? partyOf(payeeLines[0]).trim() : '';
   const dateDigits = instrumentDay ? format(instrumentDay, 'ddMMyyyy') : '';
   // As a cheque is written: "Twelve lakh … five hundred and fifty paise only" after the printed "Rupees".
   const chequeWords = total ? rupeesInWords(total).replace(/ rupees?(?= and| only)/, '') : '';
@@ -1043,6 +1399,12 @@ function NewPaymentForm() {
                   Print voucher
                 </Link>
               </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link href={voucherLetterHref(lastIssued.id)} target="_blank" rel="noopener noreferrer" prefetch={false}>
+                  <Mail className="mr-2 h-4 w-4" />
+                  Bank letter
+                </Link>
+              </Button>
               <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="Dismiss" onClick={() => setLastIssued(null)}>
                 <X className="h-4 w-4" />
               </Button>
@@ -1058,6 +1420,21 @@ function NewPaymentForm() {
             </span>
             <Button size="sm" variant="outline" onClick={restoreDraft}>Restore</Button>
             <Button size="sm" variant="ghost" onClick={discardDraft}>Discard</Button>
+          </div>
+        )}
+
+        {loadFailed && (
+          <LoadFailed what="Accounts, balances and requisitions" onRetry={() => void load()}>
+            Nothing can be issued until they load.
+          </LoadFailed>
+        )}
+
+        {reissueOf && (
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm text-sky-950 dark:border-sky-800/50 dark:bg-sky-950/30 dark:text-sky-100">
+            <RotateCcw aria-hidden className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              Issuing voucher <Link href={voucherHref(reissueOf.id)} className="font-mono font-semibold hover:underline">{reissueOf.voucherNo}</Link> again. It gets a new number of its own.
+            </span>
           </div>
         )}
 
@@ -1077,16 +1454,13 @@ function NewPaymentForm() {
             <section className="rounded-[20px] border bg-card shadow-sm">
               <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3.5 sm:px-[18px]">
                 <span aria-hidden className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-blue-600 to-violet-600 text-[12.5px] font-extrabold text-white">1</span>
-                <div className="min-w-0">
-                  <b className="block text-[15px] leading-tight text-foreground">Pay from</b>
-                  <p className="text-xs text-muted-foreground">How the money leaves, and from which account</p>
-                </div>
+                <b className="min-w-0 text-[15px] leading-tight text-foreground">Pay from</b>
               </header>
               <div className="px-4 pb-[18px] pt-4 sm:px-[18px]">
                 <span className="mb-1.5 block text-[11.5px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
                   {fc.label('mode')} <span className="text-destructive">*</span>
                 </span>
-                <div role="radiogroup" aria-label={fc.label('mode')} className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4">
+                <div role="radiogroup" aria-label={fc.label('mode')} className="grid grid-cols-2 gap-2 sm:gap-2.5 md:grid-cols-3 2xl:grid-cols-4">
                   {modes.map((m) => {
                     const Icon = ModeIcon(m);
                     const on = mode === m.mode;
@@ -1098,7 +1472,7 @@ function NewPaymentForm() {
                         aria-checked={on}
                         onClick={() => setMode(m.mode)}
                         className={cn(
-                          'flex min-w-0 items-center gap-3 rounded-2xl border bg-card px-3 py-2.5 text-left transition hover:border-indigo-200',
+                          'flex min-w-0 items-center gap-2 rounded-2xl border bg-card px-2.5 py-2 text-left transition hover:border-indigo-200 sm:gap-3 sm:px-3 sm:py-2.5',
                           on && 'border-violet-600 bg-violet-50 ring-[3px] ring-violet-600/15 dark:bg-violet-950/30',
                         )}
                       >
@@ -1106,8 +1480,8 @@ function NewPaymentForm() {
                           <Icon className="h-[17px] w-[17px]" />
                         </Tile>
                         <span className="min-w-0">
-                          <b className="block truncate text-[13.5px] text-foreground">{m.mode}</b>
-                          <span className="block text-[11.5px] leading-snug text-muted-foreground">{MODE_NOTE[m.mode] ?? KIND_NOTE[m.kind]}</span>
+                          <b className="block break-words text-[13.5px] leading-tight text-foreground">{m.mode}</b>
+                          <span className="hidden text-[11.5px] leading-snug text-muted-foreground sm:block">{MODE_NOTE[m.mode] ?? KIND_NOTE[m.kind]}</span>
                         </span>
                       </button>
                     );
@@ -1141,7 +1515,7 @@ function NewPaymentForm() {
                         />
                         <span className="mt-1 block text-[11.5px] text-muted-foreground">
                           {cfg.kind === 'transfer' ? (
-                            'Can be filled in once the bank confirms the batch.'
+                            'UTR numbers can be added from the Cheque Register after issue.'
                           ) : lastUsed ? (
                             <>
                               Last used on this account: <span className="font-mono">{lastUsed.instrumentNo}</span>
@@ -1219,19 +1593,23 @@ function NewPaymentForm() {
             <section className="rounded-[20px] border bg-card shadow-sm">
               <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3.5 sm:px-[18px]">
                 <span aria-hidden className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-blue-600 to-violet-600 text-[12.5px] font-extrabold text-white">2</span>
-                <div className="min-w-0 flex-1 basis-60">
-                  <b className="block text-[15px] leading-tight text-foreground">Payees</b>
-                  <p className="text-xs text-muted-foreground">Pick requisitions waiting for payment. Amount defaults to what is still due; lower it for a part payment.</p>
+                {/* Not `min-w-0`: the button goes to a second line before it covers the heading. */}
+                <div className="flex flex-1 items-center gap-1.5">
+                  <b className="text-[15px] leading-tight text-foreground">Payees</b>
+                  <InfoTip label="About payees">
+                    Pick requisitions waiting for payment. The amount starts at what is still due; lower it for a part payment. Department, project and the account to pay into come from the requisition.
+                  </InfoTip>
                 </div>
                 <Button
                   type="button"
                   variant="outline"
-                  className="border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 hover:text-violet-800 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
+                  className="border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 hover:text-violet-800 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300 max-sm:px-3"
                   onClick={() => setPickerOpen(true)}
                   disabled={payables.length === 0}
                 >
                   <ListPlus className="mr-2 h-4 w-4" />
-                  Add from requisitions
+                  <span className="sm:hidden">Requisitions</span>
+                  <span className="hidden sm:inline">Add from requisitions</span>
                   <span className="ml-1.5 rounded-full bg-violet-600 px-1.5 text-[11px] font-bold text-white">{waiting.length}</span>
                 </Button>
               </header>
@@ -1322,9 +1700,14 @@ function NewPaymentForm() {
                                       <X className="h-3.5 w-3.5" />
                                     </button>
                                   </span>
-                                  {line.projectName && (
-                                    <span className="mt-1 inline-block max-w-full truncate rounded-md bg-sky-100 px-1.5 py-px text-[11px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-300" title={line.projectName}>
-                                      {line.projectName}
+                                  {payable?.departmentName && (
+                                    <span className="mt-1 block w-fit max-w-full truncate rounded-md bg-violet-100 px-1.5 py-px text-[11px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-300" title={`Department: ${payable.departmentName}`}>
+                                      {payable.departmentName}
+                                    </span>
+                                  )}
+                                  {payable && payable.projectName !== '—' && (
+                                    <span className="mt-1 block w-fit max-w-full truncate rounded-md bg-sky-100 px-1.5 py-px text-[11px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-300" title={`Project: ${payable.projectName}`}>
+                                      {payable.projectName}
                                     </span>
                                   )}
                                   {days !== null && (
@@ -1339,8 +1722,8 @@ function NewPaymentForm() {
                                     aria-label={`Row ${index + 1} reception no. or reference`}
                                     placeholder="Reception No. + Enter"
                                     value={line.ref}
-                                    className={cn('h-9 rounded-lg font-mono text-[13px]', err(e.ref) && 'border-destructive')}
-                                    onChange={(ev) => update(line.id, { ref: ev.target.value, refNote: undefined })}
+                                    className={cn('h-9 rounded-lg font-mono text-[13px]', (line.refProblem || err(e.ref)) && 'border-destructive')}
+                                    onChange={(ev) => update(line.id, { ref: ev.target.value, refNote: undefined, refProblem: false })}
                                     onBlur={() => lookup(line)}
                                     onKeyDown={(ev) => {
                                       if (ev.key === 'Enter') {
@@ -1350,7 +1733,7 @@ function NewPaymentForm() {
                                     }}
                                   />
                                   {line.refNote ? (
-                                    <p className={cn('mt-1 text-[11px] leading-snug', allowDirect ? 'text-muted-foreground' : 'text-destructive')}>{line.refNote}</p>
+                                    <p className={cn('mt-1 text-[11px] leading-snug', allowDirect && !line.refProblem ? 'text-muted-foreground' : 'text-destructive')}>{line.refNote}</p>
                                   ) : (
                                     <span className="mt-1 inline-block rounded-md bg-amber-100 px-1.5 py-px text-[11px] font-bold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">No requisition</span>
                                   )}
@@ -1371,13 +1754,27 @@ function NewPaymentForm() {
                                     onTooLarge={tooLarge}
                                     invalid={err(e.approval)}
                                   />
+                                  {line.approvalUrl && !line.approvalCopy && (
+                                    <a href={line.approvalUrl} target="_blank" rel="noopener noreferrer" className="mt-1 block text-[11px] font-bold text-violet-700 hover:underline dark:text-violet-400">
+                                      Kept from the earlier voucher
+                                    </a>
+                                  )}
                                 </div>
                               )}
                             </td>
                             <td className={cell}>
                               {phoneLabel(fc.label('partyName'))}
                               {line.requisitionId ? (
-                                <b className="block truncate pb-0.5 pt-1.5 text-foreground" title={line.partyName}>{line.partyName || '—'}</b>
+                                <>
+                                  <b className="block truncate pb-0.5 pt-1.5 text-foreground" title={partyOf(line)}>{partyOf(line) || '—'}</b>
+                                  {(cfg.kind === 'transfer' || storedBankOf(payable?.bankDetails)) && (
+                                    <PayToText
+                                      bank={storedBankOf(payable?.bankDetails) ?? undefined}
+                                      none="No bank account on this requisition"
+                                      className="pb-0.5 text-[11.5px]"
+                                    />
+                                  )}
+                                </>
                               ) : (
                                 <Input
                                   aria-label={`Row ${index + 1} payee`}
@@ -1395,6 +1792,17 @@ function NewPaymentForm() {
                                 className={cn('h-8 rounded-lg text-[13px] sm:mt-1.5', err(e.description) && 'border-destructive')}
                                 onChange={(ev) => update(line.id, { description: ev.target.value })}
                               />
+                              {!line.requisitionId && showDirectDetails && (
+                                <DirectPayeeFields
+                                  row={index + 1}
+                                  value={line}
+                                  onChange={(patch) => update(line.id, patch)}
+                                  departments={departmentOptions}
+                                  projects={projectOptions}
+                                  fields={{ department: fc.field('departmentId'), project: fc.field('projectId'), payTo: fc.field('payTo') }}
+                                  showErrors={showErrors}
+                                />
+                              )}
                             </td>
                             <td className={cn(cell, 'whitespace-nowrap pt-4 text-right font-semibold tabular-nums text-muted-foreground max-sm:pt-1 max-sm:text-left', !payable && 'max-sm:hidden')}>
                               {phoneLabel('Due')}
@@ -1691,6 +2099,15 @@ function NewPaymentForm() {
                 {projects.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
               </SelectContent>
             </Select>
+            {pickerDepartments.length > 0 && (
+              <Select value={pickerDepartment} onValueChange={setPickerDepartment}>
+                <SelectTrigger className="w-full sm:w-44" aria-label="Department"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All departments</SelectItem>
+                  {pickerDepartments.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
             <Button
               variant="outline"
               onClick={() =>
@@ -1743,7 +2160,7 @@ function NewPaymentForm() {
                     <b className="block truncate text-[13px] text-foreground">{p.partyName || '—'}</b>
                     <span className="block truncate text-[11.5px] text-muted-foreground">
                       <span className="font-mono sm:hidden">{p.receptionNo} · </span>
-                      {p.projectName} · {p.description}
+                      {[p.departmentName, p.projectName, p.description].filter((part) => part && part !== '—').join(' · ')}
                     </span>
                   </span>
                   <span className="hidden text-xs text-muted-foreground sm:block">{onVoucher ? 'Already added' : p.status === 'Partially Paid' ? 'Part paid' : ''}</span>

@@ -17,7 +17,7 @@
  * that is out of date can only refuse — never move something that has moved on since it loaded.
  */
 
-import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import {
   collection,
@@ -56,29 +56,50 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/shared/page-header';
+import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { InfoTip } from '@/components/shared/info-tip';
 import { TableCard } from '@/components/shared/table-card';
 import { dailyPageContainerClass, dailySurfaceCardClass, DAILY_STATUS_TONE } from '@/components/daily-requisition/module-shell';
 import { BANNER_DIALOG_CLASS, GstTdsVerificationDialog } from '@/components/daily-requisition/GstTdsVerificationDialog';
-import { dueText, useStepDeadline } from '@/components/daily-requisition/step-deadline';
+import {
+  cardActions,
+  DueText,
+  OpenRequisitionButton,
+  PINNED_CELL,
+  PINNED_HEAD,
+  QUEUE_ROW,
+  QUEUE_ROW_PICKED,
+  QUEUE_TABLE,
+  QueueTextCell,
+  RowActions,
+  type QueueAction,
+} from '@/components/daily-requisition/queue-list';
+import { dueText, useNow, useStepDeadline, useStepDeadlines } from '@/components/daily-requisition/step-deadline';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { BtToolbar, ToolbarSearch, ToolbarSelect } from '@/components/bill-tracking/bt-toolbar';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useActivityLogger } from '@/hooks/useActivityLogger';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { useToast } from '@/hooks/use-toast';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { db } from '@/lib/firebase';
 import { personOptionLabel } from '@/lib/people-directory';
 import { withDesignations } from '@/lib/people-directory-client';
 import { dispatchNotification } from '@/lib/notifications';
+import { sendPaymentNotices, type PaymentNotice } from '@/lib/payment-notices';
 import { dailyStepSlug } from '@/lib/daily-requisition-settings';
 import { isPaymentLocked } from '@/lib/requisition-progress';
 import {
   allowsHandOver,
   approvalActionsOf,
+  arrivalNotices,
   assignedStageOf,
+  figuresMoved,
   handOverCandidates,
   heldStep,
   holdForMove,
+  longestWaitingFirst,
+  noticeRequisition,
   stageOfStatus,
   type StageRole,
   holdAfterVerify,
@@ -89,9 +110,11 @@ import {
   planTake,
   positionOf,
   resolveStepAssignees,
+  shortHolders,
   stepAfterVerify,
   stepNamesUser,
   takeSourcesOf,
+  waitingSince,
   waitingStatusesAt,
 } from '@/lib/daily-requisition-flow';
 import type { DailyFlowEvent, DailyRequisitionEntry, Department, Project, WorkflowStep } from '@/lib/types';
@@ -105,21 +128,6 @@ type Entry = DailyRequisitionEntry & { id: string };
 const ViewDailyRequisitionDialog = dynamic(() => import('@/components/daily-requisition/ViewDailyRequisitionDialog'), {
   ssr: false,
 });
-
-/** A row that opens its requisition, by click or Enter/Space on the row itself (not on a control inside it). */
-function openRowProps(open: () => void) {
-  return {
-    tabIndex: 0,
-    onClick: open,
-    onKeyDown: (event: KeyboardEvent<HTMLTableRowElement>) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        open();
-      }
-    },
-  };
-}
 
 /** Keeps a click on a cell's own controls (tick box, buttons) from also opening the row. */
 const stopRowOpen = (event: MouseEvent) => event.stopPropagation();
@@ -136,9 +144,6 @@ const asDate = (value: unknown): Date | null => {
   }
   return null;
 };
-
-const STRIPED_ROW = 'border-slate-100 even:bg-slate-50 hover:bg-emerald-50';
-const SELECTED_ROW = 'border-slate-100 bg-emerald-50';
 
 /** Project and department names, read once. Users come from the signed-in session's directory. */
 function useProjectAndDepartmentNames() {
@@ -249,9 +254,9 @@ export function TakeEarlyPanel({ steps, targetIndex, canTake }: TakeEarlyPanelPr
       .map((entry) => ({
         entry,
         at: placed[positionOf(placed, entry) ?? 0]?.step.name ?? '',
-        since: asDate(entry.heldSince) ?? asDate(entry.receivedAt) ?? asDate(entry.date) ?? asDate(entry.createdAt),
+        since: waitingSince(placed, entry),
       }))
-      .sort((a, b) => (a.since?.getTime() ?? 0) - (b.since?.getTime() ?? 0));
+      .sort(longestWaitingFirst);
   }, [docs, user, sources, placed, steps, targetIndex]);
 
   if (!active || !target) return null;
@@ -387,34 +392,35 @@ export function TakeEarlyPanel({ steps, targetIndex, canTake }: TakeEarlyPanelPr
                     </div>
                   )}
                   <TableCard>
-                    <Table className="[--table-cell-py:0.375rem] [--table-head-h:2.25rem]">
+                    <Table className={QUEUE_TABLE}>
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="w-[44px]" />
+                          <TableHead className="w-9" />
                           <TableHead>Reception No.</TableHead>
-                          <TableHead>Now at</TableHead>
-                          <TableHead>Waiting</TableHead>
-                          <TableHead>Project</TableHead>
                           <TableHead>Party Name</TableHead>
                           <TableHead className="text-right">Net Amount</TableHead>
-                          <TableHead className="text-right">Action</TableHead>
+                          <TableHead>Now at</TableHead>
+                          <TableHead>Waiting</TableHead>
+                          <TableHead>Department</TableHead>
+                          <TableHead>Project</TableHead>
+                          <TableHead className={PINNED_HEAD}>Action</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {docs === null ? (
                           <TableRow>
-                            <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">
+                            <TableCell colSpan={9} className="py-6 text-center text-muted-foreground">
                               <Loader2 className="mx-auto h-4 w-4 animate-spin" />
                             </TableCell>
                           </TableRow>
                         ) : rows.length === 0 ? (
-                          <TableEmpty colSpan={8}>Nothing to take early right now.</TableEmpty>
+                          <TableEmpty colSpan={9}>Nothing to take early right now.</TableEmpty>
                         ) : (
                           rows.map(({ entry, at, since }) => (
-                            <TableRow key={entry.id} className={selected.has(entry.id) ? SELECTED_ROW : STRIPED_ROW}>
+                            <TableRow key={entry.id} className={selected.has(entry.id) ? QUEUE_ROW_PICKED : QUEUE_ROW}>
                               <TableCell>
                                 <Checkbox
-                                  aria-label={`Select ${entry.receptionNo}`}
+                                  aria-label={`Select ${entry.receptionNo || 'this requisition'}`}
                                   checked={selected.has(entry.id)}
                                   onCheckedChange={(c) => {
                                     const next = new Set(selected);
@@ -425,20 +431,17 @@ export function TakeEarlyPanel({ steps, targetIndex, canTake }: TakeEarlyPanelPr
                                 />
                               </TableCell>
                               <TableCell className="whitespace-nowrap font-medium">{entry.receptionNo}</TableCell>
+                              <QueueTextCell column="party" text={entry.partyName} />
+                              <TableCell className="whitespace-nowrap text-right tabular-nums">{formatCurrency(entry.netAmount)}</TableCell>
                               <TableCell className="whitespace-nowrap">
                                 <Badge variant="outline" className="font-normal">
                                   {at}
                                 </Badge>
                               </TableCell>
-                              <TableCell className="whitespace-nowrap tabular-nums">{since ? formatDistanceToNowStrict(since) : '—'}</TableCell>
-                              <TableCell>
-                                <span className="block max-w-[200px] truncate">{names?.projects.get(entry.projectId) || 'N/A'}</span>
-                              </TableCell>
-                              <TableCell>
-                                <span className="block max-w-[220px] truncate">{entry.partyName}</span>
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap text-right tabular-nums">{formatCurrency(entry.netAmount)}</TableCell>
-                              <TableCell className="text-right">
+                              <TableCell className="whitespace-nowrap tabular-nums">{since === null ? '—' : formatDistanceToNowStrict(since)}</TableCell>
+                              <QueueTextCell column="department" text={nameIn(names?.departments, entry.departmentId)} />
+                              <QueueTextCell column="project" text={nameIn(names?.projects, entry.projectId)} />
+                              <TableCell className={PINNED_CELL}>
                                 <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => setConfirming([entry])}>
                                   Take
                                 </Button>
@@ -516,22 +519,31 @@ interface VerificationStepViewProps {
   steps: WorkflowStep[];
   /** The Verification step — its position in the workflow. */
   index: number;
+  /** What the search starts on: `?q=`, from a notice or another module's link. */
+  initialSearch?: string;
 }
 
 type HeldRow = {
   entry: Entry;
   holders: string;
+  /** The same in a column's width: "Ramesh +2", "You +1". */
+  holdersShort: string;
   mine: boolean;
   /** The latest hand-over at this step, when it was handed over. */
   handedBy?: string;
+  /** When it got to this step, in ms. */
+  since: number | null;
 };
+
+/** A department's or project's name; an id it no longer has a name for is shown as it is. */
+const nameIn = (map: Map<string, string> | undefined, id: string | undefined) => (id ? (map?.get(id) ?? (map ? id : '…')) : 'Not recorded');
 
 /**
  * A Verification step's queue. "Waiting for me" holds what the signed-in person must verify — the
  * step's own assignment for the requisition's project or department, or what was handed to them —
  * and anyone who can read the module's requisitions also sees everything waiting at the step.
  */
-export function VerificationStepView({ steps, index }: VerificationStepViewProps) {
+export function VerificationStepView({ steps, index, initialSearch = '' }: VerificationStepViewProps) {
   const { user, users } = useAuth();
   const { toast } = useToast();
   const { log } = useActivityLogger(ACTIVITY_MODULES.DAILY_REQUISITION);
@@ -560,6 +572,13 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
   const [turnNote, setTurnNote] = useState('');
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState(initialSearch);
+  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
+  const [dueFilter, setDueFilter] = useState('');
+  const isMobile = useIsMobile();
+  const now = useNow();
+  const deadlineOf = useStepDeadlines(Number(step?.tat) || 0);
   // The details dialog takes lists; it only looks names up in them.
   const projectList = useMemo(
     () => [...(names?.projects ?? new Map<string, string>())].map(([id, projectName]) => ({ id, projectName }) as Project),
@@ -613,14 +632,18 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
         const handover = [...(entry.flowTrail ?? [])]
           .reverse()
           .find((event) => event.stepKey === stepKeyValue && event.action === 'Handed over');
+        const holders = (entry.heldAssignees ?? []).map(userName);
+        const mine = (entry.heldAssignees ?? []).includes(userId);
         return {
           entry,
-          holders: (entry.heldAssignees ?? []).map(userName).join(', ') || '—',
-          mine: (entry.heldAssignees ?? []).includes(userId),
+          holders: holders.join(', ') || '—',
+          holdersShort: shortHolders(holders, mine) || '—',
+          mine,
           handedBy: handover ? handover.userName : undefined,
+          since: waitingSince(placed, entry),
         };
       })
-      .sort((a, b) => (asDate(a.entry.heldSince)?.getTime() ?? 0) - (asDate(b.entry.heldSince)?.getTime() ?? 0));
+      .sort(longestWaitingFirst);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const mineRows = useMemo(() => toRows(mineDocs), [mineDocs, placed, stepKeyValue, userName, userId]);
@@ -632,11 +655,43 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
   const isAssignee = stepNamesUser(step, userId);
   const canTakeHere = takeSourcesOf(placed, index).length > 0 && isAssignee;
   const showAll = !allDenied;
-  const rows = tab === 'all' && showAll ? allRows : mineRows;
+  const timed = (Number(step.tat) || 0) > 0;
+  const isLate = (row: HeldRow) => {
+    const deadline = deadlineOf(row.since);
+    return deadline !== null && deadline < now;
+  };
+  const inTab = tab === 'all' && showAll ? allRows : mineRows;
+  const needle = search.trim().toLowerCase();
+  const rows = inTab.filter((row) => {
+    const { entry } = row;
+    if (departmentFilter && entry.departmentId !== departmentFilter) return false;
+    if (projectFilter && entry.projectId !== projectFilter) return false;
+    if (dueFilter === 'overdue' && !isLate(row)) return false;
+    if (dueFilter === 'in-time' && isLate(row)) return false;
+    return (
+      !needle ||
+      [entry.receptionNo, entry.depNo, entry.partyName, names?.projects.get(entry.projectId), names?.departments.get(entry.departmentId), row.holders].some((text) =>
+        (text || '').toLowerCase().includes(needle),
+      )
+    );
+  });
+  /** The departments and projects this tab holds, for its filters. */
+  const optionsOf = (field: 'departmentId' | 'projectId') =>
+    [...new Set(inTab.map((row) => row.entry[field]).filter(Boolean))]
+      .map((id) => ({ value: id, label: nameIn(field === 'departmentId' ? names?.departments : names?.projects, id) }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  const filterCount = [needle, departmentFilter, projectFilter, dueFilter].filter(Boolean).length;
+  const clearFilters = () => {
+    setSearch('');
+    setDepartmentFilter('');
+    setProjectFilter('');
+    setDueFilter('');
+  };
   const visibleMine = rows.filter((r) => r.mine);
   const ticked = visibleMine.filter((r) => selected.has(r.entry.id)).map((r) => r.entry);
   const loading = mineDocs === null || (showAll && allDocs === null);
   const totalAmount = mineRows.reduce((sum, r) => sum + (Number(r.entry.netAmount) || 0), 0);
+  const lateCount = mineRows.filter(isLate).length;
 
   const canHandOver = allowsHandOver(step);
   // Send Back and Reject, where Workflow Configuration switched them on. The first step before
@@ -697,9 +752,22 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
             freed += 1;
           }
         });
-        return { ok: true as const, toName: plan.toName, freed };
+        const after = { ...current, ...plan.update, id: row.id };
+        return { ok: true as const, toName: plan.toName, freed, arrivals: kind === 'Sent back' ? arrivalNotices(steps, current, after) : [] };
       });
       if (result.ok) {
+        void sendPaymentNotices(
+          [
+            {
+              event: kind === 'Sent back' ? 'sent-back' : 'rejected',
+              requisition: noticeRequisition(row),
+              stepName: kind === 'Sent back' ? result.toName : step.name,
+              ...(note.trim() ? { reason: note.trim() } : {}),
+            },
+            ...result.arrivals,
+          ],
+          { id: user.id, name: user.name || user.email || '' },
+        );
         void log(
           kind === 'Sent back' ? 'Send Back Requisition' : 'Reject Requisition',
           {
@@ -743,6 +811,9 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
     setBusy(true);
     let done = 0;
     const refused: string[] = [];
+    const notices: PaymentNotice[] = [];
+    /** Refused for what has happened to it, so the figures on screen can never be saved. */
+    let outOfDate = false;
     /** Who requisitions went back to, for those handed over with "send it back to me". */
     const returned: string[] = [];
     for (const row of targets) {
@@ -755,8 +826,12 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
           if (heldStep(placeSteps(steps), current)?.key !== stepKeyValue) return { ok: false as const, reason: 'it has moved on' };
           if (!(current.heldAssignees ?? []).includes(user.id)) return { ok: false as const, reason: 'it is no longer with you' };
           if (isPaymentLocked(current)) return { ok: false as const, reason: 'payments have been made against it' };
+          // Approved, and its GST & TDS worked out, on the gross and net that were on screen.
+          const moved = figuresMoved(row, current);
+          if (moved) return { ok: false as const, reason: moved };
           const now = Timestamp.now();
           const next = holdAfterVerify(steps, current, now);
+          const arrivals = arrivalNotices(steps, current, { ...current, ...next, id: row.id });
           const note = figures ? ['GST & TDS verified', comment.trim()].filter(Boolean).join(' — ') : comment.trim();
           const event = flowEvent({
             action: 'Verified',
@@ -770,13 +845,14 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
           tx.update(ref, { ...(figures ?? {}), ...next, flowTrail: [...(current.flowTrail ?? []), event] });
           // Handed over with "send it back to me": it stays at this step, back with whoever asked.
           if (next.heldAt === stepKeyValue) {
-            return { ok: true as const, nextStep: step.name, returnedTo: next.heldAssignees.map(userName).join(', ') };
+            return { ok: true as const, nextStep: step.name, returnedTo: next.heldAssignees.map(userName).join(', '), arrivals };
           }
           const nextStep = next.heldAt ? placeSteps(steps).find((p) => p.key === next.heldAt)?.step.name : null;
-          return { ok: true as const, nextStep: nextStep ?? nextName, returnedTo: '' };
+          return { ok: true as const, nextStep: nextStep ?? nextName, returnedTo: '', arrivals };
         });
         if (result.ok) {
           done += 1;
+          notices.push(...result.arrivals);
           if (result.returnedTo) returned.push(result.returnedTo);
           void log(
             'Verify Requisition',
@@ -791,6 +867,7 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
             { recordId: row.id, recordRef: row.receptionNo || undefined },
           );
         } else {
+          outOfDate = true;
           refused.push(`${row.receptionNo || row.id}: ${result.reason}`);
         }
       } catch (error) {
@@ -798,8 +875,11 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
         refused.push(`${row.receptionNo || row.id}: could not be saved`);
       }
     }
+    void sendPaymentNotices(notices, { id: user.id, name: user.name || user.email || '' });
     setBusy(false);
     setVerifying(null);
+    // Its GST & TDS form is closed too, so it is opened again on the figures it has now.
+    if (figures && outOfDate) setGstVerifying(null);
     setComment('');
     setSelected(new Set());
     toast({
@@ -819,6 +899,63 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
   };
 
   const forwardLabel = approval.forward ?? 'Approve';
+
+  /** This step's own buttons, for the person a requisition is with. */
+  const actionsFor = (entry: Entry): QueueAction[] => [
+    ...(approval.gstVerify ? [{ key: 'gst', label: 'Verify (GST & TDS)', short: 'Verify', tone: 'primary' as const, onSelect: () => setGstVerifying(entry) }] : []),
+    ...(approval.forward
+      ? [{ key: 'forward', label: approval.forward, tone: approval.gstVerify ? ('plain' as const) : ('primary' as const), onSelect: () => setVerifying([entry]) }]
+      : []),
+    ...(canSendBack && approval.sendBack
+      ? [{ key: 'back', label: approval.sendBack, icon: Undo2, onSelect: () => setTurningBack({ entry, kind: 'Sent back' }) }]
+      : []),
+    ...(canHandOver ? [{ key: 'hand', label: 'Hand over', icon: ArrowRightLeft, onSelect: () => setHandingOver(entry) }] : []),
+    ...(canReject && approval.reject
+      ? [{ key: 'reject', label: approval.reject, icon: XCircle, tone: 'danger' as const, onSelect: () => setTurningBack({ entry, kind: 'Rejected' }) }]
+      : []),
+  ];
+  const withText = (row: HeldRow) => (row.handedBy ? `${row.holders} · from ${row.handedBy}` : row.holders);
+  const allTicked = visibleMine.length > 0 && ticked.length === visibleMine.length ? true : ticked.length > 0 ? ('indeterminate' as const) : false;
+  const tickAll = (checked: boolean | 'indeterminate') => setSelected(checked === true ? new Set(visibleMine.map((r) => r.entry.id)) : new Set());
+  const tickBox = ({ entry, mine }: HeldRow) => (
+    <Checkbox
+      aria-label={`Select ${entry.receptionNo || 'this requisition'}`}
+      disabled={!mine}
+      checked={selected.has(entry.id)}
+      onCheckedChange={(checked) => {
+        const next = new Set(selected);
+        if (checked === true) next.add(entry.id);
+        else next.delete(entry.id);
+        setSelected(next);
+      }}
+    />
+  );
+  const emptyText = filterCount
+    ? 'Nothing here matches these filters.'
+    : tab === 'mine' || !showAll
+      ? 'Nothing is waiting for you at this step.'
+      : 'Nothing is waiting at this step.';
+  /** The same row on a phone: a card. */
+  const cardColumns: Array<ListColumn<HeldRow & { id: string }>> = [
+    {
+      header: 'Reception No.',
+      mobile: 'title',
+      cell: (row) => (
+        <span className="flex items-center gap-2">
+          {row.mine && approval.forward ? tickBox(row) : null}
+          <OpenRequisitionButton receptionNo={row.entry.receptionNo} onOpen={() => setViewing(row.entry)} />
+        </span>
+      ),
+    },
+    { header: 'Party', mobile: 'title', cell: (row) => row.entry.partyName || '—' },
+    { header: 'Net Amount', mobile: 'aside', cell: (row) => <span className="text-sm font-semibold tabular-nums">{formatCurrency(row.entry.netAmount)}</span> },
+    { header: 'Waiting', cell: (row) => (row.since === null ? '—' : formatDistanceToNowStrict(row.since)) },
+    ...(timed ? [{ header: 'Due', cell: (row: HeldRow) => <DueText deadline={deadlineOf(row.since)} now={now} /> }] : []),
+    { header: 'Department', cell: (row) => nameIn(names?.departments, row.entry.departmentId) },
+    { header: 'Project', cell: (row) => nameIn(names?.projects, row.entry.projectId) },
+    ...(tab === 'all' ? [{ header: 'With', cell: withText }] : []),
+    { header: 'Actions', mobile: 'footer', cell: (row) => (row.mine ? cardActions(actionsFor(row.entry), busy) : null) },
+  ];
 
   return (
     <>
@@ -840,15 +977,16 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
               }
             />
           </div>
-          <dl className="grid grid-cols-3 gap-px border-t bg-border">
+          <dl className="grid grid-cols-2 gap-px border-t bg-border sm:grid-cols-4">
             {[
               { label: 'Waiting for me', value: mineRows.length.toLocaleString('en-IN') },
+              { label: 'Overdue', value: timed ? lateCount.toLocaleString('en-IN') : 'No time limit', late: timed && lateCount > 0 },
               { label: 'Amount', value: formatCurrency(totalAmount) },
-              { label: 'Verified goes to', value: nextName },
+              { label: 'Goes next to', value: nextName },
             ].map((stat) => (
               <div key={stat.label} className="min-w-0 bg-card px-4 py-2.5 sm:px-5">
                 <dt className="truncate text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{stat.label}</dt>
-                <dd className="mt-1 truncate font-mono text-base font-semibold leading-tight tabular-nums text-foreground" title={stat.value}>
+                <dd className={cn('mt-1 truncate font-mono text-base font-semibold leading-tight tabular-nums', stat.late ? 'text-red-600' : 'text-foreground')} title={stat.value}>
                   {stat.value}
                 </dd>
               </div>
@@ -867,153 +1005,129 @@ export function VerificationStepView({ steps, index }: VerificationStepViewProps
           className="space-y-3"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <TabsList>
+            <TabsList className="max-w-full">
               <TabsTrigger value="mine">Waiting for me ({mineRows.length})</TabsTrigger>
-              {showAll && <TabsTrigger value="all">Everyone at this step ({allRows.length})</TabsTrigger>}
+              {showAll && <TabsTrigger value="all">Everyone ({allRows.length})</TabsTrigger>}
             </TabsList>
             {visibleMine.length > 0 && approval.forward && (
-              <Button size="sm" className="ml-auto" disabled={ticked.length === 0 || busy} onClick={() => setVerifying(ticked)}>
-                <ShieldCheck className="mr-1.5 h-4 w-4" /> {approval.forward} selected{ticked.length ? ` (${ticked.length})` : ''}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                {/* The table's heading ticks them all; a phone's cards have no heading. */}
+                {isMobile && (
+                  <Label className="flex items-center gap-2 text-sm font-normal sm:hidden">
+                    <Checkbox checked={allTicked} onCheckedChange={tickAll} /> Select all {visibleMine.length}
+                  </Label>
+                )}
+                <Button size="sm" disabled={ticked.length === 0 || busy} onClick={() => setVerifying(ticked)}>
+                  <ShieldCheck className="mr-1.5 h-4 w-4" /> {approval.forward} selected{ticked.length ? ` (${ticked.length})` : ''}
+                </Button>
+              </div>
             )}
           </div>
 
+          <BtToolbar
+            search={
+              <ToolbarSearch
+                value={search}
+                onChange={setSearch}
+                placeholder="Search number, party, project, department"
+                className="flex-1 sm:w-80 sm:flex-none"
+              />
+            }
+            controls={
+              <>
+                <ToolbarSelect label="Department" value={departmentFilter} onChange={setDepartmentFilter} options={optionsOf('departmentId')} allLabel="All" />
+                <ToolbarSelect label="Project" value={projectFilter} onChange={setProjectFilter} options={optionsOf('projectId')} allLabel="All" />
+                {timed && (
+                  <ToolbarSelect
+                    label="Due"
+                    value={dueFilter}
+                    onChange={setDueFilter}
+                    options={[
+                      { value: 'overdue', label: 'Overdue' },
+                      { value: 'in-time', label: 'Still in time' },
+                    ]}
+                    allLabel="Any"
+                  />
+                )}
+              </>
+            }
+            activeCount={filterCount}
+            onClear={clearFilters}
+            summary={rows.length === inTab.length ? undefined : `${rows.length.toLocaleString('en-IN')} of ${inTab.length.toLocaleString('en-IN')}`}
+          />
+
           {(['mine', 'all'] as const).map((key) => (
             <TabsContent key={key} value={key} className="mt-0">
-              <TableCard>
-                <Table className="[--table-cell-py:0.375rem] [--table-head-h:2.25rem]">
+              {isMobile &&
+                (loading ? (
+                  <Loader2 className="mx-auto my-6 h-4 w-4 animate-spin text-muted-foreground sm:hidden" />
+                ) : (
+                  <DataList
+                    rows={rows.map((row) => ({ ...row, id: row.entry.id }))}
+                    columns={cardColumns}
+                    cardsOnly
+                    rowClassName={(row) => (selected.has(row.id) ? 'border-emerald-300 bg-emerald-50' : undefined)}
+                    empty={<p className="rounded-xl border border-dashed bg-card p-8 text-center text-sm text-muted-foreground sm:hidden">{emptyText}</p>}
+                  />
+                ))}
+              <TableCard className="hidden sm:block">
+                <Table className={QUEUE_TABLE}>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-[44px]">
-                        <Checkbox
-                          aria-label="Tick every requisition waiting for you"
-                          disabled={visibleMine.length === 0}
-                          checked={
-                            visibleMine.length > 0 && ticked.length === visibleMine.length
-                              ? true
-                              : ticked.length > 0
-                                ? 'indeterminate'
-                                : false
-                          }
-                          onCheckedChange={(c) => setSelected(c === true ? new Set(visibleMine.map((r) => r.entry.id)) : new Set())}
-                        />
+                      <TableHead className="w-9">
+                        <Checkbox aria-label="Tick every requisition waiting for you" disabled={visibleMine.length === 0} checked={allTicked} onCheckedChange={tickAll} />
                       </TableHead>
                       <TableHead>Reception No.</TableHead>
-                      <TableHead>Received At</TableHead>
-                      <TableHead>Waiting</TableHead>
-                      <TableHead>Project</TableHead>
                       <TableHead>Party Name</TableHead>
-                      <TableHead>With</TableHead>
                       <TableHead className="text-right">Net Amount</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      <TableHead>Waiting</TableHead>
+                      {timed && <TableHead>Due</TableHead>}
+                      <TableHead>Department</TableHead>
+                      <TableHead>Project</TableHead>
+                      <TableHead>With</TableHead>
+                      <TableHead className={PINNED_HEAD}>Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {loading ? (
                       <TableRow>
-                        <TableCell colSpan={9} className="py-6 text-center text-muted-foreground">
+                        <TableCell colSpan={timed ? 10 : 9} className="py-6 text-center text-muted-foreground">
                           <Loader2 className="mx-auto h-4 w-4 animate-spin" />
                         </TableCell>
                       </TableRow>
                     ) : rows.length === 0 ? (
-                      <TableEmpty colSpan={9}>
-                        {tab === 'mine' || !showAll ? 'Nothing is waiting for you at this step.' : 'Nothing is waiting at this step.'}
-                      </TableEmpty>
+                      <TableEmpty colSpan={timed ? 10 : 9}>{emptyText}</TableEmpty>
                     ) : (
-                      rows.map(({ entry, holders, mine, handedBy }) => {
-                        const receivedAt = asDate(entry.receivedAt);
+                      rows.map((row) => {
+                        const { entry, mine } = row;
                         return (
-                          <TableRow
-                            key={entry.id}
-                            className={cn('cursor-pointer', selected.has(entry.id) ? SELECTED_ROW : STRIPED_ROW)}
-                            {...openRowProps(() => setViewing(entry))}
-                          >
-                            <TableCell onClick={stopRowOpen}>
-                              <Checkbox
-                                aria-label={`Select ${entry.receptionNo}`}
-                                disabled={!mine}
-                                checked={selected.has(entry.id)}
-                                onCheckedChange={(c) => {
-                                  const next = new Set(selected);
-                                  if (c === true) next.add(entry.id);
-                                  else next.delete(entry.id);
-                                  setSelected(next);
-                                }}
-                              />
+                          <TableRow key={entry.id} className={cn('cursor-pointer', selected.has(entry.id) ? QUEUE_ROW_PICKED : QUEUE_ROW)} onClick={() => setViewing(entry)}>
+                            <TableCell onClick={stopRowOpen}>{tickBox(row)}</TableCell>
+                            <TableCell className="whitespace-nowrap">
+                              <OpenRequisitionButton receptionNo={entry.receptionNo} onOpen={() => setViewing(entry)} />
                             </TableCell>
-                            <TableCell className="whitespace-nowrap font-medium">{entry.receptionNo}</TableCell>
-                            <TableCell className="whitespace-nowrap">{receivedAt ? format(receivedAt, 'dd MMM, yyyy') : '—'}</TableCell>
-                            <TableCell className="whitespace-nowrap tabular-nums">{waitedSince(entry.heldSince)}</TableCell>
-                            <TableCell>
-                              <span className="block max-w-[200px] truncate">{names?.projects.get(entry.projectId) || 'N/A'}</span>
-                            </TableCell>
-                            <TableCell>
-                              <span className="block max-w-[220px] truncate" title={entry.partyName}>
-                                {entry.partyName}
-                              </span>
-                            </TableCell>
-                            <TableCell className="max-w-[200px]">
-                              <span className="flex items-center gap-1.5 truncate">
-                                <UserRound className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                <span className="truncate" title={holders}>
-                                  {holders}
-                                </span>
-                              </span>
-                              {handedBy && (
-                                <span className="block truncate text-[11px] text-muted-foreground">handed over by {handedBy}</span>
-                              )}
-                            </TableCell>
+                            <QueueTextCell column="party" text={entry.partyName} />
                             <TableCell className="whitespace-nowrap text-right tabular-nums">{formatCurrency(entry.netAmount)}</TableCell>
-                            <TableCell className="whitespace-nowrap text-right" onClick={stopRowOpen}>
-                              {mine ? (
-                                <div className="flex justify-end gap-1.5">
-                                  {approval.gstVerify && (
-                                    <Button size="sm" className="h-7" disabled={busy} onClick={() => setGstVerifying(entry)}>
-                                      Verify (GST &amp; TDS)
-                                    </Button>
-                                  )}
-                                  {approval.forward && (
-                                    <Button
-                                      size="sm"
-                                      variant={approval.gstVerify ? 'outline' : 'default'}
-                                      className="h-7"
-                                      disabled={busy}
-                                      onClick={() => setVerifying([entry])}
-                                    >
-                                      {approval.forward}
-                                    </Button>
-                                  )}
-                                  {canSendBack && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-7"
-                                      disabled={busy}
-                                      onClick={() => setTurningBack({ entry, kind: 'Sent back' })}
-                                    >
-                                      <Undo2 className="mr-1 h-3.5 w-3.5" /> {approval.sendBack}
-                                    </Button>
-                                  )}
-                                  {canReject && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-7 text-rose-700 hover:bg-rose-50 hover:text-rose-800"
-                                      disabled={busy}
-                                      onClick={() => setTurningBack({ entry, kind: 'Rejected' })}
-                                    >
-                                      <XCircle className="mr-1 h-3.5 w-3.5" /> {approval.reject}
-                                    </Button>
-                                  )}
-                                  {canHandOver && (
-                                    <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => setHandingOver(entry)}>
-                                      <ArrowRightLeft className="mr-1 h-3.5 w-3.5" /> Hand over
-                                    </Button>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">—</span>
-                              )}
+                            <TableCell className="whitespace-nowrap tabular-nums">{row.since === null ? '—' : formatDistanceToNowStrict(row.since)}</TableCell>
+                            {timed && (
+                              <TableCell>
+                                <DueText deadline={deadlineOf(row.since)} now={now} short />
+                              </TableCell>
+                            )}
+                            <QueueTextCell column="department" text={nameIn(names?.departments, entry.departmentId)} />
+                            <QueueTextCell column="project" text={nameIn(names?.projects, entry.projectId)} />
+                            <TableCell className="whitespace-nowrap" title={withText(row)}>
+                              {row.holdersShort}
+                            </TableCell>
+                            <TableCell className={PINNED_CELL} onClick={stopRowOpen}>
+                              {/* A step with Verify (GST & TDS) keeps both its words; what turns it back is then under More. */}
+                              <RowActions
+                                actions={mine ? actionsFor(entry) : []}
+                                receptionNo={entry.receptionNo}
+                                inline={approval.gstVerify && approval.forward ? 2 : 1}
+                                icons={approval.gstVerify && approval.forward ? 0 : 3}
+                                disabled={busy}
+                              />
                             </TableCell>
                           </TableRow>
                         );
@@ -1750,7 +1864,13 @@ export function StageAssignedView({ steps, index, fallback }: StageAssignedViewP
   const [verifyEntry, setVerifyEntry] = useState<Entry | null>(null);
   const [confirm, setConfirm] = useState<{ entry: Entry; move: StageMove } | null>(null);
   const [handingOver, setHandingOver] = useState<Entry | null>(null);
+  /** The requisition whose details are open. */
+  const [viewing, setViewing] = useState<Entry | null>(null);
   const [busy, setBusy] = useState(false);
+  const isMobile = useIsMobile();
+  const now = useNow();
+  const timed = (Number(self?.step.tat) || 0) > 0;
+  const deadlineOf = useStepDeadlines(Number(self?.step.tat) || 0);
 
   useEffect(() => {
     if (!userId) return;
@@ -1799,17 +1919,23 @@ export function StageAssignedView({ steps, index, fallback }: StageAssignedViewP
         if (!stageMove.from.includes(current.status ?? 'Pending')) {
           return { ok: false as const, reason: `It is now "${current.status || 'Pending'}".` };
         }
-        const now = Timestamp.now();
+        const savedAt = Timestamp.now();
         const stamps: Record<string, unknown> =
           stageMove.to === 'Received'
-            ? { receivedAt: now, receivedById: user.id }
+            ? { receivedAt: savedAt, receivedById: user.id }
             : stageMove.to === 'Paid'
-              ? { paidAt: now, paidAmount: Number(current.netAmount) || 0, manualPaid: true, paidById: user.id, paidByName: user.name ?? null }
+              ? { paidAt: savedAt, paidAmount: Number(current.netAmount) || 0, manualPaid: true, paidById: user.id, paidByName: user.name ?? null }
               : {};
-        tx.update(ref, { status: stageMove.to, ...stamps, ...holdForMove(steps, current, stageMove.to, now) });
-        return { ok: true as const, from: current.status ?? '' };
+        const hold = holdForMove(steps, current, stageMove.to, savedAt);
+        tx.update(ref, { status: stageMove.to, ...stamps, ...hold });
+        return {
+          ok: true as const,
+          from: current.status ?? '',
+          arrivals: arrivalNotices(steps, current, { ...current, ...hold, status: stageMove.to, id: entry.id }),
+        };
       });
       if (result.ok) {
+        void sendPaymentNotices(result.arrivals, { id: user.id, name: user.name || user.email || '' });
         void log(
           'Update Requisition Status',
           {
@@ -1836,34 +1962,46 @@ export function StageAssignedView({ steps, index, fallback }: StageAssignedViewP
     }
   };
 
-  const actionsFor = (entry: Entry) => {
+  const actionsFor = (entry: Entry): QueueAction[] => {
     const status = entry.status ?? 'Pending';
-    const buttons: ReactNode[] = [];
-    const push = (key: string, node: ReactNode) => buttons.push(<span key={key}>{node}</span>);
+    const actions: QueueAction[] = [];
     if (roles.includes('receiving') && RECEIVE.from.includes(status)) {
-      push('receive', <Button size="sm" className="h-7" disabled={busy} onClick={() => setConfirm({ entry, move: RECEIVE })}>{RECEIVE.label}</Button>);
+      actions.push({ key: 'receive', label: RECEIVE.label, tone: 'primary', onSelect: () => setConfirm({ entry, move: RECEIVE }) });
     }
     if (roles.includes('gst')) {
       if (status === 'Received' || status === 'Needs Review') {
-        push('verify', <Button size="sm" className="h-7" disabled={busy} onClick={() => setVerifyEntry(entry)}>{status === 'Received' ? 'Verify' : 'Review & Verify'}</Button>);
+        actions.push({ key: 'verify', label: status === 'Received' ? 'Verify' : 'Review & Verify', short: 'Verify', tone: 'primary', onSelect: () => setVerifyEntry(entry) });
       }
       if (status === 'Verified') {
-        push('send', <Button size="sm" className="h-7" disabled={busy} onClick={() => setConfirm({ entry, move: SEND_FOR_PAYMENT })}>{SEND_FOR_PAYMENT.label}</Button>);
-        push('reverify', <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => setVerifyEntry(entry)}>Re-verify</Button>);
+        actions.push({ key: 'send', label: SEND_FOR_PAYMENT.label, tone: 'primary', onSelect: () => setConfirm({ entry, move: SEND_FOR_PAYMENT }) });
+        actions.push({ key: 'reverify', label: 'Re-verify', onSelect: () => setVerifyEntry(entry) });
       }
     }
     if (roles.includes('payment') && MARK_PAID.from.includes(status) && !isPaymentLocked(entry)) {
-      push('paid', <Button size="sm" className="h-7" disabled={busy} onClick={() => setConfirm({ entry, move: MARK_PAID })}>{MARK_PAID.label}</Button>);
+      actions.push({ key: 'paid', label: MARK_PAID.label, tone: 'primary', onSelect: () => setConfirm({ entry, move: MARK_PAID }) });
     }
     if (allowsHandOver(self.step)) {
-      push('handover', (
-        <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => setHandingOver(entry)}>
-          <ArrowRightLeft className="mr-1 h-3.5 w-3.5" /> Hand over
-        </Button>
-      ));
+      actions.push({ key: 'handover', label: 'Hand over', icon: ArrowRightLeft, onSelect: () => setHandingOver(entry) });
     }
-    return buttons;
+    return actions;
   };
+  const statusBadge = (entry: Entry) => (
+    <StatusBadge status={entry.status} tone={DAILY_STATUS_TONE[entry.status]}>
+      {entry.status}
+    </StatusBadge>
+  );
+  const sinceOf = (entry: Entry) => asDate(entry.assignedSince)?.getTime() ?? null;
+  const cardColumns: Array<ListColumn<Entry>> = [
+    { header: 'Reception No.', mobile: 'title', cell: (entry) => <OpenRequisitionButton receptionNo={entry.receptionNo} onOpen={() => setViewing(entry)} /> },
+    { header: 'Party', mobile: 'title', cell: (entry) => entry.partyName || '—' },
+    { header: 'Net Amount', mobile: 'aside', cell: (entry) => <span className="text-sm font-semibold tabular-nums">{formatCurrency(entry.netAmount)}</span> },
+    { header: 'Status', mobile: 'aside', cell: statusBadge },
+    { header: 'With you for', cell: (entry) => waitedSince(entry.assignedSince) },
+    ...(timed ? [{ header: 'Due', cell: (entry: Entry) => <DueText deadline={deadlineOf(sinceOf(entry))} now={now} /> }] : []),
+    { header: 'Department', cell: (entry) => nameIn(names?.departments, entry.departmentId) },
+    { header: 'Project', cell: (entry) => nameIn(names?.projects, entry.projectId) },
+    { header: 'Actions', mobile: 'footer', cell: (entry) => cardActions(actionsFor(entry), busy) },
+  ];
 
   return (
     <>
@@ -1884,40 +2022,41 @@ export function StageAssignedView({ steps, index, fallback }: StageAssignedViewP
           </div>
         </section>
 
-        <TableCard>
-          <Table className="[--table-cell-py:0.375rem] [--table-head-h:2.25rem]">
+        {isMobile && <DataList rows={rows} columns={cardColumns} cardsOnly />}
+        <TableCard className="hidden sm:block">
+          <Table className={QUEUE_TABLE}>
             <TableHeader>
               <TableRow>
                 <TableHead>Reception No.</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>With you for</TableHead>
-                <TableHead>Project</TableHead>
                 <TableHead>Party Name</TableHead>
                 <TableHead className="text-right">Net Amount</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead>With you for</TableHead>
+                {timed && <TableHead>Due</TableHead>}
+                <TableHead>Status</TableHead>
+                <TableHead>Department</TableHead>
+                <TableHead>Project</TableHead>
+                <TableHead className={PINNED_HEAD}>Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.map((entry) => (
-                <TableRow key={entry.id} className={STRIPED_ROW}>
-                  <TableCell className="whitespace-nowrap font-medium">{entry.receptionNo}</TableCell>
-                  <TableCell>
-                    <StatusBadge status={entry.status} tone={DAILY_STATUS_TONE[entry.status]}>
-                      {entry.status}
-                    </StatusBadge>
+                <TableRow key={entry.id} className={cn('cursor-pointer', QUEUE_ROW)} onClick={() => setViewing(entry)}>
+                  <TableCell className="whitespace-nowrap">
+                    <OpenRequisitionButton receptionNo={entry.receptionNo} onOpen={() => setViewing(entry)} />
                   </TableCell>
-                  <TableCell className="whitespace-nowrap tabular-nums">{waitedSince(entry.assignedSince)}</TableCell>
-                  <TableCell>
-                    <span className="block max-w-[200px] truncate">{names?.projects.get(entry.projectId) || 'N/A'}</span>
-                  </TableCell>
-                  <TableCell>
-                    <span className="block max-w-[220px] truncate" title={entry.partyName}>
-                      {entry.partyName}
-                    </span>
-                  </TableCell>
+                  <QueueTextCell column="party" text={entry.partyName} />
                   <TableCell className="whitespace-nowrap text-right tabular-nums">{formatCurrency(entry.netAmount)}</TableCell>
-                  <TableCell className="whitespace-nowrap text-right">
-                    <div className="flex justify-end gap-1.5">{actionsFor(entry)}</div>
+                  <TableCell className="whitespace-nowrap tabular-nums">{waitedSince(entry.assignedSince)}</TableCell>
+                  {timed && (
+                    <TableCell>
+                      <DueText deadline={deadlineOf(sinceOf(entry))} now={now} short />
+                    </TableCell>
+                  )}
+                  <TableCell>{statusBadge(entry)}</TableCell>
+                  <QueueTextCell column="department" text={nameIn(names?.departments, entry.departmentId)} />
+                  <QueueTextCell column="project" text={nameIn(names?.projects, entry.projectId)} />
+                  <TableCell className={PINNED_CELL} onClick={stopRowOpen}>
+                    <RowActions actions={actionsFor(entry)} receptionNo={entry.receptionNo} disabled={busy} />
                   </TableCell>
                 </TableRow>
               ))}
@@ -1967,10 +2106,22 @@ export function StageAssignedView({ steps, index, fallback }: StageAssignedViewP
       </AlertDialog>
 
       <HandOverDialog steps={steps} index={index} entries={handingOver ? [handingOver] : null} onClose={() => setHandingOver(null)} />
+
+      {viewing && (
+        <ViewDailyRequisitionDialog
+          isOpen
+          onOpenChange={(open) => !open && setViewing(null)}
+          // The live copy while it is still with this person; the one clicked once it has moved on.
+          entry={rows.find((row) => row.id === viewing.id) ?? viewing}
+          projects={[...(names?.projects ?? new Map<string, string>())].map(([id, projectName]) => ({ id, projectName }) as Project)}
+          departments={[...(names?.departments ?? new Map<string, string>())].map(([id, name]) => ({ id, name }) as Department)}
+          // The list is live: whatever the dialog changes arrives through the listener.
+          onActionComplete={() => undefined}
+        />
+      )}
     </>
   );
 }
-
 
 /**
  * What a requisition went through at Verification steps and early takes, oldest first — for the

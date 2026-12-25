@@ -22,44 +22,37 @@
  * `GstBill`, and renders what `summariseGst` returns.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { collection, getDocs } from 'firebase/firestore';
+import { useSearchParams } from 'next/navigation';
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpDown,
   ArrowUpRight,
-  Banknote,
   BarChart3,
   Building2,
   ChevronDown,
   ChevronRight,
-  Download,
   FileText,
   Landmark,
   Receipt,
-  Scale,
 } from 'lucide-react';
-import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { chartChrome } from '@/components/ui/chart';
 import { BtToolbar, ToolbarDate, ToolbarSearch, ToolbarSelect } from '@/components/bill-tracking/bt-toolbar';
 import { InfoTip } from '@/components/shared/info-tip';
-import { KpiCard } from '@/components/shared/kpi-card';
-import { PageHeader } from '@/components/shared/page-header';
 import { TableCard } from '@/components/shared/table-card';
 import { dailyPageContainerClass, dailySurfaceCardClass } from '@/components/daily-requisition/module-shell';
 import { DashboardPanel, Legend, useDashboardPalette } from '@/components/daily-requisition/dashboard-charts';
 import { useGstRegistrations } from '@/components/expenses/use-gst-registrations';
 import { compactInr } from '@/lib/bank-balance-ledger';
-import { exportWorkbook } from '@/lib/report-excel';
+import { readReportRange } from '@/lib/daily-requisition-report-hub';
 import { requisitionHref } from '@/lib/requisition-progress';
 import { checkGstin, isValidPan } from '@/lib/statutory';
 import {
@@ -77,7 +70,10 @@ import {
 import type { DailyRequisitionEntry } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
+  ExportExcelButton,
   ReportAccessDenied,
+  ReportHeaderCard,
+  ReportLoadError,
   ReportSkeleton,
   dateKeyOf,
   formatDay,
@@ -86,7 +82,10 @@ import {
   inrWhole,
   localDateKey,
   pctOf,
+  rangeSuffix,
   round2,
+  useReportExport,
+  useRequisitionReportData,
 } from '../_components/report-kit';
 
 /** Radix Select cannot hold `''`, so every "no filter" option gets a sentinel. */
@@ -101,7 +100,7 @@ const GST_REGISTRATIONS_SETTINGS_HREF = '/expenses/settings/gst-registrations';
 const num = (value: unknown) => Number(value) || 0;
 const gstOf = (bill: GstBill) => round2(num(bill.cgst) + num(bill.sgst) + num(bill.igst));
 
-/** A requisition as the GST summary reads it. Taxable is the gross; net is what the supplier is paid. */
+/** A requisition as the GST summary reads it. Taxable is the gross; net is what the supplier is owed. */
 function toBill(entry: DailyRequisitionEntry): GstBill {
   return {
     id: entry.id,
@@ -181,19 +180,20 @@ const FLAG_NOTES: ReadonlyArray<{ key: keyof GstFlags; title: string; tone: 'blo
   },
 ];
 
-type SortKey = 'label' | 'bills' | 'taxable' | 'cgst' | 'sgst' | 'igst' | 'itc' | 'rcmOutput' | 'tds' | 'net';
+type SortKey = 'label' | 'gstin' | 'bills' | 'taxable' | 'cgst' | 'sgst' | 'igst' | 'itc' | 'rcmOutput' | 'tds' | 'net';
 
 const COMPARISON_COLUMNS: ReadonlyArray<{ key: SortKey; label: string; numeric: boolean; hint?: string }> = [
   { key: 'label', label: 'Registration', numeric: false },
+  { key: 'gstin', label: 'GSTIN', numeric: false },
   { key: 'bills', label: 'Bills', numeric: true },
   { key: 'taxable', label: 'Taxable', numeric: true },
   { key: 'cgst', label: 'CGST', numeric: true },
   { key: 'sgst', label: 'SGST', numeric: true },
   { key: 'igst', label: 'IGST', numeric: true },
-  { key: 'itc', label: 'Input credit (ITC)', numeric: true, hint: 'Claimed back' },
-  { key: 'rcmOutput', label: 'Output payable (RCM)', numeric: true, hint: 'Paid by the company' },
+  { key: 'itc', label: 'Input credit (ITC)', numeric: true, hint: 'Claimed back by the company.' },
+  { key: 'rcmOutput', label: 'Output payable (RCM)', numeric: true, hint: 'Deposited by the company itself.' },
   { key: 'tds', label: 'TDS deducted', numeric: true },
-  { key: 'net', label: 'Net paid', numeric: true },
+  { key: 'net', label: 'Net payable', numeric: true, hint: 'Owed to the suppliers after the deductions, whether or not it has been paid yet.' },
 ];
 
 /** One figure inside a registration card. */
@@ -248,19 +248,20 @@ export default function GstByRegistrationReportPage() {
 
   const { doc: registrationsDoc, isLoading: isRegistrationsLoading } = useGstRegistrations();
 
-  const [entries, setEntries] = useState<DailyRequisitionEntry[]>([]);
-  const [projectNames, setProjectNames] = useState<Record<string, string>>({});
-  const [departmentNames, setDepartmentNames] = useState<Record<string, string>>({});
-  const [isLoading, setIsLoading] = useState(true);
-  const [isExporting, setIsExporting] = useState(false);
+  // Until permissions load `can` answers false — wait for them rather than fetch without them.
+  const { entries, projectNames, departmentNames, isLoading, failed, retry } = useRequisitionReportData(!isAuthLoading && canView);
+  const { isExporting, exportSheets } = useReportExport();
 
-  // This month so far — the period a return is filed for. Local days: toISOString would give the
-  // UTC day, which is a day (and on the 1st, a month) early here.
+  // The hub's range when it opened this report; otherwise this month so far — the period a return is
+  // filed for. Local days: toISOString would give the UTC day, a day (and on the 1st, a month) early.
+  const params = useSearchParams();
+  const [carried] = useState(() => readReportRange((name) => params.get(name)));
   const [dateFrom, setDateFrom] = useState(() => {
+    if (carried) return carried.from;
     const now = new Date();
     return localDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
   });
-  const [dateTo, setDateTo] = useState(() => localDateKey(new Date()));
+  const [dateTo, setDateTo] = useState(() => (carried ? carried.to : localDateKey(new Date())));
   const [registrationFilter, setRegistrationFilter] = useState(ALL);
   const [projectFilter, setProjectFilter] = useState(ALL);
   const [departmentFilter, setDepartmentFilter] = useState(ALL);
@@ -269,44 +270,6 @@ export default function GstByRegistrationReportPage() {
 
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'taxable', dir: 'desc' });
   const [openRegistration, setOpenRegistration] = useState<string | null>(null);
-
-  useEffect(() => {
-    // Until permissions load `can` answers false — wait for them rather than fetch without them.
-    if (isAuthLoading || !canView) return;
-    let active = true;
-    const load = async () => {
-      try {
-        const [entriesSnap, projectsSnap, departmentsSnap] = await Promise.all([
-          getDocs(collection(db, 'dailyRequisitions')),
-          getDocs(collection(db, 'projects')),
-          getDocs(collection(db, 'departments')),
-        ]);
-        if (!active) return;
-
-        const projects: Record<string, string> = {};
-        projectsSnap.docs.forEach((d) => {
-          const data = d.data();
-          projects[d.id] = (data.projectName as string) || (data.name as string) || d.id;
-        });
-        const departments: Record<string, string> = {};
-        departmentsSnap.docs.forEach((d) => {
-          departments[d.id] = (d.data().name as string) || d.id;
-        });
-
-        setProjectNames(projects);
-        setDepartmentNames(departments);
-        setEntries(entriesSnap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyRequisitionEntry)));
-      } catch (err) {
-        console.error('Failed to load daily requisitions for GST by registration', err);
-      } finally {
-        if (active) setIsLoading(false);
-      }
-    };
-    load();
-    return () => {
-      active = false;
-    };
-  }, [isAuthLoading, canView]);
 
   /** Every payable bill. A cancelled requisition is no longer payable, so it is out of every return. */
   const allBills = useMemo(
@@ -428,7 +391,9 @@ export default function GstByRegistrationReportPage() {
       const result =
         key === 'label'
           ? a.label.localeCompare(b.label)
-          : (a.totals[key] as number) - (b.totals[key] as number);
+          : key === 'gstin'
+            ? (a.registration?.gstin ?? '').localeCompare(b.registration?.gstin ?? '')
+            : (a.totals[key] as number) - (b.totals[key] as number);
       return dir === 'asc' ? result : -result;
     });
     return rows;
@@ -439,8 +404,8 @@ export default function GstByRegistrationReportPage() {
     () =>
       visibleRegistrations
         .filter((bucket) => bucket.totals.itc > 0 || bucket.totals.rcmOutput > 0)
+        // No `id` here: recharts copies a row's fields onto its bars, and two bars share a row.
         .map((bucket) => ({
-          id: bucket.registrationId,
           name: bucket.registrationId === UNATTRIBUTED ? 'Not attributed' : bucket.label,
           gstin: bucket.registration?.gstin ?? '',
           itc: bucket.totals.itc,
@@ -476,114 +441,106 @@ export default function GstByRegistrationReportPage() {
     setSort((current) =>
       current.key === key
         ? { key, dir: current.dir === 'asc' ? 'desc' : 'asc' }
-        : { key, dir: key === 'label' ? 'asc' : 'desc' },
+        : { key, dir: key === 'label' || key === 'gstin' ? 'asc' : 'desc' },
     );
 
   const exportExcel = async () => {
     if (!canExport || isExporting || bills.length === 0) return;
-    setIsExporting(true);
-    try {
-      const summaryRows = visibleRegistrations.map((bucket) => ({
-        Registration: bucket.registrationId === UNATTRIBUTED ? 'Not attributed' : bucket.label,
-        GSTIN: bucket.registration?.gstin ?? '',
-        State: bucket.registration?.stateName ?? '',
-        TAN: bucket.registration?.tan ?? '',
-        Bills: bucket.totals.bills,
-        'Taxable value': round2(bucket.totals.taxable),
-        CGST: round2(bucket.totals.cgst),
-        SGST: round2(bucket.totals.sgst),
-        IGST: round2(bucket.totals.igst),
-        'Input credit (ITC)': round2(bucket.totals.itc),
-        'RCM taxable value': round2(bucket.totals.rcmTaxable),
-        'Output payable (RCM)': round2(bucket.totals.rcmOutput),
-        'TDS deducted': round2(bucket.totals.tds),
-        Retention: round2(bucket.totals.retention),
-        'Other deductions': round2(bucket.totals.other),
-        'Net paid': round2(bucket.totals.net),
-        'Data-quality issues': flagTotal(bucket.flags),
-      }));
-      summaryRows.push({
-        Registration: 'Company total',
-        GSTIN: '',
-        State: '',
-        TAN: '',
-        Bills: company.bills,
-        'Taxable value': round2(company.taxable),
-        CGST: round2(company.cgst),
-        SGST: round2(company.sgst),
-        IGST: round2(company.igst),
-        'Input credit (ITC)': round2(company.itc),
-        'RCM taxable value': round2(company.rcmTaxable),
-        'Output payable (RCM)': round2(company.rcmOutput),
-        'TDS deducted': round2(company.tds),
-        Retention: round2(company.retention),
-        'Other deductions': round2(company.other),
-        'Net paid': round2(company.net),
-        'Data-quality issues': totalFlags,
-      });
+    const summaryRows = visibleRegistrations.map((bucket) => ({
+      Registration: bucket.registrationId === UNATTRIBUTED ? 'Not attributed' : bucket.label,
+      GSTIN: bucket.registration?.gstin ?? '',
+      State: bucket.registration?.stateName ?? '',
+      TAN: bucket.registration?.tan ?? '',
+      Bills: bucket.totals.bills,
+      'Taxable value': round2(bucket.totals.taxable),
+      CGST: round2(bucket.totals.cgst),
+      SGST: round2(bucket.totals.sgst),
+      IGST: round2(bucket.totals.igst),
+      'Input credit (ITC)': round2(bucket.totals.itc),
+      'RCM taxable value': round2(bucket.totals.rcmTaxable),
+      'Output payable (RCM)': round2(bucket.totals.rcmOutput),
+      'TDS deducted': round2(bucket.totals.tds),
+      Retention: round2(bucket.totals.retention),
+      'Other deductions': round2(bucket.totals.other),
+      'Net payable': round2(bucket.totals.net),
+      'Data-quality issues': flagTotal(bucket.flags),
+    }));
+    summaryRows.push({
+      Registration: 'Company total',
+      GSTIN: '',
+      State: '',
+      TAN: '',
+      Bills: company.bills,
+      'Taxable value': round2(company.taxable),
+      CGST: round2(company.cgst),
+      SGST: round2(company.sgst),
+      IGST: round2(company.igst),
+      'Input credit (ITC)': round2(company.itc),
+      'RCM taxable value': round2(company.rcmTaxable),
+      'Output payable (RCM)': round2(company.rcmOutput),
+      'TDS deducted': round2(company.tds),
+      Retention: round2(company.retention),
+      'Other deductions': round2(company.other),
+      'Net payable': round2(company.net),
+      'Data-quality issues': totalFlags,
+    });
 
-      const billRows = bills.map((bill) => {
-        const id = summary.attributionOf.get(bill.id)?.registrationId ?? UNATTRIBUTED;
-        const registration = registrationById.get(id) ?? null;
-        const gst = gstOf(bill);
-        return {
-          'Reception No': bill.ref,
-          'DEP No': bill.depNo ?? '',
-          Date: bill.dateKey,
-          Registration: id === UNATTRIBUTED ? 'Not attributed' : labelById.get(id) ?? '',
-          'Registration GSTIN': registration?.gstin ?? '',
-          'Attributed by': summary.attributionOf.get(bill.id)?.reason ?? '',
-          Party: bill.partyName,
-          'Supplier GSTIN': bill.supplierGstin,
-          'Invoice No': bill.invoiceNo ?? '',
-          'Invoice Date': bill.invoiceDate ?? '',
-          PAN: bill.panNo ?? '',
-          'GST type': bill.gstType ?? '',
-          'Reverse charge': bill.reverseCharge ? 'Yes' : 'No',
-          'Taxable value': round2(bill.taxable),
-          CGST: round2(bill.cgst),
-          SGST: round2(bill.sgst),
-          IGST: round2(bill.igst),
-          'Input credit (ITC)': bill.reverseCharge ? 0 : gst,
-          'Output payable (RCM)': bill.reverseCharge ? gst : 0,
-          'TDS deducted': round2(bill.tds),
-          Retention: round2(bill.retention),
-          'Other deductions': round2(bill.other),
-          'Net paid': round2(bill.net),
-          Status: bill.status ?? '',
-          Issues: issuesOf(bill, registration).join('; '),
-        };
-      });
+    const billRows = bills.map((bill) => {
+      const id = summary.attributionOf.get(bill.id)?.registrationId ?? UNATTRIBUTED;
+      const registration = registrationById.get(id) ?? null;
+      const gst = gstOf(bill);
+      return {
+        'Reception No': bill.ref,
+        'DEP No': bill.depNo ?? '',
+        Date: bill.dateKey,
+        Registration: id === UNATTRIBUTED ? 'Not attributed' : labelById.get(id) ?? '',
+        'Registration GSTIN': registration?.gstin ?? '',
+        'Attributed by': summary.attributionOf.get(bill.id)?.reason ?? '',
+        Party: bill.partyName,
+        'Supplier GSTIN': bill.supplierGstin,
+        'Invoice No': bill.invoiceNo ?? '',
+        'Invoice Date': bill.invoiceDate ?? '',
+        PAN: bill.panNo ?? '',
+        'GST type': bill.gstType ?? '',
+        'Reverse charge': bill.reverseCharge ? 'Yes' : 'No',
+        'Taxable value': round2(bill.taxable),
+        CGST: round2(bill.cgst),
+        SGST: round2(bill.sgst),
+        IGST: round2(bill.igst),
+        'Input credit (ITC)': bill.reverseCharge ? 0 : gst,
+        'Output payable (RCM)': bill.reverseCharge ? gst : 0,
+        'TDS deducted': round2(bill.tds),
+        Retention: round2(bill.retention),
+        'Other deductions': round2(bill.other),
+        'Net payable': round2(bill.net),
+        Status: bill.status ?? '',
+        Issues: issuesOf(bill, registration).join('; '),
+      };
+    });
 
-      const suffix = `${dateFrom || 'all'}_to_${dateTo || 'all'}`;
-      await exportWorkbook(`gst-by-registration-${suffix}.xlsx`, [
-        {
-          name: 'By registration',
-          columns: Object.keys(summaryRows[0] ?? {}).map((header) => ({
-            header,
-            key: header,
-            width: Math.min(40, Math.max(12, header.length + 4)),
-          })),
-          rows: summaryRows,
-        },
-        {
-          name: 'Bills',
-          columns: Object.keys(billRows[0] ?? {}).map((header) => ({
-            header,
-            key: header,
-            width: Math.min(40, Math.max(12, header.length + 4)),
-          })),
-          rows: billRows,
-        },
-      ]);
-    } catch (err) {
-      console.error('Failed to export GST by registration', err);
-    } finally {
-      setIsExporting(false);
-    }
+    await exportSheets(`gst-by-registration-${rangeSuffix(dateFrom, dateTo)}.xlsx`, [
+      {
+        name: 'By registration',
+        columns: Object.keys(summaryRows[0] ?? {}).map((header) => ({
+          header,
+          key: header,
+          width: Math.min(40, Math.max(12, header.length + 4)),
+        })),
+        rows: summaryRows,
+      },
+      {
+        name: 'Bills',
+        columns: Object.keys(billRows[0] ?? {}).map((header) => ({
+          header,
+          key: header,
+          width: Math.min(40, Math.max(12, header.length + 4)),
+        })),
+        rows: billRows,
+      },
+    ]);
   };
 
-  if (isAuthLoading || ((isLoading || isRegistrationsLoading) && canView)) return <ReportSkeleton panel strip />;
+  if (isAuthLoading || ((isLoading || isRegistrationsLoading) && canView && !failed)) return <ReportSkeleton panel strip />;
 
   if (!canView) {
     return (
@@ -595,29 +552,42 @@ export default function GstByRegistrationReportPage() {
     );
   }
 
+  if (failed) return <ReportLoadError title="GST & TDS by Registration" onRetry={retry} />;
+
   const hasRegistrations = registrationsDoc.registrations.length > 0;
 
   return (
     <div className={dailyPageContainerClass}>
-      <PageHeader
-        eyebrow="Daily Requisition"
-        title="GST & TDS by Registration"
-        description="What each of the company's own GSTINs carries: input credit on purchase bills, output GST the company itself owes under reverse charge, and TDS withheld from suppliers. Cancelled requisitions are excluded — they are payable to nobody and belong in no return."
-        backHref="/daily-requisition/reports"
-        actions={
-          canExport ? (
-            <Button
-              variant="outline"
-              onClick={exportExcel}
-              disabled={isExporting || bills.length === 0}
-              className="bg-white/80 hover:bg-white border-white/70"
-            >
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              {isExporting ? 'Exporting…' : 'Export Excel'}
-            </Button>
-          ) : undefined
-        }
-      />
+      <div className="mb-4">
+        <ReportHeaderCard
+          icon={Landmark}
+          title="GST & TDS by Registration"
+          description="What each of the company's own GSTINs carries: input credit on purchase bills, output GST the company itself owes under reverse charge, and TDS withheld from suppliers. Cancelled requisitions are excluded — they are payable to nobody and belong in no return."
+          actions={canExport ? <ExportExcelButton onClick={exportExcel} busy={isExporting} disabled={bills.length === 0} /> : undefined}
+          // Five figures, three kinds of money — ITC and RCM output are never one "GST".
+          stats={[
+            {
+              label: 'Taxable value',
+              value: inrWhole(company.taxable),
+              hint: `${company.bills} bill${company.bills === 1 ? '' : 's'} in range`,
+            },
+            {
+              label: 'Input credit (ITC)',
+              value: inrWhole(company.itc),
+              hint: `Claimable on ${itcBills} purchase bill${itcBills === 1 ? '' : 's'}`,
+              tone: 'text-emerald-700',
+            },
+            {
+              label: 'Output payable (RCM)',
+              value: inrWhole(company.rcmOutput),
+              hint: `Owed by the company on ${rcmBills} bill${rcmBills === 1 ? '' : 's'}`,
+              tone: 'text-orange-700',
+            },
+            { label: 'TDS deducted', value: inrWhole(company.tds), hint: 'Withheld, to deposit', tone: 'text-violet-700' },
+            { label: 'Net payable', value: inrWhole(company.net), hint: `${pctOf(company.net, company.taxable)} of taxable value` },
+          ]}
+        />
+      </div>
 
       {/* Bill Tracking's filter toolbar, as on the Bill Register. The selects' "all" is '' there and ALL here. */}
       <div className="mb-5">
@@ -701,51 +671,6 @@ export default function GstByRegistrationReportPage() {
           </CardContent>
         </Card>
       )}
-
-      {/* Company totals. Five figures, three kinds of money — ITC and RCM output are deliberately
-          not neighbours of one "GST" tile. */}
-      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <KpiCard
-          label="Taxable value"
-          value={inrWhole(company.taxable)}
-          hint={`${company.bills} bill${company.bills === 1 ? '' : 's'} in range`}
-          icon={Scale}
-          tone="indigo"
-          accent
-        />
-        <KpiCard
-          label="Input credit (ITC)"
-          value={inrWhole(company.itc)}
-          hint={`Claimable on ${itcBills} purchase bill${itcBills === 1 ? '' : 's'}`}
-          icon={ArrowDownLeft}
-          tone="emerald"
-          accent
-        />
-        <KpiCard
-          label="Output payable (RCM)"
-          value={inrWhole(company.rcmOutput)}
-          hint={`Owed by the company on ${rcmBills} bill${rcmBills === 1 ? '' : 's'}`}
-          icon={ArrowUpRight}
-          tone="orange"
-          accent
-        />
-        <KpiCard
-          label="TDS deducted"
-          value={inrWhole(company.tds)}
-          info="Withheld from suppliers, to deposit"
-          icon={Receipt}
-          tone="violet"
-          accent
-        />
-        <KpiCard
-          label="Net paid"
-          value={inrWhole(company.net)}
-          hint={`${pctOf(company.net, company.taxable)} of taxable value`}
-          icon={Banknote}
-          tone="blue"
-          accent
-        />
-      </div>
 
       {/* The two sides of the return, spelled out — the one thing this report exists to keep apart. */}
       <Card className={cn(dailySurfaceCardClass, 'mb-5')}>
@@ -962,23 +887,25 @@ export default function GstByRegistrationReportPage() {
                     key={column.key}
                     className={cn(column.numeric ? 'text-right' : '', column.key === 'label' ? 'min-w-[200px]' : 'min-w-[110px]')}
                   >
-                    <button
-                      type="button"
-                      onClick={() => sortBy(column.key)}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        sort.key === column.key ? 'text-foreground' : 'text-muted-foreground',
-                      )}
-                      aria-label={`Sort by ${column.label}`}
-                    >
-                      <span className="whitespace-nowrap">{column.label}</span>
-                      {sort.key === column.key ? (
-                        <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', sort.dir === 'asc' && 'rotate-180')} aria-hidden="true" />
-                      ) : (
-                        <ArrowUpDown className="h-3 w-3 opacity-50" aria-hidden="true" />
-                      )}
-                    </button>
-                    {column.hint && <div className="text-[10px] font-normal normal-case text-muted-foreground">{column.hint}</div>}
+                    <span className={cn('flex items-center gap-1', column.numeric && 'justify-end')}>
+                      <button
+                        type="button"
+                        onClick={() => sortBy(column.key)}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          sort.key === column.key ? 'text-foreground' : 'text-muted-foreground',
+                        )}
+                        aria-label={`Sort by ${column.label}`}
+                      >
+                        <span className="whitespace-nowrap">{column.label}</span>
+                        {sort.key === column.key ? (
+                          <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', sort.dir === 'asc' && 'rotate-180')} aria-hidden="true" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-50" aria-hidden="true" />
+                        )}
+                      </button>
+                      {column.hint && <InfoTip label={`About “${column.label}”`}>{column.hint}</InfoTip>}
+                    </span>
                   </TableHead>
                 ))}
               </TableRow>
@@ -988,10 +915,8 @@ export default function GstByRegistrationReportPage() {
                 <TableRow key={bucket.registrationId || 'unattributed'} className={bucket.registrationId === UNATTRIBUTED ? 'bg-amber-50/60' : undefined}>
                   <TableCell className="min-w-0">
                     <div className="truncate font-medium">{bucket.registrationId === UNATTRIBUTED ? 'Not attributed' : bucket.label}</div>
-                    {bucket.registration?.gstin && (
-                      <div className="truncate font-mono text-[11px] text-muted-foreground">{bucket.registration.gstin}</div>
-                    )}
                   </TableCell>
+                  <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{bucket.registration?.gstin || '—'}</TableCell>
                   <TableCell className="text-right tabular-nums">{bucket.totals.bills.toLocaleString('en-IN')}</TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(bucket.totals.taxable)}</TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(bucket.totals.cgst)}</TableCell>
@@ -1004,7 +929,7 @@ export default function GstByRegistrationReportPage() {
                 </TableRow>
               ))}
               <TableRow className="bg-muted/50 font-medium">
-                <TableCell>Company total</TableCell>
+                <TableCell colSpan={2}>Company total</TableCell>
                 <TableCell className="text-right tabular-nums">{company.bills.toLocaleString('en-IN')}</TableCell>
                 <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(company.taxable)}</TableCell>
                 <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(company.cgst)}</TableCell>
@@ -1215,7 +1140,7 @@ function RegistrationCard({
             hint={bucket.totals.rcmTaxable > 0 ? `on ${inrWhole(bucket.totals.rcmTaxable)}` : 'none'}
           />
           <Figure label="TDS deducted" value={inrWhole(bucket.totals.tds)} />
-          <Figure label="Net paid" value={inrWhole(bucket.totals.net)} />
+          <Figure label="Net payable" value={inrWhole(bucket.totals.net)} />
         </div>
         {sources.length > 0 && (
           <div className="text-[11px] leading-relaxed text-muted-foreground">Attributed by: {sources.join(' · ')}.</div>
@@ -1379,17 +1304,19 @@ function BillTable({
           <TableHeader>
             <TableRow>
               <TableHead className="min-w-[120px]">Reception no</TableHead>
+              <TableHead className="min-w-[110px]">DEP no</TableHead>
               <TableHead className="min-w-[110px]">Date</TableHead>
               <TableHead className="min-w-[180px]">Party</TableHead>
               <TableHead className="min-w-[150px]">Supplier GSTIN</TableHead>
-              <TableHead className="min-w-[150px]">Invoice</TableHead>
+              <TableHead className="min-w-[130px]">Invoice no</TableHead>
+              <TableHead className="min-w-[110px]">Invoice date</TableHead>
               <TableHead className="min-w-[120px] text-right">Taxable</TableHead>
               <TableHead className="min-w-[100px] text-right">CGST</TableHead>
               <TableHead className="min-w-[100px] text-right">SGST</TableHead>
               <TableHead className="min-w-[100px] text-right">IGST</TableHead>
               <TableHead className="min-w-[90px]">RCM?</TableHead>
               <TableHead className="min-w-[110px] text-right">TDS</TableHead>
-              <TableHead className="min-w-[120px] text-right">Net paid</TableHead>
+              <TableHead className="min-w-[120px] text-right">Net payable</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -1399,8 +1326,8 @@ function BillTable({
                   <Link href={requisitionHref(bill.ref)} className="font-mono text-primary hover:underline">
                     {bill.ref}
                   </Link>
-                  {bill.depNo && <div className="font-mono text-[11px] text-muted-foreground">{bill.depNo}</div>}
                 </TableCell>
+                <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{bill.depNo || '—'}</TableCell>
                 <TableCell className="whitespace-nowrap text-muted-foreground">{formatDay(bill.dateKey)}</TableCell>
                 <TableCell className="min-w-0">
                   <span className="block max-w-[220px] truncate font-medium" title={bill.partyName}>
@@ -1412,15 +1339,15 @@ function BillTable({
                 </TableCell>
                 <TableCell className="min-w-0 text-xs">
                   {bill.invoiceNo ? (
-                    <>
-                      <span className="block max-w-[150px] truncate font-mono" title={bill.invoiceNo}>
-                        {bill.invoiceNo}
-                      </span>
-                      <span className="text-muted-foreground">{bill.invoiceDate ? formatDay(bill.invoiceDate) : 'no date'}</span>
-                    </>
+                    <span className="block max-w-[150px] truncate font-mono" title={bill.invoiceNo}>
+                      {bill.invoiceNo}
+                    </span>
                   ) : (
                     <span className="text-amber-700">Not recorded</span>
                   )}
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                  {bill.invoiceDate ? formatDay(bill.invoiceDate) : <span className="text-amber-700">Not recorded</span>}
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(bill.taxable)}</TableCell>
                 <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(bill.cgst)}</TableCell>

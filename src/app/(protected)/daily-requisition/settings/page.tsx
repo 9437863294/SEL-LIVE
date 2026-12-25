@@ -126,7 +126,7 @@ function AppTile({ icon: Icon, from, to, size = 46 }: { icon: LucideIcon; from: 
         height: size,
         borderRadius: size * 0.3,
         background: `linear-gradient(145deg, ${from}, ${to})`,
-        boxShadow: `0 6px 14px -5px color-mix(in srgb, ${to} 60%, transparent), inset 0 1px 0 #ffffff45`,
+        boxShadow: `0 6px 14px -5px ${to}99, inset 0 1px 0 #ffffff45`,
       }}
     >
       <Icon style={{ width: size * 0.46, height: size * 0.46 }} />
@@ -155,7 +155,7 @@ function SettingCard({ href, title, description, icon, from, to, status, footer,
       <span
         aria-hidden
         className="pointer-events-none absolute -right-10 -top-10 h-[130px] w-[130px] rounded-full"
-        style={{ background: `radial-gradient(circle, color-mix(in srgb, ${from} 20%, transparent), transparent 70%)` }}
+        style={{ background: `radial-gradient(circle, ${from}33, transparent 70%)` }}
       />
       <div className="relative flex items-start gap-3.5">
         <AppTile icon={icon} from={from} to={to} />
@@ -188,7 +188,7 @@ function SettingCard({ href, title, description, icon, from, to, status, footer,
     wide && 'md:col-span-2 xl:col-span-3',
     disabled ? 'cursor-not-allowed opacity-60' : 'hover:-translate-y-[3px] hover:shadow-[0_18px_32px_-16px_var(--card-shadow)]',
   );
-  const style = { '--card-accent': to, '--card-shadow': `color-mix(in srgb, ${to} 55%, transparent)` } as CSSProperties;
+  const style = { '--card-accent': to, '--card-shadow': `${to}8c` } as CSSProperties;
   return disabled ? (
     <div className={className} style={style} aria-disabled title="You do not have access to this setting">
       {body}

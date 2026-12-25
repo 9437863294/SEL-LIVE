@@ -12,13 +12,15 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, Printer } from 'lucide-react';
+import { ArrowLeft, Mail, Printer } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { format } from 'date-fns';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { BankAccessDenied } from '@/components/bank-balance/page-kit';
+import { PayToText } from '@/components/bank-balance/payee-details';
+import { useDepartmentNames } from '@/components/bank-balance/use-department-names';
 import { CompanyFooterLine, CompanyLetterhead } from '@/components/shared/company-letterhead';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
@@ -26,6 +28,8 @@ import { useUiText } from '@/hooks/use-company-profile';
 import { db } from '@/lib/firebase';
 import { formatDay, formatInr } from '@/lib/bank-balance-ledger';
 import { displayStatus, modeConfig, type BankPaymentVoucher } from '@/lib/bank-payments';
+import { namedOr } from '@/lib/bank-voucher';
+import { hasBank } from '@/lib/expenses-bank';
 import { voucherHref } from '@/lib/requisition-progress';
 import type { BankAccount } from '@/lib/types';
 
@@ -99,6 +103,7 @@ export default function PaymentVoucherPrintPage() {
   const [voucher, setVoucher] = useState<BankPaymentVoucher | null>(null);
   const [account, setAccount] = useState<BankAccount | null>(null);
   const [state, setState] = useState<LoadState>('loading');
+  const departments = useDepartmentNames(canView);
 
   useEffect(() => {
     // No id means nothing to load: the render below treats it as "not found" instead of setting
@@ -171,6 +176,12 @@ export default function PaymentVoucherPrintPage() {
   const closed = voucher.status === 'Cancelled' || voucher.status === 'Bounced';
   const lines = voucher.lines || [];
   const total = Number(voucher.total) || lines.reduce((sum, line) => sum + (Number(line.amount) || 0), 0);
+  // A column nothing was recorded in is left off: vouchers from before departments and accounts were
+  // kept print as they always did, and a cheque has no UTR.
+  const showPayTo = lines.some((line) => hasBank(line.payTo));
+  const showDepartment = lines.some((line) => line.departmentId || line.departmentName);
+  const showUtr = config.utrPerLine || lines.some((line) => line.utrNumber);
+  const columnsBeforeAmount = 5 + Number(showPayTo) + Number(showDepartment) + Number(showUtr);
 
   return (
     <>
@@ -183,10 +194,20 @@ export default function PaymentVoucherPrintPage() {
               Back to register
             </Link>
           </Button>
-          <Button size="sm" onClick={() => window.print()}>
-            <Printer className="mr-2 h-4 w-4" />
-            {t('print')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {!closed && (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/bank-balance/cheques/${encodeURIComponent(voucher.id)}/print/letter`}>
+                  <Mail className="mr-2 h-4 w-4" />
+                  Bank letter
+                </Link>
+              </Button>
+            )}
+            <Button size="sm" onClick={() => window.print()}>
+              <Printer className="mr-2 h-4 w-4" />
+              {t('print')}
+            </Button>
+          </div>
         </div>
 
         <article className="pv-sheet keep-light mx-auto max-w-[210mm] bg-white p-5 text-[13px] text-slate-900 shadow-sm ring-1 ring-slate-200 sm:p-10 print:max-w-none print:p-0 print:shadow-none print:ring-0">
@@ -230,15 +251,17 @@ export default function PaymentVoucherPrintPage() {
           </dl>
 
           <div className="mt-4 overflow-x-auto print:overflow-visible">
-            <table className="w-full min-w-[640px] border-collapse text-[12px] print:min-w-0">
+            <table className="w-full min-w-[640px] border-collapse text-[11.5px] print:min-w-0">
               <thead>
                 <tr className="bg-slate-100 text-left">
                   <th className="border border-slate-400 px-2 py-1.5 font-semibold">#</th>
                   <th className="border border-slate-400 px-2 py-1.5 font-semibold">Reception No.</th>
                   <th className="border border-slate-400 px-2 py-1.5 font-semibold">Payee</th>
+                  {showPayTo && <th className="border border-slate-400 px-2 py-1.5 font-semibold">Pay into</th>}
+                  {showDepartment && <th className="border border-slate-400 px-2 py-1.5 font-semibold">Department</th>}
                   <th className="border border-slate-400 px-2 py-1.5 font-semibold">Project</th>
                   <th className="border border-slate-400 px-2 py-1.5 font-semibold">Description</th>
-                  <th className="border border-slate-400 px-2 py-1.5 font-semibold">UTR</th>
+                  {showUtr && <th className="border border-slate-400 px-2 py-1.5 font-semibold">UTR</th>}
                   <th className="border border-slate-400 px-2 py-1.5 text-right font-semibold">Amount</th>
                 </tr>
               </thead>
@@ -248,15 +271,23 @@ export default function PaymentVoucherPrintPage() {
                     <td className="border border-slate-400 px-2 py-1.5">{index + 1}</td>
                     <td className="whitespace-nowrap border border-slate-400 px-2 py-1.5 font-mono">{line.receptionNo || '—'}</td>
                     <td className="break-words border border-slate-400 px-2 py-1.5 font-medium">{line.partyName || '—'}</td>
+                    {showPayTo && (
+                      <td className="break-words border border-slate-400 px-2 py-1.5">
+                        <PayToText bank={line.payTo} />
+                      </td>
+                    )}
+                    {showDepartment && (
+                      <td className="break-words border border-slate-400 px-2 py-1.5">{namedOr(line.departmentId, line.departmentName, departments)}</td>
+                    )}
                     <td className="break-words border border-slate-400 px-2 py-1.5">{line.projectName || '—'}</td>
                     <td className="break-words border border-slate-400 px-2 py-1.5">{line.description || '—'}</td>
-                    <td className="break-all border border-slate-400 px-2 py-1.5 font-mono">{line.utrNumber || '—'}</td>
+                    {showUtr && <td className="break-all border border-slate-400 px-2 py-1.5 font-mono">{line.utrNumber || '—'}</td>}
                     <td className="whitespace-nowrap border border-slate-400 px-2 py-1.5 text-right tabular-nums">{formatInr(line.amount)}</td>
                   </tr>
                 ))}
                 {lines.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="border border-slate-400 px-2 py-3 text-center text-slate-500">
+                    <td colSpan={columnsBeforeAmount + 1} className="border border-slate-400 px-2 py-3 text-center text-slate-500">
                       No payee lines on this voucher.
                     </td>
                   </tr>
@@ -264,7 +295,7 @@ export default function PaymentVoucherPrintPage() {
               </tbody>
               <tfoot>
                 <tr className="font-bold">
-                  <td colSpan={6} className="border border-slate-400 px-2 py-1.5 text-right">
+                  <td colSpan={columnsBeforeAmount} className="border border-slate-400 px-2 py-1.5 text-right">
                     Total
                   </td>
                   <td className="whitespace-nowrap border border-slate-400 px-2 py-1.5 text-right tabular-nums">{formatInr(total)}</td>

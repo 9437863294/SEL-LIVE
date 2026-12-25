@@ -19,6 +19,7 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankPageSkeleton,
   accountLabel,
   useBankData,
@@ -78,7 +79,7 @@ export default function InterestRatePage() {
   const canDelete = !authLoading && can('Delete', 'Bank Balance.Interest Rate');
   const canViewReports = can('View', 'Bank Balance.Reports');
 
-  const { accounts, setAccounts, transactions, isLoading, loadedAt } = useBankData({ enabled: canView, transactions: true });
+  const { accounts, setAccounts, transactions, isLoading, isRefreshing, failed, refresh, loadedAt } = useBankData({ enabled: canView, transactions: true });
 
   const [form, setForm] = useState<EntryForm>(EMPTY_FORM);
   const [formOpen, setFormOpen] = useState(false);
@@ -209,6 +210,7 @@ export default function InterestRatePage() {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} blocks={1} />;
   if (!canView) return <BankAccessDenied title="Interest Rates" backHref="/bank-balance/settings" backLabel="Back to settings" />;
+  if (failed) return <BankLoadError title="Interest Rates" onRetry={refresh} retrying={isRefreshing} backHref="/bank-balance/settings" backLabel="Back to settings" />;
 
   const columns: Array<ListColumn<Row>> = [
     {

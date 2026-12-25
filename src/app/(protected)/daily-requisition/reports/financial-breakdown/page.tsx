@@ -1,23 +1,22 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import ExcelJS from 'exceljs';
-import { collection, getDocs } from 'firebase/firestore';
+import { useMemo } from 'react';
 import { Wallet } from 'lucide-react';
-import { db } from '@/lib/firebase';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableCard } from '@/components/shared/table-card';
 import { SectionHeader } from '@/components/shared/page-header';
-import type { DailyRequisitionEntry } from '@/lib/types';
 import { dailyPageContainerClass } from '@/components/daily-requisition/module-shell';
+import { SETTLED_STATUSES, isCancelled } from '@/lib/daily-requisition-report-hub';
 import {
   CellName,
+  EXCEL_MONEY,
   ExportExcelButton,
   REPORT_ROW,
   REPORT_TABLE,
   ReportAccessDenied,
   ReportHeaderCard,
+  ReportLoadError,
   ReportPeriodFilter,
   ReportSkeleton,
   dateKeyOf,
@@ -25,55 +24,41 @@ import {
   inr,
   inrWhole,
   pctOf,
+  rangeSuffix,
+  round2,
+  useReportDepartment,
+  useReportExport,
   useReportPeriod,
+  useRequisitionReportData,
 } from '../_components/report-kit';
-
-/** Verified and on: GST / TDS have been checked, and the entry is payable, part paid or paid. */
-const VERIFIED_STATUSES: readonly string[] = [
-  'Verified',
-  'Received for Payment',
-  'Partially Paid',
-  'Paid',
-];
 
 export default function FinancialBreakdownReportPage() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const canView = can('View', 'Daily Requisition.Reports') || can('View', 'Daily Requisition.Entry Sheet');
 
-  const [entries, setEntries] = useState<DailyRequisitionEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isExporting, setIsExporting] = useState(false);
+  const { entries, departmentNames, isLoading, failed, retry } = useRequisitionReportData(!isAuthLoading && canView);
+  const { isExporting, exportSheets } = useReportExport();
   const period = useReportPeriod();
   const { dateFrom, dateTo } = period;
-
-  useEffect(() => {
-    // Until permissions load `can` answers false — wait for them rather than fetch without them.
-    if (isAuthLoading || !canView) return;
-    let active = true;
-    const load = async () => {
-      try {
-        const snap = await getDocs(collection(db, 'dailyRequisitions'));
-        if (active) setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyRequisitionEntry)));
-      } catch (err) {
-        console.error('Failed to load daily requisitions for financial breakdown', err);
-      } finally {
-        if (active) setIsLoading(false);
-      }
-    };
-    load();
-    return () => {
-      active = false;
-    };
-  }, [isAuthLoading, canView]);
+  const department = useReportDepartment(entries, departmentNames);
+  const inDepartment = department.matches;
 
   const verified = useMemo(
-    () => entries.filter((e) => VERIFIED_STATUSES.includes(e.status)),
+    () => entries.filter((e) => SETTLED_STATUSES.includes(e.status)),
     [entries]
   );
 
   const filtered = useMemo(
-    () => verified.filter((e) => inDateRange(dateKeyOf(e.date), dateFrom, dateTo)),
-    [verified, dateFrom, dateTo]
+    () => verified.filter((e) => inDateRange(dateKeyOf(e.date), dateFrom, dateTo) && inDepartment(e)),
+    [verified, dateFrom, dateTo, inDepartment]
+  );
+  // Received in the period but not verified yet: named beside the count, so nothing seems lost.
+  const unverified = useMemo(
+    () =>
+      entries.filter(
+        (e) => !isCancelled(e.status) && !SETTLED_STATUSES.includes(e.status) && inDateRange(dateKeyOf(e.date), dateFrom, dateTo) && inDepartment(e),
+      ).length,
+    [entries, dateFrom, dateTo, inDepartment]
   );
 
   const totals = useMemo(() => {
@@ -95,58 +80,58 @@ export default function FinancialBreakdownReportPage() {
     return t;
   }, [filtered]);
 
-  const totalDeductions = totals.gross - totals.net;
+  // What is taken off the bill. GST is not one of them: a supplier charges it on top of the gross,
+  // so gross − net would count it as a negative deduction on every GST bill.
+  const gst = totals.igst + totals.cgst + totals.sgst;
+  const totalDeductions = totals.tds + totals.retention + totals.other;
   const partPaid = useMemo(() => filtered.filter((e) => e.status === 'Partially Paid').length, [filtered]);
 
-  const deductionRows = [
-    { label: 'IGST', value: totals.igst },
-    { label: 'CGST', value: totals.cgst },
-    { label: 'SGST', value: totals.sgst },
-    { label: 'TDS', value: totals.tds },
-    { label: 'Retention', value: totals.retention },
-    { label: 'Other Deductions', value: totals.other },
+  const componentRows = [
+    { label: 'IGST', value: totals.igst, bar: 'from-indigo-400 to-blue-500' },
+    { label: 'CGST', value: totals.cgst, bar: 'from-indigo-400 to-blue-500' },
+    { label: 'SGST', value: totals.sgst, bar: 'from-indigo-400 to-blue-500' },
+    { label: 'TDS', value: totals.tds, bar: 'from-rose-400 to-pink-500' },
+    { label: 'Retention', value: totals.retention, bar: 'from-rose-400 to-pink-500' },
+    { label: 'Other deductions', value: totals.other, bar: 'from-rose-400 to-pink-500' },
   ];
 
-  const exportExcel = async () => {
-    if (isExporting) return;
-    setIsExporting(true);
-    try {
-      const wb = new ExcelJS.Workbook();
-
-      // Sheet 1: Summary
-      const wsSummary = wb.addWorksheet('Deduction Summary');
-      wsSummary.columns = [
-        { header: 'Deduction Type', key: 'label', width: 24 },
-        { header: 'Total Amount (INR)', key: 'value', width: 22 },
-        { header: '% of Gross', key: 'pct', width: 14 },
-      ];
-      deductionRows.forEach((r) =>
-        wsSummary.addRow({ label: r.label, value: r.value, pct: pctOf(r.value, totals.gross) })
-      );
-      wsSummary.addRow({});
-      wsSummary.addRow({ label: 'Total Gross', value: totals.gross, pct: '100.0%' });
-      wsSummary.addRow({ label: 'Total Net', value: totals.net, pct: pctOf(totals.net, totals.gross) });
-      wsSummary.addRow({ label: 'Total Deductions', value: totalDeductions, pct: pctOf(totalDeductions, totals.gross) });
-
-      // Sheet 2: Detail
-      const wsDetail = wb.addWorksheet('Entries');
-      wsDetail.columns = [
-        { header: 'Reception No', key: 'receptionNo', width: 18 },
-        { header: 'Party Name', key: 'partyName', width: 26 },
-        { header: 'Status', key: 'status', width: 20 },
-        { header: 'Gross (INR)', key: 'gross', width: 16 },
-        { header: 'Net (INR)', key: 'net', width: 16 },
-        { header: 'IGST (INR)', key: 'igst', width: 14 },
-        { header: 'CGST (INR)', key: 'cgst', width: 14 },
-        { header: 'SGST (INR)', key: 'sgst', width: 14 },
-        { header: 'TDS (INR)', key: 'tds', width: 14 },
-        { header: 'Retention (INR)', key: 'retention', width: 16 },
-        { header: 'Other (INR)', key: 'other', width: 14 },
-      ];
-      filtered.forEach((e) =>
-        wsDetail.addRow({
+  const exportExcel = () => {
+    if (filtered.length === 0) return;
+    const share = (value: number) => pctOf(value, totals.gross);
+    void exportSheets(`financial-breakdown-${rangeSuffix(dateFrom, dateTo)}.xlsx`, [
+      {
+        name: 'Summary',
+        columns: [
+          { header: 'Component', key: 'label', width: 34 },
+          { header: 'Total Amount (INR)', key: 'value', width: 22, numFmt: EXCEL_MONEY },
+          { header: '% of Gross', key: 'pct', width: 14 },
+        ],
+        rows: [
+          { label: 'Total gross', value: round2(totals.gross), pct: share(totals.gross) },
+          ...componentRows.map((r) => ({ label: r.label, value: round2(r.value), pct: share(r.value) })),
+          { label: 'Total GST on the bills', value: round2(gst), pct: share(gst) },
+          { label: 'Total deductions (TDS, retention, other)', value: round2(totalDeductions), pct: share(totalDeductions) },
+          { label: 'Total net', value: round2(totals.net), pct: share(totals.net) },
+        ],
+      },
+      {
+        name: 'Entries',
+        columns: [
+          { header: 'Date', key: 'date', width: 14 },
+          { header: 'Reception No', key: 'receptionNo', width: 18 },
+          { header: 'Party Name', key: 'partyName', width: 26 },
+          { header: 'Department', key: 'department', width: 22 },
+          { header: 'Status', key: 'status', width: 20 },
+          ...[
+            ['Gross (INR)', 'gross'], ['Net (INR)', 'net'], ['IGST (INR)', 'igst'], ['CGST (INR)', 'cgst'], ['SGST (INR)', 'sgst'],
+            ['TDS (INR)', 'tds'], ['Retention (INR)', 'retention'], ['Other (INR)', 'other'],
+          ].map(([header, key]) => ({ header, key, width: 16, numFmt: EXCEL_MONEY })),
+        ],
+        rows: filtered.map((e) => ({
+          date: dateKeyOf(e.date),
           receptionNo: e.receptionNo,
           partyName: e.partyName,
+          department: e.departmentId ? departmentNames[e.departmentId] || e.departmentId : '',
           status: e.status,
           gross: e.grossAmount || 0,
           net: e.netAmount || 0,
@@ -156,69 +141,53 @@ export default function FinancialBreakdownReportPage() {
           tds: e.tdsAmount || 0,
           retention: e.retentionAmount || 0,
           other: e.otherDeduction || 0,
-        })
-      );
-
-      const buffer = await wb.xlsx.writeBuffer();
-      const blob = new Blob([buffer], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const suffix = dateFrom || dateTo ? `${dateFrom || 'all'}_to_${dateTo || 'all'}` : 'all';
-      a.download = `financial-breakdown-${suffix}.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsExporting(false);
-    }
+        })),
+      },
+    ]);
   };
 
   if (isAuthLoading || (isLoading && canView)) return <ReportSkeleton panel />;
 
-  if (!canView) {
-    return (
-      <ReportAccessDenied
-        title="Financial Breakdown"
-        description="Gross vs net with full deduction split across verified entries."
-      />
-    );
-  }
+  if (!canView) return <ReportAccessDenied title="Financial Breakdown" />;
+
+  if (failed) return <ReportLoadError title="Financial Breakdown" onRetry={retry} />;
 
   return (
     <div className={`${dailyPageContainerClass} space-y-3`}>
       <ReportHeaderCard
         icon={Wallet}
         title="Financial Breakdown"
-        description="Gross vs net analysis with full deduction split — GST, TDS, retention, and other charges. Only Verified, Received for Payment, Partially Paid and Paid entries."
+        description="Gross against net, with the GST the bills carry and what was deducted: TDS, retention and other. By reception date, and only requisitions verified and on (Verified, Received for Payment, Partially Paid, Paid): before that, GST and TDS are not settled."
         actions={<ExportExcelButton onClick={exportExcel} busy={isExporting} disabled={filtered.length === 0} />}
         stats={[
           {
             label: 'Verified entries',
             value: filtered.length.toLocaleString('en-IN'),
-            hint: partPaid > 0 ? `${period.label} · ${partPaid.toLocaleString('en-IN')} part paid` : period.label,
+            hint: [
+              period.label,
+              department.label,
+              partPaid > 0 ? `${partPaid.toLocaleString('en-IN')} part paid` : '',
+              unverified > 0 ? `${unverified.toLocaleString('en-IN')} not verified yet` : '',
+            ].filter(Boolean).join(' · '),
           },
-          { label: 'Total gross', value: inrWhole(totals.gross) },
+          { label: 'Total gross', value: inrWhole(totals.gross), hint: `GST ${inrWhole(gst)}` },
           { label: 'Total net', value: inrWhole(totals.net), hint: `${pctOf(totals.net, totals.gross)} of gross`, tone: 'text-emerald-700' },
           {
             label: 'Total deductions',
             value: inrWhole(totalDeductions),
-            hint: `${pctOf(totalDeductions, totals.gross)} of gross`,
+            hint: `TDS, retention, other · ${pctOf(totalDeductions, totals.gross)} of gross`,
             tone: totalDeductions > 0 ? 'text-rose-700' : undefined,
           },
         ]}
       />
 
-      <ReportPeriodFilter state={period} />
+      <ReportPeriodFilter state={period} department={department} />
 
-      {/* Deduction breakdown */}
+      {/* GST and deductions */}
       <section className="rounded-xl border bg-card px-4 py-3 shadow-sm sm:px-5 sm:py-4">
-        <SectionHeader title="Deduction Breakdown" description="Each deduction component as a share of total gross." descriptionAs="info" />
+        <SectionHeader title="GST and deductions" description="Each as a share of total gross. GST (blue) comes on top of the gross; TDS, retention and other (red) are taken off." descriptionAs="info" />
         <div className="space-y-2">
-          {deductionRows.map((row) => {
+          {componentRows.map((row) => {
             const pct = totals.gross > 0 ? (row.value / totals.gross) * 100 : 0;
             return (
               // A phone gets two lines — label and amount, then the bar and its share; from `sm`
@@ -231,7 +200,7 @@ export default function FinancialBreakdownReportPage() {
                 <span className="whitespace-nowrap text-right text-sm tabular-nums font-medium sm:order-4">{inr(row.value)}</span>
                 <div className="h-2 w-full rounded-full bg-slate-100 sm:order-2">
                   <div
-                    className="h-2 rounded-full bg-gradient-to-r from-indigo-400 to-blue-500 transition-all"
+                    className={`h-2 rounded-full bg-gradient-to-r ${row.bar} transition-all`}
                     style={{ width: `${Math.min(pct, 100)}%` }}
                   />
                 </div>
@@ -245,12 +214,12 @@ export default function FinancialBreakdownReportPage() {
       {/* Full detail table */}
       <TableCard
         title="Entry-level Detail"
-        description="Full deduction breakdown per requisition entry."
+        description="GST and deductions on each verified requisition."
         descriptionAs="info"
       >
           {filtered.length === 0 ? (
             <div className="px-6 py-12 text-center text-sm text-muted-foreground">
-              No verified entries found for the selected period.
+              No verified requisitions match this period and department.
             </div>
           ) : (
               <Table className={REPORT_TABLE}>
@@ -258,6 +227,7 @@ export default function FinancialBreakdownReportPage() {
                   <TableRow>
                     <TableHead className="min-w-[120px]">Reception No</TableHead>
                     <TableHead className="min-w-[160px]">Party</TableHead>
+                    <TableHead className="min-w-[130px]">Department</TableHead>
                     <TableHead className="text-right min-w-[120px]">Gross</TableHead>
                     <TableHead className="text-right min-w-[120px]">Net</TableHead>
                     <TableHead className="text-right min-w-[100px]">IGST</TableHead>
@@ -275,6 +245,9 @@ export default function FinancialBreakdownReportPage() {
                       <TableCell className="font-medium">
                         <CellName text={e.partyName || '—'} className="max-w-[220px]" />
                       </TableCell>
+                      <TableCell>
+                        <CellName text={e.departmentId ? departmentNames[e.departmentId] || e.departmentId : '—'} className="max-w-[180px]" />
+                      </TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(e.grossAmount)}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(e.netAmount)}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(e.igstAmount)}</TableCell>
@@ -287,7 +260,7 @@ export default function FinancialBreakdownReportPage() {
                   ))}
                   {/* Totals row */}
                   <TableRow className="bg-muted/50 font-medium">
-                    <TableCell colSpan={2}>Total ({filtered.length} entries)</TableCell>
+                    <TableCell colSpan={3}>Total ({filtered.length} entries)</TableCell>
                     <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(totals.gross)}</TableCell>
                     <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(totals.net)}</TableCell>
                     <TableCell className="whitespace-nowrap text-right tabular-nums">{inr(totals.igst)}</TableCell>

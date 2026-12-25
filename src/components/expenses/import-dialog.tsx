@@ -24,7 +24,7 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { collection, doc, getDocs, runTransaction, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, runTransaction, writeBatch } from 'firebase/firestore';
 import {
   AlertTriangle,
   ArrowRight,
@@ -61,11 +61,14 @@ import {
   buildExpenseTemplateInstructions,
   expenseFingerprint,
   localDateKeyOf,
+  newImportRun,
   parseExpenseImportRows,
   readExpenseSheet,
+  writeImportRows,
   type ExpenseColumnMap,
   type ExpenseImportFieldKey,
   type ExpenseImportResult,
+  type ImportRun,
   type ExpenseSheet,
   type ReceptionClaim,
   type RequestNoSource,
@@ -267,6 +270,10 @@ export function ExpenseImportDialog({
 
   /** Read once per session of the dialog and reused by every preview and by the import itself. */
   const recordedRef = useRef<RecordedNumbers | null>(null);
+  /** The import being written. Kept after a failure, so Import again adds only the rows still missing. */
+  const runRef = useRef<ImportRun | null>(null);
+  /** How far a failed import got: its rows are on record, so it can only be finished or left. */
+  const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   /** Bumped by `reset`, so a read still in flight when the file is changed or the dialog closed is dropped. */
   const sessionRef = useRef(0);
 
@@ -303,7 +310,9 @@ export function ExpenseImportDialog({
     setProgress(0);
     setSummary(null);
     setIsChecking(false);
+    setStoppedAt(null);
     recordedRef.current = null;
+    runRef.current = null;
     sessionRef.current += 1;
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, []);
@@ -443,10 +452,11 @@ export function ExpenseImportDialog({
     setResult(
       parseExpenseImportRows(sheet, columnMap, masters, {
         requestNoSource,
-        // Duplicate detection is a module data rule. With it off, nothing is compared against what
-        // is already recorded and a re-import creates the rows a second time. With it on, request
-        // numbers are compared against every department's, not only this register's.
-        existingRequestNos: duplicateDetection ? [...recorded.requestNos, ...existing.requestNos] : [],
+        // Request numbers are always compared, against every department's: Daily Requisition finds a
+        // request by its number, so one number on two requests is never wanted.
+        existingRequestNos: [...recorded.requestNos, ...existing.requestNos],
+        // Duplicate detection is a module data rule about repeated *rows*. With it off, a re-import
+        // that takes new numbers creates the rows a second time.
         existingFingerprints: duplicateDetection ? existing.fingerprints : [],
         // Not a duplicate rule, so not switched off with it: a Reception No claims a Daily
         // Requisition, and one Daily Requisition does not have — or another request already
@@ -488,10 +498,33 @@ export function ExpenseImportDialog({
   const runImport = async () => {
     if (!result?.rows.length || !department || !user) return;
     setIsImporting(true);
-    setProgress(0);
+    const alreadyIn = runRef.current?.done ?? 0;
+    setProgress(alreadyIn);
+    const skipped = result.issues.length + result.duplicates.length;
+    /** One entry per press of Import that added rows, saying how many it added. */
+    const logImported = (run: ImportRun, finished: boolean) =>
+      logUserActivity({
+        userId: user.id,
+        userName: user.name,
+        userEmail: user.email,
+        module: 'Expenses',
+        action: 'Import Expense Requests',
+        details: {
+          department: department.name,
+          file: fileName,
+          imported: run.done - alreadyIn,
+          skipped,
+          totalAmount: result.rows.slice(alreadyIn, run.done).reduce((sum, row) => sum + row.draft.amount, 0),
+          requestNoSource,
+          ...(finished ? {} : { stoppedAfter: run.done, ofRows: result.rows.length }),
+        },
+      });
     try {
       let requestNos: string[];
-      if (requestNoSource === 'file') {
+      if (runRef.current) {
+        // Carrying on after a failure: the numbers are already set aside for these rows.
+        requestNos = runRef.current.requestNos;
+      } else if (requestNoSource === 'file') {
         requestNos = result.rows.map((row) => row.draft.requestNo as string);
       } else {
         const configRef = doc(db, 'departmentSerialConfigs', department.id);
@@ -516,40 +549,33 @@ export function ExpenseImportDialog({
         });
       }
 
-      for (let offset = 0; offset < result.rows.length; offset += ROWS_PER_BATCH) {
-        const batch = writeBatch(db);
-        result.rows.slice(offset, offset + ROWS_PER_BATCH).forEach((row, index) => {
-          const { projectName: _resolvedName, requestNo: _fromFile, ...draft } = row.draft;
-          batch.set(doc(collection(db, 'expenseRequests')), {
-            ...draft,
-            requestNo: requestNos[offset + index],
-            departmentId: department.id,
-            generatedByDepartment: department.name,
-            generatedByUser: user.name || 'Unknown',
-            generatedByUserId: user.id || 'Unknown',
+      const run = (runRef.current ??= newImportRun(
+        requestNos,
+        result.rows.map(() => doc(collection(db, 'expenseRequests')).id),
+      ));
+      await writeImportRows(run, {
+        size: ROWS_PER_BATCH,
+        exists: async (id) => (await getDoc(doc(db, 'expenseRequests', id))).exists(),
+        commit: async (from, to) => {
+          const batch = writeBatch(db);
+          result.rows.slice(from, to).forEach((row, index) => {
+            const { projectName: _resolvedName, requestNo: _fromFile, ...draft } = row.draft;
+            batch.set(doc(db, 'expenseRequests', run.ids[from + index]), {
+              ...draft,
+              requestNo: run.requestNos[from + index],
+              departmentId: department.id,
+              generatedByDepartment: department.name,
+              generatedByUser: user.name || 'Unknown',
+              generatedByUserId: user.id || 'Unknown',
+            });
           });
-        });
-        await batch.commit();
-        setProgress(Math.min(offset + ROWS_PER_BATCH, result.rows.length));
-      }
-
-      const skipped = result.issues.length + result.duplicates.length;
-      await logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: 'Expenses',
-        action: 'Import Expense Requests',
-        details: {
-          department: department.name,
-          file: fileName,
-          imported: result.rows.length,
-          skipped,
-          totalAmount: result.totalAmount,
-          requestNoSource,
+          await batch.commit();
         },
+        onProgress: setProgress,
       });
 
+      await logImported(run, true);
+      setStoppedAt(null);
       setSummary({
         imported: result.rows.length,
         skipped,
@@ -560,12 +586,24 @@ export function ExpenseImportDialog({
       onImported();
     } catch (error: unknown) {
       console.error('Failed to import expense requests:', error);
+      const run = runRef.current;
+      const started = !!run && (run.done > 0 || run.unsure);
+      if (run && started) {
+        setStoppedAt(run.done);
+        if (run.done > alreadyIn) void logImported(run, false);
+        // The register behind shows what did go in.
+        onImported();
+      }
       toast({
         title: 'The import did not finish',
-        description:
-          error instanceof Error
-            ? error.message
-            : 'Some requests may have been created. Reload the register before retrying.',
+        description: [
+          started
+            ? `${run.done} of ${result.rows.length} requests are saved. Press Import again to add the rest: none will be created twice.`
+            : 'Nothing was imported.',
+          error instanceof Error ? error.message : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
         variant: 'destructive',
         duration: 10000,
       });
@@ -887,6 +925,14 @@ export function ExpenseImportDialog({
                 </div>
               ) : null}
 
+              {stoppedAt !== null && !isImporting && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400" role="status">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  The import stopped after {stoppedAt} of {result.rows.length} requests. Those are saved. Import the
+                  remaining {result.rows.length - stoppedAt} below, or close and find what was saved in the register.
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="success" className="gap-1">
@@ -911,7 +957,7 @@ export function ExpenseImportDialog({
                     ₹{result.totalAmount.toLocaleString('en-IN')} total
                   </Badge>
                 </div>
-                <div className="flex items-center gap-1 rounded-full border border-border/60 bg-muted/40 p-0.5">
+                <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-border/60 bg-muted/40 p-0.5">
                   {(['all', 'ready', 'warnings', 'rejected', 'duplicates'] as PreviewFilter[]).map((mode) => (
                     <button
                       key={mode}
@@ -1083,7 +1129,7 @@ export function ExpenseImportDialog({
             )}
             {step === 'preview' && result && (
               <>
-                <Button variant="ghost" size="sm" onClick={() => setStep('mapping')} disabled={isImporting}>
+                <Button variant="ghost" size="sm" onClick={() => setStep('mapping')} disabled={isImporting || stoppedAt !== null}>
                   Back
                 </Button>
                 <Button
@@ -1095,7 +1141,9 @@ export function ExpenseImportDialog({
                   {isImporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
                   {isImporting
                     ? 'Importing…'
-                    : `Import ${result.rows.length} request${result.rows.length === 1 ? '' : 's'}`}
+                    : stoppedAt !== null
+                      ? `Import the remaining ${result.rows.length - stoppedAt}`
+                      : `Import ${result.rows.length} request${result.rows.length === 1 ? '' : 's'}`}
                 </Button>
               </>
             )}

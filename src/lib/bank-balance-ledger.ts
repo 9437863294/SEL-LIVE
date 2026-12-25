@@ -55,8 +55,8 @@ export const txnDate = (txn: Pick<LedgerTxn, 'date'>): Date =>
  * failed) while `dailyRows` stalled its cursor on it and silently dropped every LATER entry for
  * that account. One unreadable row made the dashboard and the Daily Log disagree.
  */
-function entryDate(txn: Pick<LedgerTxn, 'date'>): Date | null {
-  const value = txn.date as unknown;
+export function entryDate(txn: { date?: unknown }): Date | null {
+  const value = txn.date;
   if (!value) return null;
   let date: Date;
   if (value instanceof Date) date = value;
@@ -172,6 +172,20 @@ export function lowestAvailableFrom(
     if (amount < lowest.amount) lowest = { amount, day };
   }
   return lowest;
+}
+
+/**
+ * What an account can pay out on `day` without a post-dated cheque already issued falling short
+ * later: `lowestAvailableFrom` on the account's own balance, or on its limit less what is drawn
+ * (`limitOn`) for Cash Credit. New Payment and both transfer forms check against this one figure.
+ */
+export function spendableFrom<A extends LedgerAccount, T extends LedgerTxn>(
+  account: A,
+  txns: T[],
+  day: Date,
+  limitOn: (account: A, day: Date) => number,
+): { amount: number; day: Date } {
+  return lowestAvailableFrom(buildLedger(account, txns), day, (at, figure) => (isCashCredit(account) ? limitOn(account, at) - figure : figure));
 }
 
 /** Each account's figure at the end of `day`. */

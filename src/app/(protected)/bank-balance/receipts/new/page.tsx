@@ -8,13 +8,13 @@ import { format, startOfDay } from 'date-fns';
 import {
   ArrowLeft, ArrowUp, Check, ChevronDown, Copy, ExternalLink, History, Info, Link2, Loader2, Plus, Save, Search, Trash2, X,
 } from 'lucide-react';
-import { collection, doc, getDocs, runTransaction, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, runTransaction, Timestamp } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
 import { BANK_PAGE, BankAccessDenied, BankPageSkeleton, accountLabel } from '@/components/bank-balance/page-kit';
-import { AccountPicker, Message, TILE_COLOURS, Tile, tileColours } from '@/components/bank-balance/account-picker';
+import { AccountPicker, LoadFailed, Message, TILE_COLOURS, Tile, tileColours } from '@/components/bank-balance/account-picker';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
 import { useBBFieldControl } from '@/components/bank-balance/controls/use-field-control';
 import { BtApiError, btFetch } from '@/components/bill-tracking/bt-client';
@@ -41,6 +41,7 @@ import {
   type ReceiptMode,
   type ReceiptType,
 } from '@/lib/bank-balance-receipts';
+import { commitOnce, createSubmitGuard } from '@/lib/submit-once';
 import type { BankAccount, BankExpense } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -412,8 +413,9 @@ export default function NewReceiptPage() {
   const [focusedAmount, setFocusedAmount] = useState<string | null>(null);
   const [showErrors, setShowErrors] = useState(false);
   const [saving, setSaving] = useState<'save' | 'new' | null>(null);
-  const savingRef = useRef(false);
+  const [guard] = useState(createSubmitGuard);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   // This page renders in the browser only once data is in (the server sends the skeleton), so
   // reading storage on the first render cannot disagree with server markup.
   const [draft, setDraft] = useState<Draft | null>(() => (typeof window === 'undefined' ? null : readDraft()));
@@ -448,10 +450,13 @@ export default function NewReceiptPage() {
         if (cancelled) return;
         setBankAccounts(accountsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)));
         setTransactions(txnSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
+        setLoadFailed(false);
       })
       .catch((error) => {
         console.error('Error loading receipt data:', error);
-        if (!cancelled) toast({ title: 'Error', description: 'Failed to load the bank accounts.', variant: 'destructive' });
+        if (cancelled) return;
+        setLoadFailed(true);
+        toast({ title: 'Error', description: 'Failed to load the bank accounts.', variant: 'destructive' });
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -618,7 +623,6 @@ export default function NewReceiptPage() {
   const billRows = rows.filter((row) => billRow(row) && hasContent(row));
 
   const save = async (then: 'save' | 'new') => {
-    if (savingRef.current) return;
     if (!canAdd) {
       toast({ title: 'Not allowed', description: 'You do not have permission to add receipts.', variant: 'destructive' });
       return;
@@ -666,12 +670,14 @@ export default function NewReceiptPage() {
       return;
     }
 
-    savingRef.current = true;
+    if (!guard.tryBegin()) return;
     setSaving(then);
-    // Ids fixed up front, so the activity log can name the documents written.
-    const planned = rows.map((row) => ({ row, ref: doc(collection(db, 'bankExpenses')) }));
+    // Each receipt's id comes from its card, so trying again can only write the same receipt; the
+    // rules refuse to overwrite a ledger entry.
+    const planned = rows.map((row) => ({ row, ref: doc(db, 'bankExpenses', row.id) }));
+    let leaving = false;
     try {
-      await runTransaction(db, async (tx) => {
+      const write = () => runTransaction(db, async (tx) => {
         for (const { row, ref } of planned) {
           const payer = show.payer ? row.payer.trim() : '';
           const description = show.description ? row.description.trim() : '';
@@ -693,13 +699,16 @@ export default function NewReceiptPage() {
           });
         }
       });
-      toast({
-        title: 'Saved',
-        description: `${rows.length} receipt${rows.length === 1 ? '' : 's'} of ${formatInr(total)} into ${accountLabel(account)} saved.`,
-      });
+      const outcome = await commitOnce(write, async () => (await getDoc(planned[0].ref)).exists());
+      toast(
+        outcome === 'saved'
+          ? { title: 'Saved', description: `${rows.length} receipt${rows.length === 1 ? '' : 's'} of ${formatInr(total)} into ${accountLabel(account)} saved.` }
+          : { title: 'Already saved', description: 'An earlier attempt had gone through, so nothing was written twice. Check the amounts in the Receipts list.' },
+      );
       void log(
         'Add Receipts',
         {
+          ...(outcome === 'already-saved' ? { note: 'Saved by an earlier attempt whose answer was lost' } : {}),
           count: planned.length,
           total,
           accountId,
@@ -722,6 +731,9 @@ export default function NewReceiptPage() {
       setDraft(null);
       setShowErrors(false);
       if (then === 'save' && canViewList) {
+        // The rows stay on screen until the list opens; the guard keeps them from being saved again.
+        leaving = true;
+        guard.finish();
         router.push('/bank-balance/receipts');
         return;
       }
@@ -732,8 +744,10 @@ export default function NewReceiptPage() {
       console.error('Error saving receipts:', error);
       toast({ title: 'Save failed', description: 'Nothing was saved. Please try again.', variant: 'destructive' });
     } finally {
-      savingRef.current = false;
-      setSaving(null);
+      if (!leaving) {
+        guard.release();
+        setSaving(null);
+      }
     }
   };
 
@@ -846,6 +860,12 @@ export default function NewReceiptPage() {
           </Link>
         )}
       </section>
+
+      {loadFailed && (
+        <LoadFailed what="The bank accounts" onRetry={() => { setIsLoading(true); setReloadKey((k) => k + 1); }}>
+          Nothing can be saved until they load.
+        </LoadFailed>
+      )}
 
       {draft && (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm text-sky-950 dark:border-sky-800/50 dark:bg-sky-950/30 dark:text-sky-100">

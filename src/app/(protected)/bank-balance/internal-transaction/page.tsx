@@ -11,9 +11,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import type { DateRange } from 'react-day-picker';
 import { compareDesc, endOfDay, startOfDay } from 'date-fns';
-import { collection, doc, getDocs, query, Timestamp, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, query, runTransaction, Timestamp, where } from 'firebase/firestore';
 import { ArrowRight, ArrowRightLeft, Download, Loader2, Lock, Pencil, Plus, Route, Save, Trash2, Wallet } from 'lucide-react';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
+import { LoadFailed, Message } from '@/components/bank-balance/account-picker';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,6 +35,7 @@ import {
 import { PageHeader } from '@/components/shared/page-header';
 import { KpiCard } from '@/components/shared/kpi-card';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
+import { ClampedText } from '@/components/shared/clamped-text';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
 import {
@@ -51,7 +53,8 @@ import { diffFields } from '@/lib/activity-logger';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { db } from '@/lib/firebase';
 import { getApplicableCcLimit } from '@/lib/bank-balance-limit';
-import { balanceAt, buildLedger, compactInr, dayKey, formatDay, formatInr, isCashCredit, parseDay, txnDate } from '@/lib/bank-balance-ledger';
+import { compactInr, dayKey, entryDate, formatDay, formatInr, isCashCredit, parseDay, spendableFrom } from '@/lib/bank-balance-ledger';
+import { transferAmount, transferEditProblem, type TransferLeg } from '@/lib/bank-balance-transfer';
 import type { DateRangePreset } from '@/lib/date-range-presets';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import type { BankAccount, BankExpense } from '@/lib/types';
@@ -64,6 +67,8 @@ type Transfer = {
   toAccountId: string;
   amount: number;
   description: string;
+  /** Ledger entries sharing the contraId: 2, or the transfer is damaged. */
+  legs: number;
 };
 
 type EditForm = { day: string; fromAccountId: string; toAccountId: string; amount: string };
@@ -72,28 +77,30 @@ const EMPTY_FORM: EditForm = { day: '', fromAccountId: '', toAccountId: '', amou
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
-/**
- * What the account can pay out at the end of `day`, from the engine (so the opening date is
- * honoured): a Current Account's balance, or a Cash Credit account's limit in force less its
- * utilisation.
- */
-const availableOn = (account: BankAccount, txns: BankExpense[], day: Date) => {
-  const figure = balanceAt(buildLedger(account, txns), day);
-  return isCashCredit(account) ? getApplicableCcLimit(account, day) - figure : figure;
-};
+/** Shown for an edit or delete that found the transfer already changed. */
+class TransferChangedError extends Error {}
 
-/** Pairs the contra legs into transfers, newest first; a transfer missing a leg is left out. */
+/**
+ * Pairs the contra legs into transfers, newest first; a transfer missing a leg is left out, and so
+ * is an entry whose date cannot be read (the ledger leaves those out of every balance too).
+ */
 function groupTransfers(expenses: BankExpense[]): Transfer[] {
-  const legs = expenses.filter((entry) => entry.isContra).sort((a, b) => compareDesc(txnDate(a), txnDate(b)));
-  const grouped = new Map<string, Partial<Transfer>>();
+  const legs = expenses
+    .flatMap((entry) => {
+      const at = entry.isContra ? entryDate(entry) : null;
+      return at ? [{ ...entry, at }] : [];
+    })
+    .sort((a, b) => compareDesc(a.at, b.at));
+  const grouped = new Map<string, Partial<Transfer> & { legs: number }>();
   for (const leg of legs) {
     const contraId = leg.contraId;
     if (!contraId) continue;
     let transfer = grouped.get(contraId);
     if (!transfer) {
-      transfer = { id: contraId, contraId, amount: leg.amount, at: txnDate(leg), description: '' };
+      transfer = { id: contraId, contraId, amount: leg.amount, at: leg.at, description: '', legs: 0 };
       grouped.set(contraId, transfer);
     }
+    transfer.legs += 1;
     if (leg.type === 'Debit') {
       transfer.fromAccountId = leg.accountId;
       transfer.description = leg.description || transfer.description;
@@ -115,6 +122,7 @@ export default function InternalTransactionPage() {
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [allTransactions, setAllTransactions] = useState<BankExpense[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const [dateRange, setDateRange] = useState<DateRange | undefined>();
   const [datePreset, setDatePreset] = useState<DateRangePreset>('custom');
@@ -150,8 +158,10 @@ export default function InternalTransactionPage() {
             .sort((a, b) => accountLabel(a).localeCompare(accountLabel(b))),
         );
         setAllTransactions(expensesSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
+        setLoadFailed(false);
       } catch (error) {
         console.error('Error fetching data:', error);
+        setLoadFailed(true);
         toast({ title: 'Error', description: 'Failed to load transfers.', variant: 'destructive' });
       } finally {
         setIsLoading(false);
@@ -178,6 +188,8 @@ export default function InternalTransactionPage() {
     controls.isLocked(dayKey(transfer.at), [transfer.fromAccountId, transfer.toAccountId]);
 
   const transfers = useMemo(() => groupTransfers(allTransactions), [allTransactions]);
+  // Doubled by two people editing it at once, before edits checked for that.
+  const damaged = useMemo(() => transfers.filter((transfer) => transfer.legs > 2), [transfers]);
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -251,14 +263,17 @@ export default function InternalTransactionPage() {
     [editingEntry, form.day],
   );
   const editFromAccount = form.fromAccountId ? accountById.get(form.fromAccountId) : undefined;
-  const editAvailable = useMemo(() => {
+  // What the source can send from that day on, post-dated cheques already issued included.
+  const editFree = useMemo(() => {
     if (!editingEntry || !editDate || !editFromAccount) return null;
-    return availableOn(
+    return spendableFrom(
       editFromAccount,
       allTransactions.filter((txn) => txn.contraId !== editingEntry.contraId),
       editDate,
+      getApplicableCcLimit,
     );
   }, [allTransactions, editDate, editFromAccount, editingEntry]);
+  const editAvailable = editFree?.amount ?? null;
 
   const editOptions = useMemo(
     () =>
@@ -296,7 +311,7 @@ export default function InternalTransactionPage() {
       return;
     }
 
-    const amount = Number(form.amount);
+    const amount = transferAmount(Number(form.amount));
     if (!editDate) {
       toast({ title: 'Validation Error', description: 'Enter the transfer date.', variant: 'destructive' });
       return;
@@ -369,73 +384,82 @@ export default function InternalTransactionPage() {
       return;
     }
 
-    const availableFunds = availableOn(
-      fromAccount,
-      allTransactions.filter((txn) => txn.contraId !== editingEntry.contraId),
-      editDate,
-    );
-    if (amount > availableFunds) {
-      toast({
-        title: 'Insufficient Funds',
-        description: `Transfer from ${accountLabel(fromAccount)} exceeds the available amount of ${formatInr(availableFunds)}.`,
-        variant: 'destructive',
-      });
-      return;
-    }
-
     setIsEditSaving(true);
     try {
-      const existingContraSnap = await getDocs(
-        query(collection(db, 'bankExpenses'), where('contraId', '==', editingEntry.contraId)),
+      // The legs to rewrite, and what the source can send now: both read again at this moment. The
+      // transfer itself is left out of the funds, as it is about to be replaced.
+      const [existingContraSnap, sourceSnap] = await Promise.all([
+        getDocs(query(collection(db, 'bankExpenses'), where('contraId', '==', editingEntry.contraId))),
+        getDocs(query(collection(db, 'bankExpenses'), where('accountId', '==', form.fromAccountId))),
+      ]);
+      const free = spendableFrom(
+        fromAccount,
+        sourceSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)).filter((txn) => txn.contraId !== editingEntry.contraId),
+        editDate,
+        getApplicableCcLimit,
       );
-
-      const batch = writeBatch(db);
-      existingContraSnap.forEach((docSnap) => {
-        batch.delete(docSnap.ref);
-      });
-
-      // The legs are rewritten, but the transfer keeps the time it was first entered.
-      const createdStamps = existingContraSnap.docs
-        .map((docSnap) => docSnap.data().createdAt)
-        .filter((value): value is Timestamp => value instanceof Timestamp);
-      const createdAt = createdStamps.length
-        ? createdStamps.reduce((earliest, stamp) => (stamp.toMillis() < earliest.toMillis() ? stamp : earliest))
-        : Timestamp.now();
-
-      // Mode, reference and narration entered on New Transfer ride on both legs; an edit keeps them.
-      const firstLeg = (existingContraSnap.docs[0]?.data() ?? {}) as Record<string, unknown>;
-      const carried: Record<string, string> = {};
-      for (const key of ['transferMode', 'narration', 'utrNumber', 'paymentRefNo']) {
-        const value = firstLeg[key];
-        if (typeof value === 'string' && value) carried[key] = value;
+      // Sending the same or less from the same account on the same day takes nothing more out of it.
+      const takesNoMore =
+        form.fromAccountId === editingEntry.fromAccountId && nextDay === dayKey(editingEntry.at) && amount <= transferAmount(editingEntry.amount);
+      if (!takesNoMore && amount > free.amount + 0.004) {
+        toast({
+          title: 'Insufficient funds',
+          description:
+            dayKey(free.day) > nextDay
+              ? `${accountLabel(fromAccount)} can send ${formatInr(free.amount)}: that is all it has left on ${formatDay(free.day)}, when entries already dated ahead are paid.`
+              : `Transfer from ${accountLabel(fromAccount)} exceeds the available amount of ${formatInr(free.amount)}.`,
+          variant: 'destructive',
+        });
+        setIsEditSaving(false);
+        return;
       }
-      const suffix = carried.narration ? ` — ${carried.narration}` : '';
 
-      const baseData = {
-        date: Timestamp.fromDate(editDate),
-        isContra: true,
-        contraId: editingEntry.contraId,
-        createdAt,
-        ...carried,
-      };
+      await runTransaction(db, async (tx) => {
+        // Both legs again, inside the transaction: if someone else has rewritten or deleted this
+        // transfer, ours are gone and writing two more would move the money twice.
+        const legs = await Promise.all(existingContraSnap.docs.map((leg) => tx.get(leg.ref)));
+        const problem = transferEditProblem(legs.map((leg) => (leg.exists() ? (leg.data() as TransferLeg) : null)), editingEntry);
+        if (problem) throw new TransferChangedError(problem);
 
-      batch.set(doc(collection(db, 'bankExpenses')), {
-        ...baseData,
-        accountId: form.fromAccountId,
-        description: `Transfer to ${toAccount.shortName} - ${toAccount.bankName}${suffix}`,
-        amount,
-        type: 'Debit',
-      } as Omit<BankExpense, 'id'>);
+        // The legs are rewritten, but the transfer keeps the time it was first entered.
+        const createdStamps = legs.map((leg) => leg.data()?.createdAt).filter((value): value is Timestamp => value instanceof Timestamp);
+        const createdAt = createdStamps.length
+          ? createdStamps.reduce((earliest, stamp) => (stamp.toMillis() < earliest.toMillis() ? stamp : earliest))
+          : Timestamp.now();
 
-      batch.set(doc(collection(db, 'bankExpenses')), {
-        ...baseData,
-        accountId: form.toAccountId,
-        description: `Transfer from ${fromAccount.shortName} - ${fromAccount.bankName}${suffix}`,
-        amount,
-        type: 'Credit',
-      } as Omit<BankExpense, 'id'>);
+        // Mode, reference and narration entered on New Transfer ride on both legs; an edit keeps them.
+        const firstLeg = (legs[0]?.data() ?? {}) as Record<string, unknown>;
+        const carried: Record<string, string> = {};
+        for (const key of ['transferMode', 'narration', 'utrNumber', 'paymentRefNo']) {
+          const value = firstLeg[key];
+          if (typeof value === 'string' && value) carried[key] = value;
+        }
+        const suffix = carried.narration ? ` — ${carried.narration}` : '';
 
-      await batch.commit();
+        const baseData = {
+          date: Timestamp.fromDate(editDate),
+          isContra: true,
+          contraId: editingEntry.contraId,
+          createdAt,
+          ...carried,
+        };
+
+        for (const leg of legs) tx.delete(leg.ref);
+        tx.set(doc(collection(db, 'bankExpenses')), {
+          ...baseData,
+          accountId: form.fromAccountId,
+          description: `Transfer to ${toAccount.shortName} - ${toAccount.bankName}${suffix}`,
+          amount,
+          type: 'Debit',
+        } as Omit<BankExpense, 'id'>);
+        tx.set(doc(collection(db, 'bankExpenses')), {
+          ...baseData,
+          accountId: form.toAccountId,
+          description: `Transfer from ${fromAccount.shortName} - ${fromAccount.bankName}${suffix}`,
+          amount,
+          type: 'Credit',
+        } as Omit<BankExpense, 'id'>);
+      });
 
       toast({ title: 'Success', description: 'Internal transaction updated.' });
       const before = {
@@ -460,8 +484,14 @@ export default function InternalTransactionPage() {
       void load(true);
     } catch (error) {
       console.error('Error editing internal transaction:', error);
-      toast({ title: 'Update Failed', description: 'An error occurred while updating the internal transaction.', variant: 'destructive' });
+      const changed = error instanceof TransferChangedError ? error.message : null;
+      toast({
+        title: 'Update failed',
+        description: changed ?? 'Nothing was saved. Please try again.',
+        variant: 'destructive',
+      });
       setIsEditSaving(false);
+      if (changed) void load(true);
     }
   };
 
@@ -493,11 +523,12 @@ export default function InternalTransactionPage() {
         return;
       }
 
-      const batch = writeBatch(db);
-      snapshot.forEach((docSnap) => {
-        batch.delete(docSnap.ref);
+      await runTransaction(db, async (tx) => {
+        const legs = await Promise.all(snapshot.docs.map((leg) => tx.get(leg.ref)));
+        // Rewritten by an edit since it was read: deleting these would leave the new entries behind.
+        if (legs.some((leg) => !leg.exists())) throw new TransferChangedError('This transfer was changed by someone else just now. Nothing was deleted; check it and try again.');
+        for (const leg of legs) tx.delete(leg.ref);
       });
-      await batch.commit();
 
       toast({ title: 'Success', description: 'Internal transaction deleted.' });
       // The legs are gone, so the log row is the only trace of the transfer: record what it was.
@@ -522,7 +553,12 @@ export default function InternalTransactionPage() {
       void load(true);
     } catch (error) {
       console.error('Error deleting internal transaction:', error);
-      toast({ title: 'Delete Failed', description: 'An error occurred while deleting the internal transaction.', variant: 'destructive' });
+      const changed = error instanceof TransferChangedError ? error.message : null;
+      toast({ title: 'Delete failed', description: changed ?? 'Nothing was deleted. Please try again.', variant: 'destructive' });
+      if (changed) {
+        setDeleteTarget(null);
+        void load(true);
+      }
     } finally {
       setIsDeleting(false);
     }
@@ -559,7 +595,7 @@ export default function InternalTransactionPage() {
     },
     {
       header: 'Description',
-      cell: (transfer) => <span className="line-clamp-2 break-words">{transfer.description || '—'}</span>,
+      cell: (transfer) => <ClampedText text={transfer.description} lines={2} />,
     },
     {
       header: 'Amount',
@@ -617,7 +653,11 @@ export default function InternalTransactionPage() {
   const activeFilters = (dateRange ? 1 : 0) + (accountFilter !== 'all' ? 1 : 0);
   const emptyMessage = (
     <div className="px-6 py-10 text-center text-sm text-muted-foreground">
-      {transfers.length === 0 ? 'No internal transfers recorded yet.' : 'No internal transfers match these filters.'}
+      {loadFailed && transfers.length === 0
+        ? 'Transfers could not be loaded.'
+        : transfers.length === 0
+          ? 'No internal transfers recorded yet.'
+          : 'No internal transfers match these filters.'}
     </div>
   );
   const topRoute = summary.topRoute;
@@ -694,6 +734,20 @@ export default function InternalTransactionPage() {
             accent
           />
         </div>
+
+        {loadFailed && (
+          <LoadFailed what="Transfers" onRetry={() => void load()}>
+            {allTransactions.length ? 'The list below may be out of date.' : 'This is not an empty list.'}
+          </LoadFailed>
+        )}
+        {damaged.length > 0 && (
+          <Message tone="bad">
+            {plural(damaged.length, 'transfer')} {damaged.length === 1 ? 'has' : 'have'} more than two ledger entries, so{' '}
+            {damaged.length === 1 ? 'it moves' : 'they move'} the money more than once:{' '}
+            {damaged.slice(0, 3).map((t) => `${formatInr(t.amount)} ${nameOf(t.fromAccountId)} → ${nameOf(t.toAccountId)} on ${formatDay(t.at)}`).join('; ')}
+            {damaged.length > 3 ? ` and ${damaged.length - 3} more` : ''}. Delete each one and enter it again.
+          </Message>
+        )}
 
         <TableCard
           title={viewMode === 'current' ? 'Transfers' : 'Transfers by date'}
@@ -920,7 +974,11 @@ export default function InternalTransactionPage() {
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 text-muted-foreground">
                     {isCashCredit(editFromAccount) ? 'Available limit' : 'Available balance'} in {accountLabel(editFromAccount)}
-                    <span className="block text-xs">end of {formatDay(editDate)}, without this transfer</span>
+                    <span className="block text-xs">
+                      {editFree && editDate && dayKey(editFree.day) > dayKey(editDate)
+                        ? `its lowest from then on, on ${formatDay(editFree.day)}, without this transfer`
+                        : `end of ${formatDay(editDate)}, without this transfer`}
+                    </span>
                   </span>
                   <span className="shrink-0 font-semibold tabular-nums">{formatInr(editAvailable)}</span>
                 </div>

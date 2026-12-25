@@ -84,3 +84,14 @@ test('the appearance card names the design in use and stays out of the health sc
   const fresh = settingsOverview({ accounts: [ca('canara')], limitOn, today, lastMonthEntered: true, dashboardDesign: { label: 'Classic', designs: 5 } });
   assert.equal(fresh.cards.appearance.statusLabel, 'Default');
 });
+
+test('last month’s interest: partly entered says how many, and is not an issue', () => {
+  const of = (counts, entered = counts.entered > 0) =>
+    settingsOverview({ accounts: [cc('sbi'), cc('pnb')], limitOn, today, lastMonthEntered: entered, lastMonthCounts: counts });
+  const partly = of({ entered: 1, of: 2 });
+  assert.equal(partly.cards.monthlyInterest.statusLabel, 'Partly entered');
+  assert.deepEqual(partly.cards.monthlyInterest.stats[1], { value: '1 of 2', label: 'entered' });
+  assert.deepEqual(partly.issues, []);
+  assert.equal(of({ entered: 2, of: 2 }).cards.monthlyInterest.statusLabel, 'Up to date');
+  assert.deepEqual(of({ entered: 0, of: 2 }).issues.map((i) => i.card), ['monthlyInterest']);
+});

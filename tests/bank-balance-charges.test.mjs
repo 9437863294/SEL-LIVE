@@ -19,6 +19,16 @@ test('CGST and SGST always add back to the GST', () => {
   }
 });
 
+test('the halves of a GST differ by a paisa at most', () => {
+  assert.deepEqual(splitGst(9.54, 'CGST + SGST'), { cgst: 4.77, sgst: 4.77, igst: 0 }); // 18% of ₹53
+  for (let paise = 1; paise <= 20000; paise += 1) {
+    const { cgst, sgst } = splitGst(paise / 100, 'CGST + SGST');
+    const [c, s] = [Math.round(cgst * 100), Math.round(sgst * 100)];
+    assert.equal(c + s, paise);
+    assert.ok(s - c === paise % 2);
+  }
+});
+
 test('the whole debit', () => {
   assert.equal(chargeTotal(25, 4.5, 0), 29.5);
   assert.equal(chargeTotal(0.1, 0.2, 0), 0.3);

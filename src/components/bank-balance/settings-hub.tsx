@@ -7,6 +7,7 @@ import {
   Repeat, Search, Settings2, SlidersHorizontal, TrendingUp, type LucideIcon,
 } from 'lucide-react';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
+import { InfoTip } from '@/components/shared/info-tip';
 import { Button } from '@/components/ui/button';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import type { CardStatus, CardSummary, SettingsCardKey, SettingsOverview } from '@/lib/bank-balance-settings-overview';
@@ -125,8 +126,10 @@ function SectionHead({ title, description, icon: Icon, from, to }: Omit<HubSecti
         <Icon className="h-[15px] w-[15px]" />
       </Tile>
       <div className="min-w-0">
-        <h2 className="text-base font-extrabold text-foreground">{title}</h2>
-        <p className="text-[12.5px] text-muted-foreground">{description}</p>
+        <div className="flex items-center gap-1">
+          <h2 className="text-base font-extrabold text-foreground">{title}</h2>
+          <InfoTip label={`About “${title}”`}>{description}</InfoTip>
+        </div>
       </div>
       <span aria-hidden className="hidden h-px flex-1 bg-border sm:block" />
     </div>

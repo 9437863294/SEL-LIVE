@@ -9,62 +9,46 @@ export const dynamic = 'force-dynamic';
  * A post-dated cheque's Debit is dated on the cheque date, after today. The default range and every
  * preset end today, so the statement shows what has happened; a custom range that runs past today
  * includes those entries, badged "Post-dated", and says its closing figure is projected.
+ *
+ * The figures come from `buildStatement`, which the printed copy (`./print`, on the company
+ * letterhead) uses too. `?account=&from=&to=` opens it on an account and dates: the way back from print.
  */
 
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, Suspense, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import type { DateRange } from 'react-day-picker';
-import { endOfDay, startOfDay, subDays, subMonths } from 'date-fns';
-import { ArrowDownLeft, ArrowUpRight, CalendarClock, Download, FileText, Flag, RefreshCw, Search, Wallet } from 'lucide-react';
+import { endOfDay, startOfDay, subMonths } from 'date-fns';
+import { CalendarClock, Download, FileText, Printer, RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { PageHeader } from '@/components/shared/page-header';
-import { KpiCard } from '@/components/shared/kpi-card';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
+import { ClampedText } from '@/components/shared/clamped-text';
 import { StatusBadge } from '@/components/shared/status-badge';
 import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
   BankDateRangeFilter,
+  BankLoadError,
   BankPageSkeleton,
+  BankReportHeader,
   accountLabel,
   useBankData,
 } from '@/components/bank-balance/page-kit';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import type { DateRangePreset } from '@/lib/date-range-presets';
-import { balanceAt, buildLedger, dayKey, formatDay, formatInr, isCashCredit } from '@/lib/bank-balance-ledger';
+import { buildLedger, dayKey, formatDay, formatInr, isCashCredit, parseDay } from '@/lib/bank-balance-ledger';
+import { buildStatement, projectedNote, type StatementRow } from '@/lib/bank-balance-statement';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import { modeConfig } from '@/lib/bank-payments';
 import { requisitionHref, voucherHref } from '@/lib/requisition-progress';
 import type { BankAccount, BankExpense } from '@/lib/types';
 import { cn } from '@/lib/utils';
-
-interface StatementRow {
-  id: string;
-  date: Date;
-  description: string;
-  /** The payment voucher the Debit was issued on (`bankPayments` id and BP/… number), if any. */
-  bankPaymentId: string;
-  voucherNo: string;
-  /** Cheque / DD / batch number, and the mode it was paid by. */
-  instrumentNo: string;
-  method: string;
-  /** Reception No. of the Daily Requisition it settles — or a plain request reference without one. */
-  requestRef: string;
-  requisitionId: string;
-  utr: string;
-  debit: number;
-  credit: number;
-  figure: number;
-  isContra: boolean;
-  /** Dated after today — a post-dated cheque that has not happened yet. */
-  postDated: boolean;
-}
 
 /** What the instrument number is called on the mode it was paid by: "Cheque", "DD", "RTGS ref". */
 function instrumentLabel(method: string) {
@@ -120,15 +104,32 @@ function ReferenceCell({ row }: { row: StatementRow }) {
   );
 }
 
+/** The running figure, kept at the right edge while the columns before it scroll. */
+const PINNED = 'sticky right-0 border-l';
+
 export default function AccountStatementPage() {
+  // `useSearchParams` needs a boundary above it.
+  return (
+    <Suspense fallback={<BankPageSkeleton kpis={4} />}>
+      <AccountStatementReport />
+    </Suspense>
+  );
+}
+
+function AccountStatementReport() {
+  const params = useSearchParams();
   const { toast } = useToast();
   const { can, isLoading: authLoading } = useAuthorization();
   const canView = !authLoading && can('View', 'Bank Balance.Reports');
-  const { accounts, transactions, isLoading, isRefreshing, refresh } = useBankData({ enabled: canView, transactions: true });
+  const { accounts, transactions, isLoading, isRefreshing, failed, refresh } = useBankData({ enabled: canView, transactions: true });
 
-  const [pickedAccountId, setPickedAccountId] = useState('');
+  const [pickedAccountId, setPickedAccountId] = useState(() => params.get('account') ?? '');
   // Ends today, like every preset: post-dated entries show only in a custom range reaching past it.
-  const [dateRange, setDateRange] = useState<DateRange | undefined>(() => ({ from: startOfDay(subMonths(new Date(), 1)), to: endOfDay(new Date()) }));
+  const [dateRange, setDateRange] = useState<DateRange | undefined>(() => {
+    const from = parseDay(params.get('from'));
+    if (from) return { from, to: endOfDay(parseDay(params.get('to')) ?? from) };
+    return { from: startOfDay(subMonths(new Date(), 1)), to: endOfDay(new Date()) };
+  });
   const [datePreset, setDatePreset] = useState<DateRangePreset>('custom');
 
   // Active accounts first; the first of them is picked until the user chooses.
@@ -143,80 +144,38 @@ export default function AccountStatementPage() {
     [account, transactions],
   );
 
-  const statement = useMemo(() => {
-    if (!ledger || !dateRange?.from) return null;
-    const from = startOfDay(dateRange.from);
-    const to = endOfDay(dateRange.to ?? dateRange.from);
-    // From on or before the opening date, the statement opens on the opening figure itself.
-    const startsAtOpening = !!ledger.start && from <= ledger.start;
-    const opening = startsAtOpening ? ledger.opening : balanceAt(ledger, subDays(from, 1));
-    const openingDay = startsAtOpening && ledger.start ? ledger.start : from;
-
-    // Anything dated after today has not happened yet (a post-dated cheque's Debit sits on its date).
-    const today = new Date();
-    const todayEnd = endOfDay(today);
-    const runsPastToday = to > todayEnd;
-    // Then the opening figure already carries post-dated entries dated between today and `from`.
-    const startsAfterToday = from > todayEnd;
-
-    let figure = opening;
-    const rows: StatementRow[] = [];
-    const totals = { receipts: 0, payments: 0, transfersIn: 0, transfersOut: 0 };
-    const postDated = { count: 0, amount: 0 };
-    for (const { txn, at, effect } of ledger.entries) {
-      if (at < from || at > to) continue;
-      figure += effect;
-      const amount = Number(txn.amount) || 0;
-      if (txn.isContra) {
-        if (txn.type === 'Credit') totals.transfersIn += amount;
-        else totals.transfersOut += amount;
-      } else if (txn.type === 'Credit') totals.receipts += amount;
-      else totals.payments += amount;
-      const isPostDated = at > todayEnd;
-      if (isPostDated) {
-        postDated.count += 1;
-        postDated.amount += amount;
-      }
-      rows.push({
-        id: txn.id,
-        date: at,
-        description: txn.description,
-        bankPaymentId: txn.bankPaymentId || '',
-        voucherNo: txn.voucherNo || '',
-        instrumentNo: txn.paymentRefNo || '',
-        method: txn.paymentMethod || '',
-        requestRef: txn.paymentRequestRefNo || '',
-        requisitionId: txn.requisitionId || '',
-        utr: txn.utrNumber || '',
-        debit: txn.type === 'Debit' ? amount : 0,
-        credit: txn.type === 'Credit' ? amount : 0,
-        figure,
-        isContra: !!txn.isContra,
-        postDated: isPostDated,
-      });
-    }
-    return { opening, openingDay, startsAtOpening, closing: figure, rows, totals, from, to, today, runsPastToday, startsAfterToday, postDated };
-  }, [ledger, dateRange]);
+  const statement = useMemo(
+    () => (ledger && dateRange?.from ? buildStatement(ledger, dateRange.from, dateRange.to ?? dateRange.from) : null),
+    [ledger, dateRange],
+  );
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} />;
   if (!canView) return <BankAccessDenied title="Account Statement" what="this report" />;
+  if (failed) return <BankLoadError title="Account Statement" onRetry={refresh} retrying={isRefreshing} />;
 
   const cc = account ? isCashCredit(account) : false;
   const figureLabel = cc ? 'Utilisation' : 'Balance';
-  const totalDebit = statement?.rows.reduce((s, r) => s + r.debit, 0) ?? 0;
-  const totalCredit = statement?.rows.reduce((s, r) => s + r.credit, 0) ?? 0;
+  const totalDebit = statement?.totals.debit ?? 0;
+  const totalCredit = statement?.totals.credit ?? 0;
   const rangeLabel = statement ? `${formatDay(statement.from)} – ${formatDay(statement.to)}` : 'Pick a date range';
   const figureWord = figureLabel.toLowerCase();
-  const pd = statement?.postDated;
-  const projectedNote = !statement?.runsPastToday
-    ? null
-    : statement.startsAfterToday
-      ? `This range is after today (${formatDay(statement.today)}): its opening and closing ${figureWord} are projected from post-dated entries, not actual.`
-      : pd && pd.count > 0
-        ? `This range runs past today (${formatDay(statement.today)}): ${pd.count} post-dated entr${pd.count === 1 ? 'y' : 'ies'} of ${formatInr(pd.amount)} ${
-            pd.count === 1 ? 'is' : 'are'
-          } included, so the closing ${figureWord} is projected, not actual.`
-        : `This range runs past today (${formatDay(statement.today)}), so the closing ${figureWord} is projected — no post-dated entries fall in it yet.`;
+  const note = statement ? projectedNote(statement, figureWord) : null;
+  const rows = statement?.rows ?? [];
+  // A column nothing in the period fills is left off the table.
+  const has = {
+    note: rows.some((row) => row.postDated),
+    voucher: rows.some((row) => row.bankPaymentId || row.voucherNo),
+    // How it moved: the payment mode, or Transfer between own accounts, which has none.
+    mode: rows.some((row) => row.method || row.isContra),
+    instrument: rows.some((row) => row.instrumentNo),
+    request: rows.some((row) => row.requestRef),
+    utr: rows.some((row) => row.utr),
+  };
+  const columnsBeforeAmounts = 2 + Object.values(has).filter(Boolean).length;
+  const printHref =
+    account && statement
+      ? `/bank-balance/reports/account-statement/print?account=${encodeURIComponent(account.id)}&from=${dayKey(statement.from)}&to=${dayKey(statement.to)}`
+      : null;
 
   // The statement as a workbook, opening row first, the same columns as the table plus the
   // references split out — what an auditor or the bank asks for.
@@ -234,7 +193,7 @@ export default function AccountStatementPage() {
       },
       ...statement.rows.map((row) => ({
         Date: formatDay(row.date),
-        Description: row.description || (row.isContra ? 'Internal transfer' : ''),
+        Description: row.description,
         Transfer: row.isContra ? 'Yes' : '',
         'Post-dated': row.postDated ? 'Yes' : '',
         'Voucher No.': row.voucherNo || '',
@@ -285,82 +244,76 @@ export default function AccountStatementPage() {
     <>
       <BankBalanceBackground tone="amber" />
       <div className={BANK_PAGE}>
-        <PageHeader
+        <BankReportHeader
           title="Account Statement"
           icon={FileText}
-          description="One account's entries with a running balance — Cash Credit shown as utilisation."
-          backHref="/bank-balance"
-          backLabel="Back to dashboard"
+          about="One account's entries with the running figure after each one. A Cash Credit account shows its utilisation: a debit adds to it, a credit reduces it. Internal transfers count toward the balance and are not in Receipts or Payments."
+          stats={[
+            {
+              label: `Opening ${figureWord}`,
+              value: statement ? formatInr(statement.opening) : '—',
+              hint: statement
+                ? statement.startsAtOpening
+                  ? `Opening figure on ${formatDay(statement.openingDay)}`
+                  : `${statement.startsAfterToday ? 'Projected, start' : 'Start'} of ${formatDay(statement.from)}`
+                : undefined,
+            },
+            {
+              label: 'Receipts',
+              value: statement ? formatInr(statement.totals.receipts) : '—',
+              hint: statement?.totals.transfersIn ? `and ${formatInr(statement.totals.transfersIn)} transferred in` : 'Credits, transfers excluded',
+              tone: 'text-emerald-700',
+            },
+            {
+              label: 'Payments',
+              value: statement ? formatInr(statement.totals.payments) : '—',
+              hint: statement?.totals.transfersOut ? `and ${formatInr(statement.totals.transfersOut)} transferred out` : 'Debits, transfers excluded',
+              tone: 'text-rose-700',
+            },
+            {
+              label: `Closing ${figureWord}`,
+              value: statement ? formatInr(statement.closing) : '—',
+              hint: statement ? `${statement.runsPastToday ? 'Projected, end' : 'End'} of ${formatDay(statement.to)}` : undefined,
+            },
+          ]}
           actions={
-            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isRefreshing}>
+            <Button variant="outline" size="sm" onClick={refresh} disabled={isRefreshing}>
               <RefreshCw className={cn('mr-2 h-4 w-4', isRefreshing && 'animate-spin')} />
               Refresh
             </Button>
           }
         />
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <KpiCard
-            label={`Opening ${figureLabel.toLowerCase()}`}
-            value={formatInr(statement?.opening ?? 0)}
-            hint={
-              statement
-                ? statement.startsAtOpening
-                  ? `Opening figure on ${formatDay(statement.openingDay)}`
-                  : `${statement.startsAfterToday ? 'Projected, start' : 'Start'} of ${formatDay(statement.from)}`
-                : '—'
-            }
-            icon={Flag}
-            tone="amber"
-            accent
-          />
-          <KpiCard
-            label="Receipts"
-            value={formatInr(statement?.totals.receipts ?? 0)}
-            hint={statement?.totals.transfersIn ? `+ ${formatInr(statement.totals.transfersIn)} transfers in` : 'Credits, transfers excluded'}
-            icon={ArrowDownLeft}
-            tone="emerald"
-            accent
-          />
-          <KpiCard
-            label="Payments"
-            value={formatInr(statement?.totals.payments ?? 0)}
-            hint={statement?.totals.transfersOut ? `+ ${formatInr(statement.totals.transfersOut)} transfers out` : 'Debits, transfers excluded'}
-            icon={ArrowUpRight}
-            tone="rose"
-            accent
-          />
-          <KpiCard
-            label={`Closing ${figureLabel.toLowerCase()}`}
-            value={formatInr(statement?.closing ?? 0)}
-            hint={statement ? `${statement.runsPastToday ? 'Projected, end' : 'End'} of ${formatDay(statement.to)}` : '—'}
-            icon={Wallet}
-            tone={cc ? 'violet' : 'blue'}
-            accent
-          />
-        </div>
-
-        {projectedNote && (
+        {note && (
           <p className="flex items-start gap-2 rounded-md bg-sky-50 px-3 py-2 text-sm text-sky-800">
             <CalendarClock className="mt-0.5 h-4 w-4 shrink-0" />
-            {projectedNote}
+            {note}
           </p>
         )}
 
         <TableCard
-          title={account ? `${accountLabel(account)} — ${account.bankName}` : 'Select an account'}
+          title={account ? accountLabel(account) : 'Select an account'}
           description={
             account ? (
               <>
-                {account.accountType} · {account.accountNumber} · {rangeLabel}
+                {account.bankName}, {account.accountType}, account {account.accountNumber}. {rangeLabel}.
               </>
             ) : undefined
           }
+          descriptionAs="info"
           count={statement?.rows.length ?? 0}
           noun="transaction"
           actions={
             account ? (
               <>
+                {printHref && (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={printHref}>
+                      <Printer className="mr-1.5 h-3.5 w-3.5" />
+                      Print
+                    </Link>
+                  </Button>
+                )}
                 <Button size="sm" variant="outline" onClick={() => void exportExcel()} disabled={!statement || statement.rows.length === 0}>
                   <Download className="mr-1.5 h-3.5 w-3.5" />
                   Export
@@ -412,7 +365,7 @@ export default function AccountStatementPage() {
                       {row.credit > 0 && <p className="whitespace-nowrap font-semibold tabular-nums text-emerald-600">+ {formatInr(row.credit)}</p>}
                     </div>
                   </div>
-                  <p className="mt-1 break-words text-sm">{row.description || (row.isContra ? 'Internal transfer' : '—')}</p>
+                  <p className="mt-1 break-words text-sm">{row.description || '—'}</p>
                   <div className="mt-2 border-t pt-2 text-xs">
                     <ReferenceCell row={row} />
                   </div>
@@ -437,30 +390,35 @@ export default function AccountStatementPage() {
             )}
           </div>
           <div className="hidden sm:block">
-          <Table className="w-full min-w-[880px]">
+          <Table className="w-full min-w-[960px] [--table-cell-px:0.5rem]">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-32">Date</TableHead>
-                <TableHead>Description</TableHead>
-                <TableHead className="w-56">Reference</TableHead>
-                <TableHead className="w-36 text-right">Debit</TableHead>
-                <TableHead className="w-36 text-right">Credit</TableHead>
-                <TableHead className="w-40 text-right">{figureLabel}</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead className="min-w-[12rem]">Description</TableHead>
+                {has.note && <TableHead>Note</TableHead>}
+                {has.voucher && <TableHead className="whitespace-nowrap">Voucher no.</TableHead>}
+                {has.mode && <TableHead>Mode</TableHead>}
+                {has.instrument && <TableHead className="whitespace-nowrap">Instrument no.</TableHead>}
+                {has.request && <TableHead className="whitespace-nowrap">Reception / Ref</TableHead>}
+                {has.utr && <TableHead className="min-w-[6rem]">UTR</TableHead>}
+                <TableHead className="text-right">Debit</TableHead>
+                <TableHead className="text-right">Credit</TableHead>
+                <TableHead className={cn(PINNED, 'bg-card text-right [background-image:linear-gradient(var(--table-header-bg),var(--table-header-bg))]')}>{figureLabel}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {statement && (
                 <TableRow className="bg-muted">
                   <TableCell className="whitespace-nowrap font-medium">{formatDay(statement.openingDay)}</TableCell>
-                  <TableCell colSpan={4} className="font-medium">
+                  <TableCell colSpan={columnsBeforeAmounts + 1} className="font-medium">
                     {statement.startsAtOpening ? `Opening ${figureLabel.toLowerCase()} (account opening date)` : `Opening ${figureLabel.toLowerCase()}`}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{formatInr(statement.opening)}</TableCell>
+                  <TableCell className={cn(PINNED, 'whitespace-nowrap bg-muted text-right font-medium tabular-nums')}>{formatInr(statement.opening)}</TableCell>
                 </TableRow>
               )}
               {!statement || statement.rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
+                  <TableCell colSpan={columnsBeforeAmounts + 3} className="h-32 text-center text-muted-foreground">
                     <div className="flex flex-col items-center gap-2">
                       <Search className="h-8 w-8 opacity-30" />
                       <p className="text-sm">{statement ? 'No transactions in this period.' : 'Pick an account and a date range.'}</p>
@@ -470,32 +428,51 @@ export default function AccountStatementPage() {
               ) : (
                 statement.rows.map((row) => (
                   <TableRow key={row.id}>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="flex flex-col items-start gap-1">
-                        <span>{formatDay(row.date)}</span>
+                    <TableCell className="whitespace-nowrap">{formatDay(row.date)}</TableCell>
+                    <TableCell className="max-w-md">
+                      <ClampedText text={row.description} lines={2} />
+                    </TableCell>
+                    {has.note && (
+                      <TableCell>
                         {row.postDated && (
-                          <Badge variant="info" title="Dated after today — it has not happened yet">
+                          <Badge variant="info" className="whitespace-nowrap" title="Dated after today — it has not happened yet">
                             Post-dated
                           </Badge>
                         )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-w-md">
-                      <div className="flex items-start gap-2">
-                        <span className="line-clamp-2 min-w-0">{row.description || '—'}</span>
-                        {row.isContra && (
-                          <Badge variant="progress" className="shrink-0">
-                            Transfer
-                          </Badge>
+                      </TableCell>
+                    )}
+                    {has.voucher && (
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
+                        {row.bankPaymentId ? (
+                          <Link href={voucherHref(row.bankPaymentId)} className={REF_LINK}>
+                            {row.voucherNo || 'Open'}
+                          </Link>
+                        ) : (
+                          row.voucherNo || '—'
                         )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <ReferenceCell row={row} />
-                    </TableCell>
+                      </TableCell>
+                    )}
+                    {has.mode && (
+                      <TableCell className="whitespace-nowrap">
+                        {row.isContra ? <Badge variant="progress">Transfer</Badge> : row.method || '—'}
+                      </TableCell>
+                    )}
+                    {has.instrument && <TableCell className="break-all font-mono text-xs">{row.instrumentNo || '—'}</TableCell>}
+                    {has.request && (
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
+                        {row.requisitionId && row.requestRef ? (
+                          <Link href={requisitionHref(row.requestRef)} className={REF_LINK}>
+                            {row.requestRef}
+                          </Link>
+                        ) : (
+                          row.requestRef || '—'
+                        )}
+                      </TableCell>
+                    )}
+                    {has.utr && <TableCell className="break-all font-mono text-xs">{row.utr || '—'}</TableCell>}
                     <TableCell className="whitespace-nowrap text-right tabular-nums text-rose-600">{row.debit ? formatInr(row.debit) : '—'}</TableCell>
                     <TableCell className="whitespace-nowrap text-right tabular-nums text-emerald-600">{row.credit ? formatInr(row.credit) : '—'}</TableCell>
-                    <TableCell className={cn('whitespace-nowrap text-right font-medium tabular-nums', row.figure < 0 && 'text-rose-600')}>
+                    <TableCell className={cn(PINNED, 'whitespace-nowrap bg-card text-right font-medium tabular-nums', row.figure < 0 && 'text-rose-600')}>
                       {formatInr(row.figure)}
                     </TableCell>
                   </TableRow>
@@ -505,12 +482,12 @@ export default function AccountStatementPage() {
             {statement && statement.rows.length > 0 && (
               <TableFooter>
                 <TableRow>
-                  <TableCell colSpan={3}>
+                  <TableCell colSpan={columnsBeforeAmounts}>
                     Total · {statement.runsPastToday ? 'projected ' : ''}closing {figureWord}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums text-rose-700">{formatInr(totalDebit)}</TableCell>
                   <TableCell className="whitespace-nowrap text-right tabular-nums text-emerald-700">{formatInr(totalCredit)}</TableCell>
-                  <TableCell className={cn('whitespace-nowrap text-right tabular-nums', statement.closing < 0 && 'text-rose-700')}>
+                  <TableCell className={cn(PINNED, 'whitespace-nowrap bg-slate-50 text-right tabular-nums', statement.closing < 0 && 'text-rose-700')}>
                     {formatInr(statement.closing)}
                   </TableCell>
                 </TableRow>

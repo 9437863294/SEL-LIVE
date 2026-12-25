@@ -8,21 +8,20 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   Plus, ShieldAlert, SlidersHorizontal,
-  Calendar as CalendarIcon, Edit, Lock,
-  Receipt, IndianRupee, FileText, TrendingUp, Upload, X, Building2, BarChart3,
+  Calendar as CalendarIcon, Download, Edit, Lock,
+  Receipt, Upload, X, Building2, BarChart3,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { db } from '@/lib/firebase';
-import { doc, getDoc, collection, query, where, getDocs, runTransaction, deleteField } from 'firebase/firestore';
-import type { AccountHead, DailyRequisitionEntry, Department, ExpenseRequest, Project, SubAccountHead } from '@/lib/types';
+import { auth, db } from '@/lib/firebase';
+import { doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import type { AccountHead, Department, ExpenseRequest, Project, SubAccountHead } from '@/lib/types';
 import { useToast } from '@/hooks/use-toast';
 import { Card, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar, SearchInput } from '@/components/shared/filter-bar';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { format, startOfDay, endOfDay, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subMonths, startOfToday, endOfToday } from 'date-fns';
+import { format, startOfDay, endOfDay, startOfMonth, endOfMonth, subMonths } from 'date-fns';
 import { DateRange } from 'react-day-picker';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
@@ -30,57 +29,47 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { cn } from '@/lib/utils';
-import { diffFields, logUserActivity } from '@/lib/activity-logger';
 import { ExpenseImportDialog } from '@/components/expenses/import-dialog';
-import { EditExpenseDialog, PAYMENT_LOCKED_FIELDS, type EditLock } from '@/components/expenses/edit-expense-dialog';
+import { EditExpenseDialog, type EditExtras } from '@/components/expenses/edit-expense-dialog';
 import type { ExpenseFormValues } from '@/components/expenses/expense-request-fields';
-import type { StatutoryValue } from '@/components/expenses/statutory-section';
+import {
+  EDITABLE_TEXT_FIELDS,
+  editLockOf,
+  type EditableField,
+  type ExpenseEditChanges,
+  type ExpenseEditInput,
+} from '@/lib/expenses-edit';
 import {
   ExpenseDetailsDialog,
-  PaidBalanceCell,
   RemarksCell,
   RequestNoCell,
   StageCell,
   StageFilterSelect,
-  formatExpenseTimestamp,
   formatReceptionDate,
   matchesStageFilter,
   receptionOf,
   requisitionOf,
-  withProgressColumns,
   type StageFilter,
 } from '@/components/expenses/expense-details-dialog';
+import { DuplicateBillDialog, findRaisedBill, type BillDraft } from '@/components/expenses/duplicate-bill';
+import { LoadError } from '@/components/expenses/load-error';
+import { RegisterCards } from '@/components/expenses/register-cards';
+import { DescriptionCell, NameCell, RegisterCell, TimestampCell, exportRegister } from '@/components/expenses/register-cells';
+import { StatStrip } from '@/components/expenses/stat-strip';
+import { figureRow, registerFigures } from '@/lib/expenses-figures';
+import { invoiceKey, type BilledRequest, type DuplicateBill } from '@/lib/expenses-duplicate-bill';
+import { copyRequestHref } from '@/lib/expenses-my-requests';
+import { MONEY_COLUMNS, type RegisterEntry } from '@/lib/expenses-register';
 import { useExpensesSettings } from '@/components/expenses/use-expenses-settings';
 import { useExpensesActor } from '@/components/expenses/use-expenses-actor';
 import { useLiveRequisitions } from '@/components/expenses/use-live-requisitions';
-import { applyColumnSettings, resolveDatePreset, type ExpenseDataControl } from '@/lib/expenses-settings';
+import { useIsPhone } from '@/components/expenses/use-phone';
+import { applyColumnSettings, resolveDatePreset } from '@/lib/expenses-settings';
 import { formatInr } from '@/lib/bank-balance-ledger';
-import { isPaymentLocked, requisitionsByRequestNo } from '@/lib/requisition-progress';
-import { buildExpenseStatutory, hasStatutory, statutoryInputFrom, type ExpenseStatutory } from '@/lib/statutory';
+import { requisitionsByRequestNo } from '@/lib/requisition-progress';
 import { PageHeader } from '@/components/shared/page-header';
 
 /* ── editing ─────────────────────────────────────────────────────────────── */
-
-/**
- * What the edit dialog may change. Everything else on a request belongs to someone else — its
- * number, department and author to whoever raised it, the reception fields to Daily Requisition —
- * and writing it back from the copy taken when the dialog opened could undo their change: a request
- * received while the dialog was open would lose its Reception No and drop out of the link.
- */
-type EditableField = 'projectId' | 'amount' | 'partyName' | 'headOfAccount' | 'subHeadOfAccount' | 'description' | 'remarks';
-type EditableValues = Pick<ExpenseRequest, EditableField>;
-
-const TEXT_FIELDS = ['projectId', 'partyName', 'headOfAccount', 'subHeadOfAccount', 'description', 'remarks'] as const;
-
-const FIELD_LABELS: Record<EditableField, string> = {
-  projectId: 'project',
-  amount: 'amount',
-  partyName: 'party',
-  headOfAccount: 'head of account',
-  subHeadOfAccount: 'sub-head of account',
-  description: 'description',
-  remarks: 'remarks',
-};
 
 /** A request's editable fields as text, as the dialog opened on them — what a save is compared with. */
 type EditForm = Record<EditableField, string>;
@@ -97,45 +86,31 @@ const editFormFrom = (expense: ExpenseRequest): EditForm => ({
   remarks: asText(expense.remarks),
 });
 
-function editLockOf(
-  expense: ExpenseRequest,
-  requisition: DailyRequisitionEntry | undefined,
-  rules: Pick<ExpenseDataControl, 'allowEditAfterReception' | 'allowStatutoryEditAfterReception'>,
-): EditLock {
-  const { receptionNo } = receptionOf(expense, requisition);
-  const locked = !!receptionNo && !rules.allowEditAfterReception;
-  const paymentLocked = !!requisition && isPaymentLocked(requisition);
-  const paidAgainst = requisition?.receptionNo || receptionNo || 'its requisition';
-  const reason = locked
-    ? `Locked — received in Daily Requisition as ${receptionNo}`
-    : paymentLocked
-      ? `Paid against ${paidAgainst} — the amount, party and project can no longer change`
-      : '';
-  // GST & TDS pre-fill the requisition's verification, so once it is received they stay as they
-  // were unless Data Control says otherwise; once paid, the net payable is the payment.
-  const statutoryLocked = locked || paymentLocked || (!!receptionNo && !rules.allowStatutoryEditAfterReception);
-  const statutoryReason = paymentLocked
-    ? `Paid against ${paidAgainst} — the GST & TDS can no longer change`
-    : receptionNo && !rules.allowStatutoryEditAfterReception
-      ? 'The GST & TDS stay as they were once received — an administrator can allow changing them in Expenses › Settings › Data Control'
-      : reason;
-  return { locked, paymentLocked, statutoryLocked, reason, statutoryReason, receptionNo };
+/** The save (`/api/expenses/requests/[requestId]`), which re-reads the request and its requisition before writing. */
+async function saveEdit(requestId: string, input: ExpenseEditInput): Promise<void> {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('Your session has expired. Please sign in again.');
+  const response = await fetch(`/api/expenses/requests/${encodeURIComponent(requestId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+  if (response.ok) return;
+  const body = (await response.json().catch(() => ({}))) as { error?: unknown };
+  throw new Error(typeof body.error === 'string' && body.error ? body.error : 'The server could not save the request. Try again.');
 }
-
-/** A save the lock rules turned down: its message is shown as is, unlike an unexpected failure. */
-const refusal = (message: string) => Object.assign(new Error(message), { name: 'EditRefused' });
-const isRefusal = (error: unknown): error is Error => error instanceof Error && error.name === 'EditRefused';
 
 export default function DepartmentExpensesPage() {
   const { departmentId } = useParams() as { departmentId: string };
   const { toast } = useToast();
   const { user, loading: isAuthLoading } = useAuth();
   const { can } = useAuthorization();
-  const { may, canViewDepartment, isLoading: isActorLoading } = useExpensesActor();
+  const { may, canViewDepartment, withinViewLimit, isLoading: isActorLoading } = useExpensesActor();
 
   // Columns, form fields and data rules are module configuration now — see
   // Expenses › Settings › Table & Field Configuration.
   const { settings } = useExpensesSettings();
+  const isPhone = useIsPhone();
 
   const [department, setDepartment] = useState<Department | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -143,6 +118,14 @@ export default function DepartmentExpensesPage() {
   const [accountHeads, setAccountHeads] = useState<AccountHead[]>([]);
   const [subAccountHeads, setSubAccountHeads] = useState<SubAccountHead[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  /** An edit stopped because its bill is already on another request. */
+  const [billMatch, setBillMatch] = useState<{
+    values: ExpenseFormValues;
+    extras: EditExtras;
+    match: DuplicateBill<BilledRequest>;
+  } | null>(null);
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
   const [detailsExpense, setDetailsExpense] = useState<ExpenseRequest | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -231,9 +214,10 @@ export default function DepartmentExpensesPage() {
 
     return expenses.filter(exp => {
       let isDateMatch = true;
-      if (from && to) {
+      if (from || to) {
+        // A start with no end yet is "from that day on", which is what the picker then says.
         const expDate = new Date(exp.createdAt);
-        isDateMatch = !Number.isNaN(expDate.getTime()) && expDate >= from && expDate <= to;
+        isDateMatch = !Number.isNaN(expDate.getTime()) && (!from || expDate >= from) && (!to || expDate <= to);
       }
       return (
         isDateMatch &&
@@ -260,15 +244,11 @@ export default function DepartmentExpensesPage() {
     (filters.partyName !== '' ? 1 : 0) +
     (filters.projectName !== 'all' ? 1 : 0) +
     (filters.stage !== 'all' ? 1 : 0) +
-    (filters.dateRange?.from && filters.dateRange?.to ? 1 : 0);
+    (filters.dateRange?.from || filters.dateRange?.to ? 1 : 0);
 
   const clearFilters = () =>
     setFilters({ requestNo: '', projectName: 'all', partyName: '', stage: 'all', dateRange: undefined });
 
-  const totalAmount = useMemo(() =>
-    filteredExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
-    [filteredExpenses]
-  );
 
   /** `silent` refreshes in place (after a save or an import) instead of blanking the page. */
   const fetchData = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
@@ -295,18 +275,17 @@ export default function DepartmentExpensesPage() {
       const fetchedExpenses = expensesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ExpenseRequest));
       fetchedExpenses.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setExpenses(fetchedExpenses);
-
-    } catch (error: any) {
+      setLoadFailed(false);
+    } catch (error) {
       console.error('Error fetching data:', error);
-      if (error.code === 'failed-precondition') {
+      if (silent) {
         toast({
-          title: 'Database Index Required',
-          description: 'This query requires a custom index. Please check your Firebase console.',
+          title: 'The register was not refreshed',
+          description: 'It may be out of date. Reload the page to see the latest.',
           variant: 'destructive',
-          duration: 10000,
         });
       } else {
-        toast({ title: 'Error', description: 'Failed to fetch department details.', variant: 'destructive' });
+        setLoadFailed(true);
       }
     }
     setIsLoading(false);
@@ -323,36 +302,49 @@ export default function DepartmentExpensesPage() {
 
   const visibleHeaders = useMemo(() => {
     const { order, visibility } = applyColumnSettings(settings.registers.department);
-    return withProgressColumns(order, visibility);
+    return order.filter(key => visibility[key]);
   }, [settings]);
 
-  const getCellContent = (header: string, expense: ExpenseRequest, requisition: DailyRequisitionEntry | undefined) => {
+  /** The rows in view, each with its requisition, stage and names worked out (src/lib/expenses-figures.ts). */
+  const rows = useMemo(() => {
+    const names = {
+      projects: new Map(projects.map(project => [project.id, project.projectName])),
+      departments: new Map(department ? [[department.id, department.name]] : []),
+    };
+    return filteredExpenses.map(expense => figureRow(expense, requisitionOf(requisitionByRequestNo, expense), names));
+  }, [filteredExpenses, requisitionByRequestNo, projects, department]);
+  const figures = useMemo(() => registerFigures(rows), [rows]);
+
+  const getCellContent = (header: string, expense: ExpenseRequest, entry: RegisterEntry, requisition: (typeof rows)[number]['requisition']) => {
     switch (header) {
       case 'Request No': return <RequestNoCell expense={expense} onOpen={setDetailsExpense} />;
-      case 'Timestamp': return formatExpenseTimestamp(expense.createdAt);
-      case 'Department': return expense.generatedByDepartment;
-      case 'Project Name': return getProjectName(expense.projectId);
-      case 'Amount': return <span className="tabular-nums">{formatInr(expense.amount)}</span>;
-      case 'Head of A/c': return expense.headOfAccount;
-      case 'Sub-Head of A/c': return expense.subHeadOfAccount;
+      case 'Timestamp': return <TimestampCell value={expense.createdAt} />;
+      // Two lines, the rest on hover: on one line a long name put Paid and Balance off the screen.
+      case 'Project Name': return <NameCell text={entry.project} />;
+      case 'Name of the party': return <NameCell text={expense.partyName} />;
       case 'Remarks': return <RemarksCell remarks={expense.remarks} />;
-      case 'Description':
-        return (
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger>
-                <span className="block truncate max-w-[200px]">{expense.description}</span>
-              </TooltipTrigger>
-              <TooltipContent><p className="max-w-md">{expense.description}</p></TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-        );
-      case 'Name of the party': return expense.partyName;
-      case 'Reception No': return receptionOf(expense, requisition).receptionNo || '—';
+      case 'Description': return <DescriptionCell text={expense.description} />;
       case 'Reception Date': return formatReceptionDate(receptionOf(expense, requisition).receptionDate);
       case 'Stage': return <StageCell requisition={requisition} unavailable={requisitionsUnavailable} />;
-      case 'Paid / Balance': return <PaidBalanceCell requisition={requisition} unavailable={requisitionsUnavailable} />;
-      default: return '';
+      default: return <RegisterCell column={header} entry={entry} unavailable={requisitionsUnavailable} />;
+    }
+  };
+
+  const exportRows = async () => {
+    setIsExporting(true);
+    try {
+      const fileName = await exportRegister({
+        name: `${department?.name ?? 'Department'} Expenses`,
+        columns: visibleHeaders,
+        entries: rows,
+        unavailable: requisitionsUnavailable,
+      });
+      toast({ title: 'Exported', description: `${rows.length} request${rows.length === 1 ? '' : 's'} saved to ${fileName}.` });
+    } catch (error) {
+      console.error('Could not export the register:', error);
+      toast({ title: 'Not exported', description: 'The Excel file could not be made. Try again.', variant: 'destructive' });
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -409,29 +401,11 @@ export default function DepartmentExpensesPage() {
     setIsEditDialogOpen(true);
   };
 
-  /**
-   * The requisition as it stands now rather than when the page loaded — it may have been received
-   * or paid since. Falls back to the loaded copy when Daily Requisition cannot be read.
-   */
-  const currentRequisitionFor = async (expense: ExpenseRequest): Promise<DailyRequisitionEntry | undefined> => {
-    const loaded = requisitionOf(requisitionByRequestNo, expense);
-    const requestNo = (expense.requestNo || '').trim();
-    if (!requestNo) return loaded;
-    try {
-      const snap = await getDocs(query(collection(db, 'dailyRequisitions'), where('depNo', '==', requestNo)));
-      const fresh = requisitionsByRequestNo(snap.docs.map(d => ({ ...(d.data() as DailyRequisitionEntry), id: d.id })));
-      return fresh.get(requestNo) ?? loaded;
-    } catch (error) {
-      console.error('Could not re-read Daily Requisition:', error);
-      return loaded;
-    }
-  };
-
-  /** `statutory` is the GST & TDS section when it was changed in the dialog, else null. */
-  const handleUpdateExpense = async (values: ExpenseFormValues, statutory: StatutoryValue | null) => {
+  const handleUpdateExpense = async (values: ExpenseFormValues, extras: EditExtras, billConfirmed = false) => {
+    const { statutory, bank } = extras;
     if (!editingExpense || !user) return;
-    // The write, not the button, is the gate — and it is asked of the amount being saved as well as
-    // the one the row was opened with, so an edit cannot be banded into and then out of.
+    // Asked here to say no before a round trip. The server asks again (`saveExpenseEdit`), of the
+    // request as it is by then: that is the gate.
     const savingAmount = Number(values.amount);
     const decision = editDecisionFor({
       amount: Number.isFinite(savingAmount) && savingAmount > 0 ? savingAmount : Number(editingExpense.amount) || 0,
@@ -461,117 +435,64 @@ export default function DepartmentExpensesPage() {
     }
 
     // Only what the user changed — a field someone else edited meanwhile is not overwritten.
-    const changes: Partial<EditableValues> = {};
+    const changes: ExpenseEditChanges = {};
     if (amountTouched) {
       const amount = Math.round(parsedAmount * 100) / 100;
       if (amount !== Number(before.amount)) changes.amount = amount;
     }
-    for (const key of TEXT_FIELDS) {
+    for (const key of EDITABLE_TEXT_FIELDS) {
       const next = (values[key] ?? '').trim();
       if (next !== openedWith[key].trim()) changes[key] = next;
     }
-    const changed = Object.keys(changes) as EditableField[];
-    if (!changed.length && !statutory) {
+    if (!Object.keys(changes).length && !statutory && !bank) {
       toast({ title: 'Nothing to save', description: 'No field was changed.' });
       setIsEditDialogOpen(false);
       return;
     }
 
+    // Settings › Data Control › "Same bill on another request", when this edit is what makes the
+    // bill a repeat. A request that already was one can still have its remarks corrected.
+    const billCheck = settings.data.duplicateBillCheck;
+    const bill: BillDraft = {
+      id: before.id,
+      partyName: changes.partyName ?? before.partyName ?? '',
+      invoiceNo: (statutory ?? before.statutory)?.invoiceNo ?? '',
+      gstNo: (statutory ?? before.statutory)?.gstNo ?? '',
+    };
+    const billTouched =
+      changes.partyName !== undefined ||
+      invoiceKey(bill.invoiceNo) !== invoiceKey(before.statutory?.invoiceNo) ||
+      bill.gstNo.trim().toUpperCase() !== (before.statutory?.gstNo ?? '').trim().toUpperCase();
+    if (billTouched && billCheck !== 'off' && !(billConfirmed && billCheck === 'warn')) {
+      setIsSaving(true);
+      const match = await findRaisedBill(bill, expenses, no => requisitionByRequestNo.get(no)?.status === 'Cancelled');
+      setIsSaving(false);
+      if (match) {
+        setBillMatch({ values, extras, match });
+        return;
+      }
+    }
+
     setIsSaving(true);
     try {
-      const requisition = await currentRequisitionFor(before);
-      const expenseRef = doc(db, 'expenseRequests', before.id);
-      // What the GST & TDS were saved as, for the activity log: null when they were removed.
-      const savedStatutory = await runTransaction(db, async transaction => {
-        const snap = await transaction.get(expenseRef);
-        if (!snap.exists()) throw refusal('This request no longer exists.');
-        // Judged on the request as it is now: it may have been received while the dialog was open.
-        const live = { ...(snap.data() as ExpenseRequest), id: snap.id };
-        const lock = editLockOf(live, requisition, settings.data);
-        if (lock.locked) throw refusal(`${lock.reason}. Nothing was saved.`);
-        const blocked = changed.filter(key => (PAYMENT_LOCKED_FIELDS as readonly EditableField[]).includes(key));
-        if (lock.paymentLocked && blocked.length) {
-          throw refusal(
-            `${lock.reason}. Undo the change to the ${blocked.map(key => FIELD_LABELS[key]).join(', ')} — the description and remarks can still be edited.`,
-          );
-        }
-        if (statutory && lock.statutoryLocked) {
-          throw refusal(`${lock.statutoryReason}. Undo the change to the GST & TDS — nothing was saved.`);
-        }
-        const write: Record<string, unknown> = { ...changes };
-        const taxable = changes.amount ?? (Number(live.amount) || 0);
-        let written: ExpenseStatutory | null | undefined;
-        if (statutory) {
-          // Entered here: saved as New Request saves it, worked out on the amount being saved. The
-          // registration chosen on the bill is kept on the request itself, as New Request keeps it.
-          const { gstRegistrationId = '', ...input } = statutory;
-          if (hasStatutory(input)) {
-            written = buildExpenseStatutory(taxable, input);
-            if (written.netPayable < 0) {
-              throw refusal('The deductions come to more than the invoice value. Nothing was saved.');
-            }
-            write.statutory = written;
-          } else if (live.statutory) {
-            written = null;
-            write.statutory = deleteField();
-          }
-          if (gstRegistrationId !== (live.gstRegistrationId ?? '')) write.gstRegistrationId = gstRegistrationId;
-        } else if (changes.amount !== undefined && live.statutory) {
-          // GST, TDS and the net payable were worked out from the amount this request was raised
-          // for. Changing the amount without working them out again leaves `statutory.taxableAmount`
-          // and `statutory.netPayable` describing a figure the request no longer carries — and Daily
-          // Requisition's GST & TDS verification starts from those, so the wrong gross and net would
-          // follow the request into the payment. The deductions are absolute amounts and stay as
-          // entered; only the figures that scale with the taxable value move.
-          const recomputed = buildExpenseStatutory(taxable, statutoryInputFrom(live.statutory));
-          if (recomputed.netPayable < 0) {
-            throw refusal(
-              'At that amount the deductions recorded for this request come to more than the invoice value. Nothing was saved.',
-            );
-          }
-          write.statutory = recomputed;
-        }
-        transaction.update(expenseRef, write);
-        return written;
-      });
-      await logUserActivity({
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        module: 'Expenses',
-        action: 'Update Expense Request',
-        recordId: before.id,
-        recordRef: before.requestNo || undefined,
-        details: {
-          requestNo: before.requestNo || '',
-          department: department?.name || 'N/A',
-          changes: diffFields(
-            { ...before, statutory: before.statutory ?? null, gstRegistrationId: before.gstRegistrationId ?? '' },
-            {
-              ...changes,
-              ...(statutory
-                ? {
-                    ...(savedStatutory !== undefined ? { statutory: savedStatutory } : {}),
-                    gstRegistrationId: statutory.gstRegistrationId ?? '',
-                  }
-                : {}),
-            },
-          ),
-        },
+      await saveEdit(before.id, {
+        changes,
+        ...(statutory ? { statutory: { ...statutory, gstRegistrationId: statutory.gstRegistrationId ?? '' } } : {}),
+        ...(bank ? { bank } : {}),
       });
       toast({ title: 'Success', description: 'Expense request updated successfully.' });
       setIsEditDialogOpen(false);
       setEditingExpense(null);
       void fetchData({ silent: true });
     } catch (error) {
-      if (isRefusal(error)) {
-        toast({ title: 'Not saved', description: error.message, variant: 'destructive' });
-        // Show the register as it is now, so the lock that refused the save is visible on the row.
-        void fetchData({ silent: true });
-      } else {
-        console.error('Error updating expense:', error);
-        toast({ title: 'Update Failed', description: 'An error occurred while updating the request.', variant: 'destructive' });
-      }
+      console.error('Error updating expense:', error);
+      toast({
+        title: 'Not saved',
+        description: error instanceof Error ? error.message : 'An error occurred while updating the request.',
+        variant: 'destructive',
+      });
+      // Show the register as it is now, so whatever refused the save is visible on the row.
+      void fetchData({ silent: true });
     } finally {
       setIsSaving(false);
     }
@@ -608,7 +529,67 @@ export default function DepartmentExpensesPage() {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <div className="w-full space-y-4">
+        <PageHeader icon={Building2} title="Department Expenses" backHref="/expenses" />
+        <LoadError what="This register" onRetry={() => void fetchData()} />
+      </div>
+    );
+  }
+
+  /**
+   * Edit, or what stops it, for the table's Actions column and the phone's cards. Always drawn: a
+   * button that only appears on hover does not exist on a phone. A locked request keeps a live
+   * button (aria-disabled, not disabled) so a tap can say why it is locked. It asks per request,
+   * because an assignment can cover one amount and not another.
+   */
+  const editButton = ({ expense, requisition }: (typeof rows)[number]) => {
+    const lock = editLockOf(expense, requisition, settings.data);
+    const rowEdit = editDecisionFor(expense);
+    const stopped = lock.locked || !rowEdit.allowed;
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className={cn('h-7 gap-1 text-xs', stopped && 'text-muted-foreground')}
+        aria-disabled={stopped || undefined}
+        title={!rowEdit.allowed ? rowEdit.reason : lock.reason || `Edit ${expense.requestNo || 'this request'}`}
+        onClick={() => openEditDialog(expense)}
+      >
+        {stopped ? <Lock className="h-3 w-3" /> : <Edit className="h-3 w-3" />}
+        {lock.locked ? 'Locked' : rowEdit.allowed ? 'Edit' : 'Not yours'}
+      </Button>
+    );
+  };
+
+  // "Nothing here" and "nothing here *because of a filter you set*" are very different messages, and
+  // conflating them is how a full register reads as an empty one.
+  const emptyState = (
+    <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground">
+      <Receipt className="h-10 w-10 mb-3 opacity-30" />
+      {expenses.length > 0 ? (
+        <>
+          <p className="font-medium text-foreground">
+            All {expenses.length} request{expenses.length === 1 ? ' is' : 's are'} hidden by the current filters
+          </p>
+          <p className="text-sm mt-1">This department has requests — none of them match what you have filtered on.</p>
+          <Button variant="outline" size="sm" className="mt-4 gap-1.5" onClick={clearFilters}>
+            <X className="h-3.5 w-3.5" /> Clear filters
+          </Button>
+        </>
+      ) : (
+        <>
+          <p className="font-medium">No expense requests yet</p>
+          <p className="text-sm mt-1">Nothing has been raised for this department.</p>
+        </>
+      )}
+    </div>
+  );
+
   const editLock = editingExpense ? lockFor(editingExpense) : null;
+  const wholeRupees = (value: number) => (requisitionsUnavailable ? '—' : formatInr(value, 0));
 
   return (
     <>
@@ -619,25 +600,38 @@ export default function DepartmentExpensesPage() {
           description="Expense requests raised by this department"
           backHref="/expenses"
           actions={
-            <>
+            // One wrapping row of its own: shared out over a phone's width, five labelled buttons
+            // are each narrower than their label and push the page sideways.
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
             {/* Column order and visibility are configured for the whole module, not per user. */}
             {can('View', 'Expenses.Settings') && (
-              <Link href="/expenses/settings/field-control">
-                <Button variant="outline" size="sm" className="gap-2">
+              <Button asChild variant="outline" size="sm" className="gap-2">
+                <Link href="/expenses/settings/field-control">
                   <SlidersHorizontal className="h-3.5 w-3.5" /> Columns
-                </Button>
-              </Link>
+                </Link>
+              </Button>
             )}
 
             {/* The report centre serves one department as readily as all of them, so this is the
                 same page pre-scoped rather than a second set of department-only reports. */}
             {can('View', 'Expenses.Reports') && (
-              <Link href={`/expenses/reports?departmentId=${departmentId}`}>
-                <Button variant="outline" size="sm" className="gap-2">
+              <Button asChild variant="outline" size="sm" className="gap-2">
+                <Link href={`/expenses/reports?departmentId=${departmentId}`}>
                   <BarChart3 className="h-3.5 w-3.5" /> Reports
-                </Button>
-              </Link>
+                </Link>
+              </Button>
             )}
+
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-2"
+              onClick={() => void exportRows()}
+              disabled={!rows.length || isExporting}
+              title="Download the requests shown, as an Excel file"
+            >
+              <Download className="h-3.5 w-3.5" /> Export
+            </Button>
 
             {/* Importing creates expense requests, so the authority to create is the authority to
                 bulk-create — gating it on a separate permission nobody has been granted yet would
@@ -664,46 +658,26 @@ export default function DepartmentExpensesPage() {
             {/* The form itself refuses a department the user may not raise in, so the shortcut asks
                 the same question rather than leading to an Access Denied card. */}
             {may('raise-request', { departmentId }).allowed && (
-              <Link href={`/expenses/new-request?departmentId=${departmentId}`}>
-                <Button size="sm" className="gap-2">
+              <Button asChild size="sm" className="gap-2">
+                <Link href={`/expenses/new-request?departmentId=${departmentId}`}>
                   <Plus className="h-3.5 w-3.5" /> New Request
-                </Button>
-              </Link>
+                </Link>
+              </Button>
             )}
-            </>
+            </div>
           }
         />
 
         {/* Stats ribbon — whole rupees here; the rows carry the paise. */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-lg border border-blue-500/20 bg-blue-500/5 text-blue-600 dark:text-blue-400">
-            <FileText className="h-4 w-4 flex-shrink-0" />
-            <div className="min-w-0">
-              <span className="text-xs text-muted-foreground block leading-tight">Total Requests</span>
-              <span className="font-bold leading-tight">{filteredExpenses.length}</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-lg border border-emerald-500/20 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400">
-            <IndianRupee className="h-4 w-4 flex-shrink-0" />
-            <div className="min-w-0">
-              <span className="text-xs text-muted-foreground block leading-tight">Total Amount</span>
-              <span className="font-bold leading-tight text-sm tabular-nums break-words">
-                {formatInr(totalAmount, 0)}
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-lg border border-purple-500/20 bg-purple-500/5 text-purple-600 dark:text-purple-400">
-            <TrendingUp className="h-4 w-4 flex-shrink-0" />
-            <div className="min-w-0">
-              <span className="text-xs text-muted-foreground block leading-tight">Avg per Request</span>
-              <span className="font-bold leading-tight text-sm tabular-nums break-words">
-                {filteredExpenses.length > 0
-                  ? formatInr(totalAmount / filteredExpenses.length, 0)
-                  : '—'}
-              </span>
-            </div>
-          </div>
-        </div>
+        <StatStrip
+          label="This department's requests in figures"
+          figures={[
+            { label: 'Raised', value: formatInr(figures.raised.amount, 0), note: `${figures.raised.count} request${figures.raised.count === 1 ? '' : 's'}`, accent: '#2563eb' },
+            { label: 'Not received', value: wholeRupees(figures.notReceived.amount), note: requisitionsUnavailable ? undefined : `${figures.notReceived.count} waiting`, accent: '#64748b' },
+            { label: 'Paid', value: wholeRupees(figures.paid.amount), note: requisitionsUnavailable ? undefined : `${figures.paid.count} paid in full`, accent: '#059669' },
+            { label: 'Balance', value: wholeRupees(figures.unpaid.amount), note: requisitionsUnavailable ? undefined : `${figures.unpaid.count} not paid in full`, accent: '#d97706' },
+          ]}
+        />
 
         {/* Data Table */}
         <TableCard
@@ -716,6 +690,8 @@ export default function DepartmentExpensesPage() {
           count={filteredExpenses.length}
           total={expenses.length}
           noun="request"
+          // The page scrolls a phone's cards; the table scrolls in its own box.
+          scroll={isPhone ? 'natural' : 'contained'}
           toolbar={
             <FilterBar
               search={{ value: filters.requestNo, onChange: value => handleFilterChange('requestNo', value), placeholder: 'Search Request No...' }}
@@ -751,7 +727,7 @@ export default function DepartmentExpensesPage() {
                     {filters.dateRange?.from
                       ? filters.dateRange.to
                         ? <>{format(filters.dateRange.from, 'dd MMM yyyy')} – {format(filters.dateRange.to, 'dd MMM yyyy')}</>
-                        : format(filters.dateRange.from, 'dd MMM yyyy')
+                        : `From ${format(filters.dateRange.from, 'dd MMM yyyy')}`
                       : <span>Pick a date range</span>}
                   </Button>
                 </PopoverTrigger>
@@ -769,11 +745,12 @@ export default function DepartmentExpensesPage() {
               <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Date range presets">
               {[
                 // "All time" first, and it is the default — whoever narrows the range needs a way
-                // back that does not depend on working out how to unpick a date picker.
+                // back that does not depend on working out how to unpick a date picker. The rest are
+                // the ranges Data Control opens a register on, so a week is Monday to Sunday here too.
                 { label: 'All time', fn: () => handleDateRangeChange(undefined), active: !filters.dateRange?.from },
-                { label: 'Today', fn: () => handleDateRangeChange({ from: startOfToday(), to: endOfToday() }) },
-                { label: 'This Week', fn: () => handleDateRangeChange({ from: startOfWeek(new Date()), to: endOfWeek(new Date()) }) },
-                { label: 'This Month', fn: () => handleDateRangeChange({ from: startOfMonth(new Date()), to: endOfMonth(new Date()) }) },
+                { label: 'Today', fn: () => handleDateRangeChange(resolveDatePreset('today')) },
+                { label: 'This Week', fn: () => handleDateRangeChange(resolveDatePreset('this-week')) },
+                { label: 'This Month', fn: () => handleDateRangeChange(resolveDatePreset('this-month')) },
                 { label: 'Last Month', fn: () => handleDateRangeChange({ from: startOfMonth(subMonths(new Date(), 1)), to: endOfMonth(subMonths(new Date(), 1)) }) },
               ].map(btn => (
                 <Button
@@ -789,11 +766,26 @@ export default function DepartmentExpensesPage() {
             </FilterBar>
           }
         >
+            {isPhone ? (
+              <div className="p-3">
+                {rows.length > 0 ? (
+                  <RegisterCards
+                    rows={rows}
+                    visible={visibleHeaders}
+                    unavailable={requisitionsUnavailable}
+                    onOpen={setDetailsExpense}
+                    actions={canEdit ? editButton : undefined}
+                  />
+                ) : (
+                  emptyState
+                )}
+              </div>
+            ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
                     {visibleHeaders.map(header => (
-                      <TableHead key={header} className="whitespace-nowrap">
+                      <TableHead key={header} className={cn('whitespace-nowrap px-2.5', MONEY_COLUMNS.includes(header) && 'text-right')}>
                         {header}
                       </TableHead>
                     ))}
@@ -801,14 +793,9 @@ export default function DepartmentExpensesPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredExpenses.length > 0 ? (
-                    filteredExpenses.map(expense => {
-                      const requisition = requisitionOf(requisitionByRequestNo, expense);
-                      const lock = editLockOf(expense, requisition, settings.data);
-                      // Per row: an assignment can cover one amount and not another, so the row
-                      // this user may not edit says which it is rather than offering a button that
-                      // refuses on the way in.
-                      const rowEdit = editDecisionFor(expense);
+                  {rows.length > 0 ? (
+                    rows.map(row => {
+                      const { expense, requisition } = row;
                       return (
                         // The whole row opens the details. Keyboard access is the Request No button
                         // inside it, so the row keeps its table semantics.
@@ -818,35 +805,15 @@ export default function DepartmentExpensesPage() {
                           className="cursor-pointer"
                         >
                           {visibleHeaders.map(header => (
-                            <TableCell key={header} className="whitespace-nowrap">
-                              {getCellContent(header, expense, requisition)}
+                            <TableCell key={header} className={cn('whitespace-nowrap px-2.5', MONEY_COLUMNS.includes(header) && 'text-right')}>
+                              {getCellContent(header, expense, row, requisition)}
                             </TableCell>
                           ))}
                           {canEdit && (
                             // Edit is a different intent from "show me this record", so the click
                             // stops here rather than also opening the details dialog behind it.
                             <TableCell className="text-right" onClick={event => event.stopPropagation()}>
-                              {/* Always visible — a button that only appears on hover does not exist
-                                  on a phone. A locked row keeps a live button (aria-disabled, not
-                                  disabled) so a tap can say why it is locked. */}
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className={cn(
-                                  'h-7 gap-1 text-xs',
-                                  (lock.locked || !rowEdit.allowed) && 'text-muted-foreground',
-                                )}
-                                aria-disabled={lock.locked || !rowEdit.allowed || undefined}
-                                title={
-                                  !rowEdit.allowed
-                                    ? rowEdit.reason
-                                    : lock.reason || `Edit ${expense.requestNo || 'this request'}`
-                                }
-                                onClick={() => openEditDialog(expense)}
-                              >
-                                {lock.locked || !rowEdit.allowed ? <Lock className="h-3 w-3" /> : <Edit className="h-3 w-3" />}
-                                {lock.locked ? 'Locked' : rowEdit.allowed ? 'Edit' : 'Not yours'}
-                              </Button>
+                              {editButton(row)}
                             </TableCell>
                           )}
                         </TableRow>
@@ -854,34 +821,12 @@ export default function DepartmentExpensesPage() {
                     })
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={visibleHeaders.length + (canEdit ? 1 : 0)}>
-                        {/* "Nothing here" and "nothing here *because of a filter you set*" are very
-                            different messages, and conflating them is how a full register reads as
-                            an empty one. */}
-                        <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-                          <Receipt className="h-10 w-10 mb-3 opacity-30" />
-                          {expenses.length > 0 ? (
-                            <>
-                              <p className="font-medium text-foreground">
-                                All {expenses.length} request{expenses.length === 1 ? ' is' : 's are'} hidden by the current filters
-                              </p>
-                              <p className="text-sm mt-1">This department has requests — none of them match what you have filtered on.</p>
-                              <Button variant="outline" size="sm" className="mt-4 gap-1.5" onClick={clearFilters}>
-                                <X className="h-3.5 w-3.5" /> Clear filters
-                              </Button>
-                            </>
-                          ) : (
-                            <>
-                              <p className="font-medium">No expense requests yet</p>
-                              <p className="text-sm mt-1">Nothing has been raised for this department.</p>
-                            </>
-                          )}
-                        </div>
-                      </TableCell>
+                      <TableCell colSpan={visibleHeaders.length + (canEdit ? 1 : 0)}>{emptyState}</TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
+            )}
         </TableCard>
       </div>
 
@@ -892,6 +837,22 @@ export default function DepartmentExpensesPage() {
         requisitionsUnavailable={requisitionsUnavailable}
         open={!!detailsExpense}
         onOpenChange={open => { if (!open) setDetailsExpense(null); }}
+        copyHref={
+          detailsExpense && withinViewLimit(departmentId) && may('raise-request', { departmentId }).allowed
+            ? copyRequestHref(detailsExpense.id)
+            : undefined
+        }
+      />
+
+      <DuplicateBillDialog
+        match={billMatch?.match ?? null}
+        check={settings.data.duplicateBillCheck}
+        onClose={() => setBillMatch(null)}
+        onSaveAnyway={() => {
+          const pending = billMatch;
+          setBillMatch(null);
+          if (pending) void handleUpdateExpense(pending.values, pending.extras, true);
+        }}
       />
 
       {/* Import Dialog — mounted only while open so exceljs is not pulled in on a normal page view */}

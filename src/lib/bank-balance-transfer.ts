@@ -44,6 +44,41 @@ export function batchEffects(rows: TransferRowFigures[]): Map<string, number> {
   return effects;
 }
 
+/** An amount as it is stored: whole paise. */
+export const transferAmount = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
+
+/** A transfer's leg as read back before it is rewritten; null when it is no longer there. */
+export interface TransferLeg {
+  contraId?: string;
+  type?: string;
+  accountId?: string;
+  amount?: number;
+}
+
+/**
+ * Whether a transfer can still be rewritten: exactly one Debit and one Credit, both still there and
+ * still what the person editing was shown. Null when it can; otherwise what to tell them.
+ */
+export function transferEditProblem(
+  legs: ReadonlyArray<TransferLeg | null | undefined>,
+  shown: { contraId: string; fromAccountId: string; toAccountId: string; amount: number },
+): string | null {
+  const present = legs.filter((leg): leg is TransferLeg => !!leg && leg.contraId === shown.contraId);
+  if (!present.length || present.length < legs.length) {
+    return 'This transfer was changed or deleted by someone else while you had it open. Nothing was saved; reload the list and try again.';
+  }
+  const out = present.filter((leg) => leg.type === 'Debit');
+  const into = present.filter((leg) => leg.type === 'Credit');
+  if (out.length !== 1 || into.length !== 1) {
+    return `This transfer has ${present.length} ledger entries instead of 2, so it cannot be edited. Delete it and enter it again.`;
+  }
+  const same =
+    out[0].accountId === shown.fromAccountId &&
+    into[0].accountId === shown.toAccountId &&
+    transferAmount(out[0].amount ?? 0) === transferAmount(shown.amount);
+  return same ? null : 'This transfer was changed by someone else while you had it open. Nothing was saved; reload the list and try again.';
+}
+
 /** What a typed amount reads as: digits and one decimal point, commas and spaces ignored. */
 export function parseAmountInput(text: string): string {
   const cleaned = text.replace(/[^0-9.]/g, '');
@@ -93,9 +128,10 @@ function integerWords(value: number): string {
 
 /** "One lakh twenty-five thousand rupees only"; '' for nothing. */
 export function rupeesInWords(value: number): string {
-  const amount = Math.abs(Number(value) || 0);
-  const rupees = Math.floor(amount);
-  const paise = Math.round((amount - rupees) * 100);
+  // Rounded to paise first, so a sum like 236858.99999999997 reads as the ₹2,36,859 it is.
+  const total = Math.round(Math.abs(Number(value) || 0) * 100);
+  const rupees = Math.floor(total / 100);
+  const paise = total % 100;
   if (!rupees && !paise) return '';
   const parts = [
     rupees ? `${integerWords(rupees)} ${rupees === 1 ? 'rupee' : 'rupees'}` : '',

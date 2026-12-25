@@ -228,6 +228,11 @@ test('entry validation: required fields, DEP rule, net vs gross, date window', (
   assert.equal(errors.partyName, 'Vendor is required.');
   assert.match(errors.depNo, /expense request/);
   assert.match(errors.netAmount, /more than the gross/);
+  // Gross is the value before GST, so a GST bill's net is above it by the GST it carries, and no more.
+  const netError = (netAmount, gst) => validateEntryValues({ grossAmount: '100', netAmount }, settings, { mode: 'edit', window, gst }).netAmount;
+  assert.equal(netError('118', 18), undefined);
+  assert.match(netError('119', 18), /gross amount and its GST/);
+  assert.match(netError('118', undefined), /more than the gross amount\.$/);
   assert.match(errors.receptionDate, /27 Sep 2026/);
   assert.equal(errors.attachments, 'Attachments is required.');
 
@@ -362,6 +367,61 @@ test('a stage name that could never be opened is rejected', () => {
 
   // Two stages whose names slug alike share one page — Workflow Configuration compares slugs.
   assert.equal(dailyStepSlug('Payment Stage'), dailyStepSlug('payment  stage'));
+});
+
+/* ── amounts changed after verification, and the notice switches ── */
+
+test('an amount changed after verification follows the rule set in Data Control', async () => {
+  const { netChangeCheck } = await import('../src/lib/daily-requisition-settings.ts');
+  const rule = (netChangeAfterVerified) => ({ netChangeAfterVerified });
+  const verified = { status: 'Verified', verifiedAt: 'x', grossAmount: 118000, netAmount: 100000 };
+  const after = { grossAmount: 118000, netAmount: 90000 };
+
+  assert.deepEqual(netChangeCheck(verified, after, rule('allow')), { action: 'allow', message: '' });
+  const warned = netChangeCheck(verified, after, rule('warn'));
+  assert.equal(warned.action, 'warn');
+  assert.match(warned.message, /net from ₹1,00,000\.00 to ₹90,000\.00/);
+  assert.doesNotMatch(warned.message, /gross from/);
+  assert.equal(warned.status, undefined);
+  const back = netChangeCheck({ ...verified, status: 'Received for Payment' }, { grossAmount: 100000 }, rule('review'));
+  assert.equal(back.action, 'review');
+  assert.equal(back.status, 'Needs Review');
+  assert.match(back.message, /gross from/);
+});
+
+test('nothing is asked when no amount moved, or nothing was verified', async () => {
+  const { netChangeCheck } = await import('../src/lib/daily-requisition-settings.ts');
+  const data = { netChangeAfterVerified: 'review' };
+  const verified = { status: 'Verified', grossAmount: 100.1, netAmount: 100.1 };
+  assert.equal(netChangeCheck(verified, { grossAmount: '100.10', netAmount: 100.1 }, data).action, 'none');
+  assert.equal(netChangeCheck(verified, {}, data).action, 'none');
+  for (const status of ['Pending', 'Received', 'Needs Review', undefined]) {
+    assert.equal(netChangeCheck({ status, netAmount: 5 }, { netAmount: 6 }, data).action, 'none', String(status));
+  }
+  // Verified ahead of the status, at an approval step: no later review to go back to, so it warns.
+  assert.equal(netChangeCheck({ status: 'Received', verifiedAt: 'x', netAmount: 5 }, { netAmount: 6 }, data).action, 'warn');
+});
+
+test('notices and the changed-amount rule start at their defaults and survive a save', async () => {
+  const { DR_NOTICE_REGISTRY, resolveDataControl } = await import('../src/lib/daily-requisition-settings.ts');
+  const fresh = resolveDataControl(undefined);
+  assert.equal(fresh.netChangeAfterVerified, 'warn');
+  assert.ok(DR_NOTICE_REGISTRY.every((notice) => fresh.notices[notice.key] === true));
+  assert.equal(resolveDataControl({ netChangeAfterVerified: 'nonsense' }).netChangeAfterVerified, 'warn');
+
+  const settings = defaultDailyRequisitionSettings();
+  settings.data.notices.paid = false;
+  settings.data.netChangeAfterVerified = 'review';
+  const back = resolveDailyRequisitionSettings(toStoredSettings(settings));
+  assert.equal(back.data.notices.paid, false);
+  assert.equal(back.data.notices.received, true);
+  assert.equal(back.data.netChangeAfterVerified, 'review');
+  // Switching one off must not switch it off in the defaults every other reader starts from.
+  assert.equal(defaultDailyRequisitionSettings().data.notices.paid, true);
+
+  const before = flattenDataControl(defaultDailyRequisitionSettings().data);
+  const now = flattenDataControl(settings.data);
+  assert.deepEqual(Object.keys(now).filter((key) => now[key] !== before[key]), ['Amount changed after verification', 'Notice · Paid']);
 });
 
 /* ── edit and delete, by stage ── */

@@ -10,28 +10,32 @@
  * record's version back.
  *
  * What is filled when:
- *   - Nothing entered yet, or what is there came from an earlier lookup → the employee's details
- *     replace it.
- *   - Typed by hand → left alone; the button offers the employee's details instead.
- *   - The party changes to someone who is not that employee → details filled for the old one are
- *     cleared, since they belong to somebody else.
+ *   - The party changes → the old party's account comes off the form at once, before the new party
+ *     is looked up, since it belongs to somebody else. It can be put back (`bankForParty`).
+ *   - Nothing entered for this party → the employee's details fill it.
+ *   - Typed by hand for this party → left alone; the button offers the employee's details instead.
+ *   - Editing a saved request → nothing is filled until the party changes; the button offers it.
  *   - Several employees share the name → a picker asks which one.
+ *
+ * While the party is being looked up the form must not be saved: `onBusyChange` says when.
  *
  * Everything is in capitals, as the rest of the request is. Rules (required once anything is
  * entered, IFSC shape) live in src/lib/expenses-bank.ts; the look is expense-form.module.css.
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertCircle, CheckCircle2, Landmark, Loader2, RotateCcw, UserRoundCheck } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Landmark, Loader2, RotateCcw, Undo2, UserRoundCheck } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { accentStyle, upperCaseTyped, xr } from '@/components/expenses/expense-form-ui';
 import { auth } from '@/lib/firebase';
 import {
   EMPTY_BANK_VALUE,
   bankErrors,
+  bankForParty,
   employeeNameKey,
   hasBank,
   isIfsc,
+  maskedAccount,
   sameBank,
   type EmployeeBankLookup,
   type ExpenseBankField,
@@ -46,25 +50,38 @@ async function lookUpEmployeeBank(params: { departmentId: string; name?: string;
   const query = new URLSearchParams({ departmentId: params.departmentId });
   if (params.employeeId) query.set('employeeId', params.employeeId);
   else if (params.name) query.set('name', params.name);
-  const response = await fetch(`/api/expenses/employee-bank?${query.toString()}`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: 'no-store',
-  });
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : 'The Employee module could not be checked.');
+  // Save waits for the answer, so an answer that never comes has to end as an error.
+  const controller = new AbortController();
+  const giveUp = window.setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+  try {
+    const response = await fetch(`/api/expenses/employee-bank?${query.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) {
+      throw new Error(typeof data.error === 'string' ? data.error : 'The Employee module could not be checked.');
+    }
+    return data as unknown as EmployeeBankLookup;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('It took too long to answer.');
+    throw error;
+  } finally {
+    window.clearTimeout(giveUp);
   }
-  return data as unknown as EmployeeBankLookup;
 }
 
 type Lookup =
   | { status: 'idle' }
-  | { status: 'loading' }
+  /** `holdsSave`: what it finds may go onto the form, so the form must wait for it. */
+  | { status: 'loading'; holdsSave: boolean }
   | { status: 'done'; data: EmployeeBankLookup }
   | { status: 'error'; error: string };
 
-/** How long after the party settles before the Employee module is asked. */
+/** How long after the party settles before the Employee module is asked, and how long it may take. */
 const LOOKUP_DELAY_MS = 350;
+const LOOKUP_TIMEOUT_MS = 20_000;
 
 function Field({
   id,
@@ -101,6 +118,9 @@ export function BankDetailsSection({
   value,
   onChange,
   showErrors,
+  onBusyChange,
+  savedParty,
+  disabled = false,
 }: {
   /** The request's party — looked up among the employees as it changes. */
   partyName: string;
@@ -109,8 +129,19 @@ export function BankDetailsSection({
   value: ExpenseBankValue;
   onChange: (next: ExpenseBankValue) => void;
   showErrors: boolean;
+  /** True while the party is being looked up — hold Save until it is false. Must be stable. */
+  onBusyChange?: (busy: boolean) => void;
+  /** Editing: the party the request was saved with. Nothing is filled in for it by itself. */
+  savedParty?: string;
+  /** Shown but not to be changed, so nothing is looked up either. */
+  disabled?: boolean;
 }) {
   const [lookup, setLookup] = useState<Lookup>({ status: 'idle' });
+  /** The account taken off the form when the party changed, offered back. */
+  const [setAside, setSetAside] = useState<ExpenseBankValue | null>(null);
+  const setAsideRef = useRef<ExpenseBankValue | null>(null);
+  /** Raised by "Try again" after a failed lookup. */
+  const [attempt, setAttempt] = useState(0);
 
   /** The latest value, for the lookup to judge when its answer lands — not a reason to look again. */
   const valueRef = useRef(value);
@@ -120,6 +151,14 @@ export function BankDetailsSection({
 
   /** Answers to an older party are dropped rather than written over a newer one. */
   const sequence = useRef(0);
+
+  const partyKey = employeeNameKey(partyName);
+
+  const busy = lookup.status === 'loading' && lookup.holdsSave;
+  useEffect(() => {
+    onBusyChange?.(busy);
+    return () => onBusyChange?.(false);
+  }, [busy, onBusyChange]);
 
   /**
    * Fill from the employee's record. Unforced, it only replaces what an earlier lookup filled (and
@@ -139,11 +178,12 @@ export function BankDetailsSection({
         employeeId: data.employee.employeeId,
         employeeNo: data.employee.employeeNo,
         edited: false,
+        forParty: partyKey,
       };
       valueRef.current = next;
       onChange(next);
     },
-    [onChange],
+    [onChange, partyKey],
   );
 
   /** Details filled for an employee who is no longer the party belong to somebody else. */
@@ -158,23 +198,34 @@ export function BankDetailsSection({
     [onChange],
   );
 
-  const partyKey = employeeNameKey(partyName);
+  // Runs before the lookup below, so whatever that finds — or fails to find — the old party's
+  // account is already off the form.
+  useEffect(() => {
+    const before = { value: valueRef.current, setAside: setAsideRef.current };
+    const after = bankForParty(before, partyKey);
+    if (after === before) return;
+    setAsideRef.current = after.setAside;
+    setSetAside(after.setAside);
+    valueRef.current = after.value;
+    onChange(after.value);
+  }, [partyKey, onChange]);
+
+  const autoFill = savedParty === undefined || employeeNameKey(savedParty) !== partyKey;
 
   useEffect(() => {
     const ticket = ++sequence.current;
-    if (!partyKey || !departmentId) {
+    if (!partyKey || !departmentId || disabled) {
       setLookup({ status: 'idle' });
-      dropFilled();
       return;
     }
-    setLookup({ status: 'loading' });
+    setLookup({ status: 'loading', holdsSave: autoFill });
     const timer = window.setTimeout(() => {
       lookUpEmployeeBank({ departmentId, name: partyName })
         .then(data => {
           if (ticket !== sequence.current) return;
+          // Only onto an empty form: what is there now was entered for this party.
+          if (autoFill && !hasBank(valueRef.current)) apply(data, false);
           setLookup({ status: 'done', data });
-          if (data.employee && data.bank) apply(data, false);
-          else dropFilled(data.matches.map(match => match.employeeId));
         })
         .catch((error: unknown) => {
           if (ticket !== sequence.current) return;
@@ -184,14 +235,27 @@ export function BankDetailsSection({
     return () => window.clearTimeout(timer);
     // `partyName` is read only through its key: a change of case is not a different party.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [partyKey, departmentId, apply, dropFilled]);
+  }, [partyKey, departmentId, disabled, autoFill, attempt, apply]);
+
+  /** Put back the account taken off when the party changed: the user says it is this party's too. */
+  const putBack = () => {
+    if (!setAside) return;
+    // Not this party's employee record, whatever it was filled from for the last one.
+    const next: ExpenseBankValue = { ...setAside, source: 'manual', employeeId: '', employeeNo: '', edited: false, forParty: partyKey };
+    setAsideRef.current = null;
+    setSetAside(null);
+    valueRef.current = next;
+    onChange(next);
+  };
 
   /** One of several employees with the party's name, chosen here. */
   const chooseEmployee = (employeeId: string) => {
     if (lookup.status !== 'done') return;
     const matches = lookup.data.matches;
     const ticket = ++sequence.current;
-    setLookup({ status: 'loading' });
+    // The one filled before belongs to somebody else, whether or not this lookup answers.
+    dropFilled([employeeId]);
+    setLookup({ status: 'loading', holdsSave: true });
     lookUpEmployeeBank({ departmentId, employeeId })
       .then(data => {
         if (ticket !== sequence.current) return;
@@ -215,7 +279,7 @@ export function BankDetailsSection({
   const offerRecord = !!recordBank && (!fromRecord || !sameBank(value, recordBank));
 
   const set = (field: ExpenseBankField, typed: string) => {
-    const next: ExpenseBankValue = { ...value, [field]: typed };
+    const next: ExpenseBankValue = { ...value, [field]: typed, forParty: partyKey };
     if (!hasBank(next)) {
       onChange(EMPTY_BANK_VALUE);
       return;
@@ -260,7 +324,13 @@ export function BankDetailsSection({
     status = (
       <>
         <AlertCircle className="!text-amber-600" aria-hidden="true" />
-        Could not check the Employee module: {lookup.error} Enter the bank details by hand.
+        <span>
+          Could not check the Employee module: {lookup.error} Enter the bank details by hand, or{' '}
+          <button type="button" className="font-bold underline underline-offset-2" onClick={() => setAttempt(n => n + 1)}>
+            try again
+          </button>
+          .
+        </span>
       </>
     );
   } else if (found?.employee) {
@@ -280,9 +350,11 @@ export function BankDetailsSection({
         <UserRoundCheck aria-hidden="true" />
         <span>
           The party is an employee — <b>{who}</b>.{' '}
-          {found.bank
-            ? 'The bank details below were typed by hand; use the button to take the Employee module’s instead.'
-            : (found.note ?? 'No bank details are on file for them.')}
+          {!found.bank
+            ? (found.note ?? 'No bank details are on file for them.')
+            : hasBank(value)
+              ? 'The bank details below were typed by hand; use the button to take the Employee module’s instead.'
+              : 'This request has no bank details; use the button to take the Employee module’s.'}
         </span>
       </>
     );
@@ -333,6 +405,19 @@ export function BankDetailsSection({
         <p className={xr.plain} aria-live="polite">
           {status}
         </p>
+      )}
+
+      {setAside && !hasBank(value) && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200" role="status">
+          <span className="min-w-0 flex-1">
+            The party changed, so the account of <b>{setAside.forParty || 'the earlier party'}</b> ({setAside.accountHolderName || 'no holder name'},{' '}
+            {maskedAccount(setAside.accountNumber) || 'no number'}) was taken off this request.
+          </span>
+          <button type="button" className="inline-flex items-center gap-1 font-bold underline underline-offset-2" onClick={putBack}>
+            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Put it back
+          </button>
+        </div>
       )}
 
       {found && found.matches.length > 1 && (

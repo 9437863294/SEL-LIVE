@@ -7,7 +7,7 @@
  * details. The calendar is read once a session.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { format } from 'date-fns';
 
@@ -54,13 +54,65 @@ export function useStepDeadline(since: Date | null, tatHours: number): Date | nu
   return result && result.key === key ? result.deadline : null;
 }
 
-/** How long until a deadline, or how far past it: "Due in 5 h", "Due Mon 6 Nov, 4:30 pm", "Overdue by 2 h". */
-export function dueText(deadline: Date, now: Date): { text: string; late: boolean; soon: boolean } {
+type Calendar = Awaited<ReturnType<typeof loadCalendar>>;
+
+/** Deadlines by when each got there, every one worked out once: lists ask again on each render. */
+function deadlineLookup(working: Calendar | null, tatHours: number): (since: number | null) => Date | null {
+  const known = new Map<number, Date>();
+  return (since) => {
+    if (since === null || !working || !(tatHours > 0)) return null;
+    const seen = known.get(since);
+    if (seen) return seen;
+    const deadline = addBusinessHours(new Date(since), tatHours, working.hours, working.holidays);
+    known.set(since, deadline);
+    return deadline;
+  };
+}
+
+/**
+ * The deadlines of a whole list at one step, from when each got there. Nothing until the working
+ * hours are read, or for a step without a turnaround (the payment page).
+ */
+export function useStepDeadlines(tatHours: number): (since: number | null) => Date | null {
+  const [working, setWorking] = useState<Calendar | null>(null);
+  const timed = tatHours > 0;
+  useEffect(() => {
+    if (!timed) return;
+    let active = true;
+    loadCalendar()
+      .then((read) => active && setWorking(read))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [timed]);
+  return useMemo(() => deadlineLookup(working, tatHours), [working, tatHours]);
+}
+
+/** The time, kept current while a list that counts down to deadlines stays open. */
+export function useNow(everyMs = 60_000): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), everyMs);
+    return () => window.clearInterval(timer);
+  }, [everyMs]);
+  return now;
+}
+
+/**
+ * How long until a deadline, or how far past it: "Due in 5 h", "Due Mon 6 Nov, 4:30 pm", "Overdue by
+ * 2 h" — and `short`, for a column already headed Due: "in 5 h", "6 Nov", "2 h late".
+ */
+export function dueText(deadline: Date, now: Date): { text: string; short: string; late: boolean; soon: boolean } {
   const hours = (deadline.getTime() - now.getTime()) / 3_600_000;
   if (hours < 0) {
     const over = Math.abs(hours);
-    return { text: `Overdue by ${over < 24 ? `${Math.max(1, Math.round(over))} h` : `${Math.round(over / 24)} d`}`, late: true, soon: false };
+    const by = over < 24 ? `${Math.max(1, Math.round(over))} h` : `${Math.round(over / 24)} d`;
+    return { text: `Overdue by ${by}`, short: `${by} late`, late: true, soon: false };
   }
-  if (hours < 24) return { text: `Due in ${Math.max(1, Math.round(hours))} h`, late: false, soon: hours < 8 };
-  return { text: `Due ${format(deadline, 'EEE d MMM, h:mm a')}`, late: false, soon: false };
+  if (hours < 24) {
+    const left = `in ${Math.max(1, Math.round(hours))} h`;
+    return { text: `Due ${left}`, short: left, late: false, soon: hours < 8 };
+  }
+  return { text: `Due ${format(deadline, 'EEE d MMM, h:mm a')}`, short: format(deadline, 'd MMM'), late: false, soon: false };
 }

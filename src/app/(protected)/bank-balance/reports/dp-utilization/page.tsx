@@ -3,18 +3,16 @@ export const dynamic = 'force-dynamic';
 
 /**
  * DP Utilisation — each Cash Credit account's limit in force today (DP + OD + TOD) against its
- * utilisation from the ledger engine (from the opening date, internal transfers included, a credit
- * balance read as nothing drawn).
+ * utilisation from the ledger engine (from the opening date, internal transfers included). A credit
+ * balance is nothing drawn, and adds to the headroom; an account over its limit has less than none.
  */
 
 import { useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { AlertTriangle, CreditCard, Download, Gauge, Landmark, RefreshCw, TrendingUp } from 'lucide-react';
+import { CreditCard, Download, Gauge, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { PageHeader } from '@/components/shared/page-header';
-import { KpiCard } from '@/components/shared/kpi-card';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
@@ -23,7 +21,9 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankPageSkeleton,
+  BankReportHeader,
   UTILISATION_BAR,
   UTILISATION_TEXT,
   UtilisationBadge,
@@ -33,30 +33,21 @@ import {
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { LimitUtilisationChart } from '@/components/bank-balance/dashboard-charts';
-import { getApplicableCcLimitEntry, getEffectiveCcLimitFromEntry } from '@/lib/bank-balance-limit';
-import { balanceAt, buildLedgers, dayKey, formatDay, formatInr, isCashCredit, utilisationLevel } from '@/lib/bank-balance-ledger';
+import { accountPositions, positionTotals, type AccountPosition } from '@/lib/bank-balance-dashboard';
+import { getApplicableCcLimit, getApplicableCcLimitEntry } from '@/lib/bank-balance-limit';
+import { balancesAt, buildLedgers, dayKey, formatDay, formatInr, isCashCredit, utilisationLevel } from '@/lib/bank-balance-ledger';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import type { BankAccount, BankExpense } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-interface DpRow {
-  id: string;
-  account: BankAccount;
-  dp: number;
-  od: number;
-  tod: number;
-  limit: number;
-  utilised: number;
-  available: number;
-  percent: number;
-  fromDate: string | null;
-}
+/** The account's position with the parts of its limit. */
+type DpRow = AccountPosition<BankAccount> & { id: string; dp: number; od: number; tod: number; fromDate: string | null };
 
 export default function DpUtilizationPage() {
   const { toast } = useToast();
   const { can, isLoading: authLoading } = useAuthorization();
   const canView = !authLoading && can('View', 'Bank Balance.Reports');
-  const { accounts, transactions, isLoading, isRefreshing, refresh, loadedAt } = useBankData({ enabled: canView, transactions: true });
+  const { accounts, transactions, isLoading, isRefreshing, failed, refresh, loadedAt } = useBankData({ enabled: canView, transactions: true });
   const [includeInactive, setIncludeInactive] = useState(false);
 
   const ccAccounts = useMemo(
@@ -67,46 +58,30 @@ export default function DpUtilizationPage() {
 
   const rows = useMemo<DpRow[]>(() => {
     const today = new Date();
-    return ccAccounts.flatMap((account) => {
-      const ledger = ledgers.get(account.id);
-      if (!ledger) return [];
-      const utilised = Math.max(0, balanceAt(ledger, today));
-      const entry = getApplicableCcLimitEntry(account, today);
-      const limit = getEffectiveCcLimitFromEntry(entry);
-      return [
-        {
-          id: account.id,
-          account,
+    // Tightest first, so the account closest to its limit heads the report; among equals, the larger
+    // utilisation. Accounts without a limit (0%) fall to the bottom with the idle.
+    return accountPositions(ccAccounts, balancesAt(ledgers, today), (account) => getApplicableCcLimit(account, today))
+      .map((row) => {
+        const entry = getApplicableCcLimitEntry(row.account, today);
+        return {
+          ...row,
+          id: row.account.id,
           dp: entry?.amount || 0,
           od: entry?.odAmount || 0,
           tod: entry?.todAmount || 0,
-          limit,
-          utilised,
-          available: Math.max(0, limit - utilised),
-          percent: limit > 0 ? (utilised / limit) * 100 : 0,
           fromDate: entry?.fromDate ?? null,
-        },
-      ];
-      // Tightest first, so the account closest to its limit heads the report; among equals, the
-      // larger utilisation. Accounts without a limit (percent 0) fall to the bottom with the idle.
-    }).sort((a, b) => b.percent - a.percent || b.utilised - a.utilised || accountLabel(a.account).localeCompare(accountLabel(b.account)));
+        };
+      })
+      .sort((a, b) => b.pct - a.pct || b.drawn - a.drawn || accountLabel(a.account).localeCompare(accountLabel(b.account)));
   }, [ccAccounts, ledgers]);
 
-  const totals = useMemo(() => {
-    const limit = rows.reduce((s, r) => s + r.limit, 0);
-    const utilised = rows.reduce((s, r) => s + r.utilised, 0);
-    return {
-      limit,
-      utilised,
-      available: rows.reduce((s, r) => s + r.available, 0),
-      percent: limit > 0 ? (utilised / limit) * 100 : 0,
-      critical: rows.filter((r) => r.limit > 0 && utilisationLevel(r.percent) === 'critical').length,
-      withoutLimit: rows.filter((r) => r.limit <= 0).length,
-    };
-  }, [rows]);
+  const totals = useMemo(() => positionTotals(rows), [rows]);
+  const critical = rows.filter((row) => row.limit > 0 && utilisationLevel(row.pct) === 'critical').length;
+  const withoutLimit = rows.filter((row) => row.limit <= 0).length;
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} />;
   if (!canView) return <BankAccessDenied title="DP Utilisation" what="this report" />;
+  if (failed) return <BankLoadError title="DP Utilisation" onRetry={refresh} retrying={isRefreshing} />;
 
   const exportExcel = async () => {
     const exportRows = rows.map((row) => ({
@@ -118,9 +93,9 @@ export default function DpUtilizationPage() {
       OD: row.od,
       TOD: row.tod,
       'Total limit': row.limit,
-      Utilised: row.utilised,
+      Utilised: row.drawn,
       Available: row.available,
-      'Utilisation %': row.limit > 0 ? Number(row.percent.toFixed(1)) : '',
+      'Utilisation %': row.limit > 0 ? Number(row.pct.toFixed(1)) : '',
       'Effective from': row.fromDate ? formatDay(row.fromDate) : '',
     }));
     try {
@@ -131,7 +106,7 @@ export default function DpUtilizationPage() {
     }
   };
 
-  const chartRows = rows.map((row) => ({ id: row.id, name: accountLabel(row.account), limit: row.limit, utilised: row.utilised }));
+  const chartRows = rows.map((row) => ({ id: row.id, name: accountLabel(row.account), limit: row.limit, utilised: row.drawn }));
 
   const columns: Array<ListColumn<DpRow>> = [
     {
@@ -140,26 +115,17 @@ export default function DpUtilizationPage() {
       cell: (row) => (
         <div className="flex min-w-0 items-center gap-2">
           <CreditCard className="h-4 w-4 shrink-0 text-rose-400" />
-          <div className="min-w-0">
-            <div className="truncate font-medium">
-              {accountLabel(row.account)}
-              {row.account.status !== 'Active' && <span className="ml-1.5 inline-block align-middle"><StatusBadge status={row.account.status} /></span>}
-            </div>
-            <p className="truncate text-xs font-normal text-muted-foreground">
-              {row.account.bankName} · {row.account.accountNumber}
-            </p>
-          </div>
+          <span className="truncate font-medium">{accountLabel(row.account)}</span>
         </div>
       ),
     },
+    // Only worth a column while inactive accounts are in the list.
+    ...(includeInactive ? [{ header: 'Status', cell: (row: DpRow) => <StatusBadge status={row.account.status} /> }] : []),
     {
       header: 'Level',
       mobile: 'aside',
-      cell: (row) => <UtilisationBadge percent={row.percent} hasLimit={row.limit > 0} />,
+      cell: (row) => <UtilisationBadge percent={row.pct} hasLimit={row.limit > 0} />,
     },
-    { header: 'DP', align: 'right', cell: (row) => <span className="whitespace-nowrap tabular-nums">{row.dp ? formatInr(row.dp) : '—'}</span> },
-    { header: 'OD', align: 'right', cell: (row) => <span className="whitespace-nowrap tabular-nums">{row.od ? formatInr(row.od) : '—'}</span> },
-    { header: 'TOD', align: 'right', cell: (row) => <span className="whitespace-nowrap tabular-nums">{row.tod ? formatInr(row.tod) : '—'}</span> },
     {
       header: 'Total limit',
       align: 'right',
@@ -169,15 +135,17 @@ export default function DpUtilizationPage() {
       header: 'Utilised',
       align: 'right',
       cell: (row) => (
-        <span className={cn('whitespace-nowrap font-medium tabular-nums', row.limit > 0 && UTILISATION_TEXT[utilisationLevel(row.percent)])}>
-          {formatInr(row.utilised)}
+        <span className={cn('whitespace-nowrap font-medium tabular-nums', row.limit > 0 && UTILISATION_TEXT[utilisationLevel(row.pct)])}>
+          {formatInr(row.drawn)}
         </span>
       ),
     },
     {
       header: 'Available',
       align: 'right',
-      cell: (row) => <span className="whitespace-nowrap tabular-nums text-emerald-700">{formatInr(row.available)}</span>,
+      cell: (row) => (
+        <span className={cn('whitespace-nowrap tabular-nums', row.available < 0 ? 'text-rose-600' : 'text-emerald-700')}>{formatInr(row.available)}</span>
+      ),
     },
     {
       header: 'Usage',
@@ -186,21 +154,29 @@ export default function DpUtilizationPage() {
           <div className="flex min-w-[8rem] items-center gap-2">
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
               <div
-                className={cn('h-full rounded-full', UTILISATION_BAR[utilisationLevel(row.percent)])}
-                style={{ width: `${Math.min(100, row.percent)}%` }}
+                className={cn('h-full rounded-full', UTILISATION_BAR[utilisationLevel(row.pct)])}
+                style={{ width: `${Math.min(100, row.pct)}%` }}
               />
             </div>
-            <span className={cn('w-12 text-right text-xs font-semibold tabular-nums', UTILISATION_TEXT[utilisationLevel(row.percent)])}>
-              {row.percent.toFixed(1)}%
+            <span className={cn('w-12 text-right text-xs font-semibold tabular-nums', UTILISATION_TEXT[utilisationLevel(row.pct)])}>
+              {row.pct.toFixed(1)}%
             </span>
           </div>
         ) : (
           <span className="text-muted-foreground">—</span>
         ),
     },
+    { header: 'DP', align: 'right', cell: (row) => <span className="whitespace-nowrap tabular-nums">{row.dp ? formatInr(row.dp) : '—'}</span> },
+    { header: 'OD', align: 'right', cell: (row) => <span className="whitespace-nowrap tabular-nums">{row.od ? formatInr(row.od) : '—'}</span> },
+    { header: 'TOD', align: 'right', cell: (row) => <span className="whitespace-nowrap tabular-nums">{row.tod ? formatInr(row.tod) : '—'}</span> },
     {
       header: 'Effective from',
       cell: (row) => <span className="whitespace-nowrap text-muted-foreground">{formatDay(row.fromDate)}</span>,
+    },
+    { header: 'Bank', cell: (row) => row.account.bankName || '—' },
+    {
+      header: 'Account no.',
+      cell: (row) => <span className="whitespace-nowrap font-mono text-xs">{row.account.accountNumber || '—'}</span>,
     },
   ];
 
@@ -208,62 +184,49 @@ export default function DpUtilizationPage() {
     <>
       <BankBalanceBackground tone="rose" />
       <div className={BANK_PAGE}>
-        <PageHeader
+        <BankReportHeader
           title="DP Utilisation"
           icon={Gauge}
-          description={`Cash Credit limits in force today against utilisation · as of ${formatDay(new Date())}${loadedAt ? `, ${format(loadedAt, 'HH:mm')}` : ''}.`}
-          backHref="/bank-balance"
-          backLabel="Back to dashboard"
+          about="Each Cash Credit account's limit in force today (DP + OD + TOD) against its utilisation. Headroom is the limit less the utilisation: an account in credit adds to it, and one over its limit takes away from it."
+          stats={[
+            {
+              label: 'Total limit',
+              value: formatInr(totals.ccLimit),
+              hint: withoutLimit
+                ? `${withoutLimit} of ${rows.length} account${rows.length === 1 ? '' : 's'} without a limit`
+                : `${rows.length} Cash Credit account${rows.length === 1 ? '' : 's'}`,
+            },
+            {
+              label: 'Utilised',
+              value: formatInr(totals.ccDrawn),
+              hint: totals.ccLimit > 0 ? `${totals.drawnPct.toFixed(1)}% of total limit` : 'No limit set',
+              tone: totals.drawnPct >= 90 ? 'text-rose-600' : totals.drawnPct >= 70 ? 'text-amber-600' : undefined,
+            },
+            {
+              label: 'Available headroom',
+              value: formatInr(totals.ccHeadroom),
+              hint: totals.ccHeadroom < 0 ? 'More is drawn than the limits allow' : 'Limit less utilisation',
+              tone: totals.ccHeadroom < 0 ? 'text-rose-600' : 'text-emerald-700',
+            },
+            {
+              label: 'Accounts at 90% or more',
+              value: critical,
+              hint: `As of ${formatDay(new Date())}${loadedAt ? `, ${format(loadedAt, 'HH:mm')}` : ''}`,
+              tone: critical ? 'text-rose-600' : undefined,
+            },
+          ]}
           actions={
-            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={isRefreshing}>
+            <Button variant="outline" size="sm" onClick={refresh} disabled={isRefreshing}>
               <RefreshCw className={cn('mr-2 h-4 w-4', isRefreshing && 'animate-spin')} />
               Refresh
             </Button>
           }
         />
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <KpiCard
-            label="Total limit (DP + OD + TOD)"
-            value={formatInr(totals.limit)}
-            hint={
-              totals.withoutLimit
-                ? `${totals.withoutLimit} of ${rows.length} account${rows.length === 1 ? '' : 's'} without a limit`
-                : `${rows.length} Cash Credit account${rows.length === 1 ? '' : 's'}`
-            }
-            icon={Landmark}
-            tone="violet"
-            accent
-          />
-          <KpiCard
-            label="Utilised"
-            value={formatInr(totals.utilised)}
-            hint={totals.limit > 0 ? `${totals.percent.toFixed(1)}% of total limit` : 'No limit set'}
-            icon={Gauge}
-            tone={totals.percent >= 90 ? 'rose' : totals.percent >= 70 ? 'amber' : 'blue'}
-            accent
-          />
-          <KpiCard
-            label="Available headroom"
-            value={formatInr(totals.available)}
-            hint="Limit − utilisation, per account"
-            icon={TrendingUp}
-            tone="emerald"
-            accent
-          />
-          <KpiCard
-            label="Accounts over 90%"
-            value={totals.critical}
-            hint={totals.critical ? 'Critical utilisation' : 'None critical'}
-            icon={AlertTriangle}
-            tone={totals.critical ? 'rose' : 'emerald'}
-            accent
-          />
-        </div>
-
         <TableCard
           title="Account-wise DP utilisation"
           description="Limits from the DP log in force today; utilisation from the opening date, internal transfers included."
+          descriptionAs="info"
           count={rows.length}
           noun="account"
           scroll="natural"
@@ -286,10 +249,10 @@ export default function DpUtilizationPage() {
           footer={
             rows.length > 0 ? (
               <div className="flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
-                <span>Limit {formatInr(totals.limit)}</span>
-                <span>Utilised {formatInr(totals.utilised)}</span>
-                <span>Available {formatInr(totals.available)}</span>
-                <span className="font-semibold text-foreground">{totals.percent.toFixed(1)}% overall</span>
+                <span>Limit {formatInr(totals.ccLimit)}</span>
+                <span>Utilised {formatInr(totals.ccDrawn)}</span>
+                <span>Available {formatInr(totals.ccHeadroom)}</span>
+                <span className="font-semibold text-foreground">{totals.drawnPct.toFixed(1)}% overall</span>
               </div>
             ) : undefined
           }

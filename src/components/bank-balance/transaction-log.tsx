@@ -17,6 +17,10 @@
  * until asked for — the "Show post-dated" switch, or a date range that runs past today — and carry
  * a badge when shown. A voucher line links to its voucher in the Cheque Register (the only place it
  * can be changed or reversed) and to the requisition it settles, and shows the day it cleared.
+ *
+ * An entry with no readable date is counted in a line above the list, not listed: the ledger leaves
+ * it out of every balance too. Department, payee and project are stored on payments since 24 Dec
+ * 2026; older ones read "Not recorded".
  */
 
 import { Fragment, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
@@ -24,7 +28,7 @@ import Link from 'next/link';
 import type { DateRange } from 'react-day-picker';
 import { compareDesc, endOfDay, format, startOfDay } from 'date-fns';
 import { collection, doc, getDocs, query, runTransaction, where } from 'firebase/firestore';
-import { BookOpenCheck, CheckCircle2, ChevronRight, Download, Landmark, Loader2, Lock, Paperclip, Plus, Receipt, Trash2, TrendingUp, Wallet } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, BookOpenCheck, CheckCircle2, ChevronRight, Download, Landmark, Loader2, Lock, Paperclip, Plus, Receipt, Trash2 } from 'lucide-react';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
 
 import { Button } from '@/components/ui/button';
@@ -42,10 +46,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { PageHeader } from '@/components/shared/page-header';
-import { KpiCard, type Tone } from '@/components/shared/kpi-card';
+import { ClampedText } from '@/components/shared/clamped-text';
 import { DataList, useInsideLink, type ListColumn } from '@/components/shared/data-list';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { PINNED_AMOUNT, PINNED_HEAD, PINNED_ICON_ACTION, PINNED_LIST, PINNED_LIST_ROW, PINNED_TABLE } from '@/components/bank-balance/pinned-columns';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
 import {
@@ -53,14 +57,20 @@ import {
   BankAccessDenied,
   BankBalanceBackground,
   BankDateRangeFilter,
+  BankLoadError,
   BankPageSkeleton,
+  BankReportHeader,
   accountLabel,
   type BankTone,
 } from '@/components/bank-balance/page-kit';
+import { useDepartmentNames } from '@/components/bank-balance/use-department-names';
 import { useToast } from '@/hooks/use-toast';
+import { useActivityLogger } from '@/hooks/useActivityLogger';
 import { useAuthorization } from '@/hooks/useAuthorization';
+import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { db } from '@/lib/firebase';
-import { compactInr, dayKey, formatDay, formatInr, parseDay, txnDate } from '@/lib/bank-balance-ledger';
+import { compactInr, dayKey, entryDate, formatDay, formatInr, parseDay, txnDate } from '@/lib/bank-balance-ledger';
+import { departmentOptions, inDepartment, namedOr, payeeAndWork } from '@/lib/bank-voucher';
 import type { DateRangePreset } from '@/lib/date-range-presets';
 import { exportRowsToExcel } from '@/lib/report-excel';
 import { BANK_CHARGES_METHOD } from '@/lib/bank-balance-charges';
@@ -78,7 +88,6 @@ interface KindConfig {
   newHref: string;
   newLabel: string;
   background: BankTone;
-  tone: Tone;
   amountClass: string;
   searchPlaceholder: string;
 }
@@ -92,9 +101,8 @@ const KINDS: Record<TransactionLogKind, KindConfig> = {
     newHref: '/bank-balance/expenses/new',
     newLabel: 'New Payment',
     background: 'red',
-    tone: 'rose',
     amountClass: 'text-rose-700',
-    searchPlaceholder: 'Search description, Ref No., UTR, voucher…',
+    searchPlaceholder: 'Search payee, description, Ref No., UTR, voucher…',
   },
   receipt: {
     title: 'Receipts',
@@ -104,7 +112,6 @@ const KINDS: Record<TransactionLogKind, KindConfig> = {
     newHref: '/bank-balance/receipts/new',
     newLabel: 'New Receipt',
     background: 'green',
-    tone: 'emerald',
     amountClass: 'text-emerald-700',
     searchPlaceholder: 'Search description or reference…',
   },
@@ -225,25 +232,44 @@ function ClearedChip({ day }: { day: string }) {
   );
 }
 
-/** An entry dated after today: on the books, not yet through the bank. */
-/** A bank charge's GST, split as it was entered — for the accounts team claiming it back. */
+const isCharge = (entry: BankExpense) => entry.entryKind === 'bankCharge';
+
+/** A bank charge's GST; how it splits is on hover, and in the export. */
 function ChargeGst({ entry }: { entry: BankExpense }) {
-  if (!entry.gstAmount) return <div className="text-muted-foreground">No GST</div>;
+  if (!isCharge(entry) || !entry.gstAmount) return <span className="text-muted-foreground">—</span>;
   const split =
     entry.gstSplit === 'IGST'
       ? `IGST ${formatInr(entry.igstAmount ?? entry.gstAmount)}`
       : entry.cgstAmount || entry.sgstAmount
         ? `CGST ${formatInr(entry.cgstAmount ?? 0)} · SGST ${formatInr(entry.sgstAmount ?? 0)}`
         : '';
+  const title = [entry.gstRate ? `${entry.gstRate}%` : '', split].filter(Boolean).join(' · ');
   return (
-    <div className="text-muted-foreground">
-      GST {formatInr(entry.gstAmount)}
-      {entry.gstRate ? ` (${entry.gstRate}%)` : ''}
-      {split ? ` · ${split}` : ''}
-    </div>
+    <span className="whitespace-nowrap tabular-nums" title={title || undefined}>
+      {formatInr(entry.gstAmount)}
+    </span>
   );
 }
 
+/** Who was paid. An older payment says its payee only in its description. */
+function PayeeName({ entry }: { entry: BankExpense }) {
+  const { payee } = payeeAndWork(entry);
+  if (payee) return <span className="break-words font-medium">{payee}</span>;
+  return <span className="text-muted-foreground">{isCharge(entry) ? 'The bank' : 'Not recorded'}</span>;
+}
+
+/** The files saved with a payment: its approval, and the bank's transfer copy. */
+function Attachments({ entry }: { entry: BankExpense }) {
+  if (!entry.approvalCopyUrl && !entry.bankTransferCopyUrl) return <span className="text-xs text-muted-foreground">—</span>;
+  return (
+    <span className="flex flex-wrap gap-x-3 gap-y-1">
+      {entry.approvalCopyUrl && <AttachmentLink href={entry.approvalCopyUrl} label="Approval" />}
+      {entry.bankTransferCopyUrl && <AttachmentLink href={entry.bankTransferCopyUrl} label="Copy" />}
+    </span>
+  );
+}
+
+/** An entry dated after today: on the books, not yet through the bank. */
 function PostDatedBadge() {
   return (
     <StatusBadge tone="info" className="shrink-0" title="Dated after today — not yet through the bank">
@@ -255,6 +281,7 @@ function PostDatedBadge() {
 export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
   const config = KINDS[kind];
   const { toast } = useToast();
+  const { log } = useActivityLogger(ACTIVITY_MODULES.BANK_BALANCE);
   const { can, isLoading: authLoading } = useAuthorization();
   const switchId = useId();
 
@@ -263,10 +290,16 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
   /** Which log the entries above were last loaded for, whether or not that worked. */
   const [loadedKind, setLoadedKind] = useState<TransactionLogKind | null>(null);
   const isLoading = loadedKind !== kind;
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** Moves on each "Try again". */
+  const [attempt, setAttempt] = useState(0);
+  /** Entries left out because their date cannot be read. */
+  const [undated, setUndated] = useState(0);
 
   const [dateRange, setDateRange] = useState<DateRange | undefined>();
   const [datePreset, setDatePreset] = useState<DateRangePreset>('custom');
   const [bankFilter, setBankFilter] = useState('all');
+  const [departmentFilter, setDepartmentFilter] = useState('all');
   const [search, setSearch] = useState('');
   /** Post-dated entries are left out unless this is on — or the date range itself runs past today. */
   const [includePostDated, setIncludePostDated] = useState(false);
@@ -287,6 +320,7 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
   const canView = !authLoading && can('View', config.permission);
   const canAdd = !authLoading && can('Add', config.permission);
   const canDelete = !authLoading && can('Delete', config.permission);
+  const departmentNames = useDepartmentNames(canView && kind === 'payment');
 
   // Where post-dated begins: the end of today. Read on every render, so a tab left open past
   // midnight moves on with the clock; memoised by the day, so the lists are not rebuilt each time.
@@ -309,15 +343,15 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
             .map((d) => ({ id: d.id, ...d.data() } as BankAccount))
             .sort((a, b) => accountLabel(a).localeCompare(accountLabel(b))),
         );
-        setEntries(
-          entriesSnap.docs
-            .map((d) => ({ id: d.id, ...d.data() } as BankExpense))
-            .sort((a, b) => compareDesc(txnDate(a), txnDate(b))),
-        );
+        const loaded = entriesSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense));
+        const dated = loaded.filter((entry) => entryDate(entry));
+        setUndated(loaded.length - dated.length);
+        setEntries(dated.sort((a, b) => compareDesc(txnDate(a), txnDate(b))));
+        setLoadFailed(false);
       } catch (error) {
         if (stale) return;
         console.error(`Error loading ${config.noun}s:`, error);
-        toast({ title: 'Error', description: `Failed to load ${config.noun} data.`, variant: 'destructive' });
+        setLoadFailed(true);
       }
       setLoadedKind(kind);
     };
@@ -325,11 +359,13 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
     return () => {
       stale = true;
     };
-  }, [canView, kind, config.noun, config.type, toast]);
+  }, [canView, kind, config.noun, config.type, attempt]);
 
   const accountById = useMemo(() => new Map(bankAccounts.map((account) => [account.id, account])), [bankAccounts]);
 
-  // What the date, bank and search filters let through — post-dated entries still in.
+  const departments = useMemo(() => (kind === 'payment' ? departmentOptions(entries, departmentNames) : []), [kind, entries, departmentNames]);
+
+  // What the date, bank, department and search filters let through — post-dated entries still in.
   const inScope = useMemo(() => {
     const term = search.trim().toLowerCase();
     const from = dateRange?.from ? startOfDay(dateRange.from) : null;
@@ -339,12 +375,21 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
       if (from && at < from) return false;
       if (to && at > to) return false;
       if (bankFilter !== 'all' && entry.accountId !== bankFilter) return false;
+      if (!inDepartment(entry, departmentFilter)) return false;
       if (!term) return true;
-      return [entry.description, entry.paymentRequestRefNo, entry.utrNumber, entry.paymentRefNo, entry.voucherNo, entry.paymentMethod].some((value) =>
-        (value || '').toLowerCase().includes(term),
-      );
+      return [
+        entry.partyName,
+        entry.description,
+        entry.paymentRequestRefNo,
+        entry.utrNumber,
+        entry.paymentRefNo,
+        entry.voucherNo,
+        entry.paymentMethod,
+        entry.projectName,
+        entry.departmentId ? namedOr(entry.departmentId, entry.departmentName, departmentNames) : '',
+      ].some((value) => (value || '').toLowerCase().includes(term));
     });
-  }, [entries, dateRange, bankFilter, search]);
+  }, [entries, dateRange, bankFilter, departmentFilter, departmentNames, search]);
 
   // A date range that reaches past today asks for post-dated entries by itself.
   const rangeEnd = dateRange?.to ?? dateRange?.from;
@@ -363,7 +408,10 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
   );
 
   /** Voucher lines among those shown that the bank has not cleared yet. Receipts never have any. */
-  const unclearedCount = useMemo(() => shown.filter(isUncleared).length, [shown]);
+  const uncleared = useMemo(() => {
+    const rows = shown.filter(isUncleared);
+    return { count: rows.length, total: sumOf(rows) };
+  }, [shown]);
 
   const filtered = useMemo(() => (unclearedOnly ? shown.filter(isUncleared) : shown), [shown, unclearedOnly]);
 
@@ -495,12 +543,37 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
       return;
     }
     setIsDeleting(true);
+    const target = deleteTarget;
+    const label = kind === 'receipt' ? 'Receipt' : isCharge(target) ? 'Bank charge' : 'Payment';
     try {
-      await runTransaction(db, async (transaction) => {
-        transaction.delete(doc(db, 'bankExpenses', deleteTarget.id));
+      const existed = await runTransaction(db, async (transaction) => {
+        const entryRef = doc(db, 'bankExpenses', target.id);
+        const stored = await transaction.get(entryRef);
+        if (!stored.exists()) return false;
+        transaction.delete(entryRef);
+        return true;
       });
-      setEntries((prev) => prev.filter((entry) => entry.id !== deleteTarget.id));
-      toast({ title: 'Deleted', description: `${kind === 'payment' ? 'Payment' : 'Receipt'} record deleted.` });
+      setEntries((prev) => prev.filter((entry) => entry.id !== target.id));
+      toast(existed ? { title: 'Deleted', description: `${label} record deleted.` } : { title: 'Already deleted', description: `This ${label.toLowerCase()} had already been removed.` });
+      if (existed) {
+        const day = dayKey(txnDate(target));
+        const account = accountLabel(accountById.get(target.accountId));
+        void log(
+          kind === 'receipt' ? 'Delete Receipt' : isCharge(target) ? 'Delete Bank Charge' : 'Delete Payment',
+          {
+            date: day,
+            accountId: target.accountId || '',
+            account,
+            amount: amountOf(target),
+            description: target.description || '',
+            ...(target.partyName ? { payee: target.partyName } : {}),
+            ...(target.paymentMethod ? { method: target.paymentMethod } : {}),
+            ...(target.paymentRefNo ? { number: target.paymentRefNo } : {}),
+            ...(target.paymentRequestRefNo ? { requisitionRef: target.paymentRequestRefNo } : {}),
+          },
+          { recordId: target.id, recordRef: `${account} · ${day}` },
+        );
+      }
       setDeleteTarget(null);
     } catch (error) {
       console.error(`Error deleting ${config.noun}:`, error);
@@ -514,6 +587,7 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
     setDateRange(undefined);
     setDatePreset('custom');
     setBankFilter('all');
+    setDepartmentFilter('all');
     setSearch('');
     setIncludePostDated(false);
     setUnclearedOnly(false);
@@ -521,9 +595,24 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
 
   if (authLoading || (isLoading && canView)) return <BankPageSkeleton kpis={4} />;
   if (!canView) return <BankAccessDenied title={config.title} />;
+  // Never an empty register: "no payments yet" would read as nothing paid.
+  if (loadFailed) {
+    return (
+      <BankLoadError
+        title={config.title}
+        onRetry={() => {
+          setLoadedKind(null);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
+  }
 
   const bankName = (accountId: string) => (accountById.has(accountId) ? accountLabel(accountById.get(accountId)) : 'N/A');
   const isPostDated = (entry: BankExpense) => txnDate(entry) > todayEnd;
+  /** A bank charge belongs to no department unless one was stored. */
+  const departmentOf = (entry: BankExpense) => (isCharge(entry) && !entry.departmentId ? '—' : namedOr(entry.departmentId, entry.departmentName, departmentNames));
+  const hasCharges = kind === 'payment' && filtered.some(isCharge);
 
   // What the filters let through, as a workbook — the same rows, columns matching the list view.
   const exportExcel = async () => {
@@ -534,6 +623,9 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
         Description: entry.description || '',
       };
       if (kind === 'payment') {
+        base.Payee = entry.partyName || '';
+        base.Department = departmentOf(entry);
+        base.Project = entry.projectName || '';
         base['Requisition Ref'] = entry.paymentRequestRefNo || '';
         base.UTR = entry.utrNumber || '';
         base.Method = entry.paymentMethod || '';
@@ -562,6 +654,7 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
     }
   };
 
+  // An icon in the table, where the column is pinned and has to stay narrow; with its word on a phone.
   const actionCell = (entry: BankExpense) =>
         // A line of a payment voucher is reversed with its whole voucher, from the Cheque Register —
         // deleting one line here would leave the voucher and its requisitions out of step.
@@ -569,19 +662,19 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
           <RowLink
             href={voucherHref(entry.bankPaymentId)}
             title={voucherTitle(entry.voucherNo)}
-            className="inline-flex h-8 items-center gap-1 whitespace-nowrap px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="inline-flex h-8 items-center gap-1 whitespace-nowrap px-2 text-xs text-muted-foreground hover:text-foreground sm:px-3"
           >
-            <BookOpenCheck className="h-3.5 w-3.5" />
-            Voucher
+            <BookOpenCheck className="h-4 w-4" aria-hidden="true" />
+            <span className="sm:sr-only">Voucher</span>
           </RowLink>
         ) : canDelete && controls.isLocked(dayKey(txnDate(entry)), [entry.accountId]) ? (
           // The courtesy; the check in handleConfirmDelete is the rule.
           <span
-            className="inline-flex h-8 items-center gap-1 whitespace-nowrap px-2 text-xs text-muted-foreground"
+            className="inline-flex h-8 items-center gap-1 whitespace-nowrap px-2 text-xs text-muted-foreground sm:px-3"
             title="Dated in a closed month — reopen the month in Settings › Month Closure to delete it"
           >
-            <Lock className="h-3.5 w-3.5" />
-            <span>Closed</span>
+            <Lock className="h-4 w-4" aria-hidden="true" />
+            <span className="sm:sr-only">Closed</span>
           </span>
         ) : canDelete ? (
           <Button
@@ -597,105 +690,115 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
           </Button>
         ) : null;
 
+  const dash = <span className="text-muted-foreground">—</span>;
+
+  // One value per column; on a phone the payee and the work head the card.
   const columns: Array<ListColumn<BankExpense>> = [
-    {
-      header: 'Date',
-      mobile: 'title',
-      cell: (entry) => (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="whitespace-nowrap font-medium">{formatDay(txnDate(entry))}</span>
-          {isPostDated(entry) && <PostDatedBadge />}
-        </div>
-      ),
-    },
+    { header: 'Date', cell: (entry) => <span className="whitespace-nowrap font-medium">{formatDay(txnDate(entry))}</span> },
+    ...(kind === 'payment'
+      ? [{ header: 'Payee', mobile: 'title', cell: (entry) => <div className="sm:min-w-[9rem]"><PayeeName entry={entry} /></div> } satisfies ListColumn<BankExpense>]
+      : []),
     {
       header: 'Description',
       mobile: 'title',
-      cell: (entry) => <span className="line-clamp-2 min-w-[12rem] break-words">{entry.description || '—'}</span>,
+      cell: (entry) => <ClampedText text={kind === 'payment' ? payeeAndWork(entry).work : entry.description} lines={2} className="min-w-[12rem]" />,
     },
-    {
-      header: 'Bank',
-      cell: (entry) => <span className="whitespace-nowrap">{bankName(entry.accountId)}</span>,
-    },
+    ...(kind === 'payment' ? [{ header: 'Department', cell: (entry) => departmentOf(entry) } satisfies ListColumn<BankExpense>] : []),
+    { header: 'Bank', cell: (entry) => <span className="whitespace-nowrap">{bankName(entry.accountId)}</span> },
   ];
 
   if (kind === 'payment') {
     columns.push(
-      {
-        header: 'Ref No. / UTR',
-        cell: (entry) =>
-          entry.paymentRequestRefNo || entry.utrNumber ? (
-            <div className="space-y-0.5 text-xs">
-              {entry.paymentRequestRefNo && (
-                <div className="truncate">
-                  Ref: <ReceptionRef entry={entry} />
-                </div>
-              )}
-              {entry.utrNumber && <div className="truncate text-muted-foreground">UTR: {entry.utrNumber}</div>}
-            </div>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          ),
-      },
-      {
-        header: 'Payment',
-        cell: (entry) => {
-          const method = [entry.paymentMethod, entry.paymentRefNo].filter(Boolean).join(' · ');
-          const hasFiles = Boolean(entry.approvalCopyUrl || entry.bankTransferCopyUrl);
-          const hasVoucher = Boolean(entry.bankPaymentId || entry.clearedDate);
-          if (!method && !hasFiles && !hasVoucher) return <span className="text-muted-foreground">—</span>;
-          return (
-            <div className="space-y-1 text-xs">
-              {method && <div className="truncate">{method}</div>}
-              {entry.entryKind === 'bankCharge' && <ChargeGst entry={entry} />}
-              {hasVoucher && (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  {entry.bankPaymentId && <VoucherLink bankPaymentId={entry.bankPaymentId} voucherNo={entry.voucherNo} />}
-                  {entry.clearedDate && <ClearedChip day={entry.clearedDate} />}
-                </div>
-              )}
-              {hasFiles && (
-                <div className="flex flex-wrap gap-x-3 gap-y-1">
-                  {entry.approvalCopyUrl && <AttachmentLink href={entry.approvalCopyUrl} label="Approval" />}
-                  {entry.bankTransferCopyUrl && <AttachmentLink href={entry.bankTransferCopyUrl} label="Transfer copy" />}
-                </div>
-              )}
-            </div>
-          );
-        },
-      },
+      { header: 'Requisition / Ref', cell: (entry) => <span className="whitespace-nowrap text-xs"><ReceptionRef entry={entry} /></span> },
+      { header: 'Method', cell: (entry) => (entry.paymentMethod ? <span className="whitespace-nowrap">{entry.paymentMethod}</span> : dash) },
+      { header: 'Number', cell: (entry) => (entry.paymentRefNo ? <span className="whitespace-nowrap font-mono text-xs">{entry.paymentRefNo}</span> : dash) },
+      { header: 'UTR', cell: (entry) => (entry.utrNumber ? <span className="font-mono text-xs">{entry.utrNumber}</span> : dash) },
+      { header: 'Voucher', cell: (entry) => (entry.bankPaymentId ? <VoucherLink bankPaymentId={entry.bankPaymentId} voucherNo={entry.voucherNo} /> : dash) },
+      ...(hasCharges ? [{ header: 'GST on charge', align: 'right', cell: (entry) => <ChargeGst entry={entry} /> } satisfies ListColumn<BankExpense>] : []),
+      { header: 'Files', cell: (entry) => <Attachments entry={entry} /> },
     );
   }
 
   columns.push(
     {
+      header: 'Bank status',
+      mobile: 'aside',
+      cell: (entry) =>
+        isPostDated(entry) ? <PostDatedBadge /> : entry.clearedDate ? <ClearedChip day={entry.clearedDate} /> : isUncleared(entry) ? <span className="whitespace-nowrap text-xs text-muted-foreground">Not cleared</span> : dash,
+    },
+    {
       header: 'Amount',
       align: 'right',
       mobile: 'aside',
-      cell: (entry) => (
-        <span className={`whitespace-nowrap font-semibold tabular-nums ${config.amountClass}`}>{formatInr(entry.amount)}</span>
-      ),
+      className: PINNED_AMOUNT,
+      headClassName: PINNED_HEAD,
+      cell: (entry) => <span className={`whitespace-nowrap font-semibold tabular-nums ${config.amountClass}`}>{formatInr(entry.amount)}</span>,
     },
     {
       header: '',
       align: 'right',
       mobile: 'footer',
-      cell: (entry) => actionCell(entry),
+      className: PINNED_ICON_ACTION,
+      headClassName: PINNED_HEAD,
+      // A voucher's line is only changed from its voucher, which has a column of its own here.
+      cell: (entry) => (entry.bankPaymentId ? null : actionCell(entry)),
     },
   );
+
+  /** One payment under its bank on a phone. */
+  const phoneEntry = (entry: BankExpense, method: MethodGroup) => {
+    const { payee, work } = payeeAndWork(entry);
+    const facts: Array<[string, ReactNode]> =
+      kind === 'payment'
+        ? [
+            ['Department', departmentOf(entry)],
+            ['Requisition / Ref', <ReceptionRef key="ref" entry={entry} />],
+            [method.method || 'Method', <span key="no" className="font-mono">{method.instrumentNo || '—'}</span>],
+            ['UTR', <span key="utr" className="font-mono">{entry.utrNumber || '—'}</span>],
+            ...(entry.bankPaymentId ? [['Voucher', <VoucherLink key="voucher" bankPaymentId={entry.bankPaymentId} voucherNo={entry.voucherNo} />] as [string, ReactNode]] : []),
+            ...(isUncleared(entry) || entry.clearedDate
+              ? [['Bank', entry.clearedDate ? <ClearedChip key="cleared" day={entry.clearedDate} /> : 'Not cleared'] as [string, ReactNode]]
+              : []),
+            ...(isCharge(entry) ? [['GST on charge', <ChargeGst key="gst" entry={entry} />] as [string, ReactNode]] : []),
+          ]
+        : [];
+    const files = kind === 'payment' && Boolean(entry.approvalCopyUrl || entry.bankTransferCopyUrl);
+    const actions = entry.bankPaymentId ? null : actionCell(entry);
+    return (
+      <li key={entry.id} className="space-y-2 px-4 py-3">
+        <div className="flex items-start justify-between gap-3">
+          <p className="min-w-0 break-words text-sm font-medium">{payee || work || '—'}</p>
+          <span className="shrink-0 text-sm font-semibold tabular-nums">{formatInr(entry.amount)}</span>
+        </div>
+        {payee && work && <ClampedText text={work} lines={2} className="text-xs text-muted-foreground" />}
+        {facts.length > 0 && (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+            {facts.map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <dt className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{label}</dt>
+                <dd className="min-w-0 break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {(files || actions) && (
+          <div className="flex items-center justify-between gap-3">
+            {files ? <Attachments entry={entry} /> : <span />}
+            {actions}
+          </div>
+        )}
+      </li>
+    );
+  };
 
   const hiddenPostDated = !showPostDated && postDated.count > 0;
   const activeFilters =
     (dateRange ? 1 : 0) +
     (bankFilter !== 'all' ? 1 : 0) +
+    (departmentFilter !== 'all' ? 1 : 0) +
     (includePostDated && !rangeReachesFuture && postDated.count > 0 ? 1 : 0) +
     (unclearedOnly ? 1 : 0);
-  const entriesHint = [
-    filtered.length === entries.length ? `All ${config.noun}s` : `of ${entries.length} recorded`,
-    unclearedCount > 0 ? `${unclearedCount} uncleared` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const entriesHint = filtered.length === entries.length ? `All ${config.noun}s` : `of ${entries.length} recorded`;
   const totalHint =
     summary.postDated.count > 0
       ? `Incl. ${summary.postDated.count} post-dated · ${formatInr(summary.postDated.total)}`
@@ -716,11 +819,9 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
     <>
       <BankBalanceBackground tone={config.background} />
       <div className={BANK_PAGE}>
-        <PageHeader
+        <BankReportHeader
           title={config.title}
-          description={`${plural(filtered.length, config.noun)} · ${formatInr(summary.total)}`}
-          backHref="/bank-balance"
-          backLabel="Back to dashboard"
+          icon={kind === 'payment' ? ArrowUpFromLine : ArrowDownToLine}
           actions={
             canAdd ? (
               <>
@@ -742,32 +843,30 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
               </>
             ) : undefined
           }
+          stats={[
+            { label: config.title, value: filtered.length, hint: entriesHint },
+            { label: 'Total amount', value: formatInr(summary.total), hint: totalHint, tone: config.amountClass },
+            {
+              label: 'Average',
+              value: formatInr(summary.average),
+              hint: summary.largest ? `Largest ${formatInr(summary.largest.amount)} on ${formatDay(txnDate(summary.largest))}` : `No ${config.noun}s in range`,
+            },
+            kind === 'payment'
+              ? {
+                  label: 'Not cleared by the bank',
+                  value: formatInr(uncleared.total),
+                  hint: uncleared.count ? plural(uncleared.count, config.noun) : 'None on a voucher',
+                  ...(uncleared.count ? { tone: 'text-amber-700' } : {}),
+                }
+              : { label: 'Accounts', value: summary.accounts, hint: summary.accounts === 1 && visibleAccounts[0] ? accountLabel(visibleAccounts[0]) : 'With receipts in range' },
+          ]}
         />
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <KpiCard label="Entries in range" value={filtered.length} hint={entriesHint} icon={Receipt} tone={config.tone} accent />
-          <KpiCard label="Total amount" value={formatInr(summary.total)} hint={totalHint} icon={Wallet} tone={config.tone} accent />
-          <KpiCard
-            label="Average per entry"
-            value={formatInr(summary.average)}
-            hint={
-              summary.largest
-                ? `Largest ${formatInr(summary.largest.amount)} on ${formatDay(txnDate(summary.largest))}`
-                : 'No entries in range'
-            }
-            icon={TrendingUp}
-            tone="indigo"
-            accent
-          />
-          <KpiCard
-            label="Accounts involved"
-            value={summary.accounts}
-            hint={summary.accounts === 1 && visibleAccounts[0] ? accountLabel(visibleAccounts[0]) : 'Distinct bank accounts'}
-            icon={Landmark}
-            tone="slate"
-            accent
-          />
-        </div>
+        {undated > 0 && (
+          <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
+            {plural(undated, config.noun)} {undated === 1 ? 'has' : 'have'} no date that can be read, so {undated === 1 ? 'it is' : 'they are'} not listed here or counted in any balance.
+          </p>
+        )}
 
         <TableCard
           title={viewMode === 'dateWise' ? `${config.title} by date` : config.title}
@@ -778,6 +877,7 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                 : 'Grouped by date and bank.'
               : undefined
           }
+          descriptionAs="info"
           count={filtered.length}
           noun={config.noun}
           scroll={viewMode === 'list' ? 'natural' : 'contained'}
@@ -840,6 +940,21 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                   ))}
                 </SelectContent>
               </Select>
+              {departments.length > 0 && (
+                <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                  <SelectTrigger className="text-left sm:w-48 [&>span]:truncate" aria-label="Department">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All departments</SelectItem>
+                    {departments.map((d) => (
+                      <SelectItem key={d.id} value={d.id}>
+                        {d.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
               {/* Only offered when post-dated entries exist in what the other filters let through. */}
               {postDated.count > 0 && (
                 <div
@@ -864,11 +979,11 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                   </Label>
                 </div>
               )}
-              {kind === 'payment' && (unclearedCount > 0 || unclearedOnly) && (
+              {kind === 'payment' && (uncleared.count > 0 || unclearedOnly) && (
                 <div className="flex h-10 items-center gap-2 rounded-md border px-3" title="Voucher payments the bank has not cleared yet.">
                   <Switch id={`${switchId}-uncleared`} checked={unclearedOnly} onCheckedChange={setUnclearedOnly} />
                   <Label htmlFor={`${switchId}-uncleared`} className="text-sm font-normal leading-tight sm:whitespace-nowrap">
-                    Uncleared only <span className="text-muted-foreground">({unclearedCount})</span>
+                    Uncleared only <span className="text-muted-foreground">({uncleared.count})</span>
                   </Label>
                 </div>
               )}
@@ -891,27 +1006,75 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
             groupedTree.length === 0 ? (
               emptyMessage
             ) : (
-              <table className="w-full border-collapse text-sm" style={{ minWidth: kind === 'payment' ? 860 : 560 }}>
-                <thead className="sticky top-0 z-10 bg-muted text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <>
+              {/* Phone: day, then bank, then payee, each folding open; the table below needs a desktop. */}
+              <div className="divide-y sm:hidden">
+                {groupedTree.map((dateGroup) => {
+                  const dateOpen = !collapsedKeys.has(dateGroup.key);
+                  return (
+                    <section key={dateGroup.key}>
+                      <button type="button" onClick={() => toggle(dateGroup.key)} aria-expanded={dateOpen} className="flex min-h-12 w-full items-center gap-2 bg-muted/50 px-4 py-2 text-left">
+                        <ChevronRight className={cn('h-4 w-4 shrink-0 transition-transform', dateOpen && 'rotate-90')} aria-hidden="true" />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-x-2 text-sm font-semibold">
+                            {formatDay(dateGroup.day)}
+                            {dateGroup.postDated && <PostDatedBadge />}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">
+                            {plural(dateGroup.count, config.noun)} · {plural(dateGroup.banks.length, 'bank')}
+                          </span>
+                        </span>
+                        <span className={`shrink-0 text-sm font-bold tabular-nums ${config.amountClass}`}>{formatInr(dateGroup.total)}</span>
+                      </button>
+                      {dateOpen &&
+                        dateGroup.banks.map((bank) => {
+                          const bankOpen = !collapsedKeys.has(bank.key);
+                          return (
+                            <div key={bank.key} className="border-t">
+                              <button type="button" onClick={() => toggle(bank.key)} aria-expanded={bankOpen} className="flex min-h-11 w-full items-center gap-2 px-4 py-2 text-left text-sm">
+                                <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 transition-transform', bankOpen && 'rotate-90')} aria-hidden="true" />
+                                <Landmark className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <span className="min-w-0 flex-1 truncate font-medium">{bankName(bank.accountId)}</span>
+                                <span className="shrink-0 text-xs text-muted-foreground">{bank.count}</span>
+                                <span className="shrink-0 font-semibold tabular-nums">{formatInr(bank.total)}</span>
+                              </button>
+                              {bankOpen && <ul className="divide-y border-t bg-muted/20">{bank.methods.flatMap((method) => method.entries.map((entry) => phoneEntry(entry, method)))}</ul>}
+                            </div>
+                          );
+                        })}
+                    </section>
+                  );
+                })}
+              </div>
+              {/* The set widths come to 888px of the 1000, and the description takes the rest. On a
+                  narrower screen the amount and the action stay pinned while the others scroll. */}
+              <table
+                className={cn('hidden w-full text-[13px] sm:table dark:[&_thead_th]:bg-muted [&_tbody_td]:border-t', PINNED_TABLE)}
+                style={{ minWidth: kind === 'payment' ? 1000 : 560 }}
+              >
+                <thead className="sticky top-0 z-10 bg-muted text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   <tr>
-                    {kind === 'payment' && <th className="w-56 px-3 py-2.5">Requisition / Ref</th>}
-                    <th className="px-3 py-2.5">Description</th>
-                    {kind === 'payment' && <th className="w-44 px-2 py-2.5">UTR</th>}
-                    {kind === 'payment' && <th className="w-40 px-2 py-2.5">Files</th>}
-                    <th className="w-40 px-3 py-2.5 text-right">Amount</th>
-                    <th className="w-24 px-3 py-2.5">
+                    {kind === 'payment' && <th className="w-[9.75rem] py-2.5 pl-3 pr-2">Requisition / Ref</th>}
+                    {kind === 'payment' && <th className="w-[8.5rem] px-2 py-2.5">Payee</th>}
+                    <th className={cn('py-2.5', kind === 'payment' ? 'px-2' : 'px-3')}>Description</th>
+                    {kind === 'payment' && <th className="w-[6.25rem] px-1.5 py-2.5">Department</th>}
+                    {kind === 'payment' && <th className="w-[6.25rem] px-1.5 py-2.5">UTR</th>}
+                    {kind === 'payment' && <th className="w-[7.5rem] px-1 py-2.5">Bank status</th>}
+                    {kind === 'payment' && <th className="w-[5.25rem] px-2 py-2.5">Files</th>}
+                    <th className={cn('w-[8.5rem] px-2 py-2.5', PINNED_AMOUNT)}>Amount</th>
+                    <th className={cn('px-2 py-2.5', PINNED_ICON_ACTION)}>
                       <span className="sr-only">Action</span>
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {groupedTree.map((dateGroup) => {
-                    const span = kind === 'payment' ? 4 : 1;
+                    const span = kind === 'payment' ? 7 : 1;
                     const dateOpen = !collapsedKeys.has(dateGroup.key);
                     return (
                       <Fragment key={dateGroup.key}>
                         {/* Level 1 — the day */}
-                        <tr className="border-t bg-muted/60">
+                        <tr className="bg-muted/60 [--row-tint:hsl(var(--muted)/0.6)]">
                           <td colSpan={span} className="px-3 py-2">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <button type="button" onClick={() => toggle(dateGroup.key)} className="flex items-center gap-2 font-semibold" aria-expanded={dateOpen}>
@@ -924,8 +1087,8 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                               {dateGroup.postDated && <PostDatedBadge />}
                             </div>
                           </td>
-                          <td className={`whitespace-nowrap px-3 py-2 text-right font-bold tabular-nums ${config.amountClass}`}>{formatInr(dateGroup.total)}</td>
-                          <td />
+                          <td className={cn('px-2 py-2 font-bold tabular-nums', PINNED_AMOUNT, config.amountClass)}>{formatInr(dateGroup.total)}</td>
+                          <td className={PINNED_ICON_ACTION} />
                         </tr>
                         {dateOpen &&
                           dateGroup.banks.map((bank) => {
@@ -933,8 +1096,8 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                             return (
                               <Fragment key={bank.key}>
                                 {/* Level 2 — the bank account */}
-                                <tr className="border-t bg-muted/25">
-                                  <td colSpan={span} className="py-1.5 pl-8 pr-3">
+                                <tr className="bg-muted/25 [--row-tint:hsl(var(--muted)/0.25)]">
+                                  <td colSpan={span} className="py-1.5 pl-6 pr-3">
                                     <button type="button" onClick={() => toggle(bank.key)} className="flex items-center gap-2 font-medium" aria-expanded={bankOpen}>
                                       <ChevronRight className={`h-3.5 w-3.5 transition-transform ${bankOpen ? 'rotate-90' : ''}`} />
                                       <Landmark className="h-3.5 w-3.5 text-muted-foreground" />
@@ -942,8 +1105,8 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                                       <span className="text-xs font-normal text-muted-foreground">{plural(bank.count, config.noun)}</span>
                                     </button>
                                   </td>
-                                  <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums">{formatInr(bank.total)}</td>
-                                  <td />
+                                  <td className={cn('px-2 py-1.5 font-semibold tabular-nums', PINNED_AMOUNT)}>{formatInr(bank.total)}</td>
+                                  <td className={PINNED_ICON_ACTION} />
                                 </tr>
                                 {bankOpen &&
                                   bank.methods.map((methodGroup) => {
@@ -952,8 +1115,8 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                                       <Fragment key={methodGroup.key}>
                                         {/* Level 3 — the payment method / instrument (payments only), with its voucher(s) */}
                                         {kind === 'payment' && (
-                                          <tr className="border-t">
-                                            <td colSpan={span} className="py-1.5 pl-16 pr-3">
+                                          <tr>
+                                            <td colSpan={span} className="py-1.5 pl-9 pr-3">
                                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                                                 <span className="font-semibold uppercase tracking-wide text-foreground">{methodGroup.method}</span>
                                                 {methodGroup.instrumentNo && <span className="font-mono text-muted-foreground">{methodGroup.instrumentNo}</span>}
@@ -963,37 +1126,40 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                                                 ))}
                                               </div>
                                             </td>
-                                            <td className="whitespace-nowrap px-3 py-1.5 text-right text-xs font-semibold tabular-nums">{formatInr(methodGroup.total)}</td>
-                                            <td />
+                                            <td className={cn('px-2 py-1.5 text-xs font-semibold tabular-nums', PINNED_AMOUNT)}>{formatInr(methodGroup.total)}</td>
+                                            <td className={PINNED_ICON_ACTION} />
                                           </tr>
                                         )}
                                         {/* Level 4 — each requisition / payment */}
                                         {methodGroup.entries.map((entry) => (
-                                          <tr key={entry.id} className="border-t border-dashed hover:bg-muted/20">
+                                          <tr key={entry.id} className="hover:bg-muted/20 hover:[--row-tint:hsl(var(--muted)/0.2)] [&>td]:border-dashed">
                                             {kind === 'payment' && (
-                                              <td className="py-2 pl-24 pr-3 font-mono text-xs">
+                                              <td className="py-2 pl-11 pr-1 font-mono text-xs [overflow-wrap:anywhere]">
                                                 <ReceptionRef entry={entry} />
                                               </td>
                                             )}
-                                            <td className={`py-2 pr-3 ${kind === 'payment' ? 'pl-3' : 'pl-16'}`}>
-                                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                                <span className="line-clamp-2 min-w-0 break-words">{entry.description || '—'}</span>
-                                                {dateGroup.postDated && <PostDatedBadge />}
-                                                {entry.clearedDate && <ClearedChip day={entry.clearedDate} />}
-                                              </div>
-                                            </td>
-                                            {kind === 'payment' && <td className="px-2 py-2 font-mono text-xs">{entry.utrNumber || <span className="text-muted-foreground">—</span>}</td>}
                                             {kind === 'payment' && (
                                               <td className="px-2 py-2">
-                                                <div className="flex flex-wrap gap-x-3 gap-y-1">
-                                                  {entry.approvalCopyUrl && <AttachmentLink href={entry.approvalCopyUrl} label="Approval" />}
-                                                  {entry.bankTransferCopyUrl && <AttachmentLink href={entry.bankTransferCopyUrl} label="Copy" />}
-                                                  {!entry.approvalCopyUrl && !entry.bankTransferCopyUrl && <span className="text-xs text-muted-foreground">—</span>}
-                                                </div>
+                                                <PayeeName entry={entry} />
                                               </td>
                                             )}
-                                            <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{formatInr(entry.amount)}</td>
-                                            <td className="px-3 py-1 text-right">{actionCell(entry)}</td>
+                                            <td className={cn('py-2', kind === 'payment' ? 'px-2' : 'pl-16 pr-3')}>
+                                              <ClampedText text={kind === 'payment' ? payeeAndWork(entry).work : entry.description} lines={kind === 'payment' ? 3 : 2} />
+                                            </td>
+                                            {kind === 'payment' && <td className="px-1.5 py-2 text-xs">{departmentOf(entry)}</td>}
+                                            {kind === 'payment' && <td className="break-all px-1.5 py-2 font-mono text-xs">{entry.utrNumber || dash}</td>}
+                                            {kind === 'payment' && (
+                                              <td className="px-1 py-2 text-xs">
+                                                {entry.clearedDate ? <ClearedChip day={entry.clearedDate} /> : isUncleared(entry) ? <span className="text-muted-foreground">Not cleared</span> : dash}
+                                              </td>
+                                            )}
+                                            {kind === 'payment' && (
+                                              <td className="px-2 py-2">
+                                                <Attachments entry={entry} />
+                                              </td>
+                                            )}
+                                            <td className={cn('px-2 py-2 tabular-nums', PINNED_AMOUNT)}>{formatInr(entry.amount)}</td>
+                                            <td className={cn('px-2 py-1', PINNED_ICON_ACTION)}>{actionCell(entry)}</td>
                                           </tr>
                                         ))}
                                       </Fragment>
@@ -1007,15 +1173,50 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                   })}
                 </tbody>
               </table>
+              </>
             )
           ) : viewMode === 'list' ? (
             <div className="p-3 sm:p-0">
-              <DataList rows={filtered} columns={columns} frameless dense maxHeightClassName="sm:max-h-[36rem]" empty={emptyMessage} />
+              <DataList
+                rows={filtered}
+                columns={columns}
+                frameless
+                dense
+                tableClassName={PINNED_LIST}
+                rowClassName={() => PINNED_LIST_ROW}
+                maxHeightClassName="sm:max-h-[36rem]"
+                empty={emptyMessage}
+              />
             </div>
           ) : dateWiseRows.length === 0 ? (
             emptyMessage
           ) : (
-            <Table>
+            <>
+            {/* Phone: each day with its banks under it; the table has a column per bank. */}
+            <ul className="divide-y sm:hidden">
+              {dateWiseRows.map((row) => (
+                <li key={row.id} className="px-4 py-3">
+                  <p className="flex items-baseline justify-between gap-3 text-sm font-semibold">
+                    <span>
+                      {formatDay(row.key)}
+                      {row.key > todayKey && <span className="ml-1.5 text-xs font-normal text-sky-700">(post-dated)</span>}
+                    </span>
+                    <span className="tabular-nums">{formatInr(row.total)}</span>
+                  </p>
+                  <dl className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                    {visibleAccounts
+                      .filter((account) => row.bankTotals[account.id])
+                      .map((account) => (
+                        <div key={account.id} className="flex items-baseline justify-between gap-3">
+                          <dt className="min-w-0 truncate">{accountLabel(account)}</dt>
+                          <dd className="shrink-0 tabular-nums">{formatInr(row.bankTotals[account.id])}</dd>
+                        </div>
+                      ))}
+                  </dl>
+                </li>
+              ))}
+            </ul>
+            <Table containerClassName="hidden sm:block">
               <TableHeader>
                 <TableRow>
                   <TableHead>Date</TableHead>
@@ -1055,6 +1256,7 @@ export function BankTransactionLog({ kind }: { kind: TransactionLogKind }) {
                 </TableRow>
               </TableFooter>
             </Table>
+            </>
           )}
         </TableCard>
       </div>

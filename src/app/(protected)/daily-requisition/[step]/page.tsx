@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import {
-  MoreHorizontal,
   ShieldAlert,
+  Pencil,
   RotateCcw,
   XCircle,
   Check,
@@ -24,18 +25,19 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableCard } from '@/components/shared/table-card';
+import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 // Bill Tracking's filter toolbar, so this list filters exactly like the Bill Register.
 import { BtToolbar, DrawerInput, DrawerSelect, ToolbarSelect } from '@/components/bill-tracking/bt-toolbar';
 import { useToast } from '@/hooks/use-toast';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { db } from '@/lib/firebase';
 import {
   collection,
   getDocs,
   doc,
-  getDoc,
   onSnapshot,
   runTransaction,
   Timestamp,
@@ -51,16 +53,10 @@ import { balanceOf, isPaymentLocked, paidOf, payRequisitionsHref, voucherHref } 
 import { useActivityLogger } from '@/hooks/useActivityLogger';
 import { diffFields, type FieldChange } from '@/lib/activity-logger';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
-import { format } from 'date-fns';
+import { format, formatDistanceToNowStrict } from 'date-fns';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { Checkbox } from '@/components/ui/checkbox';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -70,9 +66,23 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { GstTdsVerificationDialog } from '@/components/daily-requisition/GstTdsVerificationDialog';
+import { useDailyRequisitionWorkflowSteps } from '@/components/daily-requisition/nav';
+import {
+  cardActions,
+  DueText,
+  OpenRequisitionButton,
+  PINNED_CELL,
+  PINNED_HEAD,
+  QUEUE_ROW,
+  QUEUE_ROW_PICKED,
+  QUEUE_TABLE,
+  QueueTextCell,
+  RowActions,
+  type QueueAction,
+} from '@/components/daily-requisition/queue-list';
+import { useNow, useStepDeadlines } from '@/components/daily-requisition/step-deadline';
 import {
   dailyPageContainerClass,
   dailyQueueStatClass,
@@ -81,23 +91,34 @@ import {
   dailySurfaceCardClass,
 } from '@/components/daily-requisition/module-shell';
 import { PageHeader } from '@/components/shared/page-header';
+import { sendPaymentNotices, type PaymentNotice } from '@/lib/payment-notices';
 import { dailyStepSlug, PAYMENT_PAGE_SLUG } from '@/lib/daily-requisition-settings';
 import {
   allowsHandOver,
+  arrivalNotices,
   assignedStageOf,
+  figuresMoved,
   heldStep,
   holdForMove,
   isHeld,
+  longestWaitingFirst,
+  noticeRequisition,
   PAYMENT_PAGE_NAME,
   placeSteps,
   planReviseToApproval,
+  receivedStampOn,
   resolveStepAssignees,
+  ROLE_PERMISSION_PAGE,
+  shortHolders,
   stageOfStatus,
   stagePermissionPage,
+  stepNameAt,
   stepNamesUser,
+  stepNamesUserFor,
   stepWorkLabel,
   takeSourcesOf,
   verifiesGst,
+  waitingSince,
   type StageRole,
 } from '@/lib/daily-requisition-flow';
 import {
@@ -106,6 +127,11 @@ import {
   TakeEarlyPanel,
   VerificationStepView,
 } from '@/components/daily-requisition/workflow-flow';
+
+// Loaded when a requisition is first opened: most visits only work the list.
+const ViewDailyRequisitionDialog = dynamic(() => import('@/components/daily-requisition/ViewDailyRequisitionDialog'), {
+  ssr: false,
+});
 
 /* ──────────────────── helpers ──────────────────── */
 
@@ -135,22 +161,19 @@ const PAYMENT_PAGE_STEP = {
 const formatCurrency = (amount: number) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount);
 
-// A stage list's rows: striped like Bill Tracking's registers, a ticked row tinted green instead of
-// striped. Plain and hover: classes, so the dark theme's compat layer remaps them.
-const STRIPED_ROW = 'border-slate-100 even:bg-slate-50 hover:bg-emerald-50';
-const SELECTED_ROW = 'border-slate-100 bg-emerald-50';
-
-
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** A requisition waiting longer than this at a stage is overdue. */
+/** Where the step sets no turnaround (the payment page), a requisition waiting longer than this is overdue. */
 const OVERDUE_DAYS = 30;
 /** The Age filter's choices: waiting more than this many days. */
 const AGE_OPTIONS = [7, 15, 30, 60, 90];
 
-/** The selection bar's tint, mixed into the card colour so it stays solid in the dark theme too. */
-const SELECTION_BAR = 'bg-[color-mix(in_srgb,theme(colors.emerald.500)_8%,hsl(var(--card)))]';
-/** A keyboard shortcut's key, on a button or in the search box. */
-const KBD = 'rounded border px-1.5 font-mono text-[11px] leading-4';
+/** The selection bar's tint. */
+const SELECTION_BAR = 'bg-emerald-50';
+/** A keyboard shortcut's key, on a button or in the search box; a phone has no keyboard to press it on. */
+const KBD = 'max-sm:hidden rounded border px-1.5 font-mono text-[11px] leading-4';
+
+/** Keeps a click on a cell's own controls (tick box, buttons, links) from also opening the row. */
+const stopRowOpen = (event: React.MouseEvent) => event.stopPropagation();
 
 /** The Indian financial year (April–March) a day falls in, by the year it starts. */
 const fyStartOf = (date: Date) => (date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1);
@@ -260,6 +283,10 @@ interface MoveOptions {
   refusePaid?: boolean;
   /** Cancelling frees the linked expense request. Returning a cancelled requisition takes it back. */
   expenseLink?: 'release' | 'restore';
+  /** It goes back to be worked again, so the people it goes back to are told. */
+  sentBack?: boolean;
+  /** Why it was sent back or cancelled: kept in the activity log and told to whoever is notified. */
+  reason?: string;
   /** Added to the activity log's details. */
   logDetails?: Record<string, string | number | boolean>;
 }
@@ -275,6 +302,15 @@ interface MovedRecord {
   requestsRelinked: number;
   /** The Verification step it landed at, when the move handed it into one. */
   heldAtName?: string;
+  /** Who to tell about it once the move is saved. */
+  notices: PaymentNotice[];
+}
+
+/** A move that is asked about, with its reason, before it is saved. */
+interface Asking {
+  kind: 'cancel' | 'return' | 'reopen';
+  /** As they were when it was asked: the save re-reads each and leaves out any that has changed. */
+  entries: EnrichedEntry[];
 }
 
 interface MoveSkips {
@@ -460,14 +496,18 @@ type EnrichedEntry = DailyRequisitionEntry & {
   receivedAtText?: string;
   verifiedAtText?: string;
   paidAtText?: string;
-  /** Whole days it has waited at this stage — since its date, receipt or verification — or null. */
+  /** Whole days it has waited at this stage, or null once it has left it. */
   ageDays: number | null;
+  /** Since when it has waited at this stage, in ms (waitingSince), or null once it has left it. */
+  since: number | null;
   /** The financial year its date falls in, by the year it starts; null without a date. */
   fyStart: number | null;
   /** When this stage's own step was done today (received, verified, paid). */
   doneToday: boolean;
   /** Who it was handed to at this stage, by name; '' when it is with the stage as a whole. */
   assignedNames: string;
+  /** The same in a column's width: "Ramesh +2", "You +1". */
+  assignedShort: string;
   /** Handed to the signed-in person at this stage. */
   assignedToMe: boolean;
 };
@@ -495,19 +535,30 @@ function DynamicWorkflowStepContent() {
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const { log } = useActivityLogger(ACTIVITY_MODULES.DAILY_REQUISITION);
 
-  /* ── workflow state ── */
-  const [workflowSteps, setWorkflowSteps] = useState<WorkflowStep[]>([]);
-  const [currentStep, setCurrentStep] = useState<WorkflowStep | null>(null);
-  /** The stage's position among the built-in stages (0 receiving, 1 GST & TDS, 2 payment); -1 for none. */
-  const [dynamicIndex, setDynamicIndex] = useState<number>(-1);
+  /* ── workflow, live: a change saved in Workflow Configuration reaches a page already open ── */
+  const { steps: workflowSteps, isLoading: workflowLoading } = useDailyRequisitionWorkflowSteps();
+  /** The step this address names. A stage does the works its buttons claim (placeSteps). */
+  const located = useMemo(() => {
+    // The payment page: always there, after the last step, whatever the workflow holds.
+    if (stepSlug === PAYMENT_PAGE_SLUG) return { step: PAYMENT_PAGE_STEP, index: -1, jobs: [2], isVerification: false };
+    const index = workflowSteps.findIndex((step) => toSlug(step.name) === stepSlug);
+    if (index < 0) return null;
+    const placed = placeSteps(workflowSteps)[index];
+    return {
+      step: workflowSteps[index],
+      index,
+      jobs: placed.roles.map((role) => JOB_ORDER.indexOf(role)),
+      isVerification: placed.role === 'verification',
+    };
+  }, [stepSlug, workflowSteps]);
+  const currentStep: WorkflowStep | null = located?.step ?? null;
   /** The step's position in the whole workflow, Verification steps included. */
-  const [stepIndex, setStepIndex] = useState<number>(-1);
+  const stepIndex = located?.index ?? -1;
   /** Set when the slug names a Verification step, which has a page of its own. */
-  const [verificationIndex, setVerificationIndex] = useState<number | null>(null);
+  const verificationIndex = located?.isVerification ? located.index : null;
   /** The built-in works this stage does (its ticked buttons decide), as job positions: 0 receiving, 1 GST & TDS, 2 payment. */
-  const [jobs, setJobs] = useState<number[]>([]);
-  const [workflowLoading, setWorkflowLoading] = useState(true);
-  const [workflowNotFound, setWorkflowNotFound] = useState(false);
+  const jobs = located?.jobs ?? [];
+  const workflowNotFound = !workflowLoading && !located;
 
   /* ── entries state ── */
   const [lookups, setLookups] = useState<Lookups | null>(null);
@@ -518,16 +569,23 @@ function DynamicWorkflowStepContent() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isUpdating, setIsUpdating] = useState(false);
   const [isMarkPaidOpen, setIsMarkPaidOpen] = useState(false);
-  const [isCancelOpen, setIsCancelOpen] = useState(false);
+  /** A cancel or a return being asked about (its dialog is open while set), and the reason typed. */
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const [askReason, setAskReason] = useState('');
+  /** The requisition whose details are open. */
+  const [viewing, setViewing] = useState<EnrichedEntry | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [activeTab, setActiveTab] = useState('');
   /** A requisition Finance is sending back with Revise (the dialog is open while set), and its note. */
   const [revising, setRevising] = useState<EnrichedEntry | null>(null);
   const [reviseNote, setReviseNote] = useState('');
+  const isMobile = useIsMobile();
+  const now = useNow();
 
   /* ── filters ── */
   const [fyFilter, setFyFilter] = useState('all');
   const [ageFilter, setAgeFilter] = useState<number | null>(null);
+  const [dueFilter, setDueFilter] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
   // Behind "More filters": the requisition's date range and its net amount.
@@ -552,6 +610,27 @@ function DynamicWorkflowStepContent() {
     setAppliedUrlQuery(urlQuery);
     setSearchTerm(urlQuery);
   }
+
+  /* ── which of the stage's works is open ── */
+  /** The work chosen on a stage that does several, until another link names one with `?job=`. */
+  const [chosenJob, setChosenJob] = useState<{ link: string; job: number } | null>(null);
+  const linkKey = `${stepSlug}|${jobParam}`;
+  const linkedJob = JOB_ORDER.indexOf(jobParam as StageRole);
+  /** The stage's position among the built-in stages (0 receiving, 1 GST & TDS, 2 payment); -1 for none. */
+  const dynamicIndex =
+    !located || located.isVerification
+      ? -1
+      : chosenJob?.link === linkKey && located.jobs.includes(chosenJob.job)
+        ? chosenJob.job
+        : located.jobs.includes(linkedJob)
+          ? linkedJob
+          : (located.jobs[0] ?? -1);
+  /** The built-in stage this page is, by what it does. */
+  const stageRole: StageRole | null = JOB_ORDER[dynamicIndex] ?? null;
+  /** The step's own time limit, in working hours; 0 where it sets none. */
+  const tatHours = Number(currentStep?.tat) || 0;
+  const timed = tatHours > 0;
+  const deadlineOf = useStepDeadlines(tatHours);
 
   /* ── GST dialog state ── */
   const [isVerifyDialogOpen, setIsVerifyDialogOpen] = useState(false);
@@ -582,52 +661,7 @@ function DynamicWorkflowStepContent() {
   const viaAssignment = !canViewByRole && isStageAssignee;
   const canViewPage = canViewByRole || viaAssignment;
 
-  /* ──────────── 1 ─ fetch workflow config ──────────── */
-  useEffect(() => {
-    (async () => {
-      try {
-        const snap = await getDoc(doc(db, 'workflows', 'daily-requisition-workflow'));
-        if (stepSlug === PAYMENT_PAGE_SLUG) {
-          // The payment page: always there, after the last step, whatever the workflow holds.
-          setWorkflowSteps(snap.exists() ? (snap.data().steps ?? []) : []);
-          setCurrentStep(PAYMENT_PAGE_STEP);
-          setStepIndex(-1);
-          setJobs([2]);
-          setVerificationIndex(null);
-          setDynamicIndex(2);
-        } else if (snap.exists()) {
-          const data = snap.data();
-          const steps: WorkflowStep[] = data.steps || [];
-          setWorkflowSteps(steps);
-
-          // Find the matching step by slug. A stage does the works its buttons claim (placeSteps);
-          // `?job=gst` (a dashboard link) opens one of them, the first otherwise.
-          const idx = steps.findIndex((s) => toSlug(s.name) === stepSlug);
-          if (idx >= 0) {
-            const placed = placeSteps(steps)[idx];
-            const stepJobs = placed.roles.map((role) => JOB_ORDER.indexOf(role));
-            const wanted = JOB_ORDER.indexOf(jobParam as StageRole);
-            setCurrentStep(steps[idx]);
-            setStepIndex(idx);
-            setJobs(stepJobs);
-            // Both set every time, so moving between a stage and a Verification step never keeps the other's.
-            setVerificationIndex(placed.role === 'verification' ? idx : null);
-            setDynamicIndex(placed.role === 'verification' ? -1 : stepJobs.includes(wanted) ? wanted : (stepJobs[0] ?? -1));
-          } else {
-            setWorkflowNotFound(true);
-          }
-        } else {
-          setWorkflowNotFound(true);
-        }
-      } catch (err) {
-        console.error('Error loading workflow config:', err);
-        setWorkflowNotFound(true);
-      }
-      setWorkflowLoading(false);
-    })();
-  }, [stepSlug, jobParam]);
-
-  /* ──────────── 2 ─ entries, live ──────────── */
+  /* ──────────── 1 ─ entries, live ──────────── */
 
   const canLoad = !workflowLoading && !isAuthLoading && canViewPage && Boolean(stepConfig);
 
@@ -718,13 +752,16 @@ function DynamicWorkflowStepContent() {
         if (!isHeld(workflowSteps, raw)) return true;
         return dynamicIndex === 0 && (raw.status || 'Pending') !== 'Pending';
       })
-      // Here by assignment alone: only what the stage names this person for.
-      .filter(
-        (d) =>
-          !viaAssignment ||
-          !currentStep ||
-          resolveStepAssignees(currentStep as WorkflowStep, d.data() as DailyRequisitionEntry).includes(user?.id ?? ''),
-      )
+      // Here by assignment alone: only what the stage names this person for, and what was handed to them.
+      .filter((d) => {
+        if (!viaAssignment || !currentStep) return true;
+        const raw = d.data() as DailyRequisitionEntry;
+        const me = user?.id ?? '';
+        return (
+          resolveStepAssignees(currentStep, raw).includes(me) ||
+          (stepIndex >= 0 && assignedStageOf(placed, raw)?.index === stepIndex && (raw.assignedTo ?? []).includes(me))
+        );
+      })
       .map((d) => {
         const raw = d.data() as DailyRequisitionEntry;
         const dateTs = asDate(raw.date) ?? asDate(raw.createdAt);
@@ -732,11 +769,13 @@ function DynamicWorkflowStepContent() {
         const verifiedAtTs = asDate(raw.verifiedAt);
         const paidAtTs = asDate(raw.paidAt) ?? asDate(raw.lastPaidAt);
 
-        // How long it has waited at this stage: since its date at Receiving, since it was received at
-        // Verification, since it was verified at Payment.
-        const since = dynamicIndex === 0 ? dateTs : dynamicIndex === 1 ? receivedAtTs ?? dateTs : verifiedAtTs ?? receivedAtTs ?? dateTs;
+        // How long it has waited at this stage, by the rule every queue uses (waitingSince); nothing
+        // on a tab whose requisitions have left it.
+        const since = stageOfStatus(raw.status) === stageRole ? waitingSince(placed, raw) : null;
         // Handed to someone at this stage (an assignment elsewhere, or one that has lapsed, is not shown).
         const assignedHere = stepIndex >= 0 && assignedStageOf(placed, raw)?.index === stepIndex ? raw.assignedTo ?? [] : [];
+        const assignedTo = assignedHere.map((id) => lookups.users.get(id) || id);
+        const assignedToMe = Boolean(user?.id) && assignedHere.includes(user?.id ?? '');
         const doneAt = dynamicIndex === 0 ? receivedAtTs : dynamicIndex === 1 ? verifiedAtTs : paidAtTs;
 
         return {
@@ -750,11 +789,13 @@ function DynamicWorkflowStepContent() {
           receivedAtText: receivedAtTs ? format(receivedAtTs, 'PPpp') : undefined,
           verifiedAtText: verifiedAtTs ? format(verifiedAtTs, 'PPpp') : undefined,
           paidAtText: asDate(raw.paidAt) ? format(asDate(raw.paidAt) as Date, 'dd MMM, yyyy HH:mm') : undefined,
-          ageDays: since ? Math.max(0, Math.round((todayMs - startOfDay(since).getTime()) / DAY_MS)) : null,
+          ageDays: since === null ? null : Math.max(0, Math.round((todayMs - startOfDay(new Date(since)).getTime()) / DAY_MS)),
+          since,
           fyStart: dateTs ? fyStartOf(dateTs) : null,
           doneToday: isToday(doneAt),
-          assignedNames: assignedHere.map((id) => lookups.users.get(id) || id).join(', '),
-          assignedToMe: Boolean(user?.id) && assignedHere.includes(user?.id ?? ''),
+          assignedNames: assignedTo.join(', '),
+          assignedShort: shortHolders(assignedTo, assignedToMe),
+          assignedToMe,
         };
       });
 
@@ -763,9 +804,9 @@ function DynamicWorkflowStepContent() {
       (asDate(entry.paidAt) ?? asDate(entry.verifiedAt) ?? asDate(entry.receivedAt) ?? asDate(entry.createdAt))?.getTime() ?? 0;
     data.sort((a, b) => latest(b) - latest(a));
     return data;
-  }, [requisitionDocs, lookups, stepConfig, dynamicIndex, today, workflowSteps, stepIndex, user?.id, viaAssignment, currentStep]);
+  }, [requisitionDocs, lookups, stepConfig, dynamicIndex, stageRole, today, workflowSteps, stepIndex, user?.id, viaAssignment, currentStep]);
 
-  /* ──────────── 3 ─ what each tab shows ──────────── */
+  /* ──────────── 2 ─ what each tab shows ──────────── */
 
   // The FY picker scopes the whole page: the tabs, their figures and the header's.
   const scoped = useMemo(
@@ -798,8 +839,13 @@ function DynamicWorkflowStepContent() {
     const t = searchTerm.trim().toLowerCase();
     const min = minAmount === '' ? null : Number(minAmount);
     const max = maxAmount === '' ? null : Number(maxAmount);
+    const isLate = (entry: EnrichedEntry) => {
+      const deadline = deadlineOf(entry.since);
+      return deadline !== null && deadline < now;
+    };
     const passesFilters = (entry: EnrichedEntry) =>
       (ageFilter === null || (entry.ageDays ?? 0) > ageFilter) &&
+      (!timed || dueFilter === '' || (entry.since !== null && isLate(entry) === (dueFilter === 'overdue'))) &&
       (!projectFilter || entry.projectId === projectFilter) &&
       (!departmentFilter || entry.departmentId === departmentFilter) &&
       // An undated requisition only shows while no date range is set.
@@ -813,7 +859,7 @@ function DynamicWorkflowStepContent() {
         (assignedFilter === 'unassigned' && entry.assignedNames === ''));
 
     stepConfig.tabs.forEach((tab) => {
-      map[tab.key] = scoped.filter(
+      const found = scoped.filter(
         (entry) =>
           tab.statuses.includes(entry.status) &&
           passesFilters(entry) &&
@@ -822,30 +868,127 @@ function DynamicWorkflowStepContent() {
             (entry.depNo || '').toLowerCase().includes(t) ||
             entry.projectName.toLowerCase().includes(t) ||
             (entry.partyName || '').toLowerCase().includes(t) ||
+            entry.departmentName.toLowerCase().includes(t) ||
             (entry.receivedByName || '').toLowerCase().includes(t) ||
             (entry.payments ?? []).some((payment) => (payment.voucherNo || '').toLowerCase().includes(t)))
       );
+      // What still waits here, longest waiting first; what has left the stage, latest first.
+      map[tab.key] = tab.statuses.some((status) => stageOfStatus(status) === stageRole) ? found.sort(longestWaitingFirst) : found;
     });
     return map;
-  }, [scoped, stepConfig, searchTerm, ageFilter, projectFilter, departmentFilter, dateFrom, dateTo, minAmount, maxAmount, assignedFilter]);
+  }, [scoped, stepConfig, stageRole, searchTerm, ageFilter, timed, dueFilter, deadlineOf, now, projectFilter, departmentFilter, dateFrom, dateTo, minAmount, maxAmount, assignedFilter]);
+
+  /** Every filter set, wherever it is set. */
+  const activeFilterCount = [
+    fyFilter !== 'all',
+    projectFilter,
+    departmentFilter,
+    timed && dueFilter,
+    ageFilter !== null,
+    searchTerm.trim(),
+    assignedFilter,
+    dateFrom,
+    dateTo,
+    minAmount,
+    maxAmount,
+  ].filter(Boolean).length;
 
   // The open tab: the first until one is chosen.
   const tabValue = stepConfig?.tabs.some((tab) => tab.key === activeTab) ? activeTab : (stepConfig?.tabs[0]?.key ?? '');
   const openTab = stepConfig?.tabs.find((tab) => tab.key === tabValue);
   const visibleEntries = useMemo(() => tabEntries[tabValue] ?? [], [tabEntries, tabValue]);
 
+  /* ──────────── 3 ─ who may do what, requisition by requisition ──────────── */
+
+  const stepActions = useMemo(() => new Set(currentStep?.actions || []), [currentStep]);
+
+  // Each button the stage offers (Workflow Configuration), for whoever holds its permission, on any
+  // requisition; or for whoever the stage names for the requisition's own project or department
+  // (being assigned is the authority to do its work, and only there); or, for the stage's own work,
+  // whoever it was handed to. Revise is the stage's Return to Pending under another name, Reject its
+  // Cancel; each shows as it was ticked.
+  const holds = (...actions: string[]) => Boolean(permissionScope) && actions.some((action) => can(action, permissionScope));
+  const ticked = (...names: string[]) => names.some((name) => stepActions.has(name));
+  const named = (entry: EnrichedEntry) => isStageAssignee && stepNamesUserFor(currentStep, entry, user?.id);
+  const withMe = (entry: EnrichedEntry) => entry.assignedToMe && stageOfStatus(entry.status) === stageRole;
+
+  const canReceiveEntry = (entry: EnrichedEntry) =>
+    entry.status === 'Pending' && ticked('Mark as Received') && (holds('Mark as Received') || named(entry) || withMe(entry));
+  const canReturnEntry = (entry: EnrichedEntry) =>
+    ticked('Return to Pending', 'Revise') && !isPaymentLocked(entry) && (holds('Return to Pending') || named(entry));
+  const returnLabel = stepActions.has('Return to Pending') ? 'Return to Pending' : 'Revise';
+  // Cancelling is granted as Cancel or as Reject, on the stage's own page or on Receiving at Finance's.
+  const cancelByRole = holds('Cancel', 'Reject') || ['Cancel', 'Reject'].some((action) => can(action, `Daily Requisition.${ROLE_PERMISSION_PAGE.receiving}`));
+  const canCancelEntry = (entry: EnrichedEntry) =>
+    entry.status !== 'Cancelled' && ticked('Cancel', 'Reject') && !isPaymentLocked(entry) && (cancelByRole || named(entry));
+  const cancelLabel = stepActions.has('Cancel') ? 'Cancel' : 'Reject';
+  const canVerifyEntry = (entry: EnrichedEntry) => ticked('Verify', 'Verified') && (holds('Verify') || named(entry) || withMe(entry));
+  const canReverifyEntry = (entry: EnrichedEntry) => ticked('Re-verify') && (holds('Re-verify') || named(entry) || withMe(entry));
+  /** Finance's Revise (or Send Back) on what it has not received: back to the last step before Finance (planReviseToApproval). */
+  const reviseLabel = stepActions.has('Revise') ? 'Revise' : 'Send Back';
+  const revisesBack =
+    dynamicIndex === 0 && ticked('Revise', 'Send Back') && placeSteps(workflowSteps).some((p) => p.role === 'verification' && p.segment === 0);
+  const canReviseEntry = (entry: EnrichedEntry) =>
+    revisesBack && entry.status === 'Pending' && (holds('Return to Pending') || named(entry));
+  const canSendEntry = (entry: EnrichedEntry) =>
+    stepActions.has('Send for Payment') &&
+    (can('Mark as Received for Payment', `Daily Requisition.${ROLE_PERMISSION_PAGE.payment}`) ||
+      named(entry) ||
+      // Handed over, it is sent on once verified (as the Firestore rules have it).
+      (withMe(entry) && entry.status === 'Verified'));
+  const canPayEntry = (entry: EnrichedEntry) =>
+    isManuallyPayable(entry) &&
+    stepActions.has('Mark as Received for Payment') &&
+    (holds('Mark as Received for Payment') || named(entry) || withMe(entry));
+  const canPayViaVoucher = can('Add', 'Bank Balance.Expenses');
+  /** Set to take requisitions early (Workflow Configuration), and allowed to (`Take Early` on this stage). */
+  const showTakeEarly = useMemo(
+    () => stepIndex >= 0 && takeSourcesOf(placeSteps(workflowSteps), stepIndex).length > 0,
+    [workflowSteps, stepIndex],
+  );
+  const canTakeEarly = holds('Take Early');
+
+  /** Workflow Configuration lets this stage hand requisitions to someone. */
+  const handOverOn = Boolean(currentStep && stageRole && allowsHandOver(currentStep));
+  /** May hand it over whoever it is with: by the stage's `Hand Over`, or named on the stage for it. */
+  const canHandOverAny = (entry: EnrichedEntry) => holds('Hand Over') || named(entry);
+  const canHandOverEntry = (entry: EnrichedEntry) =>
+    handOverOn && stageOfStatus(entry.status) === stageRole && !isPaymentLocked(entry) && (canHandOverAny(entry) || entry.assignedToMe);
+
+  /* ── what is ticked ── */
+
+  const isBulkTab = Boolean(stepConfig?.bulkAction && openTab && stepConfig.bulkAction.tabKey === openTab.key);
+  /** The tab's own action (Mark as Received, Send for Payment, Mark as Paid) on this requisition. */
+  const canDoBulk = (entry: EnrichedEntry) =>
+    dynamicIndex === 0 ? canReceiveEntry(entry) : dynamicIndex === 1 ? canSendEntry(entry) : dynamicIndex === 2 ? canPayEntry(entry) : false;
+  /** Only what the person can do something with can be ticked. */
+  const selectable = (entry: EnrichedEntry) =>
+    canDoBulk(entry) ||
+    (dynamicIndex === 0 && canCancelEntry(entry)) ||
+    // A part-paid one can still be paid by voucher.
+    (dynamicIndex === 2 && canPayViaVoucher && balanceOf(entry) > 0) ||
+    canHandOverEntry(entry);
+  const selectableEntries = isBulkTab ? visibleEntries.filter(selectable) : [];
+  /** The ticked rows the list shows. A bulk action takes only these — never a row a filter hides. */
+  const selectedEntries = selectableEntries.filter((entry) => selectedIds.has(entry.id));
+  /** Those of them the tab's own action takes. */
+  const bulkTargets = selectedEntries.filter(canDoBulk);
+  /** The selected rows Mark as Paid would take. Part-paid ones stay selectable for Pay via voucher. */
+  const markPaidTargets = dynamicIndex === 2 ? bulkTargets : [];
+  const cancelTargets = dynamicIndex === 0 ? selectedEntries.filter(canCancelEntry) : [];
+  const allTicked = selectableEntries.length > 0 && selectedEntries.length === selectableEntries.length;
+  const tickState = allTicked ? true : selectedEntries.length > 0 ? ('indeterminate' as const) : false;
+  const tickAll = (checked: boolean | 'indeterminate') =>
+    setSelectedIds(checked === true ? new Set(selectableEntries.map((entry) => entry.id)) : new Set());
+
   /* ──────────── 4 ─ action handlers ──────────── */
 
-  /** The ticked rows the list shows. A bulk action takes only these — never a row a filter hides. */
-  const selectedEntries = useMemo(() => visibleEntries.filter((entry) => selectedIds.has(entry.id)), [visibleEntries, selectedIds]);
-  /** The selected rows Mark as Paid would take. Part-paid ones stay selectable for Pay via voucher. */
-  const markPaidTargets = useMemo(() => selectedEntries.filter(isManuallyPayable), [selectedEntries]);
-
   /** Fields a move to `status` always stamps. */
-  const stampFor = (status: string): Record<string, unknown> => {
-    if (status === 'Received') return { receivedAt: Timestamp.now(), receivedById: user?.id ?? null };
+  const stampFor = (status: string, current: DailyRequisitionEntry): Record<string, unknown> => {
+    const received = receivedStampOn(current.status, status);
+    if (received === 'set') return { receivedAt: Timestamp.now(), receivedById: user?.id ?? null };
+    if (received === 'clear') return { receivedAt: null, receivedById: null };
     if (status === 'Paid') return { paidAt: Timestamp.now() };
-    if (status === 'Pending') return { receivedAt: null, receivedById: null };
     return {};
   };
 
@@ -861,12 +1004,13 @@ function DynamicWorkflowStepContent() {
   /**
    * Every status change on this page goes through here. Each requisition is re-read inside a
    * transaction, so an out-of-date page can't overwrite what has happened since it loaded. A
-   * requisition whose status has changed is left alone. With `refusePaid`, so is one with money paid
-   * against it, since a voucher may have paid it in the meantime. The toast says how many were
-   * skipped and why, and the move is written to the activity log.
+   * requisition whose status, project, department or — going for payment — amounts have changed is
+   * left alone. With `refusePaid`, so is one with money paid against it, since a voucher may have
+   * paid it in the meantime. The toast says how many were skipped and why, the move is written to
+   * the activity log, and the people it concerns are told. False when the save itself failed.
    */
-  const moveRequisitions = async (targets: EnrichedEntry[], to: string, options: MoveOptions = {}) => {
-    if (targets.length === 0 || isUpdating) return;
+  const moveRequisitions = async (targets: EnrichedEntry[], to: string, options: MoveOptions = {}): Promise<boolean> => {
+    if (targets.length === 0 || isUpdating) return false;
     setIsUpdating(true);
     const moved: EnrichedEntry[] = [];
     const movedRecords: MovedRecord[] = [];
@@ -917,6 +1061,11 @@ function DynamicWorkflowStepContent() {
             if (
               !current ||
               current.status !== entry.status ||
+              // Who may act on it, and who works it next, goes by these.
+              (current.projectId ?? '') !== (entry.projectId ?? '') ||
+              (current.departmentId ?? '') !== (entry.departmentId ?? '') ||
+              // Sent for payment, or paid, on the amounts that were on screen.
+              ((to === 'Received for Payment' || to === 'Paid') && figuresMoved(entry, current) !== null) ||
               (isHeld(workflowSteps, current) && (dynamicIndex >= 1 || (current.status || 'Pending') === 'Pending'))
             ) {
               out.changed += 1;
@@ -955,8 +1104,18 @@ function DynamicWorkflowStepContent() {
             const heldAtName = hold.heldAt
               ? (heldStep(placeSteps(workflowSteps), { ...current, status: to as DailyRequisitionEntry['status'], heldAt: hold.heldAt })?.step.name ?? '')
               : '';
-            const update: Record<string, any> = { status: to, ...stampFor(to), ...hold, ...extraFields };
+            const update: Record<string, any> = { status: to, ...stampFor(to, current), ...hold, ...extraFields };
             tx.update(snap.ref, update);
+            const after = { ...current, ...update, id: entry.id } as DailyRequisitionEntry & { id: string };
+            const why = options.reason ? { reason: options.reason } : {};
+            const nowAt = options.sentBack ? stepNameAt(workflowSteps, after) : '';
+            const notices: PaymentNotice[] = [
+              ...(to === 'Cancelled' ? [{ event: 'cancelled' as const, requisition: noticeRequisition(after), ...why }] : []),
+              ...(options.sentBack
+                ? [{ event: 'sent-back' as const, requisition: noticeRequisition(after), ...(nowAt ? { stepName: nowAt } : {}), ...why }]
+                : []),
+              ...arrivalNotices(workflowSteps, current, after),
+            ];
             let released = 0;
             let relinked = 0;
             requestUpdates.forEach(([ref, data]) => {
@@ -975,6 +1134,7 @@ function DynamicWorkflowStepContent() {
               requestsReleased: released,
               requestsRelinked: relinked,
               ...(heldAtName ? { heldAtName } : {}),
+              notices,
             });
           });
           return out;
@@ -1011,6 +1171,7 @@ function DynamicWorkflowStepContent() {
           ...(record.requestsReleased > 0 ? { expenseRequestsReleased: record.requestsReleased } : {}),
           ...(record.requestsRelinked > 0 ? { expenseRequestsRelinked: record.requestsRelinked } : {}),
           ...(record.heldAtName ? { waitingAtVerificationStep: record.heldAtName } : {}),
+          ...(options.reason ? { reason: options.reason } : {}),
           ...(options.logDetails ?? {}),
         },
         { recordId: record.entry.id, recordRef: record.entry.receptionNo || undefined },
@@ -1028,6 +1189,7 @@ function DynamicWorkflowStepContent() {
           ...(skippedCount > 0 ? { skipped: skippedCount } : {}),
           ...(requests.released > 0 ? { expenseRequestsReleased: requests.released } : {}),
           ...(requests.relinked > 0 ? { expenseRequestsRelinked: requests.relinked } : {}),
+          ...(options.reason ? { reason: options.reason } : {}),
           ...(options.logDetails ?? {}),
         },
         { recordRef: refList(moved.map((entry) => entry.receptionNo)) },
@@ -1045,17 +1207,20 @@ function DynamicWorkflowStepContent() {
       done.description = `${done.description} ${heldCount === 1 && movedRecords.length === 1 ? 'It is' : `${heldCount} ${heldCount === 1 ? 'is' : 'are'}`} now waiting at ${heldNames.map((name) => `"${name}"`).join(', ')} for verification.`;
     }
     toast(done);
+    void sendPaymentNotices(
+      movedRecords.flatMap((record) => record.notices),
+      { id: user?.id ?? '', name: user?.name || user?.email || '' },
+    );
     setSelectedIds(new Set());
     setIsUpdating(false);
     // No reload: the live list already shows the move.
+    return !failed;
   };
 
   /** The step's bulk action (Mark as Received, Send for Payment) on the selected rows of its tab. */
   const handleBulkAction = () => {
     const bulk = stepConfig?.bulkAction;
-    if (!bulk) return;
-    const tab = stepConfig.tabs.find((t) => t.key === bulk.tabKey);
-    void moveRequisitions(selectedEntries.filter((entry) => tab?.statuses.includes(entry.status)), bulk.newStatus);
+    if (bulk) void moveRequisitions(bulkTargets, bulk.newStatus);
   };
 
   /** Manual Mark as Paid, once confirmed: paid outside Bank Balance, so no bank entry is made. */
@@ -1071,21 +1236,40 @@ function DynamicWorkflowStepContent() {
       logDetails: { manualPaid: true },
     });
 
-  /** Receiving at Finance: return a received or cancelled entry to Pending. */
-  const handleReturnToFinance = (entry: EnrichedEntry) =>
-    void moveRequisitions([entry], 'Pending', {
-      refusePaid: true,
-      // Cancelling freed its expense request, so reopening takes the request back.
-      expenseLink: entry.status === 'Cancelled' ? 'restore' : undefined,
-    });
-
-  /** Receiving at Finance: cancel a received entry and free its expense request to be received again. */
-  const handleCancel = (entry: EnrichedEntry) =>
-    void moveRequisitions([entry], 'Cancelled', { refusePaid: true, expenseLink: 'release' });
-
-  /** Receiving at Finance: cancel the selected pending entries, once confirmed, freeing their requests. */
-  const handleCancelSelected = () =>
-    void moveRequisitions(selectedEntries, 'Cancelled', { refusePaid: true, expenseLink: 'release' });
+  /** Ask before a cancel or a return: its reason goes with it. */
+  const ask = (kind: Asking['kind'], entries: EnrichedEntry[]) => {
+    if (entries.length === 0) return;
+    setAskReason('');
+    setAsking({ kind, entries });
+  };
+  const closeAsking = () => {
+    setAsking(null);
+    setAskReason('');
+  };
+  /** Where a return takes it: a received one to Finance's Pending list, a verified one to be verified again. */
+  const returnsTo = (entry: EnrichedEntry) => (entry.status === 'Verified' || entry.status === 'Needs Review' ? 'Received' : 'Pending');
+  const confirmAsking = async () => {
+    if (!asking) return;
+    const { kind, entries: targets } = asking;
+    const reason = askReason.trim() ? { reason: askReason.trim() } : {};
+    const saved =
+      kind === 'cancel'
+        ? // Frees its expense request, to be received again.
+          await moveRequisitions(targets, 'Cancelled', { refusePaid: true, expenseLink: 'release', ...reason })
+        : kind === 'reopen'
+          ? // Cancelling freed its expense request, so reopening takes the request back.
+            await moveRequisitions(targets, 'Pending', { refusePaid: true, expenseLink: 'restore', ...reason })
+          : await moveRequisitions(targets, returnsTo(targets[0]), {
+              refusePaid: true,
+              sentBack: true,
+              // No longer verified, but what was worked out stays on it: whoever verifies it again
+              // starts from those figures, not from nothing.
+              ...(returnsTo(targets[0]) === 'Received' ? { fields: () => ({ verifiedAt: null }) } : {}),
+              ...reason,
+            });
+    // Left open when it could not be saved, with what was typed.
+    if (saved) closeAsking();
+  };
 
   /**
    * Revise, on a requisition Finance has not received: back to the last step before Finance that
@@ -1114,10 +1298,22 @@ function DynamicWorkflowStepContent() {
           toStep: plan.toName,
           ...(note.trim() ? { comment: note.trim() } : {}),
         };
-        tx.update(ref, { ...plan.update, flowTrail: [...(current.flowTrail ?? []), event] });
-        return { ok: true as const, toName: plan.toName };
+        const update = { ...plan.update, flowTrail: [...(current.flowTrail ?? []), event] };
+        tx.update(ref, update);
+        const after = { ...current, ...update, id: entry.id } as DailyRequisitionEntry & { id: string };
+        const notices: PaymentNotice[] = [
+          {
+            event: 'sent-back',
+            requisition: noticeRequisition(after),
+            stepName: plan.toName,
+            ...(note.trim() ? { reason: note.trim() } : {}),
+          },
+          ...arrivalNotices(workflowSteps, current, after),
+        ];
+        return { ok: true as const, toName: plan.toName, notices };
       });
       if (result.ok) {
+        void sendPaymentNotices(result.notices, { id: user.id, name: user.name || user.email || '' });
         void log(
           'Revise Requisition',
           {
@@ -1142,98 +1338,64 @@ function DynamicWorkflowStepContent() {
     setReviseNote('');
   };
 
-  /**
-   * Return to the previous stage. On GST & TDS Verification that also clears the verification; one
-   * not verified yet (a stage that only sends on what was received) goes back to Finance.
-   */
-  const handleReturnToPending = (entry: EnrichedEntry) =>
-    void (dynamicIndex === 1 && entry.status !== 'Received'
-      ? moveRequisitions([entry], 'Received', {
-          refusePaid: true,
-          fields: () => ({
-            verifiedAt: null,
-            igstAmount: 0,
-            tdsAmount: 0,
-            cgstAmount: 0,
-            sgstAmount: 0,
-            retentionAmount: 0,
-            otherDeduction: 0,
-            verificationNotes: '',
-            gstNo: '',
-          }),
-        })
-      : moveRequisitions([entry], 'Pending', { refusePaid: true }));
-
   /** Open GST/TDS verification dialog */
   const handleOpenVerifyDialog = (entry: EnrichedEntry) => {
     setSelectedEntry(entry);
     setIsVerifyDialogOpen(true);
   };
 
-  /* ──────────── 5 ─ permission helpers ──────────── */
-
-  const stepActions = useMemo(() => new Set(currentStep?.actions || []), [currentStep]);
-
-  // Each button the stage offers (Workflow Configuration), for whoever holds its permission — or is
-  // named on the stage, which is the authority to do its work (`isStageAssignee`). Revise is the
-  // stage's Return to Pending under another name, Reject its Cancel; each shows as it was ticked.
-  const may = (action: string, resource: string = permissionScope) => isStageAssignee || can(action, resource);
-  const ticked = (...names: string[]) => names.some((name) => stepActions.has(name));
-  const canMarkAsReceived = ticked('Mark as Received') && may('Mark as Received');
-  const canReturnToPending = ticked('Return to Pending', 'Revise') && may('Return to Pending');
-  const returnLabel = stepActions.has('Return to Pending') ? 'Return to Pending' : 'Revise';
-  const canCancel = ticked('Cancel', 'Reject') && may('Reject');
-  const cancelLabel = stepActions.has('Cancel') ? 'Cancel' : 'Reject';
-  const canVerify = ticked('Verify', 'Verified') && may('Verify');
-  const canReverify = ticked('Re-verify') && may('Re-verify');
-  /** Finance's Revise (or Send Back) on what it has not received: back to the last step before Finance (planReviseToApproval). */
-  const reviseLabel = stepActions.has('Revise') ? 'Revise' : 'Send Back';
-  const canReviseBack =
-    dynamicIndex === 0 &&
-    ticked('Revise', 'Send Back') &&
-    may('Return to Pending') &&
-    placeSteps(workflowSteps).some((p) => p.role === 'verification' && p.segment === 0);
-  const canSendForPayment =
-    stepActions.has('Send for Payment') && may('Mark as Received for Payment', 'Daily Requisition.Processed for Payment');
-  const canMarkAsPaid = stepActions.has('Mark as Received for Payment') && may('Mark as Received for Payment');
-  const canPayViaVoucher = can('Add', 'Bank Balance.Expenses');
-  /** Set to take requisitions early (Workflow Configuration), and allowed to (`Take Early` on this stage). */
-  const showTakeEarly = useMemo(
-    () => stepIndex >= 0 && takeSourcesOf(placeSteps(workflowSteps), stepIndex).length > 0,
-    [workflowSteps, stepIndex],
-  );
-  const canTakeEarly = Boolean(permissionScope) && can('Take Early', permissionScope);
-
-  /** The built-in stage this page is, by what it does. */
-  const stageRole: StageRole | null = dynamicIndex === 0 ? 'receiving' : dynamicIndex === 1 ? 'gst' : dynamicIndex === 2 ? 'payment' : null;
-  /** Workflow Configuration lets this stage hand requisitions to someone. */
-  const handOverOn = Boolean(currentStep && stageRole && allowsHandOver(currentStep));
-  /**
-   * May hand over anything waiting here — holding `Hand Over` on the stage, or named on it in
-   * Workflow Configuration (being assigned is the authority) — otherwise only what was handed to them.
-   */
-  const canHandOverAll = handOverOn && Boolean(permissionScope) && (isStageAssignee || can('Hand Over', permissionScope));
-  const canHandOverEntry = (entry: EnrichedEntry) =>
-    handOverOn &&
-    stageOfStatus(entry.status) === stageRole &&
-    !isPaymentLocked(entry) &&
-    (canHandOverAll || entry.assignedToMe);
-
-  /** Whether the user can select rows for the current step's bulk action */
-  const canBulkAction = useMemo(() => {
-    if (!stepConfig?.bulkAction) return false;
-    switch (dynamicIndex) {
-      case 0: return canMarkAsReceived;
-      case 1: return canSendForPayment;
-      // The payment step's selection feeds both Mark as Paid and Pay via voucher.
-      case 2: return canMarkAsPaid || canPayViaVoucher;
-      default: return true;
+  /** What can be done to one requisition from its row, its card or the menu beside it. */
+  const actionsFor = (entry: EnrichedEntry): QueueAction[] => {
+    const cancel: QueueAction[] = canCancelEntry(entry)
+      ? [{ key: 'cancel', label: `${cancelLabel}…`, icon: XCircle, tone: 'danger', onSelect: () => ask('cancel', [entry]) }]
+      : [];
+    if (dynamicIndex === 0) {
+      return [
+        ...(canReviseEntry(entry) ? [{ key: 'revise', label: `${reviseLabel}…`, icon: Pencil, onSelect: () => setRevising(entry) }] : []),
+        ...(entry.status === 'Received' && canReturnEntry(entry)
+          ? [{ key: 'return', label: `${returnLabel}…`, icon: RotateCcw, onSelect: () => ask('return', [entry]) }]
+          : []),
+        ...(entry.status === 'Cancelled' && canReturnEntry(entry)
+          ? [{ key: 'reopen', label: 'Return to Pending…', icon: RotateCcw, onSelect: () => ask('reopen', [entry]) }]
+          : []),
+        ...cancel,
+      ];
     }
-  }, [dynamicIndex, canMarkAsReceived, canSendForPayment, canMarkAsPaid, canPayViaVoucher, stepConfig]);
+    if (dynamicIndex === 1) {
+      return [
+        ...(entry.status === 'Verified'
+          ? canReverifyEntry(entry)
+            ? [{ key: 'reverify', label: 'Re-verify', onSelect: () => handleOpenVerifyDialog(entry) }]
+            : []
+          : canVerifyEntry(entry)
+            ? [
+                {
+                  key: 'verify',
+                  label: entry.status === 'Received' ? 'Verify' : 'Review & Verify',
+                  short: 'Verify',
+                  tone: 'primary' as const,
+                  onSelect: () => handleOpenVerifyDialog(entry),
+                },
+              ]
+            : []),
+        ...(canReturnEntry(entry) ? [{ key: 'return', label: `${returnLabel}…`, icon: RotateCcw, onSelect: () => ask('return', [entry]) }] : []),
+        ...cancel,
+      ];
+    }
+    return [];
+  };
 
-  const isBulkTab = Boolean(stepConfig?.bulkAction && openTab && stepConfig.bulkAction.tabKey === openTab.key);
-  const canCancelSelected = dynamicIndex === 0 && isBulkTab && canCancel;
-
+  /** Everything that can be done to one row: the stage's own work, then handing it over, Cancel last. */
+  const rowActionsFor = (entry: EnrichedEntry): QueueAction[] => {
+    const own = actionsFor(entry);
+    if (!canHandOverEntry(entry)) return own;
+    const last = own.filter((action) => action.key === 'cancel');
+    return [
+      ...own.filter((action) => action.key !== 'cancel'),
+      { key: 'hand', label: 'Hand over', icon: ArrowRightLeft, onSelect: () => setHandOverEntries([entry]) },
+      ...last,
+    ];
+  };
   // Keyboard: `/` to search; on the bulk tab, with rows ticked, the stage's own key (R, S or P) for
   // its action and C to cancel. Never while typing, in a menu or in a dialog. Re-bound each render,
   // so it always acts on what is ticked now.
@@ -1251,23 +1413,20 @@ function DynamicWorkflowStepContent() {
       const bulk = stepConfig?.bulkAction;
       if (!bulk || !isBulkTab || isUpdating || selectedEntries.length === 0) return;
       const key = event.key.toLowerCase();
-      if (key === 'c' && canCancelSelected) {
+      if (key === 'c' && cancelTargets.length > 0) {
         event.preventDefault();
-        setIsCancelOpen(true);
-      } else if (key === bulk.shortcut) {
+        ask('cancel', cancelTargets);
+      } else if (key === bulk.shortcut && bulkTargets.length > 0) {
         event.preventDefault();
-        if (dynamicIndex === 2) {
-          if (markPaidTargets.length > 0 && canMarkAsPaid) setIsMarkPaidOpen(true);
-        } else if (canBulkAction) {
-          handleBulkAction();
-        }
+        if (dynamicIndex === 2) setIsMarkPaidOpen(true);
+        else handleBulkAction();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  /* ──────────── 6 ─ table render ──────────── */
+  /* ──────────── 5 ─ table render ──────────── */
 
   /**
    * The bar under the filters on the bulk tab: what is ticked out of what the list shows, and its
@@ -1282,37 +1441,37 @@ function DynamicWorkflowStepContent() {
     const voucherIds = isPaymentStep ? selectedEntries.filter((entry) => balanceOf(entry) > 0).map((entry) => entry.id) : [];
     const voucherOnly = isPaymentStep ? selectedEntries.filter((entry) => !isManuallyPayable(entry)).length : 0;
     const amount = selectedEntries.reduce((sum, entry) => sum + (isPaymentStep ? balanceOf(entry) : Number(entry.netAmount) || 0), 0);
-    const allTicked = visibleEntries.length > 0 && selectedEntries.length === visibleEntries.length;
     const actionIcon = isUpdating ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Check className="mr-1.5 h-4 w-4" />;
     const shortcutKey = bulk.shortcut.toUpperCase();
+    const handOverTargets = selectedEntries.filter(canHandOverEntry);
 
     return (
       <div className={cn('flex flex-col gap-2 border-t px-4 py-2 print:hidden sm:flex-row sm:flex-wrap sm:items-center sm:px-5', SELECTION_BAR)}>
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <Checkbox
             aria-label={allTicked ? 'Untick every row shown' : 'Tick every row shown'}
-            disabled={!canBulkAction || visibleEntries.length === 0}
-            checked={allTicked ? true : selectedEntries.length > 0 ? 'indeterminate' : false}
-            onCheckedChange={(checked) => setSelectedIds(checked === true ? new Set(visibleEntries.map((entry) => entry.id)) : new Set())}
+            disabled={selectableEntries.length === 0}
+            checked={tickState}
+            onCheckedChange={tickAll}
           />
           <span>
             <span className="font-semibold tabular-nums">{selectedEntries.length.toLocaleString('en-IN')}</span>
             <span className="text-muted-foreground"> of {visibleEntries.length.toLocaleString('en-IN')} selected · </span>
             <span className="font-mono font-semibold tabular-nums">{formatCurrency(amount)}</span>
           </span>
-          {!allTicked && visibleEntries.length > 0 && canBulkAction ? (
+          {!allTicked && selectableEntries.length > 0 ? (
             <button
               type="button"
               className="font-medium text-emerald-700 hover:underline"
-              onClick={() => setSelectedIds(new Set(visibleEntries.map((entry) => entry.id)))}
+              onClick={() => tickAll(true)}
             >
-              Select all {visibleEntries.length.toLocaleString('en-IN')}
+              Select all {selectableEntries.length.toLocaleString('en-IN')}
             </button>
           ) : null}
           {selectedEntries.length > 0 ? (
             <>
               <span className="h-4 w-px bg-border" aria-hidden="true" />
-              <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setSelectedIds(new Set())}>
+              <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => tickAll(false)}>
                 Clear
               </button>
             </>
@@ -1321,26 +1480,26 @@ function DynamicWorkflowStepContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-          {canHandOverAll ? (
+          {selectableEntries.some(canHandOverEntry) ? (
             <Button
               size="sm"
               variant="outline"
               className="bg-card"
-              onClick={() => setHandOverEntries(selectedEntries.filter(canHandOverEntry))}
-              disabled={selectedEntries.filter(canHandOverEntry).length === 0 || isUpdating}
+              onClick={() => setHandOverEntries(handOverTargets)}
+              disabled={handOverTargets.length === 0 || isUpdating}
             >
               <ArrowRightLeft className="mr-1.5 h-4 w-4" /> Hand over…
             </Button>
           ) : null}
-          {canCancelSelected ? (
+          {dynamicIndex === 0 && selectableEntries.some(canCancelEntry) ? (
             <Button
               size="sm"
               variant="outline"
               className="bg-card"
-              onClick={() => setIsCancelOpen(true)}
-              disabled={selectedEntries.length === 0 || isUpdating}
+              onClick={() => ask('cancel', cancelTargets)}
+              disabled={cancelTargets.length === 0 || isUpdating}
             >
-              Cancel…
+              {cancelLabel}…
               <kbd className={cn(KBD, 'ml-2 border-border text-muted-foreground')}>C</kbd>
             </Button>
           ) : null}
@@ -1352,7 +1511,7 @@ function DynamicWorkflowStepContent() {
                 variant="outline"
                 className="bg-card"
                 onClick={() => setIsMarkPaidOpen(true)}
-                disabled={markPaidTargets.length === 0 || !canMarkAsPaid || isUpdating}
+                disabled={markPaidTargets.length === 0 || isUpdating}
               >
                 {actionIcon}
                 Mark as Paid ({markPaidTargets.length})
@@ -1368,10 +1527,10 @@ function DynamicWorkflowStepContent() {
               )}
             </>
           ) : (
-            <Button size="sm" onClick={handleBulkAction} disabled={selectedEntries.length === 0 || !canBulkAction || isUpdating}>
+            <Button size="sm" onClick={handleBulkAction} disabled={bulkTargets.length === 0 || isUpdating}>
               {actionIcon}
               {bulk.label}
-              {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
+              {bulkTargets.length > 0 ? ` (${bulkTargets.length})` : ''}
               <kbd className={cn(KBD, 'ml-2 border-white/40 text-white/90')}>{shortcutKey}</kbd>
             </Button>
           )}
@@ -1380,70 +1539,136 @@ function DynamicWorkflowStepContent() {
     );
   };
 
+  const tickBox = (entry: EnrichedEntry) => (
+    <Checkbox
+      aria-label={`Select ${entry.receptionNo || 'this requisition'}`}
+      disabled={!selectable(entry)}
+      checked={selectedIds.has(entry.id) && selectable(entry)}
+      onCheckedChange={(checked) => {
+        const next = new Set(selectedIds);
+        if (checked === true) next.add(entry.id);
+        else next.delete(entry.id);
+        setSelectedIds(next);
+      }}
+    />
+  );
+  const waitingText = (entry: EnrichedEntry) => (entry.since === null ? '—' : formatDistanceToNowStrict(entry.since));
+  /** Without a time limit of its own, the stage goes by OVERDUE_DAYS. */
+  const isLongWait = (entry: EnrichedEntry) => !timed && (entry.ageDays ?? 0) > OVERDUE_DAYS;
+  const withText = (entry: EnrichedEntry) => (entry.assignedToMe ? 'You' : entry.assignedNames || '—');
+
   const renderTable = (tabKey: string) => {
     const data = tabEntries[tabKey] || [];
     const isVerificationStep = dynamicIndex === 1;
     const isPaymentStep = dynamicIndex === 2;
-    const showCheckbox = stepConfig?.bulkAction?.tabKey === tabKey || (isVerificationStep && tabKey === 'verified');
-    // The stage's own queue says how long each has waited there.
-    const showAge = tabKey === stepConfig?.tabs[0]?.key;
+    const showCheckbox = stepConfig?.bulkAction?.tabKey === tabKey;
+    // How long each has waited and when it is due, who it was handed to: on the tabs that hold what
+    // is still at this stage.
+    const tabDef = stepConfig?.tabs.find((tab) => tab.key === tabKey);
+    const stillHere = Boolean(tabDef?.statuses.some((status) => stageOfStatus(status) === stageRole));
+    const showDue = stillHere && timed;
+    const showWith = handOverOn && stillHere;
     const showPaidVia = isPaymentStep && tabKey === 'paid';
     // "Received By" for the GST step and the non-pending tabs of step 0
     const showReceivedBy = isVerificationStep || (dynamicIndex === 0 && tabKey !== 'pending');
-
-    // For the "received" and "cancelled" tabs in step 0 (Receiving at Finance), show actions
-    const showRowActions =
-      (dynamicIndex === 0 && (tabKey === 'received' || tabKey === 'cancelled' || (tabKey === 'pending' && canReviseBack))) ||
-      (dynamicIndex === 1);
-
-    // Who it was handed to, on the tabs that hold what is still at this stage.
-    const tabDef = stepConfig?.tabs.find((tab) => tab.key === tabKey);
-    const showWith = handOverOn && Boolean(tabDef?.statuses.some((status) => stageOfStatus(status) === stageRole));
+    const showRowActions = data.some((entry) => rowActionsFor(entry).length > 0);
+    const dateHeader = isPaymentStep && tabKey === 'paid' ? 'Paid At' : tabKey === 'pending' && dynamicIndex === 0 ? 'Date' : 'Received At';
+    const dateOf = (entry: EnrichedEntry) =>
+      isPaymentStep && tabKey === 'paid'
+        ? entry.paidAtText || 'Not recorded'
+        : tabKey === 'pending' && dynamicIndex === 0
+          ? entry.dateText || 'Not recorded'
+          : (entry.receivedAtText ?? '—');
+    /** In the table: when it was received to the day, the time on hover. */
+    const dateCell = (entry: EnrichedEntry) => {
+      const text = dateOf(entry);
+      const received = text === entry.receivedAtText ? asDate(entry.receivedAt) : undefined;
+      return (
+        <TableCell className="whitespace-nowrap" title={received ? text : undefined}>
+          {received ? format(received, 'dd MMM, yyyy') : text}
+        </TableCell>
+      );
+    };
+    const emptyText = activeFilterCount > 0 ? 'Nothing here matches these filters.' : 'No entries found.';
 
     const columnCount =
-      (showCheckbox ? 1 : 0) + 2 + (showAge ? 1 : 0) + (showPaidVia ? 1 : 0) + 2 + (showReceivedBy ? 1 : 0) + (showWith ? 1 : 0) + 1 + (isPaymentStep ? 2 : 0) + (showRowActions ? 1 : 0);
+      6 +
+      (showCheckbox ? 1 : 0) +
+      (stillHere ? 1 : 0) +
+      (showDue ? 1 : 0) +
+      (showPaidVia ? 1 : 0) +
+      (showReceivedBy ? 1 : 0) +
+      (showWith ? 1 : 0) +
+      (isPaymentStep ? 2 : 0) +
+      (showRowActions ? 1 : 0);
 
-    const handleSelectAll = (checked: boolean | 'indeterminate') => {
-      if (checked === true) setSelectedIds(new Set(data.map((item) => item.id)));
-      else setSelectedIds(new Set());
-    };
-
-    // Only the rows this tab is showing, so the header checkbox cannot read as ticked because rows
-    // on another tab (the selection is shared) happen to add up to the same count.
-    const allHereSelected = data.length > 0 && data.every((item) => selectedIds.has(item.id));
-    const someHereSelected = data.some((item) => selectedIds.has(item.id));
+    /** The same row on a phone: a card. */
+    const cardColumns: Array<ListColumn<EnrichedEntry>> = [
+      {
+        header: 'Reception No.',
+        mobile: 'title',
+        cell: (entry) => (
+          <span className="flex items-center gap-2">
+            {showCheckbox ? tickBox(entry) : null}
+            <OpenRequisitionButton receptionNo={entry.receptionNo} onOpen={() => setViewing(entry)} />
+          </span>
+        ),
+      },
+      { header: 'Party', mobile: 'title', cell: (entry) => entry.partyName || '—' },
+      { header: 'Net Amount', mobile: 'aside', cell: (entry) => <span className="text-sm font-semibold tabular-nums">{formatCurrency(entry.netAmount)}</span> },
+      { header: dateHeader, cell: dateOf },
+      ...(stillHere
+        ? [{ header: 'Waiting', cell: (entry: EnrichedEntry) => <span className={cn(isLongWait(entry) && 'font-medium text-red-600')}>{waitingText(entry)}</span> }]
+        : []),
+      ...(showDue ? [{ header: 'Due', cell: (entry: EnrichedEntry) => <DueText deadline={deadlineOf(entry.since)} now={now} /> }] : []),
+      { header: 'Department', cell: (entry) => entry.departmentName },
+      { header: 'Project', cell: (entry) => entry.projectName },
+      ...(showReceivedBy ? [{ header: 'Received By', cell: (entry: EnrichedEntry) => entry.receivedByName || 'Not recorded' }] : []),
+      ...(showWith ? [{ header: 'With', cell: withText }] : []),
+      ...(isPaymentStep
+        ? [
+            { header: 'Paid', cell: (entry: EnrichedEntry) => (paidOf(entry) ? formatCurrency(paidOf(entry)) : '—') },
+            { header: 'Balance', cell: (entry: EnrichedEntry) => formatCurrency(balanceOf(entry)) },
+          ]
+        : []),
+      ...(showPaidVia ? [{ header: 'Paid via', cell: (entry: EnrichedEntry) => <PaidVia entry={entry} /> }] : []),
+      {
+        header: 'Actions',
+        mobile: 'footer',
+        cell: (entry) =>
+          cardActions(rowActionsFor(entry), isUpdating),
+      },
+    ];
 
     return (
-      // No title or strip of its own: the card above names the list and holds its filters and actions.
-      <TableCard>
-          {/* Tight rows, one line each: the app's compact table density, whatever the Table rows setting. */}
-          <Table className="[--table-cell-py:0.375rem] [--table-head-h:2.25rem]">
+      <>
+        {isMobile && (
+          <DataList
+            rows={data}
+            columns={cardColumns}
+            cardsOnly
+            rowClassName={(entry) => (showCheckbox && selectedIds.has(entry.id) ? 'border-emerald-300 bg-emerald-50' : undefined)}
+            empty={<p className="rounded-xl border border-dashed bg-card p-8 text-center text-sm text-muted-foreground sm:hidden">{emptyText}</p>}
+          />
+        )}
+        {/* No title or strip of its own: the card above names the list and holds its filters and actions. */}
+        <TableCard className="hidden sm:block">
+          <Table className={QUEUE_TABLE}>
             <TableHeader>
               <TableRow>
                 {/* Checkbox column */}
                 {showCheckbox && (
-                  <TableHead className="w-[50px]">
+                  <TableHead className="w-9">
                     <Checkbox
-                      disabled={!canBulkAction}
-                      checked={allHereSelected ? true : someHereSelected ? 'indeterminate' : false}
-                      onCheckedChange={handleSelectAll}
+                      aria-label={allTicked ? 'Untick every row shown' : 'Tick every row shown'}
+                      disabled={selectableEntries.length === 0}
+                      checked={tickState}
+                      onCheckedChange={tickAll}
                     />
                   </TableHead>
                 )}
                 <TableHead>Reception No.</TableHead>
-                <TableHead>
-                  {isPaymentStep && tabKey === 'paid'
-                    ? 'Paid At'
-                    : tabKey === 'pending' && dynamicIndex === 0
-                      ? 'Date'
-                      : 'Received At'}
-                </TableHead>
-                {showAge && <TableHead>Waiting</TableHead>}
-                {showPaidVia && <TableHead>Paid via</TableHead>}
-                <TableHead>Project</TableHead>
                 <TableHead>Party Name</TableHead>
-                {showReceivedBy && <TableHead>Received By</TableHead>}
-                {showWith && <TableHead>With</TableHead>}
                 <TableHead className="text-right">Net Amount</TableHead>
                 {isPaymentStep && (
                   <>
@@ -1451,227 +1676,95 @@ function DynamicWorkflowStepContent() {
                     <TableHead className="text-right">Balance</TableHead>
                   </>
                 )}
-                {showRowActions && <TableHead className="text-right">Actions</TableHead>}
+                {stillHere && <TableHead>Waiting</TableHead>}
+                {showDue && <TableHead>Due</TableHead>}
+                {showPaidVia && <TableHead>Paid via</TableHead>}
+                {/* How long it has waited says it on the tabs of what is still here; its date goes last there. */}
+                {!stillHere && <TableHead>{dateHeader}</TableHead>}
+                <TableHead>Department</TableHead>
+                <TableHead>Project</TableHead>
+                {showWith && <TableHead>With</TableHead>}
+                {stillHere && <TableHead>{dateHeader}</TableHead>}
+                {showReceivedBy && <TableHead>Received By</TableHead>}
+                {showRowActions && <TableHead className={PINNED_HEAD}>Actions</TableHead>}
               </TableRow>
             </TableHeader>
 
             <TableBody>
-              {isLoading ? (
-                Array.from({ length: 3 }).map((_, i) => (
-                  <TableRow key={i}>
-                    <TableCell colSpan={columnCount}>
-                      <Skeleton className="h-8" />
-                    </TableCell>
-                  </TableRow>
-                ))
-              ) : data.length > 0 ? (
+              {data.length > 0 ? (
                 data.map((entry) => (
-                  <TableRow key={entry.id} className={selectedIds.has(entry.id) ? SELECTED_ROW : STRIPED_ROW}>
+                  <TableRow
+                    key={entry.id}
+                    className={cn('cursor-pointer', showCheckbox && selectedIds.has(entry.id) ? QUEUE_ROW_PICKED : QUEUE_ROW)}
+                    onClick={() => setViewing(entry)}
+                  >
                     {/* Checkbox cell */}
-                    {showCheckbox && (
-                      <TableCell>
-                        <Checkbox
-                          disabled={!canBulkAction}
-                          checked={selectedIds.has(entry.id)}
-                          onCheckedChange={(checked) => {
-                            const next = new Set(selectedIds);
-                            if (checked === true) next.add(entry.id);
-                            else next.delete(entry.id);
-                            setSelectedIds(next);
-                          }}
-                        />
+                    {showCheckbox && <TableCell onClick={stopRowOpen}>{tickBox(entry)}</TableCell>}
+                    <TableCell className="whitespace-nowrap">
+                      <OpenRequisitionButton receptionNo={entry.receptionNo} onOpen={() => setViewing(entry)} />
+                    </TableCell>
+                    <QueueTextCell column="party" text={entry.partyName} />
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">{formatCurrency(entry.netAmount)}</TableCell>
+                    {isPaymentStep && (
+                      <>
+                        {/* Paid through Bank Balance vouchers (paidAmount), or marked Paid here in full. */}
+                        <TableCell className="whitespace-nowrap text-right tabular-nums">{paidOf(entry) ? formatCurrency(paidOf(entry)) : '—'}</TableCell>
+                        <TableCell className="whitespace-nowrap text-right tabular-nums">
+                          {entry.status === 'Partially Paid' && <span className="mr-1.5 text-[11px] text-sky-700">Part paid</span>}
+                          {formatCurrency(balanceOf(entry))}
+                        </TableCell>
+                      </>
+                    )}
+                    {stillHere && (
+                      <TableCell className={cn('whitespace-nowrap tabular-nums', isLongWait(entry) && 'font-medium text-red-600')}>
+                        {waitingText(entry)}
                       </TableCell>
                     )}
-                    <TableCell className="whitespace-nowrap font-medium">{entry.receptionNo}</TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {isPaymentStep && tabKey === 'paid'
-                        ? entry.paidAtText || 'N/A'
-                        : tabKey === 'pending' && dynamicIndex === 0
-                          ? entry.dateText
-                          : entry.receivedAtText ?? '—'}
-                    </TableCell>
-                    {showAge && (
-                      <TableCell
-                        className={cn('whitespace-nowrap tabular-nums', (entry.ageDays ?? 0) > OVERDUE_DAYS && 'font-medium text-red-600')}
-                      >
-                        {entry.ageDays === null ? '—' : `${entry.ageDays} d`}
+                    {showDue && (
+                      <TableCell>
+                        <DueText deadline={deadlineOf(entry.since)} now={now} short />
                       </TableCell>
                     )}
                     {showPaidVia && (
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="whitespace-nowrap" onClick={stopRowOpen}>
                         <PaidVia entry={entry} />
                       </TableCell>
                     )}
-                    <TableCell>
-                      <span className="block max-w-[220px] truncate" title={entry.projectName}>
-                        {entry.projectName}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <span className="block max-w-[240px] truncate" title={entry.partyName}>
-                        {entry.partyName}
-                      </span>
-                    </TableCell>
-                    {showReceivedBy && <TableCell className="whitespace-nowrap">{entry.receivedByName || 'N/A'}</TableCell>}
+                    {!stillHere && dateCell(entry)}
+                    <QueueTextCell column="department" text={entry.departmentName} />
+                    <QueueTextCell column="project" text={entry.projectName} />
                     {showWith && (
-                      <TableCell className="whitespace-nowrap">
-                        <span className="flex items-center gap-1.5">
-                          <span
-                            className={cn('block max-w-[160px] truncate', entry.assignedToMe ? 'font-medium text-violet-700' : !entry.assignedNames && 'text-muted-foreground')}
-                            title={entry.assignedNames || undefined}
-                          >
-                            {entry.assignedToMe ? 'You' : entry.assignedNames || '—'}
-                          </span>
-                          {canHandOverEntry(entry) && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6"
-                              title="Hand over to someone else"
-                              aria-label={`Hand over ${entry.receptionNo}`}
-                              onClick={() => setHandOverEntries([entry])}
-                            >
-                              <ArrowRightLeft className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
-                        </span>
+                      <TableCell
+                        className={cn('whitespace-nowrap', entry.assignedToMe ? 'font-medium text-violet-700' : !entry.assignedNames && 'text-muted-foreground')}
+                        title={entry.assignedNames || undefined}
+                      >
+                        {entry.assignedShort || '—'}
                       </TableCell>
                     )}
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">{formatCurrency(entry.netAmount)}</TableCell>
-                    {isPaymentStep && (() => {
-                      // Paid through Bank Balance vouchers (paidAmount), or marked Paid here in full.
-                      const paid = paidOf(entry);
-                      const balance = balanceOf(entry);
-                      return (
-                        <>
-                          <TableCell className="whitespace-nowrap text-right tabular-nums">{paid ? formatCurrency(paid) : '—'}</TableCell>
-                          <TableCell className="whitespace-nowrap text-right tabular-nums">
-                            {entry.status === 'Partially Paid' && <span className="mr-1.5 text-[11px] text-sky-700">Part paid</span>}
-                            {formatCurrency(balance)}
-                          </TableCell>
-                        </>
-                      );
-                    })()}
+                    {stillHere && dateCell(entry)}
+                    {showReceivedBy && <TableCell className="whitespace-nowrap">{entry.receivedByName || 'Not recorded'}</TableCell>}
 
-                    {/* Row-level actions */}
+                    {/* Verification's own work keeps its word; the rest are icons, always in view at the right edge. */}
                     {showRowActions && (
-                      <TableCell className="text-right">
-                        {renderRowActions(entry, tabKey)}
+                      <TableCell className={PINNED_CELL} onClick={stopRowOpen}>
+                        <RowActions
+                          actions={rowActionsFor(entry)}
+                          receptionNo={entry.receptionNo}
+                          inline={isVerificationStep && (canVerifyEntry(entry) || canReverifyEntry(entry)) ? 1 : 0}
+                          disabled={isUpdating}
+                        />
                       </TableCell>
                     )}
                   </TableRow>
                 ))
               ) : (
-                <TableEmpty colSpan={columnCount}>No entries found.</TableEmpty>
+                <TableEmpty colSpan={columnCount}>{emptyText}</TableEmpty>
               )}
             </TableBody>
           </Table>
-      </TableCard>
+        </TableCard>
+      </>
     );
-  };
-
-  /* ──────────── 7 ─ row actions renderer ──────────── */
-
-  const renderRowActions = (entry: EnrichedEntry, tabKey: string) => {
-    // GST & TDS Verification step
-    if (dynamicIndex === 1) {
-      if (tabKey === 'pending' || tabKey === 'needs-review') {
-        // Only where the stage verifies (its Verify ticked in Workflow Configuration).
-        if (!ticked('Verify', 'Verified')) return null;
-        return (
-          <Button size="sm" className="h-7" onClick={() => handleOpenVerifyDialog(entry)} disabled={!canVerify}>
-            {tabKey === 'pending' ? 'Verify' : 'Review & Verify'}
-          </Button>
-        );
-      }
-      // Verified tab: re-verify and return dropdown
-      return (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-7 w-7">
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {canReverify && (
-              <DropdownMenuItem onSelect={() => handleOpenVerifyDialog(entry)}>Re-verify</DropdownMenuItem>
-            )}
-            {canReturnToPending && (
-              <DropdownMenuItem onSelect={() => handleReturnToPending(entry)} className="text-destructive">
-                <RotateCcw className="mr-2 h-4 w-4" /> {returnLabel}
-              </DropdownMenuItem>
-            )}
-            {canCancel && (
-              <DropdownMenuItem
-                onSelect={() => void moveRequisitions([entry], 'Cancelled', { refusePaid: true, expenseLink: 'release' })}
-                className="text-destructive"
-              >
-                <XCircle className="mr-2 h-4 w-4" /> {cancelLabel}
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      );
-    }
-
-    // Receiving at Finance: Revise on the pending tab; return and cancel on the received and cancelled tabs.
-    if (dynamicIndex === 0) {
-      const offerRevise = tabKey === 'pending' && canReviseBack;
-      const offerReturn = tabKey !== 'pending' && canReturnToPending;
-      const offerCancel = tabKey === 'received' && canCancel;
-      if (!offerRevise && !offerReturn && !offerCancel) return null;
-      return (
-        <AlertDialog>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-7 w-7">
-                <MoreHorizontal className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {offerRevise && (
-                <DropdownMenuItem onSelect={() => setRevising(entry)}>
-                  <RotateCcw className="mr-2 h-4 w-4" /> {reviseLabel}
-                </DropdownMenuItem>
-              )}
-              {offerReturn && (
-                <DropdownMenuItem
-                  onSelect={() => handleReturnToFinance(entry)}
-                >
-                  <RotateCcw className="mr-2 h-4 w-4" /> {returnLabel === 'Revise' ? 'Revise' : 'Return'}
-                </DropdownMenuItem>
-              )}
-              {offerCancel && (
-                <AlertDialogTrigger asChild>
-                  <DropdownMenuItem className="text-destructive">
-                    <XCircle className="mr-2 h-4 w-4" /> {cancelLabel}
-                  </DropdownMenuItem>
-                </AlertDialogTrigger>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-              <AlertDialogDescription>
-                This will mark the entry as <b>Cancelled</b> and release its expense request so it can be
-                received again. You can move it back to Pending later, unless that request has been
-                received again by then.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Close</AlertDialogCancel>
-              <AlertDialogAction onClick={() => handleCancel(entry)}>
-                Confirm
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      );
-    }
-
-    return null;
   };
 
   /* ══════════════════════════════════════════════════════════════
@@ -1680,7 +1773,8 @@ function DynamicWorkflowStepContent() {
 
   // A Verification step: its own page, worked by its assignees (src/components/daily-requisition/workflow-flow.tsx).
   if (!workflowLoading && !isAuthLoading && verificationIndex !== null) {
-    return <VerificationStepView steps={workflowSteps} index={verificationIndex} />;
+    // A link with another `?q=` starts it afresh on that search.
+    return <VerificationStepView key={`${stepSlug}|${urlQuery}`} steps={workflowSteps} index={verificationIndex} initialSearch={urlQuery} />;
   }
 
   // Loading skeleton
@@ -1768,38 +1862,43 @@ function DynamicWorkflowStepContent() {
   const markPaidLeftOut = selectedEntries.filter(
     (entry) => entry.status === 'Partially Paid' || (entry.status === 'Received for Payment' && !isManuallyPayable(entry)),
   ).length;
-  const cancelAmount = selectedEntries.reduce((sum, entry) => sum + (Number(entry.netAmount) || 0), 0);
 
   // The header's figures read the stage's own queue — its first tab — in the chosen FY, whatever
   // the search and filters show.
   const queueTab = stepConfig.tabs[0];
   const queue = scoped.filter((entry) => queueTab?.statuses.includes(entry.status));
   const waits = queue.map((entry) => entry.ageDays).filter((days): days is number => days !== null);
-  const overdueCount = waits.filter((days) => days > OVERDUE_DAYS).length;
-  const agingCount = waits.filter((days) => days > 7 && days <= OVERDUE_DAYS).length;
-  const freshCount = waits.length - overdueCount - agingCount;
+  // Overdue is past the step's own turnaround, in working hours; by days waited where it sets none,
+  // or while the working hours have not been read.
+  const deadlines = queue.map((entry) => deadlineOf(entry.since)).filter((deadline): deadline is Date => deadline !== null);
+  const byDeadline = deadlines.length > 0;
+  const overdueCount = byDeadline ? deadlines.filter((deadline) => deadline < now).length : waits.filter((days) => days > OVERDUE_DAYS).length;
+  const agingCount = byDeadline
+    ? deadlines.filter((deadline) => deadline >= now && deadline.getTime() - now.getTime() <= DAY_MS).length
+    : waits.filter((days) => days > 7 && days <= OVERDUE_DAYS).length;
+  const freshCount = (byDeadline ? deadlines.length : waits.length) - overdueCount - agingCount;
   const overduePct = queue.length ? Math.round((overdueCount / queue.length) * 100) : 0;
+  const ringTitle = byDeadline
+    ? `Waiting in ${queueTab?.label ?? 'the queue'}: ${freshCount} in time · ${agingCount} due within a day · ${overdueCount} past the step's ${tatHours} working ${tatHours === 1 ? 'hour' : 'hours'}`
+    : `Waiting in ${queueTab?.label ?? 'the queue'}: ${freshCount} up to 7 days · ${agingCount} for 8–${OVERDUE_DAYS} days · ${overdueCount} for more than ${OVERDUE_DAYS} days`;
   const avgWait = waits.length ? Math.round(waits.reduce((sum, days) => sum + days, 0) / waits.length) : null;
   const largestWaiting = queue.reduce((max, entry) => Math.max(max, dynamicIndex === 2 ? balanceOf(entry) : Number(entry.netAmount) || 0), 0);
   const doneTodayCount = scoped.filter((entry) => entry.doneToday).length;
 
   // What "More filters" holds, as removable chips under the toolbar, so nothing filters the list unseen.
   const moreChips = [
-    ...(departmentFilter
-      ? [{ key: 'department', label: 'Department', value: lookups?.departments.get(departmentFilter) || departmentFilter, onRemove: () => setDepartmentFilter('') }]
-      : []),
+    ...(timed && ageFilter !== null ? [{ key: 'age', label: 'Waiting', value: `More than ${ageFilter} days`, onRemove: () => setAgeFilter(null) }] : []),
     ...(dateFrom ? [{ key: 'from', label: 'Date from', value: format(new Date(`${dateFrom}T00:00`), 'dd MMM yyyy'), onRemove: () => setDateFrom('') }] : []),
     ...(dateTo ? [{ key: 'to', label: 'Date to', value: format(new Date(`${dateTo}T00:00`), 'dd MMM yyyy'), onRemove: () => setDateTo('') }] : []),
     ...(minAmount ? [{ key: 'min', label: 'Net ≥', value: formatCurrency(Number(minAmount) || 0), onRemove: () => setMinAmount('') }] : []),
     ...(maxAmount ? [{ key: 'max', label: 'Net ≤', value: formatCurrency(Number(maxAmount) || 0), onRemove: () => setMaxAmount('') }] : []),
   ];
-  const activeFilterCount =
-    [fyFilter !== 'all', projectFilter, ageFilter !== null, searchTerm.trim(), assignedFilter].filter(Boolean).length + moreChips.length;
   const clearFilters = () => {
     setSearchTerm('');
     setFyFilter('all');
     setProjectFilter('');
     setAgeFilter(null);
+    setDueFilter('');
     setDepartmentFilter('');
     setDateFrom('');
     setDateTo('');
@@ -1807,6 +1906,14 @@ function DynamicWorkflowStepContent() {
     setMaxAmount('');
     setAssignedFilter('');
   };
+
+  const askMany = (asking?.entries.length ?? 0) > 1;
+  const askTitle = !asking
+    ? ''
+    : askMany
+      ? `${cancelLabel} ${asking.entries.length} requisitions (${formatCurrency(asking.entries.reduce((sum, entry) => sum + (Number(entry.netAmount) || 0), 0))})?`
+      : `${asking.kind === 'cancel' ? cancelLabel : asking.kind === 'reopen' ? 'Return to Pending' : returnLabel} ${asking.entries[0].receptionNo || 'this requisition'}?`;
+  const viewed = viewing ? (entries.find((entry) => entry.id === viewing.id) ?? viewing) : null;
 
   /** The open tab's list, as shown — search and filters applied — to Excel. */
   const exportList = async () => {
@@ -1823,6 +1930,7 @@ function DynamicWorkflowStepContent() {
         { header: 'Request No', key: 'depNo', width: 16 },
         { header: 'Date', key: 'date', width: 14 },
         { header: 'Waiting (days)', key: 'age', width: 14 },
+        ...(timed ? [{ header: 'Due', key: 'due', width: 20 }] : []),
         { header: 'Project', key: 'project', width: 30 },
         { header: 'Department', key: 'department', width: 22 },
         { header: 'Party', key: 'party', width: 30 },
@@ -1835,12 +1943,14 @@ function DynamicWorkflowStepContent() {
             ]
           : []),
       ];
-      visibleEntries.forEach((entry) =>
+      visibleEntries.forEach((entry) => {
+        const due = deadlineOf(entry.since);
         ws.addRow({
           receptionNo: entry.receptionNo || '',
           depNo: entry.depNo || '',
           date: entry.dateText,
           age: entry.ageDays ?? '',
+          due: due ? format(due, 'dd MMM yyyy, HH:mm') : '',
           project: entry.projectName,
           department: entry.departmentName,
           party: entry.partyName || '',
@@ -1848,8 +1958,8 @@ function DynamicWorkflowStepContent() {
           net: Number(entry.netAmount) || 0,
           paid: paidOf(entry),
           balance: balanceOf(entry),
-        }),
-      );
+        });
+      });
       const buffer = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
@@ -1891,7 +2001,7 @@ function DynamicWorkflowStepContent() {
                     {/* A row of its own on a phone, where the header's actions otherwise share one. */}
                     <div
                       className="flex min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-1.5 shadow-sm max-sm:!min-w-full"
-                      title={`Waiting in ${queueTab?.label ?? 'the queue'}: ${freshCount} up to 7 days · ${agingCount} for 8–${OVERDUE_DAYS} days · ${overdueCount} for more than ${OVERDUE_DAYS} days`}
+                      title={ringTitle}
                     >
                       <WaitRing fresh={freshCount} aging={agingCount} overdue={overdueCount} />
                       <div className="min-w-0 leading-tight">
@@ -1900,7 +2010,9 @@ function DynamicWorkflowStepContent() {
                             <p className="text-sm font-semibold text-foreground">{overduePct}% overdue</p>
                             <p className="mt-0.5 whitespace-nowrap text-xs text-muted-foreground">
                               <span className="font-semibold text-red-600">{overdueCount.toLocaleString('en-IN')}</span>{' '}
-                              {overdueCount === 1 ? 'entry' : 'entries'} waiting &gt;{OVERDUE_DAYS} days
+                              {byDeadline
+                                ? `of ${queue.length.toLocaleString('en-IN')} past due`
+                                : `${overdueCount === 1 ? 'entry' : 'entries'} waiting >${OVERDUE_DAYS} days`}
                             </p>
                           </>
                         ) : (
@@ -1936,7 +2048,7 @@ function DynamicWorkflowStepContent() {
                     aria-pressed={job === dynamicIndex}
                     onClick={() => {
                       if (job === dynamicIndex) return;
-                      setDynamicIndex(job);
+                      setChosenJob({ link: linkKey, job });
                       setActiveTab('');
                       setSelectedIds(new Set());
                     }}
@@ -1949,7 +2061,7 @@ function DynamicWorkflowStepContent() {
 
             {/* The tabs and today's figures, as one row of cells across the card: the tabs a little
                 wider, for their amounts. On narrower screens the figures take a row of their own. */}
-            <div className="grid gap-px border-y bg-border lg:grid-cols-[3fr_2fr]">
+            <div className="grid grid-cols-1 gap-px border-y bg-border lg:grid-cols-[3fr_2fr]">
               <TabsList
                 indicator={false}
                 className={dailyQueueTabListClass}
@@ -1994,8 +2106,8 @@ function DynamicWorkflowStepContent() {
               </dl>
             </div>
 
-            {/* Bill Tracking's filter toolbar, as on the Bill Register: search, FY, project and age
-                inline; department, dates and amount behind More filters, as chips once set. On a
+            {/* Bill Tracking's filter toolbar, as on the Bill Register: search, FY, project, department
+                and when it is due inline; dates and amount behind More filters, as chips once set. On a
                 phone the dropdowns fold behind "Filters". */}
             <div className="bg-muted/40 px-4 py-2.5 sm:px-5">
               <BtToolbar
@@ -2008,8 +2120,8 @@ function DynamicWorkflowStepContent() {
                   type="search"
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="Search reception, request no., project, party"
-                  aria-label="Search reception, request no., project, party"
+                  placeholder="Search number, project, department, party"
+                  aria-label="Search number, project, department, party"
                   aria-keyshortcuts="/"
                   className="h-9 w-full rounded-md border border-input bg-white pl-8 pr-9 text-sm shadow-sm outline-none transition placeholder:text-muted-foreground focus-visible:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-500/20 [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -2046,12 +2158,33 @@ function DynamicWorkflowStepContent() {
                       allLabel="All projects"
                     />
                     <ToolbarSelect
-                      label="Age"
-                      value={ageFilter === null ? '' : String(ageFilter)}
-                      onChange={(value) => setAgeFilter(value ? Number(value) : null)}
-                      options={AGE_OPTIONS.map((days) => ({ value: String(days), label: `More than ${days} days` }))}
-                      allLabel="Any age"
+                      label="Department"
+                      value={departmentFilter}
+                      onChange={setDepartmentFilter}
+                      options={departmentOptions.map(([value, label]) => ({ value, label }))}
+                      allLabel="All departments"
                     />
+                    {/* By the step's own turnaround where it has one; by days waited where it has none. */}
+                    {timed ? (
+                      <ToolbarSelect
+                        label="Due"
+                        value={dueFilter}
+                        onChange={setDueFilter}
+                        options={[
+                          { value: 'overdue', label: 'Overdue' },
+                          { value: 'in-time', label: 'Still in time' },
+                        ]}
+                        allLabel="Any"
+                      />
+                    ) : (
+                      <ToolbarSelect
+                        label="Age"
+                        value={ageFilter === null ? '' : String(ageFilter)}
+                        onChange={(value) => setAgeFilter(value ? Number(value) : null)}
+                        options={AGE_OPTIONS.map((days) => ({ value: String(days), label: `More than ${days} days` }))}
+                        allLabel="Any age"
+                      />
+                    )}
                     {handOverOn ? (
                       <ToolbarSelect
                         label="With"
@@ -2148,8 +2281,8 @@ function DynamicWorkflowStepContent() {
           path={{ done: 'Received', current: 'Verify', next: ['Send for payment', 'Payment'] }}
           // Not verified yet: it can go back to Finance's Pending list from here.
           sendBack={
-            selectedEntry && selectedEntry.status === 'Received' && canReturnToPending
-              ? { label: returnLabel, onClick: () => handleReturnToPending(selectedEntry) }
+            selectedEntry && selectedEntry.status === 'Received' && canReturnEntry(selectedEntry)
+              ? { label: returnLabel, onClick: () => ask('return', [selectedEntry]) }
               : undefined
           }
         />
@@ -2161,7 +2294,8 @@ function DynamicWorkflowStepContent() {
           steps={workflowSteps}
           index={stepIndex}
           entries={handOverEntries}
-          canHandOverAny={canHandOverAll}
+          // Each was checked before it could be picked; the dialog re-checks those that are only with this person.
+          canHandOverAny={Boolean(handOverEntries?.some(canHandOverAny))}
           onClose={() => {
             setHandOverEntries(null);
             setSelectedIds(new Set());
@@ -2177,16 +2311,18 @@ function DynamicWorkflowStepContent() {
             <SheetDescription>Applied to the list, the tab figures, the selection and any export.</SheetDescription>
           </SheetHeader>
           <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-            <fieldset className="space-y-3">
-              <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Who</legend>
-              <DrawerSelect
-                label="Department"
-                value={departmentFilter}
-                onChange={setDepartmentFilter}
-                options={departmentOptions.map(([value, label]) => ({ value, label }))}
-                placeholder="All departments"
-              />
-            </fieldset>
+            {timed && (
+              <fieldset className="space-y-3">
+                <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Waiting</legend>
+                <DrawerSelect
+                  label="Waiting for"
+                  value={ageFilter === null ? '' : String(ageFilter)}
+                  onChange={(value) => setAgeFilter(value ? Number(value) : null)}
+                  options={AGE_OPTIONS.map((days) => ({ value: String(days), label: `More than ${days} days` }))}
+                  placeholder="Any length of time"
+                />
+              </fieldset>
+            )}
             <fieldset className="space-y-3">
               <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Requisition date</legend>
               <div className="grid grid-cols-2 gap-3">
@@ -2211,32 +2347,78 @@ function DynamicWorkflowStepContent() {
         </SheetContent>
       </Sheet>
 
-      {/* Cancel the selected pending entries (Receiving at Finance): confirmed first, since it frees their requests */}
-      {dynamicIndex === 0 && (
-        <AlertDialog open={isCancelOpen} onOpenChange={setIsCancelOpen}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                Cancel {selectedEntries.length} {selectedEntries.length === 1 ? 'requisition' : 'requisitions'} ({formatCurrency(cancelAmount)})?
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                They are marked <b>Cancelled</b> and their expense requests are released, so they can be received again.
-                You can return them to Pending later from the Cancelled tab, unless a request has been received again by
-                then.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Keep them</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={handleCancelSelected}
-                disabled={selectedEntries.length === 0 || isUpdating}
-                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              >
-                Cancel {selectedEntries.length}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+      {/* Cancel or return, one or many: asked first, with the reason that goes with it. */}
+      <AlertDialog
+        open={asking !== null}
+        onOpenChange={(open) => {
+          if (!open && !isUpdating) closeAsking();
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{askTitle}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {asking?.kind === 'cancel'
+                ? `${askMany ? 'They are marked Cancelled and their expense requests are' : 'It is marked Cancelled and its expense request is'} released, to be received again. Return to Pending on the Cancelled tab undoes this, unless a request has been received again by then.`
+                : asking?.kind === 'reopen'
+                  ? 'It goes back to Pending and takes its expense request back, unless that has been received again since.'
+                  : asking && returnsTo(asking.entries[0]) === 'Received'
+                    ? 'It goes back to be verified again. When it was received and its GST and TDS figures stay on it.'
+                    : 'It goes back to Pending at Finance, as not received yet.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="ask-reason">
+              {asking?.kind === 'cancel' ? 'Why' : asking?.kind === 'reopen' ? 'Why (optional)' : 'What needs fixing'}
+            </Label>
+            <Textarea
+              id="ask-reason"
+              rows={2}
+              value={askReason}
+              onChange={(e) => setAskReason(e.target.value)}
+              placeholder="Kept in its history"
+              className="resize-none"
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isUpdating}>Close</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isUpdating || (asking?.kind !== 'reopen' && !askReason.trim())}
+              className={asking?.kind === 'cancel' ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90' : undefined}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmAsking();
+              }}
+            >
+              {isUpdating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+              {asking?.kind === 'cancel' ? `${cancelLabel}${askMany ? ` ${asking.entries.length}` : ' requisition'}` : asking?.kind === 'reopen' ? 'Return to Pending' : returnLabel}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* The whole requisition: its bill, papers, payments, history and where it is. */}
+      {viewing && (
+        <ViewDailyRequisitionDialog
+          isOpen
+          onOpenChange={(open) => !open && setViewing(null)}
+          // The live copy while the stage lists it; the one clicked once it has moved on.
+          entry={viewed}
+          projects={[...(lookups?.projects ?? new Map<string, string>())].map(([id, projectName]) => ({ id, projectName }) as Project)}
+          departments={[...(lookups?.departments ?? new Map<string, string>())].map(([id, name]) => ({ id, name }) as Department)}
+          // The list is live: whatever the dialog changes arrives through the listener.
+          onActionComplete={() => undefined}
+          stepActions={
+            viewed
+              ? {
+                  ...(dynamicIndex === 1 && viewed.status !== 'Verified' && canVerifyEntry(viewed)
+                    ? { gstVerify: { label: viewed.status === 'Received' ? 'Verify' : 'Review & Verify', onClick: () => handleOpenVerifyDialog(viewed) } }
+                    : {}),
+                  ...(canHandOverEntry(viewed) ? { handOver: { label: 'Hand over', onClick: () => setHandOverEntries([viewed]) } } : {}),
+                }
+              : undefined
+          }
+        />
       )}
 
       {/* Manual Mark as Paid (payment step): no bank entry is made, so it is confirmed first */}

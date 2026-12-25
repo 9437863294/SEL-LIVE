@@ -289,6 +289,33 @@ export const DR_BACKDATE_PRESETS: ReadonlyArray<{ days: number; label: string }>
 
 export const MAX_WINDOW_DAYS = 3650;
 
+/**
+ * The notices a payment sends on its way from request to bank (src/lib/payment-notices.ts), each
+ * switched on or off in Data Control. `to` is who hears of it, for the settings page.
+ */
+export const DR_NOTICE_REGISTRY = [
+  { key: 'received', label: 'Received', to: 'The requester', hint: 'Their request was received in Daily Requisition.' },
+  { key: 'step-arrival', label: 'Waiting at your step', to: 'The people of the step', hint: 'A requisition arrived at a step that names them.' },
+  { key: 'sent-back', label: 'Sent back', to: 'The requester', hint: 'Their request was sent back to an earlier step, with the note given.' },
+  { key: 'rejected', label: 'Rejected', to: 'The requester', hint: 'Their request was rejected at an approval step, with the note given.' },
+  { key: 'cancelled', label: 'Cancelled', to: 'The requester', hint: 'Finance cancelled the requisition; the request can be received again.' },
+  { key: 'part-paid', label: 'Part paid', to: 'The requester', hint: 'A voucher paid part of what is due.' },
+  { key: 'paid', label: 'Paid', to: 'The requester', hint: 'A voucher paid all that was due, with its number and date.' },
+  { key: 'voucher-cancelled', label: 'Voucher cancelled', to: 'The requester', hint: 'The payment voucher was cancelled, so the amount is due again.' },
+  { key: 'bounced', label: 'Cheque bounced', to: 'The requester and finance', hint: 'The cheque came back unpaid, so the amount is due again.' },
+] as const;
+
+export type DRNoticeKey = (typeof DR_NOTICE_REGISTRY)[number]['key'];
+
+/** What the Entry Sheet does when an amount is changed after GST & TDS were verified on it. */
+export type DRNetChangeRule = 'allow' | 'warn' | 'review';
+
+export const DR_NET_CHANGE_RULES: ReadonlyArray<{ value: DRNetChangeRule; label: string; hint: string }> = [
+  { value: 'allow', label: 'Allow', hint: 'The new amount is saved and nothing is said.' },
+  { value: 'warn', label: 'Warn', hint: 'The person is told the figures were already verified, and may go on.' },
+  { value: 'review', label: 'Back to review', hint: 'The new amount is saved and the requisition goes back to GST & TDS Verification.' },
+];
+
 export interface DRDataControl {
   dateControl: DRDateControl;
   /** Whether an entry can still be edited once its status has moved past Pending. */
@@ -312,6 +339,10 @@ export interface DRDataControl {
   defaultDateRange: DRDatePreset;
   /** Whether an import skips rows repeating an entry already recorded (by content). */
   importDuplicateDetection: boolean;
+  /** What happens when gross or net is changed after GST & TDS were verified (`netChangeCheck`). */
+  netChangeAfterVerified: DRNetChangeRule;
+  /** Which payment notices are sent (src/lib/payment-notices.ts). */
+  notices: Record<DRNoticeKey, boolean>;
 }
 
 /* ── the whole document ──────────────────────────────────────────────────── */
@@ -347,6 +378,9 @@ export const defaultFieldSettings = (): Record<DRFieldKey, DRFieldSetting> => {
 export const defaultColumnSettings = (): DRColumnSetting[] =>
   DR_COLUMN_REGISTRY.map((column) => ({ key: column.key, visible: true }));
 
+const everyNotice = (on: boolean): Record<DRNoticeKey, boolean> =>
+  Object.fromEntries(DR_NOTICE_REGISTRY.map((notice) => [notice.key, on])) as Record<DRNoticeKey, boolean>;
+
 export const DEFAULT_DATA_CONTROL: DRDataControl = {
   dateControl: { enabled: false, backdateDays: 7, futureDays: 0, applyToImport: true },
   allowEditAfterReceived: true,
@@ -358,11 +392,14 @@ export const DEFAULT_DATA_CONTROL: DRDataControl = {
   highValueThreshold: 0,
   defaultDateRange: 'all',
   importDuplicateDetection: true,
+  netChangeAfterVerified: 'warn',
+  notices: everyNotice(true),
 };
 
 export const defaultDataControl = (): DRDataControl => ({
   ...DEFAULT_DATA_CONTROL,
   dateControl: { ...DEFAULT_DATA_CONTROL.dateControl },
+  notices: { ...DEFAULT_DATA_CONTROL.notices },
 });
 
 export const defaultDailyRequisitionSettings = (): DailyRequisitionSettings => ({
@@ -453,6 +490,7 @@ export function resolveDataControl(stored: unknown): DRDataControl {
   const date = isRecord(saved.dateControl) ? saved.dateControl : {};
   const d = DEFAULT_DATA_CONTROL;
   const presets = DR_DATE_PRESETS.map((preset) => preset.value) as string[];
+  const notices = isRecord(saved.notices) ? saved.notices : {};
   return {
     dateControl: {
       enabled: date.enabled === true,
@@ -473,6 +511,13 @@ export function resolveDataControl(stored: unknown): DRDataControl {
       ? (saved.defaultDateRange as DRDatePreset)
       : d.defaultDateRange,
     importDuplicateDetection: bool(saved.importDuplicateDetection, d.importDuplicateDetection),
+    netChangeAfterVerified: DR_NET_CHANGE_RULES.some((rule) => rule.value === saved.netChangeAfterVerified)
+      ? (saved.netChangeAfterVerified as DRNetChangeRule)
+      : d.netChangeAfterVerified,
+    // A notice added in a later release starts at its default rather than switched off.
+    notices: Object.fromEntries(
+      DR_NOTICE_REGISTRY.map((notice) => [notice.key, bool(notices[notice.key], d.notices[notice.key])]),
+    ) as Record<DRNoticeKey, boolean>,
   };
 }
 
@@ -516,7 +561,7 @@ export function toStoredSettings(settings: DailyRequisitionSettings): {
       DR_FIELD_KEYS.map((key) => [key, { visible: clean.fields[key].visible, required: clean.fields[key].required, label: clean.fields[key].label }]),
     ),
     columns: clean.columns.map((column) => ({ key: column.key, visible: column.visible })),
-    data: { ...clean.data, dateControl: { ...clean.data.dateControl } },
+    data: { ...clean.data, dateControl: { ...clean.data.dateControl }, notices: { ...clean.data.notices } },
   };
 }
 
@@ -727,6 +772,63 @@ export function receivedRuleBlock(
     : `This entry is ${current}. Entries cannot be deleted once ${stage} (Daily Requisition › Settings › Data Control).`;
 }
 
+/** What an edit of a requisition's amounts means for the GST & TDS already verified on them. */
+export interface DRNetChange {
+  /**
+   * `none`: nothing was verified yet, or no amount moved. `allow`: say nothing. `warn`: ask first
+   * with `message`. `review`: save it and move the requisition to `status`.
+   */
+  action: 'none' | DRNetChangeRule;
+  /** What to tell the person; '' for `none` and `allow`. */
+  message: string;
+  /** Only for `review`: the status that puts it back in front of GST & TDS Verification. */
+  status?: 'Needs Review';
+}
+
+/**
+ * Whether changing gross or net undoes a verification, and what Data Control says to do about it.
+ * The GST, TDS and retention on a verified requisition were worked out from its old amounts, so an
+ * edit leaves figures nobody has checked on their way to payment.
+ *
+ * Verified means past GST & TDS Verification, or verified ahead of it at an approval step
+ * (`verifiedAt` with the status still before it). The second has no later review to be sent back to
+ * without skipping steps, so Back to review only warns there. One already in review needs no telling,
+ * and a paid one is locked before this is asked.
+ *
+ * `review` changes the status as well as the amount. Firestore's rules let the Entry Sheet's
+ * Edit write amounts only, so the caller needs the right to verify, or a server route, to save it.
+ */
+export function netChangeCheck(
+  before: { status?: unknown; verifiedAt?: unknown; grossAmount?: unknown; netAmount?: unknown },
+  after: { grossAmount?: unknown; netAmount?: unknown },
+  data: Pick<DRDataControl, 'netChangeAfterVerified'>,
+): DRNetChange {
+  const none: DRNetChange = { action: 'none', message: '' };
+  const paise = (value: unknown) => Math.round((Number(value) || 0) * 100);
+  const moved = (['netAmount', 'grossAmount'] as const).filter(
+    (key) => after[key] !== undefined && paise(after[key]) !== paise(before[key]),
+  );
+  if (!moved.length) return none;
+
+  const status = typeof before.status === 'string' && before.status.trim() ? before.status.trim() : 'Pending';
+  const past = status === 'Verified' || status === 'Received for Payment';
+  const ahead = Boolean(before.verifiedAt) && (status === 'Pending' || status === 'Received');
+  if (!past && !ahead) return none;
+
+  const rule = data.netChangeAfterVerified;
+  if (rule === 'allow') return { action: 'allow', message: '' };
+  const rupees = (value: unknown) =>
+    `₹${(paise(value) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const what = moved
+    .map((key) => `${key === 'netAmount' ? 'net' : 'gross'} from ${rupees(before[key])} to ${rupees(after[key])}`)
+    .join(' and ');
+  const lead = `GST & TDS were already verified on the old figures. This changes the ${what}`;
+  if (rule === 'review' && past) {
+    return { action: 'review', status: 'Needs Review', message: `${lead}, so it goes back to GST & TDS Verification.` };
+  }
+  return { action: 'warn', message: `${lead}, and the GST, TDS and retention are not worked out again.` };
+}
+
 export interface DREntryValues {
   depNo?: string;
   /** `YYYY-MM-DD`, or blank. */
@@ -748,6 +850,8 @@ export interface DREntryCheckOptions {
   originalReceptionDate?: string;
   /** Edit only: fields the payment lock makes read-only — never enforced, since they cannot be fixed. */
   lockedKeys?: readonly DRFieldKey[];
+  /** GST known on the bill. Gross is its value before GST, so net may exceed gross by this much. */
+  gst?: number;
 }
 
 const blank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
@@ -786,8 +890,11 @@ export function validateEntryValues(
   if (!data.netMayExceedGross && gross.visible && !locked.has('netAmount') && !locked.has('grossAmount')) {
     const g = Number(values.grossAmount);
     const n = Number(values.netAmount);
-    if (!blank(values.netAmount) && Number.isFinite(g) && Number.isFinite(n) && n > (blank(values.grossAmount) ? 0 : g)) {
-      errors.netAmount = 'Net amount cannot be more than the gross amount.';
+    const gst = Math.max(0, Number(options.gst) || 0);
+    if (!blank(values.netAmount) && Number.isFinite(g) && Number.isFinite(n) && n > (blank(values.grossAmount) ? 0 : g) + gst + 0.005) {
+      errors.netAmount = gst
+        ? 'Net amount cannot be more than the gross amount and its GST.'
+        : 'Net amount cannot be more than the gross amount.';
     }
   }
 
@@ -876,6 +983,7 @@ export function validateDailyRequisitionSettings(settings: DailyRequisitionSetti
       warn('Verified entries can no longer be deleted from the Entry Sheet.');
     }
     if (data.importDuplicateDetection === false) warn('Imports will not skip rows repeating an entry already recorded.');
+    if (data.netChangeAfterVerified === 'allow') warn('Amounts can be changed after verification without anyone being told.');
   }
 
   return issues;
@@ -926,5 +1034,8 @@ export function flattenDataControl(data: DRDataControl): Flat {
     'High-value threshold': d.highValueThreshold,
     'Default date range': DR_DATE_PRESETS.find((preset) => preset.value === d.defaultDateRange)?.label ?? d.defaultDateRange,
     'Import duplicate detection': d.importDuplicateDetection,
+    'Amount changed after verification':
+      DR_NET_CHANGE_RULES.find((rule) => rule.value === d.netChangeAfterVerified)?.label ?? d.netChangeAfterVerified,
+    ...Object.fromEntries(DR_NOTICE_REGISTRY.map((notice) => [`Notice · ${notice.label}`, d.notices[notice.key]])),
   };
 }

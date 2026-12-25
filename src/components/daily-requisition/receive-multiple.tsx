@@ -9,13 +9,14 @@
  * the first reception number of the block and its highest the last.
  *
  * One transaction does everything — re-reads every ticked request (so none received meanwhile is
- * received twice), takes a contiguous block from the serial counter, creates the requisitions, links
- * each request to its reception number and writes each requisition's "created" log — so the receipt
- * lands whole or not at all.
+ * received twice, and none edited meanwhile is received at its old amount), takes a contiguous block
+ * from the serial counter, creates the requisitions from the requests as they stand, links each
+ * request to its reception number and writes each requisition's "created" log — so the receipt lands
+ * whole or not at all.
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { collection, doc, getDoc, runTransaction, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, runTransaction, Timestamp, where } from 'firebase/firestore';
 import { format } from 'date-fns';
 import { AlertCircle, CalendarIcon, Check, ListOrdered, Loader2, Search } from 'lucide-react';
 
@@ -31,8 +32,18 @@ import { useToast } from '@/hooks/use-toast';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { formatInr } from '@/lib/bank-balance-ledger';
 import { db } from '@/lib/firebase';
-import { MAX_RECEIVE_AT_ONCE, orderForReception, planReception } from '@/lib/daily-requisition-receive';
-import { holdForCreate } from '@/lib/daily-requisition-flow';
+import {
+  MAX_RECEIVE_AT_ONCE,
+  orderForReception,
+  planReception,
+  receiveProblem,
+  receivedFigures,
+  unlinkedEntries,
+  type ReceivableRequest,
+  type SheetEntry,
+} from '@/lib/daily-requisition-receive';
+import { arrivalNotices, holdForCreate, noticeRequisition } from '@/lib/daily-requisition-flow';
+import { sendPaymentNotices } from '@/lib/payment-notices';
 import { readDailyRequisitionWorkflowSteps } from '@/components/daily-requisition/nav';
 import {
   dateKey,
@@ -73,8 +84,28 @@ export function carriedBankDetails(request: { bankDetails?: unknown } | null | u
 }
 
 /** Gross is the request's taxable value and net what is payable, when GST & TDS were captured on it. */
-const grossOf = (req: ExpenseRequest) => Number(req.statutory?.taxableAmount ?? req.amount) || 0;
-const netOf = (req: ExpenseRequest) => Number(req.statutory?.netPayable ?? req.amount) || 0;
+const grossOf = (req: ExpenseRequest) => receivedFigures(req).grossAmount;
+const netOf = (req: ExpenseRequest) => receivedFigures(req).netAmount;
+
+const IN_QUERY_LIMIT = 30;
+
+/**
+ * Requisitions already on the sheet under these DEP Nos that no request is linked to, read now (not
+ * from the page's copy): DEP No → Reception No. Receiving one of these would pay the bill twice.
+ */
+export async function entriesAlreadyOnSheet(requestNos: readonly string[]): Promise<Map<string, string>> {
+  const numbers = [...new Set(requestNos.map((value) => String(value ?? '').trim()).filter(Boolean))];
+  const chunks: string[][] = [];
+  for (let index = 0; index < numbers.length; index += IN_QUERY_LIMIT) chunks.push(numbers.slice(index, index + IN_QUERY_LIMIT));
+  const [requests, entries] = await Promise.all([
+    Promise.all(chunks.map((chunk) => getDocs(query(collection(db, 'expenseRequests'), where('requestNo', 'in', chunk))))),
+    Promise.all(chunks.map((chunk) => getDocs(query(collection(db, 'dailyRequisitions'), where('depNo', 'in', chunk))))),
+  ]);
+  return unlinkedEntries(
+    requests.flatMap((snap) => snap.docs.map((d) => d.data() as ReceivableRequest)),
+    entries.flatMap((snap) => snap.docs.map((d) => d.data() as SheetEntry)),
+  );
+}
 
 const raisedOn = (value: string | undefined) => {
   if (!value) return '—';
@@ -83,7 +114,8 @@ const raisedOn = (value: string | undefined) => {
 };
 
 const BLOCKED = 'ReceiveBlocked';
-const blocked = (message: string) => Object.assign(new Error(message), { name: BLOCKED });
+/** `ids`: the requests in the way. They are unticked; the rest stay ticked, to save again. */
+const blocked = (message: string, ids: string[] = []) => Object.assign(new Error(message), { name: BLOCKED, ids });
 
 export function ReceiveMultiplePanel({
   requests,
@@ -153,7 +185,7 @@ export function ReceiveMultiplePanel({
           netAmount: String(netOf(req)),
         },
         settings,
-        { mode: 'add', attachmentCount: 0, window: noWindow },
+        { mode: 'add', attachmentCount: 0, window: noWindow, gst: req.statutory?.gstAmount },
       );
       delete errors.receptionDate;
       if (errors.attachments) errors.attachments = 'Attachments are required — receive this one on its own';
@@ -229,33 +261,54 @@ export function ReceiveMultiplePanel({
     try {
       // Verification steps before Finance: each starts at the first that names someone for it.
       const workflowSteps = await readDailyRequisitionWorkflowSteps();
+      const onSheet = await entriesAlreadyOnSheet(chosen.map((req) => req.requestNo));
+      if (onSheet.size) {
+        throw blocked(
+          `${[...onSheet].map(([depNo, receptionNo]) => `${depNo} is already on the sheet as ${receptionNo || 'another entry'}`).join('; ')}. Nothing was saved.`,
+          chosen.filter((req) => onSheet.has(String(req.requestNo ?? '').trim())).map((req) => req.id),
+        );
+      }
       const result = await runTransaction(db, async (tx) => {
         const configRef = doc(db, 'serialNumberConfigs', 'daily-requisition');
         const configSnap = await tx.get(configRef);
         if (!configSnap.exists()) {
           throw blocked('Daily Requisition has no serial number configuration. Set one under Settings first.');
         }
-        // Every read before any write: the requests, to be sure none was received meanwhile.
+        // Every read before any write: the requests, to be sure none was received or edited meanwhile.
         const requestSnaps = await Promise.all(chosen.map((req) => tx.get(doc(db, 'expenseRequests', req.id))));
-        const taken = requestSnaps
-          .map((snap, index) => ({ snap, req: chosen[index] }))
-          .filter(({ snap }) => !snap.exists() || String(snap.data()?.receptionNo ?? '').trim());
-        if (taken.length) {
+        const fresh: Array<ExpenseRequest | null> = requestSnaps.map((snap, index) =>
+          snap.exists() ? { ...(snap.data() as ExpenseRequest), id: chosen[index].id } : null,
+        );
+        const problems = fresh.flatMap((now, index) => {
+          const problem = receiveProblem(chosen[index], now);
+          if (!problem) return [];
+          const { id, requestNo } = chosen[index];
+          const what =
+            problem.kind === 'gone'
+              ? `${requestNo} no longer exists`
+              : problem.kind === 'received'
+                ? `${requestNo} was received as ${problem.receptionNo} meanwhile`
+                : `${requestNo} was edited meanwhile (${problem.fields.join(', ')})`;
+          return [{ id, what }];
+        });
+        if (problems.length) {
           throw blocked(
-            `${taken.map(({ req }) => req.requestNo).join(', ')} ${taken.length === 1 ? 'was' : 'were'} received by someone else meanwhile. The list has been refreshed — nothing was saved.`,
+            `${problems.map((p) => p.what).join('; ')}. The list has been refreshed — nothing was saved.`,
+            problems.map((p) => p.id),
           );
         }
 
-        // The requests as they stand now, for what each carries — not as the list loaded them.
-        const freshById = new Map(requestSnaps.map((snap, index) => [chosen[index].id, snap.data()]));
-
-        const { items, update } = planReception(chosen, configSnap.data() as SerialNumberConfig);
+        // Built from the requests as they stand now — not as the list loaded them.
+        const { items, update } = planReception(
+          fresh.filter((req): req is ExpenseRequest => req !== null),
+          configSnap.data() as SerialNumberConfig,
+        );
         // The counter, and the financial year it numbered in when it restarts each year.
         tx.update(configRef, update);
 
         // One millisecond apart, so the register (newest first) keeps the block in its order.
         const createdBase = Date.now();
-        items.forEach(({ request, receptionNo }, index) => {
+        const received = items.map(({ request, receptionNo }, index) => {
           const entryRef = doc(collection(db, 'dailyRequisitions'));
           const entry = {
             receptionNo,
@@ -276,9 +329,10 @@ export function ReceiveMultiplePanel({
             // GST & TDS captured on the request travel with it, so verification starts filled in.
             ...carriedStatutory(request),
             // …and so does the account it is paid into, for verification to check.
-            ...carriedBankDetails(freshById.get(request.id) ?? request),
+            ...carriedBankDetails(request),
           };
-          tx.set(entryRef, { ...entry, ...holdForCreate(workflowSteps, entry, Timestamp.now()) });
+          const placedEntry = { ...entry, ...holdForCreate(workflowSteps, entry, Timestamp.now()) };
+          tx.set(entryRef, placedEntry);
           tx.update(doc(db, 'expenseRequests', request.id), { receptionNo, receptionDate: receptionKey });
 
           const created = logEntry(
@@ -293,10 +347,20 @@ export function ReceiveMultiplePanel({
             { recordId: entryRef.id, recordRef: receptionNo },
           );
           if (created) tx.set(doc(collection(db, 'userLogs')), created);
+          return { ...placedEntry, id: entryRef.id };
         });
 
-        return items.map(({ request, receptionNo }) => ({ depNo: request.requestNo ?? '', receptionNo }));
+        return received;
       });
+
+      // Who raised each, and whoever each now waits for.
+      void sendPaymentNotices(
+        result.flatMap((entry) => [
+          { event: 'received' as const, requisition: noticeRequisition(entry) },
+          ...arrivalNotices(workflowSteps, null, entry),
+        ]),
+        { id: user?.id ?? '', name: user?.name || user?.email || '' },
+      );
 
       void log('Receive Expense Requests', {
         count: result.length,
@@ -318,7 +382,8 @@ export function ReceiveMultiplePanel({
     } catch (error) {
       if (error instanceof Error && error.name === BLOCKED) {
         toast({ title: 'Not received', description: error.message, variant: 'destructive' });
-        setSelected(new Set());
+        const inTheWay = new Set((error as { ids?: string[] }).ids ?? []);
+        setSelected((current) => new Set([...current].filter((id) => !inTheWay.has(id))));
         onDone(true);
       } else {
         console.error('Could not receive the expense requests:', error);

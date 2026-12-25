@@ -6,11 +6,13 @@ import {
   ArrowUp,
   Banknote,
   BookOpenCheck,
+  Building2,
   CalendarDays,
   FileText,
   Gauge,
   LayoutDashboard,
   LayoutGrid,
+  ListChecks,
   Receipt,
   Settings,
   Sigma,
@@ -69,9 +71,15 @@ export function useBankBalanceNav(): { items: BankBalanceNavItem[]; isLoading: b
     { href: '/bank-balance/daily-log', label: 'Daily Log', icon: CalendarDays, group: 'Reports', color: 'text-blue-700', bg: 'bg-blue-50', allowed: can('View', 'Bank Balance.Daily Log') },
     { href: '/bank-balance/reports/bank-position', label: 'Bank Position', icon: Banknote, group: 'Reports', color: 'text-blue-700', bg: 'bg-blue-50', allowed: canViewReports },
     { href: '/bank-balance/reports/account-statement', label: 'Account Statement', icon: FileText, group: 'Reports', color: 'text-amber-700', bg: 'bg-amber-50', allowed: canViewReports },
-    { href: '/bank-balance/reports/dp-utilization', label: 'DP Utilization', icon: Gauge, group: 'Reports', color: 'text-rose-700', bg: 'bg-rose-50', allowed: canViewReports },
+    { href: '/bank-balance/reports/dp-utilization', label: 'DP Utilisation', icon: Gauge, group: 'Reports', color: 'text-rose-700', bg: 'bg-rose-50', allowed: canViewReports },
     { href: '/bank-balance/reports/interest-accrual', label: 'Interest Report', icon: Sigma, group: 'Reports', color: 'text-violet-700', bg: 'bg-violet-50', allowed: canViewReports },
     { href: '/bank-balance/reports/transaction-summary', label: 'Transaction Summary', icon: LayoutGrid, group: 'Reports', color: 'text-sky-700', bg: 'bg-sky-50', allowed: canViewReports },
+    { href: '/bank-balance/reports/payments-by-department', label: 'Department Payments', icon: Building2, group: 'Reports', color: 'text-teal-700', bg: 'bg-teal-50', allowed: canViewReports },
+    // Compares the three modules' registers, so it needs the reports of all three.
+    {
+      href: '/bank-balance/reports/reconciliation', label: 'Requisition Check', icon: ListChecks, group: 'Reports', color: 'text-indigo-700', bg: 'bg-indigo-50',
+      allowed: canViewReports && can('View', 'Daily Requisition.Reports') && can('View', 'Expenses.Reports'),
+    },
 
     {
       href: '/bank-balance/settings', label: 'Settings', icon: Settings, group: 'Setup', color: 'text-slate-700', bg: 'bg-slate-100', allowed: true,

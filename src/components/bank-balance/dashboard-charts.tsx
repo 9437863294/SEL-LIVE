@@ -134,20 +134,23 @@ export interface CcLimitRow {
 export function LimitUtilisationChart({
   rows,
   title = 'Limit vs Utilisation',
-  description = "Each Cash Credit account's limit (DP + TOD), split into used and available.",
+  description = "Each Cash Credit account's limit (DP + OD + TOD), split into used and available.",
 }: {
   rows: CcLimitRow[];
   title?: string;
   description?: string;
 }) {
   const series = useSeries();
-  const data = rows.map((row) => {
-    const utilised = Math.max(0, row.utilised);
+  // Without the row's `id`: recharts copies every field of a row onto its bar, so one account's two
+  // bars would both carry the same element id.
+  const data = rows.map(({ name, limit, utilised: figure }) => {
+    const utilised = Math.max(0, figure);
     return {
-      ...row,
+      name,
+      limit,
       utilised,
-      available: Math.max(0, row.limit - utilised),
-      pctLabel: row.limit > 0 ? `${((utilised / row.limit) * 100).toFixed(0)}%` : 'No limit',
+      available: Math.max(0, limit - utilised),
+      pctLabel: limit > 0 ? `${((utilised / limit) * 100).toFixed(0)}%` : 'No limit',
     };
   });
   const height = Math.max(160, data.length * 44 + 40);

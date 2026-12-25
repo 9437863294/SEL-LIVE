@@ -2,8 +2,8 @@
 
 /**
  * Data Control — the rules the Entry Sheet and its import enforce: the reception-date window, when
- * entries may still be edited or deleted at each stage, entry rules, and the register / import
- * defaults. Saved to `dailyRequisitionSettings/module-config`, read live through
+ * entries may still be edited or deleted at each stage, entry rules, the register / import
+ * defaults, and the notices a payment sends on its way. Saved to `dailyRequisitionSettings/module-config`, read live through
  * `useDailyRequisitionSettings`.
  *
  * Laid out as sections with a contents list on the left and, on the right, a risk check: every
@@ -17,6 +17,7 @@ import { addDays, format } from 'date-fns';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
   CalendarDays,
   Check,
   Clock3,
@@ -42,6 +43,8 @@ import {
   DAILY_REQUISITION_SETTINGS_PATH,
   DR_BACKDATE_PRESETS,
   DR_DATE_PRESETS,
+  DR_NET_CHANGE_RULES,
+  DR_NOTICE_REGISTRY,
   MAX_WINDOW_DAYS,
   defaultDataControl,
   flattenDataControl,
@@ -76,7 +79,7 @@ const THRESHOLD_PRESETS: Array<{ amount: number; label: string }> = [
 /** What the import compares to call a row a duplicate (src/lib/daily-requisition-import.ts requisitionFingerprint). */
 const DUPLICATE_FIELDS = ['Project', 'Department', 'Gross amount', 'Party', 'Description', 'Date'];
 
-type SectionId = 'window' | 'edit' | 'rules' | 'register';
+type SectionId = 'window' | 'edit' | 'rules' | 'register' | 'notices';
 
 interface Risk {
   id: string;
@@ -113,17 +116,6 @@ function risksOf(d: DRDataControl): Risk[] {
       apply: (x) => ({ ...x, allowDeleteAfterReceived: false, allowDeleteAfterVerified: false }),
     });
   }
-  if (d.netMayExceedGross) {
-    risks.push({
-      id: 'net',
-      section: 'rules',
-      level: 'warn',
-      title: 'Net amount can exceed gross',
-      why: "Deductions can't make a bill bigger; it is usually a typing error.",
-      fix: 'Block it',
-      apply: (x) => ({ ...x, netMayExceedGross: false }),
-    });
-  }
   if (d.allowEditAfterReceived && d.allowEditAfterVerified) {
     risks.push({
       id: 'edit-verified',
@@ -133,6 +125,17 @@ function risksOf(d: DRDataControl): Risk[] {
       why: 'Amounts can change after GST & TDS Verification has checked them.',
       fix: 'Block edit after verified',
       apply: (x) => ({ ...x, allowEditAfterVerified: false }),
+    });
+  }
+  if (d.netChangeAfterVerified === 'allow' && d.allowEditAfterReceived && d.allowEditAfterVerified) {
+    risks.push({
+      id: 'net-change',
+      section: 'edit',
+      level: 'warn',
+      title: 'Verified amounts change silently',
+      why: 'GST and TDS worked out on the old amount go to payment unchecked.',
+      fix: 'Warn the person editing',
+      apply: (x) => ({ ...x, netChangeAfterVerified: 'warn' }),
     });
   }
   if (!d.highValueThreshold) {
@@ -382,7 +385,9 @@ export default function DailyRequisitionDataControlPage() {
     { id: 'edit', label: 'Edit & delete' },
     { id: 'rules', label: 'Entry rules' },
     { id: 'register', label: 'Register & import' },
+    { id: 'notices', label: 'Notices' },
   ];
+  const noticesOn = DR_NOTICE_REGISTRY.filter((notice) => current.notices[notice.key]).length;
 
   return (
     <div className={cn(dailyPageContainerClass, 'mx-auto max-w-[1500px] pb-28')}>
@@ -653,6 +658,34 @@ export default function DailyRequisitionDataControlPage() {
                 ))}
               </tbody>
             </table>
+            <div className="border-t">
+              <Row
+                title="Amount changed after verification"
+                tip="What happens when the gross or net of a requisition is edited after GST & TDS were verified on it."
+                hint={
+                  editVerified
+                    ? DR_NET_CHANGE_RULES.find((rule) => rule.value === current.netChangeAfterVerified)?.hint
+                    : 'No effect while editing after verification is blocked above.'
+                }
+                risky={editVerified && current.netChangeAfterVerified === 'allow'}
+                control={
+                  <div role="group" aria-label="Amount changed after verification" className="inline-flex flex-wrap gap-0.5 rounded-[11px] bg-muted p-[3px]">
+                    {DR_NET_CHANGE_RULES.map((rule) => (
+                      <button
+                        key={rule.value}
+                        type="button"
+                        aria-pressed={current.netChangeAfterVerified === rule.value}
+                        disabled={readOnly || !editVerified}
+                        onClick={() => set({ netChangeAfterVerified: rule.value })}
+                        className={cn('rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-muted-foreground disabled:opacity-60', current.netChangeAfterVerified === rule.value && 'bg-card text-foreground shadow-[0_2px_8px_-3px_rgba(15,23,42,0.27)]')}
+                      >
+                        {rule.label}
+                      </button>
+                    ))}
+                  </div>
+                }
+              />
+            </div>
             <div className="flex items-start gap-2 border-t border-violet-100 bg-violet-50 px-[18px] py-3 text-[12.5px] text-violet-900">
               <Lock className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
@@ -671,8 +704,11 @@ export default function DailyRequisitionDataControlPage() {
             />
             <Row
               title="Allow net amount above gross"
-              hint={current.netMayExceedGross ? 'On: an entry with net higher than gross is accepted.' : 'Off: an entry whose net amount is higher than its gross is refused.'}
-              risky={current.netMayExceedGross}
+              hint={
+                current.netMayExceedGross
+                  ? 'On: an entry with net higher than gross is accepted, as on any GST bill.'
+                  : 'Off: net may be higher than gross only by the GST on the expense request, so a GST bill typed in by hand is refused.'
+              }
               control={<Switch aria-label="Net may exceed gross" checked={current.netMayExceedGross} disabled={readOnly} onCheckedChange={(netMayExceedGross) => set({ netMayExceedGross })} />}
             />
             <Row title="High-value flag" tip="Rows at or above this amount are highlighted in the register.">
@@ -755,6 +791,52 @@ export default function DailyRequisitionDataControlPage() {
                 {current.importDuplicateDetection ? 'A row counts as a duplicate when all of these match an entry already recorded.' : 'Off: repeated rows are imported again.'}
               </p>
             </Row>
+          </Card>
+
+          {/* 5 · Notices */}
+          <Card
+            id="notices"
+            icon={Bell}
+            from="#fcd34d"
+            to="#b45309"
+            title="Notices"
+            description="Who is told, in their notifications, as a request moves from finance to payment. The person who did it is never told."
+            aside={
+              <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11.5px] font-bold text-muted-foreground">
+                {noticesOn} of {DR_NOTICE_REGISTRY.length} on
+              </span>
+            }
+          >
+            <table className="w-full border-separate border-spacing-0">
+              <thead>
+                <tr className="text-[11px] font-extrabold uppercase tracking-[0.06em] text-muted-foreground">
+                  <th className="px-2 py-2.5 pl-[18px] text-left">When</th>
+                  <th className="px-2 py-2.5 text-left">Goes to</th>
+                  <th className="px-2 py-2.5 pr-[18px] text-right">Send</th>
+                </tr>
+              </thead>
+              <tbody>
+                {DR_NOTICE_REGISTRY.map((notice) => (
+                  <tr key={notice.key}>
+                    <td className="border-t px-2 py-2.5 pl-[18px] text-left">
+                      <span className="inline-flex items-center gap-1.5 text-[13px] font-bold">
+                        {notice.label}
+                        <InfoTip label={`About “${notice.label}”`}>{notice.hint}</InfoTip>
+                      </span>
+                    </td>
+                    <td className="border-t px-2 py-2.5 text-left text-[12.5px] text-muted-foreground">{notice.to}</td>
+                    <td className="border-t px-2 py-2.5 pr-[18px] text-right">
+                      <Switch
+                        aria-label={`Send “${notice.label}”`}
+                        checked={current.notices[notice.key]}
+                        disabled={readOnly}
+                        onCheckedChange={(on) => set({ notices: { ...current.notices, [notice.key]: on } })}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </Card>
 
           <div className="mt-1 flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">

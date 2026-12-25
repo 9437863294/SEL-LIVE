@@ -86,6 +86,41 @@ export function departmentCode(name: string): string {
   return words[0].slice(0, 3).toUpperCase();
 }
 
+/** A row of choices, one of them on: the period, Group by. Needs a `cx.scope` around it. */
+export function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+  label,
+  hero,
+  oneLine,
+}: {
+  options: ReadonlyArray<{ value: T; label: string; disabled?: boolean }>;
+  value: T;
+  onChange: (value: T) => void;
+  label: string;
+  hero?: boolean;
+  /** Never breaks onto a second line: what stands beside it moves instead. */
+  oneLine?: boolean;
+}) {
+  return (
+    <div className={cn(styles.seg, hero && styles.segHero, oneLine && styles.segOneLine)} role="group" aria-label={label}>
+      {options.map(option => (
+        <button
+          key={option.value}
+          type="button"
+          className={styles.segBtn}
+          aria-pressed={value === option.value}
+          disabled={option.disabled}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /* ── hero figures ──────────────────────────────────────────────────────────────────────────────── */
 
 export function KpiTile({

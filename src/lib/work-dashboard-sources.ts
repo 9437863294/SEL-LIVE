@@ -52,6 +52,7 @@ import { db } from './firebase';
 import { ACTIVITY_MODULES } from './activity-modules';
 import { assignedStageOf, heldStep, placeSteps, type FlowStepLike } from './daily-requisition-flow';
 import { dailyStepSlug } from './daily-requisition-settings';
+import { heldCountsToSubtract } from './work-dashboard-held';
 import {
   REQUISITION_STAGE_LABEL,
   STOCK_POSTING_ACTIONS,
@@ -851,12 +852,28 @@ export const WORK_SOURCES: WorkSource[] = [
     // Permission to *act*, not permission to look. See `actionableRequisitionStatuses`.
     visible: (context) => actionableRequisitionStatuses(context.can).length > 0,
     load: async (context) => {
-      // Daily Requisition has no assignee field at all — `DailyRequisitionEntry` routes by status,
-      // and each stage is worked by whoever holds that tab's permission. So it is a shared queue by
-      // design, and the honest row is its depth — but only of the stages this person can move.
+      // A stage is worked by whoever holds its permission, so this is a shared queue and the honest
+      // row is its depth — but only of the stages this person can move. Requisitions that name
+      // somebody have rows of their own: the two sources below.
       const statuses = actionableRequisitionStatuses(context.can);
       if (!statuses.length) return [];
-      const open = await fetchCount('dailyRequisitions', 'status', statuses);
+      const [all, workflow] = await Promise.all([
+        fetchCount('dailyRequisitions', 'status', statuses),
+        getDoc(doc(db, 'workflows', 'daily-requisition-workflow')),
+      ]);
+      if (!all) return [];
+      // Less the ones an approval step is holding: they wait on the people of that step, though
+      // their status reads the same. Equality filters only, so no composite index is needed.
+      const steps = workflow.exists() ? workflow.data().steps : [];
+      const held = await Promise.all(
+        heldCountsToSubtract(Array.isArray(steps) ? (steps as FlowStepLike[]) : [], statuses).map(async (hold) => {
+          const snapshot = await getCountFromServer(
+            query(collection(db, 'dailyRequisitions'), where('heldAt', '==', hold.heldAt), where('status', '==', hold.status)),
+          );
+          return Number(snapshot.data().count || 0);
+        }),
+      );
+      const open = Math.max(0, all - held.reduce((total, count) => total + count, 0));
       if (!open) return [];
       return [
         {

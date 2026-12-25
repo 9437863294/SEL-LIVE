@@ -20,6 +20,7 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { diffFields } from '@/lib/activity-logger';
 import {
   DEFAULT_EXPENSE_DATA_CONTROL,
+  DUPLICATE_BILL_CHECKS,
   EXPENSE_DATE_PRESETS,
   MAX_DUPLICATE_WARNING_DAYS,
   dataControlPayload,
@@ -27,6 +28,7 @@ import {
   hasBlockingIssue,
   settingsStampFor,
   validateDataControl,
+  type DuplicateBillCheck,
   type ExpenseDataControl,
   type ExpenseDatePreset,
   type ExpensesModuleSettings,
@@ -301,6 +303,28 @@ export default function ExpensesDataControlPage() {
                 />
                 <p className="text-[11px] text-muted-foreground">
                   Same party, same amount: New Request asks before saving. Blank or 0 is off; at most {MAX_DUPLICATE_WARNING_DAYS}.
+                </p>
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <label className={CONTROL_LABEL}>Same bill on another request</label>
+                <Select
+                  value={data.duplicateBillCheck}
+                  disabled={disabled}
+                  onValueChange={next => set('duplicateBillCheck', next as DuplicateBillCheck)}
+                >
+                  <SelectTrigger className="h-9 text-sm" aria-label="Same bill on another request">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {DUPLICATE_BILL_CHECKS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground">
+                  Same invoice number from the same party or GSTIN, on New Request and Edit. Warn asks before saving; Stop refuses.
                 </p>
               </div>
             </div>

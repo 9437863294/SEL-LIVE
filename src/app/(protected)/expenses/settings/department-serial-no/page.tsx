@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { Save, ShieldAlert, Loader2 } from 'lucide-react';
+import { AlertTriangle, Save, ShieldAlert, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/shared/page-header';
 import {
@@ -25,6 +25,8 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { useExpensesActor } from '@/components/expenses/use-expenses-actor';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { diffFields, logUserActivity } from '@/lib/activity-logger';
+import { departmentsSharingSeries } from '@/lib/expenses-import';
+import { LoadError } from '@/components/expenses/load-error';
 
 const initialConfigState: SerialNumberConfig = {
     prefix: '',
@@ -42,7 +44,10 @@ export default function DepartmentSerialNoPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [configs, setConfigs] = useState<Record<string, SerialNumberConfig>>({});
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [savingStates, setSavingStates] = useState<Record<string, boolean>>({});
+  /** The series on record. A department without one cannot raise requests, so it shares with nobody. */
+  const [savedConfigs, setSavedConfigs] = useState<Record<string, SerialNumberConfig>>({});
   /**
    * The index each department's series stood at when this page read it, so a save can tell an index
    * the administrator actually typed from one that is merely the figure the page happens to be
@@ -70,16 +75,19 @@ export default function DepartmentSerialNoPage() {
 
   const fetchDepartmentsAndConfigs = async () => {
       setIsLoading(true);
+      setLoadFailed(false);
       try {
         const deptSnapshot = await getDocs(collection(db, 'departments'));
         const depts = deptSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Department));
         setDepartments(depts);
 
+        const onRecord: Record<string, SerialNumberConfig> = {};
         const configPromises = depts.map(async (dept) => {
           const configDocRef = doc(db, 'departmentSerialConfigs', dept.id);
           const configDocSnap = await getDoc(configDocRef);
           if (configDocSnap.exists()) {
-            return { [dept.id]: configDocSnap.data() as SerialNumberConfig };
+            onRecord[dept.id] = configDocSnap.data() as SerialNumberConfig;
+            return { [dept.id]: onRecord[dept.id] };
           }
           return { [dept.id]: { ...initialConfigState, prefix: `${dept.name.substring(0,3).toUpperCase()}/` } };
         });
@@ -87,13 +95,14 @@ export default function DepartmentSerialNoPage() {
         const results = await Promise.all(configPromises);
         const newConfigs = results.reduce((acc, current) => ({ ...acc, ...current }), {});
         setConfigs(newConfigs);
+        setSavedConfigs(onRecord);
         loadedIndexRef.current = Object.fromEntries(
           Object.entries(newConfigs as Record<string, SerialNumberConfig>).map(([id, config]) => [id, config.startingIndex]),
         );
 
       } catch (error) {
         console.error("Error fetching data:", error);
-        toast({ title: 'Error', description: 'Failed to fetch departments or configurations.', variant: 'destructive' });
+        setLoadFailed(true);
       }
       setIsLoading(false);
     };
@@ -107,6 +116,9 @@ export default function DepartmentSerialNoPage() {
       }
     }));
   };
+
+  const namesOf = (ids: readonly string[]) =>
+    ids.map(id => departments.find(dept => dept.id === id)?.name ?? id).join(', ');
 
   const handleSaveConfig = async (deptId: string, deptName: string) => {
     if (!user) return;
@@ -139,7 +151,24 @@ export default function DepartmentSerialNoPage() {
         suffix: draft.suffix ?? '',
         startingIndex: Number.isFinite(index) && index >= 1 ? Math.floor(index) : 1,
       };
+      // Read fresh, as another department's series may have been set since this page loaded.
+      const others = await Promise.all(departments.map(dept => getDoc(doc(db, 'departmentSerialConfigs', dept.id))));
+      const onRecord = Object.fromEntries(
+        others.filter(entry => entry.exists()).map(entry => [entry.id, entry.data() as SerialNumberConfig]),
+      );
+      setSavedConfigs(onRecord);
+      const sharedWith = departmentsSharingSeries(deptId, after, onRecord);
+      if (sharedWith.length) {
+        toast({
+          title: 'Another department has this series',
+          description: `${namesOf(sharedWith)} already number${sharedWith.length === 1 ? 's' : ''} requests this way, so both would hand out the same numbers. Change the prefix, format or suffix. Nothing was saved.`,
+          variant: 'destructive',
+          duration: 10000,
+        });
+        return;
+      }
       await setDoc(ref, after);
+      setSavedConfigs(prev => ({ ...prev, [deptId]: after }));
       loadedIndexRef.current[deptId] = after.startingIndex;
       if (untouched && after.startingIndex !== draft.startingIndex) {
         setConfigs(prev => ({ ...prev, [deptId]: { ...prev[deptId], startingIndex: after.startingIndex } }));
@@ -192,10 +221,13 @@ export default function DepartmentSerialNoPage() {
       <PageHeader title="Department-wise Serial Number" backHref="/expenses/settings" backLabel="Back to settings" />
 
       <div className="space-y-6">
-        {departments.length > 0 ? (
+        {loadFailed ? (
+          <LoadError what="The departments and their series" onRetry={() => void fetchDepartmentsAndConfigs()} />
+        ) : departments.length > 0 ? (
           departments.map((dept) => {
             const editDecision = editDecisionFor(dept.id);
             const canEdit = editDecision.allowed;
+            const sharedWith = configs[dept.id] ? departmentsSharingSeries(dept.id, configs[dept.id], savedConfigs) : [];
             return (
             <Card key={dept.id}>
               <CardHeader className="flex flex-row items-center justify-between">
@@ -252,6 +284,12 @@ export default function DepartmentSerialNoPage() {
                       />
                   </div>
                 </div>
+                {sharedWith.length > 0 && (
+                  <p className="mt-3 flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400" role="status">
+                    <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {namesOf(sharedWith)} {sharedWith.length === 1 ? 'has' : 'have'} the same series, so two requests could get the same number. Change the prefix, format or suffix.
+                  </p>
+                )}
               </CardContent>
             </Card>
             );

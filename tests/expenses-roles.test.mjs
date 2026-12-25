@@ -10,6 +10,7 @@ import {
   flattenExpensesRoles,
   hasActors,
   mayAct,
+  mayActSomewhere,
   resolveExpensesRolesDoc,
   validateExpensesRoles,
   viewableDepartmentsFor,
@@ -192,6 +193,30 @@ test('being named by department limits which departments a person sees', () => {
   // Turned off, nobody is limited.
   const off = resolveExpensesRolesDoc({ limitViewToAssignedDepartments: false, actions: { 'raise-request': raiseByDepartment } });
   assert.equal(viewableDepartmentsFor(off, { userId: 'asha' }), null);
+});
+
+test('the New Request menu entry shows for whoever the form will let in, and nobody else', () => {
+  const asha = { userId: 'u1', roleIds: ['Clerk'] };
+  const byDept = (mode) =>
+    assign({ mode, type: 'department', byDepartment: { 'd-hr': { primary: ['u1'], alternates: ['u2'] } } });
+
+  // The role alone.
+  assert.equal(mayActSomewhere(emptyAssignment(), asha, []), false);
+  assert.equal(mayActSomewhere(emptyAssignment(), asha, ['d-civil']), true);
+  // Named for one department, with no role grant at all: primary and alternative alike.
+  assert.equal(mayActSomewhere(byDept('assigned-too'), asha, []), true);
+  assert.equal(mayActSomewhere(byDept('assigned-only'), { userId: 'u2' }, []), true);
+  // Named nowhere: the role counts only for a department nobody is assigned to.
+  const other = { userId: 'u9' };
+  assert.equal(mayActSomewhere(byDept('assigned-only'), other, ['d-hr']), false);
+  assert.equal(mayActSomewhere(byDept('assigned-only'), other, ['d-hr', 'd-civil']), true);
+  assert.equal(mayActSomewhere(byDept('assigned-only'), other, 'every'), true);
+  // Restricted to people, whatever the department.
+  const people = assign({ mode: 'assigned-only', type: 'users', users: { primary: ['u1'], alternates: [] } });
+  assert.equal(mayActSomewhere(people, asha, []), true);
+  assert.equal(mayActSomewhere(people, other, 'every'), false);
+  // Nobody signed in is never named, even by a stray blank id.
+  assert.equal(mayActSomewhere(people, { userId: '' }, []), false);
 });
 
 test('the audit log gets readable before/after lines', () => {

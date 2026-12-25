@@ -24,6 +24,11 @@ export const EXPENSE_REGISTER_COLUMNS = [
   'Department',
   'Project Name',
   'Amount',
+  // Where the request stands downstream (Daily Requisition stage, Bank Balance payments) — read
+  // live from the linked requisition by the registers, never stored on the request.
+  'Stage',
+  'Paid',
+  'Balance',
   'Head of A/c',
   'Sub-Head of A/c',
   'Remarks',
@@ -31,13 +36,21 @@ export const EXPENSE_REGISTER_COLUMNS = [
   'Name of the party',
   'Reception No',
   'Reception Date',
-  // Where the request stands downstream (Daily Requisition stage, Bank Balance payments) — read
-  // live from the linked requisition by the registers, never stored on the request.
-  'Stage',
-  'Paid / Balance',
+  // Off until an administrator turns them on (OPTIONAL_COLUMNS).
+  'Raised by',
+  'Net payable',
+  'Invoice no',
+  'GST',
+  'TDS',
 ] as const;
 
 export type ExpenseRegisterColumnKey = (typeof EXPENSE_REGISTER_COLUMNS)[number];
+
+/** Columns the registers can show but do not until Settings › Field Control turns them on. */
+export const OPTIONAL_COLUMNS: readonly string[] = ['Raised by', 'Net payable', 'Invoice no', 'GST', 'TDS'];
+
+/** Columns a saved layout may still name, and what stands in their place now: one value per column. */
+const SPLIT_COLUMNS: Readonly<Record<string, readonly string[]>> = { 'Paid / Balance': ['Paid', 'Balance'] };
 
 /**
  * Columns that cannot be hidden. A register whose rows carry no identifier and no value is not a
@@ -173,7 +186,21 @@ export interface ExpenseDataControl {
    * before saving, asking the user to confirm when it finds one. 0 turns the check off.
    */
   duplicateRequestWarningDays: number;
+  /**
+   * What New Request does when the bill is already on another request: the same invoice number from
+   * the same party or GSTIN (src/lib/expenses-duplicate-bill.ts). `warn` asks before saving, `stop`
+   * refuses, `off` does not look.
+   */
+  duplicateBillCheck: DuplicateBillCheck;
 }
+
+export type DuplicateBillCheck = 'off' | 'warn' | 'stop';
+
+export const DUPLICATE_BILL_CHECKS: { value: DuplicateBillCheck; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'warn', label: 'Warn' },
+  { value: 'stop', label: 'Stop' },
+];
 
 /* ── the whole settings document ─────────────────────────────────────────── */
 
@@ -203,11 +230,11 @@ export interface ExpensesModuleSettings {
 export const EXPENSES_SETTINGS_PATH = { collection: 'expensesSettings', doc: 'module-config' } as const;
 
 const defaultColumns = (): ExpenseColumnSetting[] =>
-  EXPENSE_REGISTER_COLUMNS.map(key => ({ key, visible: true }));
+  EXPENSE_REGISTER_COLUMNS.map(key => ({ key, visible: !OPTIONAL_COLUMNS.includes(key) }));
 
 /** The department register already knows its department, so that column is off by default there. */
 const defaultDepartmentColumns = (): ExpenseColumnSetting[] =>
-  EXPENSE_REGISTER_COLUMNS.map(key => ({ key, visible: key !== 'Department' }));
+  defaultColumns().map(column => (column.key === 'Department' ? { ...column, visible: false } : column));
 
 export const DEFAULT_EXPENSE_FIELDS: ExpenseFieldSetting[] = EXPENSE_FORM_FIELDS.map(field => ({
   key: field.key,
@@ -227,6 +254,7 @@ export const DEFAULT_EXPENSE_DATA_CONTROL: ExpenseDataControl = {
   gstTdsCapture: true,
   maxRequestAmount: 0,
   duplicateRequestWarningDays: 0,
+  duplicateBillCheck: 'warn',
 };
 
 export const defaultExpensesSettings = (): ExpensesModuleSettings => ({
@@ -299,18 +327,21 @@ export function resolveColumnSettings(
   fallback: ExpenseColumnSetting[] = defaultColumns(),
 ): ExpenseColumnSetting[] {
   const known = new Set<string>(EXPENSE_REGISTER_COLUMNS);
-  const byKey = new Map(fallback.map(column => [column.key, column]));
   const resolved: ExpenseColumnSetting[] = [];
   const seen = new Set<string>();
 
   if (Array.isArray(stored)) {
     for (const entry of stored) {
-      const key = typeof entry === 'string' ? entry : (entry as ExpenseColumnSetting)?.key;
-      if (typeof key !== 'string' || !known.has(key) || seen.has(key)) continue;
+      const storedKey = typeof entry === 'string' ? entry : (entry as ExpenseColumnSetting)?.key;
+      if (typeof storedKey !== 'string') continue;
       const visible =
         typeof entry === 'string' ? true : (entry as ExpenseColumnSetting)?.visible !== false;
-      resolved.push({ key, visible: LOCKED_COLUMNS.includes(key) ? true : visible });
-      seen.add(key);
+      // A column since split in two keeps its place and its visibility, as the two.
+      for (const key of SPLIT_COLUMNS[storedKey] ?? [storedKey]) {
+        if (!known.has(key) || seen.has(key)) continue;
+        resolved.push({ key, visible: LOCKED_COLUMNS.includes(key) ? true : visible });
+        seen.add(key);
+      }
     }
   }
 
@@ -377,6 +408,9 @@ function resolveDataControl(stored: unknown): ExpenseDataControl {
       saved.duplicateRequestWarningDays,
       DEFAULT_EXPENSE_DATA_CONTROL.duplicateRequestWarningDays,
     ),
+    duplicateBillCheck:
+      DUPLICATE_BILL_CHECKS.find(option => option.value === saved.duplicateBillCheck)?.value ??
+      DEFAULT_EXPENSE_DATA_CONTROL.duplicateBillCheck,
   };
 }
 
@@ -678,6 +712,7 @@ export const DATA_CONTROL_LABELS: Record<keyof ExpenseDataControl, string> = {
   gstTdsCapture: 'Capture GST & TDS on new requests',
   maxRequestAmount: 'Largest request amount (₹, 0 = no limit)',
   duplicateRequestWarningDays: 'Duplicate request warning (days, 0 = off)',
+  duplicateBillCheck: 'Same bill on another request (off, warn, stop)',
   importDuplicateDetection: 'Detect duplicates on import',
   importRequestNoSource: 'Imports take request numbers from',
 };

@@ -45,8 +45,10 @@ export const gstOn = (charge: number, rate: number) => round2(((Number(charge) |
 export function splitGst(gst: number, split: GstSplit): { cgst: number; sgst: number; igst: number } {
   const total = round2(gst);
   if (split === 'IGST') return { cgst: 0, sgst: 0, igst: total };
-  const cgst = round2(Math.floor(total * 50) / 100);
-  return { cgst, sgst: round2(total - cgst), igst: 0 };
+  // In whole paise: halving the rupee figure lost one on amounts like ₹9.54 (4.76 + 4.78).
+  const paise = Math.round(total * 100);
+  const half = Math.floor(paise / 2);
+  return { cgst: half / 100, sgst: (paise - half) / 100, igst: 0 };
 }
 
 /** What the bank debits in all. */

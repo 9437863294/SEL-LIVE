@@ -4,18 +4,18 @@
  * Daily Requisition › Reports: every report as a card with the one figure worth reading before
  * opening it and a small chart of it, grouped Overview / Breakdowns / Tax, under a header with the
  * totals for the range chosen there (which every card's figure covers too, except the 12-month trend
- * and the live ageing). Search and the group pills narrow the cards; "Export all" puts every
+ * and the live ageing). A card opens its report on that same range, so the two agree. Search and the group pills narrow the cards; "Export all" puts every
  * report's figures, and the requisitions behind them, in one workbook.
  *
  * Beside them: the reports pinned here and the reports last exported here (this browser — see
  * _components/hub-parts.tsx). Figures come from src/lib/daily-requisition-report-hub.ts.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { collection, getDocs } from 'firebase/firestore';
 import { format, isToday } from 'date-fns';
 import {
+  AlertTriangle,
   ArrowRight,
   BarChart3,
   ChevronLeft,
@@ -26,6 +26,7 @@ import {
   Layers,
   Loader2,
   Percent,
+  RefreshCw,
   Search,
   Star,
   TrendingUp,
@@ -40,14 +41,13 @@ import { dailyPageContainerClass } from '@/components/daily-requisition/module-s
 import { inrShort } from '@/components/daily-requisition/dashboard-overview';
 import { useDailyRequisitionWorkflowSteps } from '@/components/daily-requisition/nav';
 import { useAuthorization } from '@/hooks/useAuthorization';
+import { useToast } from '@/hooks/use-toast';
 import { periodRange, type DashboardPeriod } from '@/lib/daily-requisition-dashboard';
 import { pipelineKeyOf, pipelineOf, placeSteps, stepWorkLabel } from '@/lib/daily-requisition-flow';
-import { hubFigures, HUB_BACKLOG_DAYS, type HubRow } from '@/lib/daily-requisition-report-hub';
-import { db } from '@/lib/firebase';
+import { changePct, hubFigures, HUB_BACKLOG_DAYS, isCancelled, reportRangeQuery, type HubRow } from '@/lib/daily-requisition-report-hub';
 import { balanceOf, paidOf } from '@/lib/requisition-progress';
-import type { DailyRequisitionEntry } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { dateKeyOf, localDateKey, ReportAccessDenied } from './_components/report-kit';
+import { dateKeyOf, localDateKey, ReportAccessDenied, useRequisitionReportData } from './_components/report-kit';
 import { MiniArea, MiniBars, MiniColumns, MiniDonut, recordExport, useExportedReports, usePinnedReports } from './_components/hub-parts';
 
 type GroupKey = 'overview' | 'breakdowns' | 'tax';
@@ -86,8 +86,6 @@ const GROUPS: Array<{ key: GroupKey; title: string; hint: string; icon: LucideIc
 
 type HubRange = Extract<DashboardPeriod, 'this-month' | 'this-quarter' | 'this-fy' | 'all' | 'custom'>;
 
-const DESCRIPTION = 'Focused analytics on requisitions, with one-click Excel export';
-
 /** The pipeline by status alone, until the workflow is there to place requisitions by. */
 const STATUS_PIPELINE = [
   { key: 'work:receiving', name: 'Receiving at Finance' },
@@ -107,10 +105,10 @@ export default function DailyRequisitionReportsHubPage() {
   const canView = can('View', 'Daily Requisition.Reports') || can('View', 'Daily Requisition.Entry Sheet') || can('View', 'Daily Requisition.Settings');
   const canExport = can('Export', 'Daily Requisition.Reports') || can('Export', 'Daily Requisition.Entry Sheet');
   const { steps } = useDailyRequisitionWorkflowSteps();
+  const { toast } = useToast();
 
-  const [entries, setEntries] = useState<DailyRequisitionEntry[] | null>(null);
-  const [names, setNames] = useState<{ projects: Map<string, string>; departments: Map<string, string> } | null>(null);
-  const [failed, setFailed] = useState(false);
+  // The requisitions, and the names they point at, once — as each report reads them.
+  const { entries, departmentNames, projectNames, isLoading, failed, retry } = useRequisitionReportData(!isAuthLoading && canView);
   const [range, setRange] = useState<HubRange>('this-fy');
   const [custom, setCustom] = useState({ from: '', to: '' });
   const [search, setSearch] = useState('');
@@ -119,28 +117,6 @@ export default function DailyRequisitionReportsHubPage() {
   const [todayKey] = useState(() => localDateKey(new Date()));
   const [pins, togglePin] = usePinnedReports();
   const exported = useExportedReports();
-
-  // The requisitions, and the names they point at, once — as each report reads them.
-  useEffect(() => {
-    if (isAuthLoading || !canView) return;
-    let active = true;
-    Promise.all([getDocs(collection(db, 'dailyRequisitions')), getDocs(collection(db, 'projects')), getDocs(collection(db, 'departments'))])
-      .then(([requisitions, projects, departments]) => {
-        if (!active) return;
-        setEntries(requisitions.docs.map((d) => ({ id: d.id, ...d.data() }) as DailyRequisitionEntry));
-        setNames({
-          projects: new Map(projects.docs.map((d) => [d.id, String(d.data().projectName || d.id)])),
-          departments: new Map(departments.docs.map((d) => [d.id, String(d.data().name || d.id)])),
-        });
-      })
-      .catch((error) => {
-        console.error('Could not load the report figures', error);
-        if (active) setFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [isAuthLoading, canView]);
 
   /* ── where each requisition is, and the figures ── */
   const placed = useMemo(() => placeSteps(steps), [steps]);
@@ -161,7 +137,7 @@ export default function DailyRequisitionReportsHubPage() {
 
   const rows = useMemo<HubRow[]>(
     () =>
-      (entries ?? []).map((entry) => ({
+      entries.map((entry) => ({
         dateKey: dateKeyOf(entry.date),
         status: entry.status || 'Pending',
         gross: Number(entry.grossAmount) || 0,
@@ -186,14 +162,17 @@ export default function DailyRequisitionReportsHubPage() {
     () => hubFigures(rows, { todayKey, range: dates, stages: positions.map((p) => p.key) }),
     [rows, todayKey, dates, positions],
   );
-  const ready = entries !== null && names !== null;
+  const ready = !isLoading && !failed;
+  const rangeQuery = reportRangeQuery(dates);
+  /** A report's address: with the hub's range, for the reports that take one. */
+  const reportHref = (card: ReportCard) => `${BASE}/${card.key}${card.scope === 'Date range' ? rangeQuery : ''}`;
 
   const fyStart = Number(periodRange('this-fy', todayKey).from.slice(0, 4));
   const fyLabel = `FY ${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
   const rangeLabel =
     range === 'this-month' ? 'this month' : range === 'this-quarter' ? 'this quarter' : range === 'this-fy' ? fyLabel : range === 'all' ? 'all time' : 'the chosen dates';
-  const departmentName = (key: string) => (key ? (names?.departments.get(key) ?? key) : 'No department');
-  const projectName = (key: string) => (key ? (names?.projects.get(key) ?? key) : 'No project');
+  const departmentName = (key: string) => (key ? (departmentNames[key] ?? key) : 'No department');
+  const projectName = (key: string) => (key ? (projectNames[key] ?? key) : 'No project');
 
   /** Each card's figure, what it means, and its small chart. */
   const cardFigure = (key: string): { value: string; caption: string; hot?: boolean; viz: ReactNode } => {
@@ -214,12 +193,12 @@ export default function DailyRequisitionReportsHubPage() {
       }
       case 'monthly-trend': {
         const months = figures.monthly;
-        const current = months[months.length - 1];
-        const previous = months[months.length - 2];
-        const change = previous && previous.net > 0 ? Math.round(((current.net - previous.net) / previous.net) * 100) : null;
+        // The month so far against the same days of last month, not against a whole month.
+        const { net, previousNet, previousLabel } = figures.toDate;
+        const change = changePct(net, previousNet);
         return {
-          value: inrShort(current.net),
-          caption: `received in ${current.label.split(' ')[0]}${change !== null ? ` · ${change >= 0 ? '+' : '−'}${Math.abs(change)}% vs ${previous.label.split(' ')[0]}` : ''}`,
+          value: inrShort(net),
+          caption: `received in ${months[months.length - 1].label.split(' ')[0]}${change !== null ? ` · ${change >= 0 ? '+' : '−'}${Math.abs(Math.round(change))}% vs ${previousLabel}` : ''}`,
           viz: <MiniArea id="hub-trend" colour={card.to} values={months.map((m) => m.net)} />,
         };
       }
@@ -237,17 +216,19 @@ export default function DailyRequisitionReportsHubPage() {
         };
       }
       case 'financial-breakdown': {
-        const m = figures.money;
+        // Verified ones only, as the report counts them. The ring is the bill split into what is paid
+        // out and what is held back; GST is inside the net, so it is not a part of its own.
+        const m = figures.settled;
         return {
           value: inrShort(m.gross),
-          caption: `gross → ${inrShort(m.net)} net`,
+          caption: `gross → ${inrShort(m.net)} net, verified`,
           viz: (
             <MiniDonut
               parts={[
                 { label: 'Net', value: m.net, colour: '#2563eb' },
-                { label: 'GST', value: m.gst, colour: '#7c3aed' },
                 { label: 'TDS', value: m.tds, colour: '#e11d48' },
-                { label: 'Ret.', value: m.retention + m.other, colour: '#f59e0b' },
+                { label: 'Ret.', value: m.retention, colour: '#f59e0b' },
+                { label: 'Other', value: m.other, colour: '#64748b' },
               ]}
             />
           ),
@@ -339,8 +320,8 @@ export default function DailyRequisitionReportsHubPage() {
         figures.monthly.map((m) => ({ m: m.label, net: money(m.net) })));
       sheet('Ageing (open now)', [{ header: 'Days waiting', key: 'b', width: 14 }, { header: 'Open', key: 'count', width: 10 }, { header: 'Outstanding (INR)', key: 'balance', width: 20 }],
         figures.ageing.map((b) => ({ b: b.label, count: b.count, balance: money(b.balance) })));
-      const m = figures.money;
-      sheet('Financial breakdown', [{ header: 'Line', key: 'k', width: 24 }, { header: 'Amount (INR)', key: 'v', width: 20 }], [
+      const m = figures.settled;
+      sheet('Financial (verified)', [{ header: 'Line', key: 'k', width: 24 }, { header: 'Amount (INR)', key: 'v', width: 20 }], [
         { k: 'Gross', v: money(m.gross) },
         { k: 'GST', v: money(m.gst) },
         { k: 'TDS', v: money(m.tds) },
@@ -366,6 +347,7 @@ export default function DailyRequisitionReportsHubPage() {
         { k: 'Bills with GST or TDS', v: x.bills },
       ]);
       const inRange = (key: string) => (!dates.from && !dates.to) || (key !== '' && (!dates.from || key >= dates.from) && (!dates.to || key <= dates.to));
+      // Cancelled ones left out here too, so this sheet adds up to the Summary.
       sheet(
         'Requisitions',
         [
@@ -381,8 +363,8 @@ export default function DailyRequisitionReportsHubPage() {
           { header: 'Paid (INR)', key: 'paid', width: 14 },
           { header: 'Outstanding (INR)', key: 'due', width: 16 },
         ],
-        (entries ?? [])
-          .filter((e) => inRange(dateKeyOf(e.date)))
+        entries
+          .filter((e) => !isCancelled(e.status) && inRange(dateKeyOf(e.date)))
           .map((e) => {
             const stage = pipelineKeyOf(placed, e);
             return {
@@ -408,8 +390,10 @@ export default function DailyRequisitionReportsHubPage() {
       a.click();
       URL.revokeObjectURL(url);
       recordExport(BASE);
+      toast({ title: 'Exported', description: a.download });
     } catch (error) {
       console.error('Could not export the reports', error);
+      toast({ title: 'Could not export', description: 'The Excel file was not made. Try again.', variant: 'destructive' });
     } finally {
       setIsExporting(false);
     }
@@ -417,7 +401,7 @@ export default function DailyRequisitionReportsHubPage() {
 
   // Until permissions load `can` answers false — show the page, not a refusal.
   if (!isAuthLoading && !canView) {
-    return <ReportAccessDenied title="Reports" description={DESCRIPTION} message="You do not have permission to view reports." />;
+    return <ReportAccessDenied title="Reports" message="You do not have permission to view reports." />;
   }
 
   const t = figures.totals;
@@ -466,7 +450,6 @@ export default function DailyRequisitionReportsHubPage() {
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-[0.08em] text-white/75">Daily Requisition</p>
             <h1 className="text-[25px] font-extrabold leading-tight tracking-tight">Reports</h1>
-            <p className="text-white/85">{DESCRIPTION}</p>
           </div>
           <span className="hidden flex-1 lg:block" />
           <div className="flex flex-wrap items-center gap-1.5 rounded-[14px] border border-white/30 bg-white/10 p-1" role="radiogroup" aria-label="Range">
@@ -523,6 +506,17 @@ export default function DailyRequisitionReportsHubPage() {
           ))}
         </div>
       </section>
+
+      {failed && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 basis-[14rem]">The requisitions could not be read, so no figures are shown. The reports themselves can still be opened.</span>
+          <Button variant="outline" size="sm" className="gap-1.5" onClick={retry}>
+            <RefreshCw className="h-4 w-4" aria-hidden />
+            Try again
+          </Button>
+        </div>
+      )}
 
       {/* ── narrowing, and everything in one workbook ── */}
       <div className="flex flex-wrap items-center gap-2">
@@ -597,7 +591,7 @@ export default function DailyRequisitionReportsHubPage() {
                         className="group relative grid grid-cols-1 gap-3.5 overflow-hidden rounded-[20px] border bg-card p-4 transition hover:-translate-y-[3px] hover:shadow-[0_18px_32px_-18px_rgba(15,23,42,0.35)] sm:grid-cols-[minmax(0,1fr)_150px]"
                       >
                         {/* The whole card opens the report; the star sits above the link. */}
-                        <Link href={`${BASE}/${card.key}`} className="absolute inset-0 z-[1] rounded-[20px]" aria-label={`Open ${card.title}`} />
+                        <Link href={reportHref(card)} className="absolute inset-0 z-[1] rounded-[20px]" aria-label={`Open ${card.title}`} />
                         <button
                           type="button"
                           onClick={() => togglePin(card.key)}
@@ -636,7 +630,7 @@ export default function DailyRequisitionReportsHubPage() {
                         </div>
                         <div
                           className="hidden place-items-center rounded-[14px] border p-2 sm:grid"
-                          style={{ backgroundImage: `linear-gradient(135deg, color-mix(in srgb, ${card.from} 14%, transparent), transparent)` }}
+                          style={{ backgroundImage: `linear-gradient(135deg, ${card.from}24, transparent)` }}
                         >
                           {figure ? figure.viz : <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />}
                         </div>
@@ -658,7 +652,7 @@ export default function DailyRequisitionReportsHubPage() {
               REPORTS.filter((r) => pins.includes(r.key)).map((card) => {
                 const figure = ready ? cardFigure(card.key) : null;
                 return (
-                  <Link key={card.key} href={`${BASE}/${card.key}`} className="flex items-center gap-2.5 border-b border-dashed py-2 last:border-b-0 hover:text-indigo-700">
+                  <Link key={card.key} href={reportHref(card)} className="flex items-center gap-2.5 border-b border-dashed py-2 last:border-b-0 hover:text-indigo-700">
                     <ReportIcon card={card} size={30} />
                     <span className="min-w-0">
                       <b className="block truncate text-[12.5px]">{card.title}</b>

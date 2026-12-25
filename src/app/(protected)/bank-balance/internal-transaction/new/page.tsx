@@ -9,13 +9,13 @@ import {
   AlertTriangle, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowRightLeft, Check, ChevronDown, Copy, History, Info, Landmark, Loader2,
   Plus, Save, Search, Trash2, X,
 } from 'lucide-react';
-import { collection, doc, getDocs, runTransaction, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, runTransaction, Timestamp, where } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import heroStyles from '@/components/bank-balance/dashboard-designs/aurora.module.css';
 import { BANK_PAGE, BankAccessDenied, BankPageSkeleton, accountLabel } from '@/components/bank-balance/page-kit';
-import { AccountPicker, Message, TILE_COLOURS, Tile } from '@/components/bank-balance/account-picker';
+import { AccountPicker, LoadFailed, Message, TILE_COLOURS, Tile } from '@/components/bank-balance/account-picker';
 import { useEntryControls } from '@/components/bank-balance/controls/use-entry-controls';
 import { useBBFieldControl } from '@/components/bank-balance/controls/use-field-control';
 import { useToast } from '@/hooks/use-toast';
@@ -24,7 +24,7 @@ import { useActivityLogger } from '@/hooks/useActivityLogger';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { db } from '@/lib/firebase';
 import { getApplicableCcLimit } from '@/lib/bank-balance-limit';
-import { balanceAt, buildLedger, compactInr, dayKey, formatDay, formatInr, isCashCredit, parseDay, txnDate } from '@/lib/bank-balance-ledger';
+import { balanceAt, buildLedger, compactInr, dayKey, formatDay, formatInr, isCashCredit, parseDay, spendableFrom, txnDate } from '@/lib/bank-balance-ledger';
 import {
   TRANSFER_KIND_LABEL,
   TRANSFER_MODES,
@@ -32,9 +32,11 @@ import {
   modeWarning,
   parseAmountInput,
   rupeesInWords,
+  transferAmount,
   transferKind,
   type TransferMode,
 } from '@/lib/bank-balance-transfer';
+import { commitOnce, createSubmitGuard } from '@/lib/submit-once';
 import type { BankAccount, BankExpense } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -51,15 +53,16 @@ interface Row {
 
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const newRow = (patch: Partial<Row> = {}): Row => ({ id: makeId(), fromAccountId: '', toAccountId: '', amount: '', mode: 'Internal', ref: '', narration: '', ...patch });
+/** The amount as it is saved: whole paise. */
 const amountOf = (row: Row) => {
   const value = Number(row.amount);
-  return Number.isFinite(value) ? value : 0;
+  return Number.isFinite(value) ? transferAmount(value) : 0;
 };
 
 /**
- * What the account can pay out at the end of `day`, from the engine (so the opening date is
- * honoured): a current account's balance, or a Cash Credit account's limit in force less its
- * utilisation.
+ * Where the account stands at the end of `day`, from the engine (so the opening date is honoured):
+ * a current account's balance, or a Cash Credit account's limit in force less its utilisation. What
+ * it can SEND is `spendableFrom`, which also allows for post-dated cheques already issued.
  */
 const availableOn = (account: BankAccount, txns: BankExpense[], day: Date) => {
   const figure = balanceAt(buildLedger(account, txns), day);
@@ -115,7 +118,9 @@ export default function NewInternalTransactionPage() {
   const [focusedAmount, setFocusedAmount] = useState<string | null>(null);
   const [showErrors, setShowErrors] = useState(false);
   const [saving, setSaving] = useState<'save' | 'new' | null>(null);
+  const [guard] = useState(createSubmitGuard);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   // This page renders in the browser only once data is in (the server sends the skeleton), so
   // reading storage on the first render cannot disagree with server markup.
   const [draft, setDraft] = useState<Draft | null>(() => (typeof window === 'undefined' ? null : readDraft()));
@@ -144,10 +149,13 @@ export default function NewInternalTransactionPage() {
         if (cancelled) return;
         setBankAccounts(accountsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankAccount)));
         setAllTransactions(transactionsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)));
+        setLoadFailed(false);
       })
       .catch((error) => {
         console.error('Error loading initial data:', error);
-        if (!cancelled) toast({ title: 'Error', description: 'Failed to load the accounts.', variant: 'destructive' });
+        if (cancelled) return;
+        setLoadFailed(true);
+        toast({ title: 'Error', description: 'Failed to load the accounts.', variant: 'destructive' });
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -196,17 +204,31 @@ export default function NewInternalTransactionPage() {
     return map;
   }, [activeAccounts, allTransactions, dateKey]);
   const availableOf = (id: string) => available.get(id) ?? 0;
+  // What each account can send: a post-dated cheque already issued must still be covered on its day.
+  const spendable = useMemo(() => {
+    const day = parseDay(dateKey) ?? new Date();
+    return new Map(activeAccounts.map((account) => [account.id, spendableFrom(account, allTransactions, day, getApplicableCcLimit)]));
+  }, [activeAccounts, allTransactions, dateKey]);
   const figures = rows.map((row) => ({ fromAccountId: row.fromAccountId, toAccountId: row.toAccountId, amount: amountOf(row) }));
   const effects = batchEffects(figures);
   const effectOf = (id: string) => effects.get(id) ?? 0;
   const colourOf = (id: string) => TILE_COLOURS[Math.max(0, activeAccounts.findIndex((a) => a.id === id)) % TILE_COLOURS.length];
-  const total = figures.reduce((sum, row) => sum + row.amount, 0);
+  const total = transferAmount(figures.reduce((sum, row) => sum + row.amount, 0));
 
   // Each source's outgoing total across the batch against what it has — every row from the same
   // account together, so two rows cannot each spend the whole balance.
   const outgoing = new Map<string, number>();
   for (const row of figures) if (row.fromAccountId && row.amount > 0) outgoing.set(row.fromAccountId, (outgoing.get(row.fromAccountId) ?? 0) + row.amount);
-  const overdrawn = [...outgoing.entries()].filter(([id, out]) => out > availableOf(id) + 0.004).map(([id]) => id);
+  const overdrawn = [...outgoing.entries()].filter(([id, out]) => out > (spendable.get(id)?.amount ?? 0) + 0.004).map(([id]) => id);
+  /** Why an account cannot send this much, naming the later day a cheque falls due when that is it. */
+  const shortfallText = (id: string, free: { amount: number; day: Date } | undefined) => {
+    const later = !!free && dayKey(free.day) > dateKey;
+    const account = activeAccounts.find((a) => a.id === id);
+    const what = account && isCashCredit(account) ? 'limit' : 'balance';
+    return later
+      ? `${nameOf(id)} can send ${formatInr(free.amount)}: that is all its ${what} leaves on ${formatDay(free.day)}, when entries already dated ahead are paid. This batch sends ${formatInr(outgoing.get(id) ?? 0)}.`
+      : `Transfers from ${nameOf(id)} total ${formatInr(outgoing.get(id) ?? 0)}, more than the available ${what} of ${formatInr(free?.amount ?? 0)}.`;
+  };
 
   const touched = [...new Set(rows.flatMap((row) => [row.fromAccountId, row.toAccountId]).filter(Boolean))];
   const beforeOpening = activeAccounts.filter((account) => {
@@ -240,14 +262,14 @@ export default function NewInternalTransactionPage() {
   const checks = [
     { ok: rows.every((row) => row.fromAccountId && row.toAccountId && row.fromAccountId !== row.toAccountId), text: 'Every transfer has two different accounts' },
     { ok: rows.every((row) => amountOf(row) > 0), text: 'Every transfer has an amount' },
-    { ok: overdrawn.length === 0, text: 'No account sends more than it has' },
+    { ok: overdrawn.length === 0, text: 'No account sends more than it has, post-dated cheques included' },
     { ok: beforeOpening.length === 0, text: 'Every account was open on this date' },
     { ok: !dateAhead && (dateCheck?.ok ?? false), text: 'The date is allowed (Date Control, Month Closure)' },
     ...(refRequired || narrationRequired
       ? [{ ok: rows.every((row) => !rowMissing(row).ref && !rowMissing(row).narration), text: 'Required details are filled in' }]
       : []),
   ];
-  const ready = checks.every((check) => check.ok) && activeAccounts.length >= 2;
+  const ready = checks.every((check) => check.ok) && activeAccounts.length >= 2 && !loadFailed;
 
   // The latest transfers, for Repeat: each pair of legs once.
   const recent = useMemo(() => {
@@ -316,64 +338,78 @@ export default function NewInternalTransactionPage() {
       return;
     }
     if (overdrawn.length) {
-      const id = overdrawn[0];
-      const account = activeAccounts.find((a) => a.id === id);
-      toast({
-        title: 'Insufficient funds',
-        description: `Transfers from ${nameOf(id)} total ${formatInr(outgoing.get(id) ?? 0)}, more than the available ${account && isCashCredit(account) ? 'limit' : 'balance'} of ${formatInr(availableOf(id))}.`,
-        variant: 'destructive',
-      });
+      toast({ title: 'Insufficient funds', description: shortfallText(overdrawn[0], spendable.get(overdrawn[0])), variant: 'destructive' });
       return;
     }
 
+    if (!guard.tryBegin()) return;
     setSaving(then);
-    // Each transfer's shared contraId, fixed up front so a retried transaction writes the same ids.
-    const planned = rows.map((row) => ({ row, contraId: doc(collection(db, 'contraIds')).id }));
+    // Each transfer's ids come from its card, so trying again can only write the same transfer.
+    const planned = rows.map((row) => ({ row, contraId: row.id, outRef: doc(db, 'bankExpenses', `${row.id}_out`), inRef: doc(db, 'bankExpenses', `${row.id}_in`) }));
+    let leaving = false;
     try {
-      await runTransaction(db, async (tx) => {
-        // Firestore needs every read before the first write: each account once, then the legs.
-        const snaps = await Promise.all(touched.map((id) => tx.get(doc(db, 'bankAccounts', id))));
-        const byId = new Map(snaps.map((snap) => [snap.id, snap]));
-        for (const { row, contraId } of planned) {
-          const fromSnap = byId.get(row.fromAccountId);
-          const toSnap = byId.get(row.toAccountId);
-          if (!fromSnap?.exists() || !toSnap?.exists()) throw new Error('One or both bank accounts in a transaction were not found.');
-          const from = fromSnap.data() as BankAccount;
-          const to = toSnap.data() as BankAccount;
-          const narration = showNarration ? row.narration.trim() : '';
-          const ref = showRef ? row.ref.trim() : '';
-          // No undefined values: the SDK refuses a document carrying one.
-          const shared: Record<string, unknown> = {
-            date: Timestamp.fromDate(date),
-            isContra: true,
-            contraId,
-            createdAt: Timestamp.now(),
-            amount: amountOf(row),
-            ...(showMode ? { transferMode: row.mode } : {}),
-            ...(narration ? { narration } : {}),
-            ...(ref ? (row.mode === 'Cheque' ? { paymentRefNo: ref } : { utrNumber: ref }) : {}),
-          };
-          const suffix = narration ? ` — ${narration}` : '';
-          tx.set(doc(collection(db, 'bankExpenses')), {
-            ...shared,
-            accountId: row.fromAccountId,
-            description: `Transfer to ${to.shortName} - ${to.bankName}${suffix}`,
-            type: 'Debit',
-          });
-          tx.set(doc(collection(db, 'bankExpenses')), {
-            ...shared,
-            accountId: row.toAccountId,
-            description: `Transfer from ${from.shortName} - ${from.bankName}${suffix}`,
-            type: 'Credit',
-          });
+      const outcome = await commitOnce(async () => {
+        // The balances on screen may be hours old: what each account can send is read again now.
+        for (const id of outgoing.keys()) {
+          const account = activeAccounts.find((a) => a.id === id);
+          if (!account) continue;
+          const entries = await getDocs(query(collection(db, 'bankExpenses'), where('accountId', '==', id)));
+          const free = spendableFrom(account, entries.docs.map((d) => ({ id: d.id, ...d.data() } as BankExpense)), date, getApplicableCcLimit);
+          if ((outgoing.get(id) ?? 0) > free.amount + 0.004) {
+            setReloadKey((k) => k + 1);
+            throw new Error(`The balance changed while this page was open. ${shortfallText(id, free)}`);
+          }
         }
-      });
+        await runTransaction(db, async (tx) => {
+          // Firestore needs every read before the first write: each account once, then the legs.
+          const snaps = await Promise.all(touched.map((id) => tx.get(doc(db, 'bankAccounts', id))));
+          const byId = new Map(snaps.map((snap) => [snap.id, snap]));
+          for (const { row, contraId, outRef, inRef } of planned) {
+            const fromSnap = byId.get(row.fromAccountId);
+            const toSnap = byId.get(row.toAccountId);
+            if (!fromSnap?.exists() || !toSnap?.exists()) throw new Error('One or both bank accounts in a transaction were not found.');
+            const from = fromSnap.data() as BankAccount;
+            const to = toSnap.data() as BankAccount;
+            const narration = showNarration ? row.narration.trim() : '';
+            const ref = showRef ? row.ref.trim() : '';
+            // No undefined values: the SDK refuses a document carrying one.
+            const shared: Record<string, unknown> = {
+              date: Timestamp.fromDate(date),
+              isContra: true,
+              contraId,
+              createdAt: Timestamp.now(),
+              amount: amountOf(row),
+              ...(showMode ? { transferMode: row.mode } : {}),
+              ...(narration ? { narration } : {}),
+              ...(ref ? (row.mode === 'Cheque' ? { paymentRefNo: ref } : { utrNumber: ref }) : {}),
+            };
+            const suffix = narration ? ` — ${narration}` : '';
+            tx.set(outRef, {
+              ...shared,
+              accountId: row.fromAccountId,
+              description: `Transfer to ${to.shortName} - ${to.bankName}${suffix}`,
+              type: 'Debit',
+            });
+            tx.set(inRef, {
+              ...shared,
+              accountId: row.toAccountId,
+              description: `Transfer from ${from.shortName} - ${from.bankName}${suffix}`,
+              type: 'Credit',
+            });
+          }
+        });
+      }, async () => (await getDoc(planned[0].outRef)).exists());
 
-      toast({ title: 'Saved', description: `${rows.length} transfer${rows.length === 1 ? '' : 's'} totalling ${formatInr(total)} saved.` });
+      toast(
+        outcome === 'saved'
+          ? { title: 'Saved', description: `${rows.length} transfer${rows.length === 1 ? '' : 's'} totalling ${formatInr(total)} saved.` }
+          : { title: 'Already saved', description: 'An earlier attempt had gone through, so nothing was written twice. Check the amounts in the Transfers list.' },
+      );
       const first = planned[0];
       void log(
         'Add Transfer',
         {
+          ...(outcome === 'already-saved' ? { note: 'Saved by an earlier attempt whose answer was lost' } : {}),
           date: dateKey,
           count: planned.length,
           total,
@@ -395,6 +431,9 @@ export default function NewInternalTransactionPage() {
       setDraft(null);
       setShowErrors(false);
       if (then === 'save' && canViewList) {
+        // The rows stay on screen until the list opens; the guard keeps them from being saved again.
+        leaving = true;
+        guard.finish();
         router.push('/bank-balance/internal-transaction');
         return;
       }
@@ -406,7 +445,10 @@ export default function NewInternalTransactionPage() {
       console.error('Error saving transfers:', error);
       toast({ title: 'Save failed', description: error instanceof Error ? error.message : 'Nothing was saved. Please try again.', variant: 'destructive' });
     } finally {
-      setSaving(null);
+      if (!leaving) {
+        guard.release();
+        setSaving(null);
+      }
     }
   };
 
@@ -530,6 +572,12 @@ export default function NewInternalTransactionPage() {
         </div>
       )}
 
+      {loadFailed && (
+        <LoadFailed what="The accounts and their balances" onRetry={() => { setIsLoading(true); setReloadKey((k) => k + 1); }}>
+          Nothing can be saved until they load.
+        </LoadFailed>
+      )}
+
       <div className="grid grid-cols-1 items-start gap-[18px] xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-3.5">
           {rows.map((row, index) => {
@@ -543,7 +591,7 @@ export default function NewInternalTransactionPage() {
             if (from && amount > 0 && overdrawn.includes(from.id)) {
               messages.push({
                 tone: 'bad',
-                text: `${accountLabel(from)} has ${formatInr(availableOf(from.id), 0)} available on ${format(date, 'd MMM')}; this batch sends ${formatInr(outgoing.get(from.id) ?? 0, 0)} out of it.`,
+                text: shortfallText(from.id, spendable.get(from.id)),
               });
             }
             if (to && isCashCredit(to) && amount > 0) {

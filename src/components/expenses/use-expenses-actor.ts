@@ -33,6 +33,7 @@ import {
   expensesAction,
   hasActors,
   mayAct,
+  mayActSomewhere,
   viewableDepartmentsFor,
   type ActionContext,
   type ActionDecision,
@@ -95,6 +96,8 @@ export interface ExpensesActor {
   viewLimitedTo: readonly string[] | null;
   /** Not outside `viewLimitedTo` — for gates that only need the limit, such as which departments New Request offers. */
   withinViewLimit: (departmentId: string) => boolean;
+  /** May raise a request in at least one department: the menu's New Request entry, before any is chosen. */
+  mayRaiseAnywhere: boolean;
   isLoading: boolean;
 }
 
@@ -105,8 +108,10 @@ export interface ExpensesActor {
  */
 const ANY_DEPARTMENT_PROBE = '__any_department__';
 
+const DEPARTMENT_GRANT = 'Expenses.Departments.';
+
 export function useExpensesActor(): ExpensesActor {
-  const { user, effectiveAccess } = useAuth();
+  const { user, effectiveAccess, permissions } = useAuth();
   const { can, isLoading: isAuthLoading } = useAuthorization();
   const { doc: rolesDoc, isLoading: isRolesLoading } = useExpensesRoles();
 
@@ -222,6 +227,20 @@ export function useExpensesActor(): ExpensesActor {
   const seesEveryDepartment =
     viewAll || (!viewLimitedTo && can('View', 'Expenses.Departments', ANY_DEPARTMENT_PROBE));
 
+  /**
+   * The grant is per department (`Expenses.Departments.<id>`), so the ids it names are read off the
+   * permission map rather than from the department list, which the menu does not load.
+   */
+  const mayRaiseAnywhere = useMemo(() => {
+    const granted =
+      can('Create', 'Expenses.Departments') || can('Create', 'Expenses.Departments', ANY_DEPARTMENT_PROBE)
+        ? ('every' as const)
+        : Object.entries(permissions)
+            .filter(([key, actions]) => key.startsWith(DEPARTMENT_GRANT) && Array.isArray(actions) && actions.includes('Create'))
+            .map(([key]) => key.slice(DEPARTMENT_GRANT.length));
+    return mayActSomewhere(assignment('raise-request'), { userId, roleIds }, granted);
+  }, [can, permissions, assignment, userId, roleIds]);
+
   return {
     may,
     mayWith,
@@ -231,6 +250,7 @@ export function useExpensesActor(): ExpensesActor {
     seesEveryDepartment,
     viewLimitedTo,
     withinViewLimit,
+    mayRaiseAnywhere,
     isLoading: isAuthLoading || isRolesLoading || roleIdsPending,
   };
 }

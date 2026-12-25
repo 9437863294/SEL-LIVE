@@ -51,6 +51,37 @@ export function stageOfStatus(status: string | undefined | null): DashboardStage
   }
 }
 
+/**
+ * What is known of a requisition's documents. One saved before the status was recorded is Uploaded
+ * when it carries files, else Pending — the same answer everywhere it is counted or listed.
+ */
+export function documentStatusOf(entry: { documentStatus?: string | null; attachments?: readonly unknown[] | null }): string {
+  return entry.documentStatus || ((entry.attachments?.length ?? 0) > 0 ? 'Uploaded' : 'Pending');
+}
+
+/**
+ * Whether a net amount is more than its bill could come to. The gross is the taxable value, so GST
+ * on top of it is expected: only a net above gross and GST together is wrong. GST already inside the
+ * gross, or reverse charge (never paid to the party), adds nothing. Before GST & TDS are worked out
+ * a GST bill's GST is not known; the highest rate there is stands in for it.
+ */
+export function netAboveBill(entry: {
+  gross: number;
+  net: number;
+  gst?: number;
+  gstInclusive?: boolean;
+  reverseCharge?: boolean;
+  /** GST was recorded on it, or recorded as none. Otherwise its GST is not known yet. */
+  gstKnown?: boolean;
+}): boolean {
+  if (!(entry.gross > 0)) return false;
+  const gst = entry.gstInclusive || entry.reverseCharge ? 0 : entry.gstKnown ? Math.max(0, entry.gst ?? 0) : entry.gross * HIGHEST_GST_RATE;
+  return entry.net > entry.gross + gst + 0.5;
+}
+
+/** 40%, the top GST slab since September 2025. */
+const HIGHEST_GST_RATE = 0.4;
+
 /** Money paid against a requisition on a day (a voucher line, or a hand-marked payment). */
 export interface PaidEvent {
   dateKey: string;
@@ -70,6 +101,8 @@ export interface DashboardRow {
   documentStatus: string;
   gross: number;
   net: number;
+  /** The net is more than the bill could come to (`netAboveBill`). */
+  netTooHigh?: boolean;
   /** paidOf(entry). */
   paid: number;
   /** balanceOf(entry). */
@@ -580,7 +613,8 @@ export interface QualityFigures {
   noDepartment: number;
   /** Open requisitions with no readable reception date — they age nowhere. */
   undated: number;
-  netAboveGross: number;
+  /** The net is more than gross and GST together. */
+  netAboveBill: number;
   /** Requisitions (not cancelled) with the same party and amount as another within 7 days. */
   possibleDuplicates: number;
 }
@@ -673,7 +707,7 @@ export function buildOverview(
     noProject: 0,
     noDepartment: 0,
     undated: 0,
-    netAboveGross: 0,
+    netAboveBill: 0,
     possibleDuplicates: 0,
   };
   const sameBill = new Map<string, string[]>();
@@ -750,7 +784,7 @@ export function buildOverview(
     if (!row.projectId) quality.noProject += 1;
     if (!row.departmentId) quality.noDepartment += 1;
     if (!dated) quality.undated += 1;
-    if (row.gross > 0 && row.net > row.gross + 0.5) quality.netAboveGross += 1;
+    if (row.netTooHigh) quality.netAboveBill += 1;
 
     const profile = slotOf(stages, stage, newProfile);
     profile.count += 1;

@@ -4,7 +4,7 @@ export const dynamic = 'force-dynamic';
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import type { DateRange } from 'react-day-picker';
-import { CalendarDays, Coins, Download, Info, Landmark, Percent, ReceiptText, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CalendarDays, Download, Percent, ReceiptText, RefreshCw } from 'lucide-react';
 import { collection, getDocs } from 'firebase/firestore';
 import {
   addDays,
@@ -21,8 +21,6 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { PageHeader } from '@/components/shared/page-header';
-import { KpiCard } from '@/components/shared/kpi-card';
 import { TableCard } from '@/components/shared/table-card';
 import { FilterBar } from '@/components/shared/filter-bar';
 import {
@@ -30,7 +28,9 @@ import {
   BankAccessDenied,
   BankBalanceBackground,
   BankDateRangeFilter,
+  BankLoadError,
   BankPageSkeleton,
+  BankReportHeader,
   accountLabel,
   useBankData,
 } from '@/components/bank-balance/page-kit';
@@ -39,9 +39,9 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { db } from '@/lib/firebase';
 import { cn } from '@/lib/utils';
 import { getDateRangeFromPreset, type DateRangePreset } from '@/lib/date-range-presets';
+import { compareInterest, enteredLabel, storedInterest, type InterestCell } from '@/lib/bank-balance-interest';
 import {
   buildLedgers,
-  compactInr,
   dailyInterest,
   dailyRows,
   formatDay,
@@ -64,17 +64,15 @@ const MONTH_RANGES: Array<{ value: MonthRange; label: string }> = [
 /** One account on one day: null before the account's opening date (no figure yet). */
 type DayCell = { utilised: number; rate: number; interest: number } | null;
 
-type MonthCell = { projected: number; actual: number | null; diff: number | null };
+/** `open` is false for a month the account had not started in: it is not waiting for a figure. */
+type MonthCell = InterestCell & { open: boolean; diff: number | null };
+
+/** The month's cells compared: only accounts open that month, and only those with an actual. */
+const compareCells = (cells: MonthCell[]) => compareInterest(cells.filter((cell) => cell.open));
 
 const monthKeyOf = (day: Date) => format(day, 'yyyy-MM');
 
 const formatRate = (rate: number) => `${(Number(rate) || 0).toFixed(2)}%`;
-
-/** A stored actual counts once it is a real, non-zero figure: blank entries were saved as 0. */
-const storedActual = (doc: MonthlyInterestData | undefined, accountId: string): number | null => {
-  const value = Number(doc?.[accountId]?.actual);
-  return Number.isFinite(value) && value !== 0 ? value : null;
-};
 
 /** Over the projection costs more than planned (rose); under it is a saving (emerald). */
 const diffClass = (diff: number | null) =>
@@ -90,13 +88,15 @@ export default function InterestReportPage() {
   const canView = can('View', 'Bank Balance.Reports');
   const canEnterActual = can('View', 'Bank Balance.Monthly Interest');
 
-  const { accounts, transactions, isLoading, isRefreshing: isRefreshingBank, loadedAt, refresh } = useBankData({
+  const { accounts, transactions, isLoading, isRefreshing: isRefreshingBank, failed, loadedAt, refresh } = useBankData({
     enabled: !authLoading && canView,
     transactions: true,
   });
 
   const [interestDocs, setInterestDocs] = useState<Record<string, MonthlyInterestData>>({});
   const [isRefreshingInterest, setIsRefreshingInterest] = useState(false);
+  // The actuals could not be read: said above the table, so "—" is not taken for "not entered".
+  const [interestFailed, setInterestFailed] = useState(false);
   const isRefreshing = isRefreshingBank || isRefreshingInterest;
   const [tab, setTab] = useState<'monthly' | 'daily'>('monthly');
   const [includeInactive, setIncludeInactive] = useState(false);
@@ -113,8 +113,10 @@ export default function InterestReportPage() {
         next[d.id] = d.data() as MonthlyInterestData;
       });
       setInterestDocs(next);
+      setInterestFailed(false);
     } catch (error) {
       console.error('Error loading monthly interest:', error);
+      setInterestFailed(true);
       toast({ title: 'Error', description: 'Failed to load the actual interest figures.', variant: 'destructive' });
     }
   }, [toast]);
@@ -203,9 +205,10 @@ export default function InterestReportPage() {
 
   const monthCell = useCallback(
     (key: string, accountId: string): MonthCell => {
-      const projected = projectedByMonth[key]?.[accountId] || 0;
-      const actual = storedActual(interestDocs[key], accountId);
-      return { projected, actual, diff: actual === null ? null : actual - projected };
+      const booked = projectedByMonth[key]?.[accountId];
+      const projected = booked || 0;
+      const actual = storedInterest(interestDocs[key]?.[accountId]?.actual);
+      return { projected, actual, open: booked !== undefined || actual !== null, diff: actual === null ? null : actual - projected };
     },
     [projectedByMonth, interestDocs],
   );
@@ -215,49 +218,27 @@ export default function InterestReportPage() {
       months.map((month) => {
         const key = monthKeyOf(month);
         const cells = ccAccounts.map((acc) => monthCell(key, acc.id));
-        const withActual = cells.filter((cell) => cell.actual !== null);
-        return {
-          key,
-          month,
-          cells,
-          projected: cells.reduce((sum, cell) => sum + cell.projected, 0),
-          actual: withActual.length ? withActual.reduce((sum, cell) => sum + (cell.actual || 0), 0) : null,
-          diff: withActual.length ? withActual.reduce((sum, cell) => sum + (cell.diff || 0), 0) : null,
-        };
+        return { key, month, cells, ...compareCells(cells) };
       }),
     [months, ccAccounts, monthCell],
   );
 
-  const monthlyTotals = useMemo(() => {
-    const perAccount = ccAccounts.map((_, index) => {
-      const cells = monthlyRows.map((row) => row.cells[index]);
-      const withActual = cells.filter((cell) => cell.actual !== null);
-      return {
-        projected: cells.reduce((sum, cell) => sum + cell.projected, 0),
-        actual: withActual.length ? withActual.reduce((sum, cell) => sum + (cell.actual || 0), 0) : null,
-        diff: withActual.length ? withActual.reduce((sum, cell) => sum + (cell.diff || 0), 0) : null,
-      };
-    });
-    const withActual = monthlyRows.filter((row) => row.actual !== null);
-    return {
-      perAccount,
-      projected: monthlyRows.reduce((sum, row) => sum + row.projected, 0),
-      actual: withActual.length ? withActual.reduce((sum, row) => sum + (row.actual || 0), 0) : null,
-      diff: withActual.length ? withActual.reduce((sum, row) => sum + (row.diff || 0), 0) : null,
-    };
-  }, [ccAccounts, monthlyRows]);
+  const monthlyTotals = useMemo(
+    () => ({
+      perAccount: ccAccounts.map((_, index) => compareCells(monthlyRows.map((row) => row.cells[index]))),
+      ...compareCells(monthlyRows.flatMap((row) => row.cells)),
+    }),
+    [ccAccounts, monthlyRows],
+  );
 
   const kpis = useMemo(() => {
     const thisKey = monthKeyOf(today);
     const lastKey = monthKeyOf(subMonths(today, 1));
-    const lastCells = ccAccounts.map((acc) => monthCell(lastKey, acc.id));
-    const lastWithActual = lastCells.filter((cell) => cell.actual !== null);
     const rates = ccAccounts.map((acc) => getApplicableRate(acc, today)).filter((rate) => rate > 0);
     return {
       projectedThisMonth: ccAccounts.reduce((sum, acc) => sum + (projectedByMonth[thisKey]?.[acc.id] || 0), 0),
-      lastMonthLabel: format(subMonths(today, 1), 'MMMM yyyy'),
-      actualLastMonth: lastWithActual.length ? lastWithActual.reduce((sum, cell) => sum + (cell.actual || 0), 0) : null,
-      projectedLastMonth: lastCells.reduce((sum, cell) => sum + cell.projected, 0),
+      lastMonthLabel: format(subMonths(today, 1), 'MMM yyyy'),
+      lastMonth: compareCells(ccAccounts.map((acc) => monthCell(lastKey, acc.id))),
       averageRate: rates.length ? rates.reduce((sum, rate) => sum + rate, 0) / rates.length : null,
       ratedAccounts: rates.length,
     };
@@ -289,8 +270,10 @@ export default function InterestReportPage() {
 
   if (!canView) return <BankAccessDenied title="Interest Report" what="the interest report" />;
 
+  if (failed) return <BankLoadError title="Interest Report" onRetry={() => void handleRefresh()} retrying={isRefreshing} />;
+
   const thisMonthLabel = format(today, 'MMMM');
-  const lastMonthDiff = kpis.actualLastMonth === null ? null : kpis.actualLastMonth - kpis.projectedLastMonth;
+  const { lastMonth, lastMonthLabel } = kpis;
 
   // Both tabs as one workbook, in long form (one row per account per month / per day), so Excel can
   // re-pivot them.
@@ -305,7 +288,7 @@ export default function InterestReportPage() {
         Month: format(row.month, 'MMM yyyy'),
         Account: accountLabel(ccAccounts[index]),
         Projected: Number(cell.projected.toFixed(2)),
-        Actual: cell.actual === null ? '' : cell.actual,
+        Actual: interestFailed ? 'Not read' : cell.actual === null ? '' : cell.actual,
         Diff: cell.diff === null ? '' : Number(cell.diff.toFixed(2)),
       })),
     );
@@ -336,12 +319,50 @@ export default function InterestReportPage() {
     <>
       <BankBalanceBackground tone="violet" />
       <div className={BANK_PAGE}>
-        <PageHeader
+        <BankReportHeader
           title="Interest Report"
-          description="Projected interest on every Cash Credit account, day by day and month by month, against what the bank actually charged."
+          about={
+            <>
+              Projected interest is each day&apos;s closing utilisation × the rate in force that day ÷ 365, summed over the month.
+              Internal transfers count toward utilisation, and a credit balance earns nothing. Actual figures are the amounts entered
+              on the Monthly Interest page, compared only with the same accounts&apos; projection; the bank&apos;s own method may
+              differ.
+            </>
+          }
           icon={Percent}
-          backHref="/bank-balance"
-          backLabel="Back to dashboard"
+          stats={[
+            {
+              label: 'Projected this month',
+              value: formatInr(kpis.projectedThisMonth),
+              hint: `${thisMonthLabel} to date (${format(today, 'd MMM')})`,
+            },
+            {
+              label: 'Actual last month',
+              value: interestFailed || lastMonth.actual === null ? '—' : formatInr(lastMonth.actual),
+              hint: interestFailed ? 'Could not be read' : `${lastMonthLabel} · ${enteredLabel(lastMonth)}`,
+            },
+            {
+              label: 'Against projection',
+              value: interestFailed ? '—' : signedInr(lastMonth.diff),
+              hint:
+                interestFailed || lastMonth.diff === null
+                  ? `${formatInr(lastMonth.projected)} projected`
+                  : `${formatInr(lastMonth.projectedOfEntered)} projected for ${lastMonth.entered === lastMonth.of ? 'the month' : `those ${lastMonth.entered}`}`,
+              tone: interestFailed ? undefined : diffClass(lastMonth.diff),
+            },
+            {
+              label: 'Average rate today',
+              value: kpis.averageRate === null ? '—' : formatRate(kpis.averageRate),
+              hint: kpis.ratedAccounts
+                ? `Simple mean of ${kpis.ratedAccounts} account${kpis.ratedAccounts === 1 ? '' : 's'} with a rate`
+                : 'No rate in force today',
+            },
+            {
+              label: 'Cash Credit accounts',
+              value: ccAccounts.length,
+              hint: inactiveCount ? `${inactiveCount} inactive ${includeInactive ? 'included' : 'hidden'}` : 'All active',
+            },
+          ]}
           actions={
             <>
               <Button variant="outline" onClick={() => void exportExcel()} disabled={ccAccounts.length === 0}>
@@ -364,57 +385,15 @@ export default function InterestReportPage() {
           }
         />
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <KpiCard
-            label="Projected interest this month"
-            value={formatInr(kpis.projectedThisMonth)}
-            hint={`${thisMonthLabel} to date (${format(today, 'd MMM')})`}
-            icon={Coins}
-            tone="violet"
-            accent
-          />
-          <KpiCard
-            label="Actual interest last month"
-            value={kpis.actualLastMonth === null ? '—' : formatInr(kpis.actualLastMonth)}
-            hint={
-              kpis.actualLastMonth === null
-                ? `${kpis.lastMonthLabel}: not entered yet · ${compactInr(kpis.projectedLastMonth)} projected`
-                : `${kpis.lastMonthLabel} vs ${compactInr(kpis.projectedLastMonth)} projected (${lastMonthDiff !== null && lastMonthDiff > 0 ? '+' : lastMonthDiff !== null && lastMonthDiff < 0 ? '−' : ''}${compactInr(Math.abs(lastMonthDiff ?? 0))})`
-            }
-            icon={ReceiptText}
-            tone={lastMonthDiff !== null && lastMonthDiff > 0.005 ? 'rose' : 'emerald'}
-            accent
-          />
-          <KpiCard
-            label="Average rate in force today"
-            value={kpis.averageRate === null ? '—' : formatRate(kpis.averageRate)}
-            hint={
-              kpis.ratedAccounts
-                ? `Simple mean of ${kpis.ratedAccounts} account${kpis.ratedAccounts === 1 ? '' : 's'} with a rate`
-                : 'No rate in force today'
-            }
-            icon={Percent}
-            tone="indigo"
-            accent
-          />
-          <KpiCard
-            label="Cash Credit accounts"
-            value={ccAccounts.length}
-            hint={inactiveCount ? `${inactiveCount} inactive ${includeInactive ? 'included' : 'hidden'}` : 'All active'}
-            icon={Landmark}
-            tone="blue"
-            accent
-          />
-        </div>
-
-        <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-4 py-3">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-          <p className="text-xs text-muted-foreground">
-            Projected interest is each day&apos;s closing utilisation × the rate in force that day ÷ 365, summed over the
-            month. Internal transfers count toward utilisation, and a credit balance earns nothing. Actual figures are the
-            amounts entered on the Monthly Interest page; the bank&apos;s own method may differ.
-          </p>
-        </div>
+        {interestFailed && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">The actual interest figures could not be read, so only the projection is shown.</span>
+            <Button variant="outline" size="sm" onClick={() => void handleRefresh()} disabled={isRefreshing}>
+              Try again
+            </Button>
+          </div>
+        )}
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as 'monthly' | 'daily')} className="space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -436,7 +415,8 @@ export default function InterestReportPage() {
             <TableCard
               icon={CalendarDays}
               title="Projected vs actual, by month"
-              description="Diff is actual minus projected: red when the bank charged more than projected, green when less."
+              description="Diff is actual minus projected, for the accounts with an actual entered: red when the bank charged more, green when less. Entered says how many of the accounts open that month have one."
+              descriptionAs="info"
               count={monthlyRows.length}
               noun="month"
               toolbar={
@@ -470,7 +450,7 @@ export default function InterestReportPage() {
                           {accountLabel(acc)}
                         </TableHead>
                       ))}
-                      <TableHead colSpan={3} className="text-center">
+                      <TableHead colSpan={4} className="text-center">
                         Total
                       </TableHead>
                     </TableRow>
@@ -479,6 +459,7 @@ export default function InterestReportPage() {
                         <Fragment key={id}>
                           <TableHead className="whitespace-nowrap text-right">Projected</TableHead>
                           <TableHead className="whitespace-nowrap text-right">Actual</TableHead>
+                          {index === all.length - 1 && <TableHead className="whitespace-nowrap text-right">Entered</TableHead>}
                           <TableHead className={cn('whitespace-nowrap text-right', index < all.length - 1 && 'border-r')}>
                             Diff
                           </TableHead>
@@ -491,9 +472,7 @@ export default function InterestReportPage() {
                       <TableRow key={row.key}>
                         <TableCell className="sticky left-0 z-[5] whitespace-nowrap border-r bg-background font-medium">
                           {format(row.month, 'MMM yyyy')}
-                          {row.key === monthKeyOf(today) && (
-                            <span className="block text-xs font-normal text-muted-foreground">to date</span>
-                          )}
+                          {row.key === monthKeyOf(today) && <span className="font-normal text-muted-foreground"> to date</span>}
                         </TableCell>
                         {row.cells.map((cell, index) => (
                           <Fragment key={ccAccounts[index].id}>
@@ -509,6 +488,9 @@ export default function InterestReportPage() {
                         <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">{formatInr(row.projected)}</TableCell>
                         <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
                           {row.actual === null ? <span className="text-muted-foreground">—</span> : formatInr(row.actual)}
+                        </TableCell>
+                        <TableCell className={cn('whitespace-nowrap text-right tabular-nums', row.entered < row.of && 'text-muted-foreground')}>
+                          {row.entered} of {row.of}
                         </TableCell>
                         <TableCell className={cn('whitespace-nowrap text-right font-semibold tabular-nums', diffClass(row.diff))}>
                           {signedInr(row.diff)}
@@ -534,6 +516,9 @@ export default function InterestReportPage() {
                       <TableCell className="whitespace-nowrap text-right tabular-nums">
                         {monthlyTotals.actual === null ? '—' : formatInr(monthlyTotals.actual)}
                       </TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums">
+                        {monthlyTotals.entered} of {monthlyTotals.of}
+                      </TableCell>
                       <TableCell className={cn('whitespace-nowrap text-right tabular-nums', diffClass(monthlyTotals.diff))}>
                         {signedInr(monthlyTotals.diff)}
                       </TableCell>
@@ -549,6 +534,7 @@ export default function InterestReportPage() {
               icon={CalendarDays}
               title="Daily interest"
               description="Closing utilisation, the rate in force and that day's projected interest. Days before an account's opening date show —."
+              descriptionAs="info"
               count={dailyTable.rows.length}
               noun="day"
               toolbar={

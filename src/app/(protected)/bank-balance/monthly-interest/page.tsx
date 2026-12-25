@@ -20,6 +20,7 @@ import {
   BANK_PAGE,
   BankAccessDenied,
   BankBalanceBackground,
+  BankLoadError,
   BankPageSkeleton,
   accountLabel,
   useBankData,
@@ -79,13 +80,15 @@ export default function MonthlyInterestPage() {
   const canEdit = can('Edit', 'Bank Balance.Monthly Interest');
   const canViewReports = can('View', 'Bank Balance.Reports');
 
-  const { accounts, transactions, isLoading, loadedAt } = useBankData({
+  const { accounts, transactions, isLoading, failed, refresh, loadedAt } = useBankData({
     enabled: !authLoading && canView,
     transactions: true,
   });
 
   const [interestDocs, setInterestDocs] = useState<Record<string, MonthlyInterestData>>({});
   const [docsLoaded, setDocsLoaded] = useState(false);
+  /** The saved figures were never read: entering over blanks would write over them. */
+  const [docsFailed, setDocsFailed] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(() => monthKeyOf(new Date()));
   // Typed-in actuals for one month; anything not typed shows the stored figure.
   const [draft, setDraft] = useState<{ month: string; values: Record<string, string> } | null>(null);
@@ -99,13 +102,14 @@ export default function MonthlyInterestPage() {
         next[d.id] = d.data() as MonthlyInterestData;
       });
       setInterestDocs(next);
+      setDocsFailed(false);
     } catch (error) {
       console.error('Error loading monthly interest:', error);
-      toast({ title: 'Error', description: 'Failed to load monthly interest data.', variant: 'destructive' });
+      setDocsFailed(true);
     } finally {
       setDocsLoaded(true);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
     if (!authLoading && canView) void loadInterestDocs();
@@ -308,6 +312,20 @@ export default function MonthlyInterestPage() {
 
   if (!canView) {
     return <BankAccessDenied title="Monthly Interest" backHref="/bank-balance/settings" backLabel="Back to settings" />;
+  }
+  if (failed || docsFailed) {
+    return (
+      <BankLoadError
+        title="Monthly Interest"
+        backHref="/bank-balance/settings"
+        backLabel="Back to settings"
+        onRetry={() => {
+          setDocsLoaded(false);
+          refresh();
+          void loadInterestDocs();
+        }}
+      />
+    );
   }
 
   const selectedLabel = format(monthFromKey(selectedMonth), 'MMMM yyyy');

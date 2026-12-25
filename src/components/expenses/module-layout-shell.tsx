@@ -11,8 +11,9 @@
 
 import * as React from 'react';
 import { useMemo } from 'react';
-import { BarChart3, IndianRupee, LayoutDashboard, Layers, Plus, Settings } from 'lucide-react';
-import { useAuth } from '@/components/auth/AuthProvider';
+import { BarChart3, IndianRupee, LayoutDashboard, Layers, Plus, Settings, UserRound } from 'lucide-react';
+import { useExpensesActor } from '@/components/expenses/use-expenses-actor';
+import { MY_REQUESTS_PATH } from '@/lib/expenses-my-requests';
 import { ModuleShell, type ModuleNavGroup, type ModuleNavTab } from '@/components/shared/module-shell';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useCompanyProfile } from '@/hooks/use-company-profile';
@@ -27,7 +28,7 @@ const GROUP_LABELS: Record<string, string> = {
 };
 
 /** Sub-routes with a nav entry of their own; anything else under /expenses belongs to Overview. */
-const NAMED_SUB_ROUTES = ['/expenses/new-request', '/expenses/all', '/expenses/reports', '/expenses/settings', '/expenses/audit-log'];
+const NAMED_SUB_ROUTES = [MY_REQUESTS_PATH, '/expenses/new-request', '/expenses/all', '/expenses/reports', '/expenses/settings', '/expenses/audit-log'];
 
 function matchesPath(pathname: string, href: string) {
   if (href === '/expenses') {
@@ -43,20 +44,14 @@ function matchesPath(pathname: string, href: string) {
 
 export default function ExpensesLayoutShell({ children }: { children: React.ReactNode }) {
   const { can, isLoading: authLoading } = useAuthorization();
-  const { permissions } = useAuth();
   const { profile } = useCompanyProfile();
 
   /**
-   * Raising a request is granted per department (`Expenses.Departments.<deptId>`), and the shell
-   * does not load the department list, so this asks whether any department grant carries Create —
-   * the grants Overview's "New Request" card reads — without repeating Overview's Firestore read.
-   * The sidebar entry and the bottom bar's New tab both hang off it, so they appear together.
+   * Raising a request is granted per department, and Settings › User Roles can name people for it
+   * as well or instead. The sidebar entry and the bottom bar's New tab both hang off the one
+   * answer, so they appear together, and only for someone the form will let in.
    */
-  const canCreateAnywhere =
-    can('Create', 'Expenses.Departments') ||
-    Object.entries(permissions).some(
-      ([key, actions]) => key.startsWith('Expenses.Departments.') && Array.isArray(actions) && actions.includes('Create'),
-    );
+  const { mayRaiseAnywhere: canCreateAnywhere, isLoading: actorLoading } = useExpensesActor();
 
   const canReports = can('View', 'Expenses.Reports');
 
@@ -67,7 +62,8 @@ export default function ExpensesLayoutShell({ children }: { children: React.Reac
         label: GROUP_LABELS.overview,
         items: [
           { id: 'overview', href: '/expenses', label: 'Overview', icon: LayoutDashboard, tone: 'blue', match: path => matchesPath(path, '/expenses') },
-          { id: 'new-request', href: '/expenses/new-request', label: 'New Request', icon: Plus, tone: 'emerald', visible: !authLoading && canCreateAnywhere },
+          { id: 'new-request', href: '/expenses/new-request', label: 'New Request', icon: Plus, tone: 'emerald', visible: !authLoading && !actorLoading && canCreateAnywhere },
+          { id: 'my-requests', href: MY_REQUESTS_PATH, label: 'My Requests', shortLabel: 'Mine', icon: UserRound, tone: 'amber' },
         ],
       },
       {
@@ -101,24 +97,25 @@ export default function ExpensesLayoutShell({ children }: { children: React.Reac
         ],
       },
     ],
-    [can, authLoading, canCreateAnywhere, canReports],
+    [can, authLoading, actorLoading, canCreateAnywhere, canReports],
   );
 
-  // The phone's bottom bar: Overview and the consolidated register, raising a request in the
-  // middle, and Reports. Each tab only if its sidebar entry is visible too, and none until
-  // permissions resolve so the bar does not grow.
+  // The phone's bottom bar: Overview and one's own requests, raising one in the middle, then the
+  // consolidated register or, without it, Reports. Each tab only if its sidebar entry is visible
+  // too, and none until permissions resolve so the bar does not grow.
   const canAll = can('View All', 'Expenses.Expense Requests');
-  const bottomTabs: ModuleNavTab[] = authLoading
+  const bottomTabs: ModuleNavTab[] = authLoading || actorLoading
     ? []
     : [
         { href: '/expenses', label: 'Home', icon: LayoutDashboard, match: path => matchesPath(path, '/expenses') },
-        ...(canAll
-          ? [{ href: '/expenses/all', label: 'All', icon: Layers, ariaLabel: 'Consolidated register' }]
-          : []),
+        { href: MY_REQUESTS_PATH, label: 'Mine', icon: UserRound, ariaLabel: 'My requests' },
         ...(canCreateAnywhere
           ? [{ href: '/expenses/new-request', label: 'New', icon: Plus, emphasized: true, ariaLabel: 'New expense request' }]
           : []),
-        ...(canReports ? [{ href: REPORTS_HREF, label: 'Reports', icon: BarChart3, match: (path: string) => matchesPath(path, REPORTS_HREF) }] : []),
+        ...(canAll
+          ? [{ href: '/expenses/all', label: 'All', icon: Layers, ariaLabel: 'Consolidated register' }]
+          : []),
+        ...(canReports && !canAll ? [{ href: REPORTS_HREF, label: 'Reports', icon: BarChart3, match: (path: string) => matchesPath(path, REPORTS_HREF) }] : []),
       ];
 
   return (
@@ -131,7 +128,7 @@ export default function ExpensesLayoutShell({ children }: { children: React.Reac
     >
       {children}
       <footer className="mt-6 flex items-center border-t border-slate-200/70 px-1 py-3 text-xs text-muted-foreground print:hidden">
-        <span>Copyright © 2025 {profile.shortName || profile.legalName}. All Rights Reserved.</span>
+        <span>Copyright © {new Date().getFullYear()} {profile.shortName || profile.legalName}. All Rights Reserved.</span>
       </footer>
     </ModuleShell>
   );

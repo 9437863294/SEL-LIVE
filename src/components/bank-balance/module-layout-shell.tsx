@@ -20,6 +20,8 @@ const TONES: Record<string, ModuleNavTone> = {
   '/bank-balance/reports/dp-utilization': 'rose',
   '/bank-balance/reports/interest-accrual': 'violet',
   '/bank-balance/reports/transaction-summary': 'sky',
+  '/bank-balance/reports/payments-by-department': 'teal',
+  '/bank-balance/reports/reconciliation': 'indigo',
   '/bank-balance/settings': 'slate',
 };
 

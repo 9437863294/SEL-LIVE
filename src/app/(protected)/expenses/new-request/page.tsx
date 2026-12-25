@@ -4,7 +4,6 @@
 export const dynamic = 'force-dynamic';
 
 import { Suspense } from 'react';
-import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -12,7 +11,7 @@ import { Building2, CheckCircle2, Info, Loader2, ReceiptIndianRupee, Send, Spark
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
-import { collection, getDocs, doc, runTransaction, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, query, runTransaction, getDoc, where } from 'firebase/firestore';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Department, Project, SerialNumberConfig, AccountHead, SubAccountHead, ExpenseRequest, DailyRequisitionEntry } from '@/lib/types';
 import { useAuth } from '@/components/auth/AuthProvider';
@@ -37,7 +36,13 @@ import { useExpensesSettings } from '@/components/expenses/use-expenses-settings
 import { useExpensesActor } from '@/components/expenses/use-expenses-actor';
 import type { ActionContext, ActionDecision } from '@/lib/expenses-roles';
 import { findDuplicateRequest, resolveFormField, toIsoStamp } from '@/lib/expenses-settings';
-import { allocateRequestNos } from '@/lib/expenses-import';
+import { allocateRequestNos, numbersInUse } from '@/lib/expenses-import';
+import { copyOfRequest } from '@/lib/expenses-my-requests';
+import type { BilledRequest, DuplicateBill } from '@/lib/expenses-duplicate-bill';
+import { requisitionsByRequestNo } from '@/lib/requisition-progress';
+import { DuplicateBillDialog, findRaisedBill } from '@/components/expenses/duplicate-bill';
+import { LoadError } from '@/components/expenses/load-error';
+import { RequestSavedPanel } from '@/components/expenses/request-saved-panel';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatutorySection, type StatutoryValue } from '@/components/expenses/statutory-section';
 import {
@@ -50,7 +55,7 @@ import { FieldItem, FieldLabel, FieldNote, money, xr } from '@/components/expens
 import { cn } from '@/lib/utils';
 import { useBillRegistration } from '@/components/expenses/bill-registration';
 import { BankDetailsSection } from '@/components/expenses/bank-details-section';
-import { EMPTY_BANK_VALUE, bankErrors, toStoredBank, type ExpenseBankValue } from '@/lib/expenses-bank';
+import { EMPTY_BANK_VALUE, bankErrors, bankIsForParty, toStoredBank, type ExpenseBankValue } from '@/lib/expenses-bank';
 import {
   EMPTY_STATUTORY,
   buildExpenseStatutory,
@@ -66,7 +71,7 @@ function NewExpenseRequestForm() {
   // The module's own assignment is part of the answer, so the refusal below has to wait for it:
   // `assigned-only` can name someone the permission map does not, and showing Access Denied for the
   // moment before the assignment arrives would turn their own page into a locked door.
-  const { may, withinViewLimit, isLoading: isActorLoading } = useExpensesActor();
+  const { may, withinViewLimit, canViewDepartment, isLoading: isActorLoading } = useExpensesActor();
 
   /**
    * Raising, kept to the departments Settings › User Roles places the user in: someone named for
@@ -109,8 +114,16 @@ function NewExpenseRequestForm() {
   const partyNameFromUrl = searchParams?.get('partyName')?.toUpperCase() ?? null;
   const descriptionFromUrl = searchParams?.get('description')?.toUpperCase() ?? null;
 
+  /** An earlier request to start from (`?copy=`): My requests, and the details dialog's Copy. */
+  const copyId = searchParams?.get('copy') ?? null;
+
   const [isSaving, setIsSaving] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** Goes up by one each time "Try again" is pressed. */
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  /** The request just saved, shown in place of the form until another is raised. */
+  const [savedRequest, setSavedRequest] = useState<ExpenseRequest | null>(null);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [accountHeads, setAccountHeads] = useState<AccountHead[]>([]);
@@ -120,7 +133,13 @@ function NewExpenseRequestForm() {
   /** Every request number in use in any department, so a new one never repeats one imported from a file. */
   const [recordedRequestNos, setRecordedRequestNos] = useState<string[]>([]);
   /** What the duplicate-request check compares against (Settings › Data Control). */
-  const [recentRequests, setRecentRequests] = useState<Pick<ExpenseRequest, 'requestNo' | 'partyName' | 'amount' | 'createdAt'>[]>([]);
+  const [recentRequests, setRecentRequests] = useState<(BilledRequest & Pick<ExpenseRequest, 'requestNo' | 'partyName' | 'amount' | 'createdAt'>)[]>([]);
+  /** Requests whose requisition was cancelled: their bills may be raised again. */
+  const [cancelledNos, setCancelledNos] = useState<ReadonlySet<string>>(new Set());
+  /** The request a `?copy=` link names, once loaded, until it has been put on the form. */
+  const [copySource, setCopySource] = useState<ExpenseRequest | null>(null);
+  /** A save stopped because its bill is already on another request. */
+  const [billMatch, setBillMatch] = useState<{ data: ExpenseFormValues; match: DuplicateBill<BilledRequest> } | null>(null);
   /** A save waiting on the user to confirm it is not a repeat of `match`. */
   const [pendingDuplicate, setPendingDuplicate] = useState<{ data: ExpenseFormValues; match: { requestNo: string; createdAt: string } } | null>(null);
   const [previewRequestNo, setPreviewRequestNo] = useState('Generating...');
@@ -137,6 +156,9 @@ function NewExpenseRequestForm() {
    */
   const [bank, setBank] = useState<ExpenseBankValue>(EMPTY_BANK_VALUE);
   const [showBankErrors, setShowBankErrors] = useState(false);
+  /** The party is being looked up in the Employee module: Save waits, so it never goes with another's account. */
+  const [checkingBank, setCheckingBank] = useState(false);
+  const [bankKey, setBankKey] = useState(0);
 
   const form = useForm<ExpenseFormValues>({
     resolver: zodResolver(buildExpenseFormSchema(settings, recordedPartyNames)),
@@ -195,13 +217,21 @@ function NewExpenseRequestForm() {
     const fetchData = async () => {
       setIsLoadingData(true);
       try {
-        const [deptsSnap, projectsSnap, headsSnap, subHeadsSnap, expensesSnap, requisitionsSnap] = await Promise.all([
+        const [deptsSnap, projectsSnap, headsSnap, subHeadsSnap, expensesSnap, requisitions] = await Promise.all([
           getDocs(collection(db, 'departments')),
           getDocs(collection(db, 'projects')),
           getDocs(collection(db, 'accountHeads')),
           getDocs(collection(db, 'subAccountHeads')),
           getDocs(collection(db, 'expenseRequests')),
-          getDocs(collection(db, 'dailyRequisitions')),
+          // Only adds party names and says which bills were cancelled, so someone who may not read
+          // Daily Requisition can still raise a request.
+          getDocs(collection(db, 'dailyRequisitions')).then(
+            snap => snap.docs.map(entry => entry.data() as DailyRequisitionEntry),
+            error => {
+              console.warn('Daily Requisition could not be read; its party names are not offered:', error);
+              return [] as DailyRequisitionEntry[];
+            },
+          ),
         ]);
         setDepartments(deptsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Department)));
         setProjects(projectsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Project)));
@@ -209,9 +239,9 @@ function NewExpenseRequestForm() {
         setSubAccountHeads(
           subHeadsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as SubAccountHead)).sort((a, b) => a.name.localeCompare(b.name))
         );
-        const existingExpenses = expensesSnap.docs.map(doc => doc.data() as ExpenseRequest);
+        const existingExpenses = expensesSnap.docs.map(doc => ({ ...(doc.data() as ExpenseRequest), id: doc.id }));
         const existingExpenseParties = existingExpenses.map(expense => expense.partyName);
-        const existingRequisitionParties = requisitionsSnap.docs.map(doc => (doc.data() as DailyRequisitionEntry).partyName);
+        const existingRequisitionParties = requisitions.map(requisition => requisition.partyName);
         // Offered in capitals, as a new request saves them — one entry for a name recorded in
         // several cases ("Ramesh Traders", "RAMESH TRADERS"), which the party rule treats as one party.
         const uniquePartyNames = [
@@ -224,15 +254,34 @@ function NewExpenseRequestForm() {
         setRecordedPartyNames(uniquePartyNames);
         setRecordedRequestNos(existingExpenses.map(expense => expense.requestNo).filter(Boolean));
         setRecentRequests(
-          existingExpenses.map(({ requestNo, partyName, amount, createdAt }) => ({ requestNo, partyName, amount, createdAt })),
+          existingExpenses.map(({ id, requestNo, partyName, amount, createdAt, statutory }) => ({
+            id,
+            requestNo,
+            partyName,
+            amount,
+            createdAt,
+            ...(statutory?.invoiceNo ? { statutory: { invoiceNo: statutory.invoiceNo, gstNo: statutory.gstNo } } : {}),
+          })),
         );
+        setCancelledNos(
+          new Set(
+            [...requisitionsByRequestNo(requisitions)].filter(([, requisition]) => requisition.status === 'Cancelled').map(([no]) => no),
+          ),
+        );
+        if (copyId) {
+          const source = existingExpenses.find(expense => expense.id === copyId);
+          if (source) setCopySource(source);
+          else toast({ title: 'Nothing to copy', description: 'The request this link names was not found.', variant: 'destructive' });
+        }
+        setLoadFailed(false);
       } catch (error) {
-        toast({ title: 'Error', description: 'Failed to load required data.', variant: 'destructive' });
+        console.error('Could not load the New Request form:', error);
+        setLoadFailed(true);
       }
       setIsLoadingData(false);
     };
     fetchData();
-  }, [toast]);
+  }, [toast, loadAttempt, copyId]);
 
   useEffect(() => {
     form.setValue('departmentId', departmentIdFromUrl || '');
@@ -241,6 +290,36 @@ function NewExpenseRequestForm() {
     form.setValue('partyName', partyNameFromUrl || '');
     form.setValue('description', descriptionFromUrl || '');
   }, [departmentIdFromUrl, projectIdFromUrl, amountFromUrl, partyNameFromUrl, descriptionFromUrl, form]);
+
+  // Runs after the link's own values above, once, when both the request and the person's rights are
+  // known: only a request they raised or may see is copied, into a department they may raise in.
+  useEffect(() => {
+    if (!copySource || isLoadingData || isAuthLoading || isActorLoading) return;
+    setCopySource(null);
+    if (copySource.generatedByUserId !== user?.id && !canViewDepartment(copySource.departmentId)) {
+      toast({ title: 'Not copied', description: 'That request belongs to a department you cannot see.', variant: 'destructive' });
+      return;
+    }
+    const headNames = new Map(accountHeads.map(head => [head.id, head.name]));
+    const copy = copyOfRequest(copySource, {
+      departmentIds: raisableDepartments.map(department => department.id),
+      projectIds: projects.map(project => project.id),
+      subHeads: subAccountHeads.map(subHead => ({ name: subHead.name, head: headNames.get(subHead.headId) ?? '' })),
+    });
+    setSavedRequest(null);
+    form.reset(copy.values);
+    setStatutory(copy.statutory);
+    setStatutoryKey(key => key + 1);
+    setBank(copy.bank);
+    setBankKey(key => key + 1);
+    toast({
+      title: `Copied from ${copySource.requestNo || 'an earlier request'}`,
+      description: 'Check the amount, and enter the invoice number and date of the new bill.',
+    });
+  }, [
+    copySource, isLoadingData, isAuthLoading, isActorLoading, user?.id, canViewDepartment,
+    accountHeads, subAccountHeads, projects, raisableDepartments, form, toast,
+  ]);
 
   useEffect(() => {
     const generatePreviewId = async () => {
@@ -281,7 +360,7 @@ function NewExpenseRequestForm() {
     departmentId: form.watch('departmentId'),
   });
 
-  const handleSave = async (data: ExpenseFormValues, duplicateConfirmed = false) => {
+  const handleSave = async (data: ExpenseFormValues, confirmed: { repeat?: boolean; bill?: boolean } = {}) => {
     if (!user) {
       toast({ title: 'Authentication Error', description: 'You must be logged in.', variant: 'destructive' });
       return;
@@ -317,15 +396,45 @@ function NewExpenseRequestForm() {
         return;
       }
     }
+    if (checkingBank) {
+      toast({ title: 'Checking the bank details', description: 'The party is being looked up in the Employee module. Save again in a moment.' });
+      return;
+    }
+    // Checked at the save itself, whatever the section did: an account goes only with its own party.
+    if (!bankIsForParty(bank, data.partyName)) {
+      toast({
+        title: 'Check the bank details',
+        description: `The bank account on the form was entered for ${bank.forParty || 'another party'}, not ${data.partyName || 'this request'}.`,
+        variant: 'destructive',
+      });
+      return;
+    }
     const bankProblems = Object.values(bankErrors(bank));
     if (bankProblems.length) {
       setShowBankErrors(true);
       toast({ title: 'Check the bank details', description: bankProblems[0], variant: 'destructive' });
       return;
     }
+    // Settings › Data Control › "Same bill on another request": one invoice from one supplier is
+    // paid once. Asked again even after "Save anyway" when the setting is to stop.
+    const billCheck = settings.data.duplicateBillCheck;
+    if (withStatutory && billCheck !== 'off' && !(confirmed.bill && billCheck === 'warn')) {
+      setIsSaving(true);
+      const match = await findRaisedBill(
+        { partyName: data.partyName ?? '', invoiceNo: statutoryInput.invoiceNo, gstNo: statutoryInput.gstNo },
+        recentRequests,
+        requestNo => cancelledNos.has(requestNo),
+      );
+      setIsSaving(false);
+      if (match) {
+        setBillMatch({ data, match });
+        return;
+      }
+    }
     // Settings › Data Control › "Warn on a repeat request within N days": the same party for the
-    // same amount recently is usually the same bill raised twice, so ask before saving it.
-    if (!duplicateConfirmed) {
+    // same amount recently is usually the same bill raised twice, so ask before saving it. Someone
+    // who has just been asked about the bill itself is not asked again.
+    if (!confirmed.repeat && !confirmed.bill) {
       const match = findDuplicateRequest(
         recentRequests,
         { partyName: data.partyName, amount: taxable },
@@ -375,6 +484,18 @@ function NewExpenseRequestForm() {
       };
 
       const configRef = doc(db, 'departmentSerialConfigs', data.departmentId);
+      // The numbers loaded with the page are as old as the page, and another department may share
+      // this series. The next few are looked up now, so one already in use is stepped over: Daily
+      // Requisition finds a request by its number and would take the first of two.
+      const configNow = await getDoc(configRef);
+      if (!configNow.exists()) throw new Error(`Serial number configuration for ${selectedDept.name} not found!`);
+      const usedNos = [
+        ...recordedRequestNos,
+        ...(await numbersInUse(configNow.data() as SerialNumberConfig, recordedRequestNos, async nos => {
+          const snap = await getDocs(query(collection(db, 'expenseRequests'), where('requestNo', 'in', nos)));
+          return [...new Set(snap.docs.map(entry => String(entry.data().requestNo)))];
+        })),
+      ];
       // The id is fixed outside the transaction, so a retried attempt writes the same document.
       const requestRef = doc(collection(db, 'expenseRequests'));
       // The number and the request that carries it commit together: a failed write no longer burns
@@ -385,13 +506,14 @@ function NewExpenseRequestForm() {
         const { requestNos, nextIndex } = allocateRequestNos(
           configDoc.data() as SerialNumberConfig,
           1,
-          recordedRequestNos,
+          usedNos,
         );
         const requestNo = requestNos[0];
         transaction.update(configRef, { startingIndex: nextIndex });
         transaction.set(requestRef, { ...requestFields, requestNo });
         return requestNo;
       });
+      setSavedRequest({ ...requestFields, departmentId: data.departmentId, id: requestRef.id, requestNo: newRequestNo });
 
       await logUserActivity({
         userId: user.id,
@@ -414,13 +536,19 @@ function NewExpenseRequestForm() {
       setRecordedRequestNos(prev => [...prev, newRequestNo]);
       setRecentRequests(prev => [
         ...prev,
-        { requestNo: newRequestNo, partyName: savedPartyName, amount: data.amount, createdAt: requestFields.createdAt },
+        {
+          id: requestRef.id,
+          requestNo: newRequestNo,
+          partyName: savedPartyName,
+          amount: data.amount,
+          createdAt: requestFields.createdAt,
+          ...(withStatutory ? { statutory: { invoiceNo: statutoryInput.invoiceNo, gstNo: statutoryInput.gstNo } } : {}),
+        },
       ]);
       if (savedPartyName && !recordedPartyNames.includes(savedPartyName)) {
         setRecordedPartyNames(prev => [...prev, savedPartyName].sort());
       }
 
-      toast({ title: 'Request Created', description: `Expense request ${newRequestNo} has been successfully created.` });
       form.reset({
         departmentId: departmentIdFromUrl || '',
         projectId: '',
@@ -436,6 +564,7 @@ function NewExpenseRequestForm() {
       setStatutoryKey(key => key + 1);
       setBank(EMPTY_BANK_VALUE);
       setShowBankErrors(false);
+      setBankKey(key => key + 1);
     } catch (error: any) {
       console.error('Error creating expense request:', error);
       toast({ title: 'Save Failed', description: error.message || 'An error occurred while saving the request.', variant: 'destructive' });
@@ -495,6 +624,14 @@ function NewExpenseRequestForm() {
           <Skeleton className="h-80 w-full rounded-xl" />
           <Skeleton className="h-28 w-full rounded-xl" />
         </div>
+      ) : loadFailed ? (
+        <LoadError what="The form" onRetry={() => setLoadAttempt(n => n + 1)} />
+      ) : savedRequest ? (
+        <RequestSavedPanel
+          request={savedRequest}
+          projectName={projects.find(project => project.id === savedRequest.projectId)?.projectName ?? ''}
+          onRaiseAnother={() => setSavedRequest(null)}
+        />
       ) : isDenied ? (
         <Card className="border-destructive/30">
           <CardHeader className="text-center pb-2">
@@ -547,11 +684,13 @@ function NewExpenseRequestForm() {
               }
               bank={
                 <BankDetailsSection
+                  key={bankKey}
                   partyName={watched.partyName ?? ''}
                   departmentId={watchedDepartmentId}
                   value={bank}
                   onChange={setBank}
                   showErrors={showBankErrors}
+                  onBusyChange={setCheckingBank}
                 />
               }
               statutory={
@@ -616,11 +755,11 @@ function NewExpenseRequestForm() {
               <button
                 type="submit"
                 className={xr.save}
-                disabled={isSaving || refused}
+                disabled={isSaving || checkingBank || refused}
                 title={refused ? raiseDecision?.reason : undefined}
               >
-                {isSaving ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
-                {isSaving ? 'Saving…' : 'Save Request'}
+                {isSaving || checkingBank ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
+                {isSaving ? 'Saving…' : checkingBank ? 'Checking bank…' : 'Save Request'}
               </button>
             </div>
           </form>
@@ -643,7 +782,7 @@ function NewExpenseRequestForm() {
               onClick={() => {
                 const pending = pendingDuplicate;
                 setPendingDuplicate(null);
-                if (pending) void handleSave(pending.data, true);
+                if (pending) void handleSave(pending.data, { repeat: true });
               }}
             >
               Save anyway
@@ -651,6 +790,17 @@ function NewExpenseRequestForm() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DuplicateBillDialog
+        match={billMatch?.match ?? null}
+        check={settings.data.duplicateBillCheck}
+        onClose={() => setBillMatch(null)}
+        onSaveAnyway={() => {
+          const pending = billMatch;
+          setBillMatch(null);
+          if (pending) void handleSave(pending.data, { bill: true });
+        }}
+      />
     </div>
   );
 }
