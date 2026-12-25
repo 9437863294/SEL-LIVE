@@ -13,10 +13,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { BILL_DATE_RULES, DUE_DATE_RULES, normalizeDueDateRule } from '@/lib/recurring-payments';
 import { ApprovalRoute } from '../approval-route';
 import type { CategoryField } from '../category-fields';
+import { chooseHead, headNames, headsInWords, subHeadNames } from '../expense-booking';
 import { AMOUNT_TYPES, APPROVAL_OPTIONS, FREQUENCIES } from '../master-sheet';
+import { DepartmentSelect, NameSelect } from '../name-select';
 import { PersonPicker } from '../person-picker';
 import { ChoiceField, DateField, FieldShell, fieldId, ListField, MasterField, NumberField, PersonField, TextField, ToggleField, type FieldProps } from './fields';
-import { categoryFieldKey, SECTION_TITLES, type SectionId } from './form-model';
+import { categoryFieldKey, masterField, SECTION_TITLES, type SectionId } from './form-model';
 import { SchedulePreview } from './schedule-preview';
 
 /** The master form's numbered sections. */
@@ -250,19 +252,104 @@ export function AmountSection({ number, ...props }: SectionProps) {
         <ToggleField form={form} name="tdsApplicable" />
         <ToggleField form={form} name="gstApplicable" />
       </div>
+      <ExpenseFields {...props} />
     </FormSection>
   );
 }
 
+/**
+ * What the expense request of each bill is booked to. All of it may stay blank; what is used then is
+ * said under the box, worked out as the server will when it raises the request.
+ */
+function ExpenseFields(props: FieldProps) {
+  const { form } = props;
+  const { draft, booking, accountHeads, scopes } = form;
+  const departmentShown = masterField('expenseDepartmentId', form.field, draft).visible;
+  const headsShown = masterField('headOfAccount', form.field, draft).visible;
+  if (!departmentShown && !headsShown) return null;
+  const departmentName = scopes.departments.find((item) => item.id === booking?.departmentId)?.name;
+  return (
+    <div className="mt-5 border-t pt-4">
+      <SectionHeader
+        title="In Expenses"
+        description="Once a bill is approved it becomes a request in Expenses, booked to these. Leave them blank to use the master’s department, its category’s heads, and the defaults in Settings › Payment through Expenses."
+        descriptionAs="info"
+      />
+      <div className={GRID}>
+        <MasterField {...props} name="expenseDepartmentId">
+          {(control) => (
+            <>
+              <DepartmentSelect
+                id={control.id}
+                value={draft.expenseDepartmentId}
+                departments={scopes.departments}
+                noneLabel="Not set here"
+                invalid={control.invalid}
+                describedBy={control.describedBy}
+                onChange={(expenseDepartmentId) => form.update({ expenseDepartmentId })}
+              />
+              {!draft.expenseDepartmentId && booking && (
+                <Fallback none="No department is known yet, so no bill could be sent.">
+                  {booking.departmentFrom && `${booking.departmentFrom === 'department' ? 'Its department' : 'Settings default'}: ${departmentName ?? 'not in the list any more'}`}
+                </Fallback>
+              )}
+            </>
+          )}
+        </MasterField>
+        <MasterField {...props} name="headOfAccount">
+          {(control) => (
+            <>
+              <NameSelect
+                id={control.id}
+                value={draft.headOfAccount}
+                names={headNames(accountHeads)}
+                noneLabel="Not set here"
+                invalid={control.invalid}
+                describedBy={control.describedBy}
+                onChange={(head) => form.update(chooseHead(accountHeads, head, draft.subHeadOfAccount || ''))}
+              />
+              {!draft.headOfAccount && booking && (
+                <Fallback none="No head is known yet, so no bill could be sent.">
+                  {booking.headFrom && `${booking.headFrom === 'category' ? 'Category default' : 'Settings default'}: ${headsInWords(booking)}`}
+                </Fallback>
+              )}
+              {accountHeads.error && <p className="text-xs text-amber-700">The heads in Expenses could not be read. Reload the page to choose one.</p>}
+            </>
+          )}
+        </MasterField>
+        <MasterField {...props} name="subHeadOfAccount">
+          {(control) => (
+            <NameSelect
+              id={control.id}
+              value={draft.subHeadOfAccount}
+              names={subHeadNames(accountHeads, draft.headOfAccount || '')}
+              noneLabel="Choose a sub-head"
+              invalid={control.invalid}
+              describedBy={control.describedBy}
+              onChange={(subHeadOfAccount) => form.update({ subHeadOfAccount })}
+            />
+          )}
+        </MasterField>
+      </div>
+      {booking && !booking.projectId && <p className="mt-3 text-xs text-amber-700">No project is chosen under Basic details. A request needs one, so somebody would have to choose it for every bill.</p>}
+    </div>
+  );
+}
+
+/** What is used while a box is blank, or that nothing is. */
+function Fallback({ children, none }: { children: ReactNode; none: string }) {
+  return children ? <p className="text-xs text-muted-foreground">{children}</p> : <p className="text-xs text-amber-700">{none}</p>;
+}
+
 export function PeopleSection({ number, ...props }: SectionProps) {
   return (
-    <FormSection id="people" number={number} info="Who collects the bill, checks it, approves it and pays it. A person set on a workflow step in Settings › Workflow comes before the one chosen here.">
+    <FormSection id="people" number={number} info="Who collects the bill, checks it and approves it. It is paid through Expenses, by the people there. A person set on a workflow step in Settings › Workflow comes before the one chosen here.">
       <div className={GRID}>
         <PersonField {...props} name="assignedTo" />
         <PersonField {...props} name="backupAssignedTo" />
         <PersonField {...props} name="verifierId" />
         <PersonField {...props} name="approverId" />
-        <PersonField {...props} name="accountsProcessorId" />
+        <PersonField {...props} name="accountsProcessorId" help="Asked only by a workflow step of your own whose name has “processing”, “receipt” or “closure” in it. Paying the bill is not one of them." />
         <PersonField {...props} name="escalationAuthorityId" />
       </div>
     </FormSection>

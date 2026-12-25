@@ -25,13 +25,15 @@ import { categoryFieldsOf, useCategoryRecords } from './masters/category-fields'
 import { ChangeOwnerDialog } from './masters/change-owner-dialog';
 import { archiveMaster, duplicateMaster, setMasterStatus } from './masters/master-actions';
 import type { MasterAuditRecord } from './masters/master-history';
-import { AmountHistoryPanel, DetailsPanel, DocumentsPanel, HistoryPanel, PeoplePanel, SchedulePanel } from './masters/master-panels';
+import { AmountHistoryPanel, BookingPanel, DetailsPanel, DocumentsPanel, HistoryPanel, PeoplePanel, SchedulePanel } from './masters/master-panels';
 import { countOf, masterFacts } from './masters/master-utils';
 import { BillAmountChart, billHistory, PaymentHistoryTable } from './masters/payment-history';
+import { useBookings } from './masters/use-expense-booking';
 import { useApprovalRules, useIsWorkingDay } from './masters/use-masters-overview';
 import { ReportErrorBanner } from './report-ui';
 import { RpPanel, RpStatStrip, useRpSeries, type RpFigure } from './rp-ui';
-import { useToday, useWorkflowSteps } from './use-rp-data';
+import { useGlobalScopes } from './use-global-scopes';
+import { useRpSettings, useToday, useWorkflowSteps } from './use-rp-data';
 
 type Asking = 'generate' | 'pause' | 'archive';
 
@@ -47,6 +49,8 @@ export default function RecurringMasterDetailPage({ masterId }: { masterId: stri
   const steps = useWorkflowSteps();
   const rules = useApprovalRules();
   const categories = useCategoryRecords();
+  const { settings, loading: settingsLoading } = useRpSettings();
+  const { projects, departments } = useGlobalScopes();
   const organizationId = user?.organizationId || 'default';
   const [master, setMaster] = useState<RecurringPaymentMaster | null>(null);
   // Every payment this master has, deleted ones included: a deleted payment still occupies its
@@ -105,6 +109,8 @@ export default function RecurringMasterDetailPage({ masterId }: { masterId: stri
     () => (master ? masterFacts(master, { organizationId, payments, generatedIds: new Set(raised.keys()), today, isWorkingDay }) : null),
     [master, organizationId, payments, raised, today, isWorkingDay],
   );
+  const itself = useMemo(() => (master ? [master] : []), [master]);
+  const { bookings, facts: booked, issueOf } = useBookings(itself, settingsLoading ? null : settings.expense, departments);
 
   if (loading || (master && paymentsLoading))
     return (
@@ -127,6 +133,9 @@ export default function RecurringMasterDetailPage({ masterId }: { masterId: stri
   // it Active while still archived, which then offered "Generate now" for it.
   const archived = master.deleted === true;
   const { nextCycle } = facts;
+  const booking = bookings.get(master.id);
+  // A draft is still being filled in; the panel below shows what it lacks.
+  const sendIssue = master.status === 'Active' && !archived ? issueOf(master.id) : null;
   const canEdit = can('Edit', 'Recurring Payments.Recurring Masters');
   const canDelete = can('Delete', 'Recurring Payments.Recurring Masters') && !archived;
   // Without the payments, "the next missing cycle" is a guess.
@@ -308,6 +317,14 @@ export default function RecurringMasterDetailPage({ masterId }: { masterId: stri
           {facts.issue}.
         </p>
       )}
+      {sendIssue && (
+        <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900" role="status">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {sendIssue}. Edit this master{can('View', 'Recurring Payments.Settings') ? <>, or see <Link href="/recurring-payments/settings/expenses" className="font-medium underline underline-offset-2">Payment through Expenses</Link></> : ', or ask your administrator to set the default'}.
+          </span>
+        </p>
+      )}
 
       <RpStatStrip label="This master at a glance" figures={figures} />
 
@@ -328,10 +345,19 @@ export default function RecurringMasterDetailPage({ masterId }: { masterId: stri
           <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
             <DetailsPanel master={master} categoryFields={categoryFieldsOf(categories, master.category)} users={users} />
             <div className="space-y-4">
+              {booking && (
+                <BookingPanel
+                  master={master}
+                  booking={booking}
+                  // Named even before the lists load: a department or project that is set is not "not known".
+                  departmentName={booking.departmentId && (booked.names.get(booking.departmentId) ?? (booked.names.size ? 'No longer in the list' : '…'))}
+                  projectName={booking.projectId && (projects.find((item) => item.id === booking.projectId)?.projectName ?? (master.projectName || '…'))}
+                />
+              )}
               <PeoplePanel master={master} users={users} />
               {!auditError && <AmountHistoryPanel records={audit} />}
             </div>
-            <RpPanel title="Approval route" info="Who a payment of the expected amount goes through. A bill of a different amount can match another approval rule.">
+            <RpPanel title="Approval route" info="Who a bill of the expected amount goes through before it is sent to Expenses. A bill of a different amount can match another approval rule.">
               <ApprovalRoute master={master} rules={rules} steps={steps} users={users} />
             </RpPanel>
           </div>

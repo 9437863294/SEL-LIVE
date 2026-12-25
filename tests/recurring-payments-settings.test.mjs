@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stepStatus } from '../src/lib/recurring-payments-workflow.ts';
 import { overlappingPairs, overlappingRule, uncoveredAmounts } from '../src/components/recurring-payments/settings/approval-rule-checks.ts';
-import { masterPersonFor, stepProblem, stepWarnings } from '../src/components/recurring-payments/settings/workflow-checks.ts';
+import { masterPersonFor, retiredParts, stepProblem, stepWarnings, workflowGaps } from '../src/components/recurring-payments/settings/workflow-checks.ts';
 import { billTotal, buildTaxRows, groupTaxRows, tdsQuarters } from '../src/components/recurring-payments/tax-register-rows.ts';
 import { missingFrom, missingSince } from '../src/components/recurring-payments/missing-documents-rows.ts';
 
@@ -50,6 +51,29 @@ test('a step worth a second look', () => {
   assert.equal(stepWarnings(step({ actions: ['On Hold'] }), [step()]).length, 1);
   assert.equal(masterPersonFor(step()), 'The verifier on the master');
   assert.equal(masterPersonFor(step({ name: 'Site check' })), null);
+});
+
+test('no step name makes an unpaid bill read as paid', () => {
+  for (const name of ['Bill receipt', 'Final closure', 'Receipt & Closure']) assert.equal(stepStatus({ name }), 'Generated', name);
+});
+
+test('what a workflow from before payments moved to Expenses loses when it is saved', () => {
+  const approve = step({ id: '3', name: 'Payment Approval', actions: ['Approve', 'Create Expense Request', 'On Hold'] });
+  const pay = step({ id: '4', name: 'Payment Processing', actions: ['Record Payment', 'Payment Failed', 'On Hold'] });
+  const close = step({ id: '5', name: 'Receipt & Closure', actions: ['Close', 'Return for Correction'] });
+  const retired = retiredParts([step(), approve, pay, close]);
+  assert.deepEqual(retired.steps.map((item) => item.name), ['Payment Processing', 'Receipt & Closure']);
+  assert.deepEqual(retired.trimmed, ['Payment Approval']);
+  assert.equal(retiredParts([step(), step({ id: '6', actions: ['On Hold'] })]), null, 'a step that only holds is not a payment step');
+  assert.equal(retiredParts([]), null);
+});
+
+test('a workflow without a bill or an approval says so, and can still be saved', () => {
+  const collect = step({ id: '1', name: 'Bill Collection', actions: ['Submit Bill'] });
+  const approve = step({ id: '3', name: 'Payment Approval', actions: ['Approve'] });
+  assert.deepEqual(workflowGaps([collect, step(), approve]), []);
+  assert.deepEqual(workflowGaps([collect, step()]).map((gap) => gap.key), ['no-approval']);
+  assert.deepEqual(workflowGaps([step()]).map((gap) => gap.key), ['no-bill', 'no-approval']);
 });
 
 /* ── TDS and GST register ───────────────────────────────────────────────────────────────────── */

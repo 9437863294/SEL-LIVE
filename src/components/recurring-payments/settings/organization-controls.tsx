@@ -1,6 +1,6 @@
 'use client';
 
-/** Settings › Organisation controls: the checks a payment must pass, and what happens after it closes. */
+/** Settings › Organisation controls: the checks a bill must pass, and what may be done to a finished payment. */
 
 import { useState } from 'react';
 import { Building2, FileText, WalletCards } from 'lucide-react';
@@ -85,22 +85,22 @@ export function OrganizationControls({ organizationId }: { organizationId: strin
 
         <SettingsSection title="Payments" icon={WalletCards}>
           <SwitchRow
-            label="A transaction reference is needed"
-            description="UTR or reference number on every payment except cash. Field Control can also hide the field or make it optional."
+            label="Expect a transaction reference"
+            description="A payment made other than in cash with no UTR, cheque or reference number is listed in the Missing Documents report."
             checked={value.requireTransactionReference}
             disabled={!canEdit}
             onCheckedChange={(checked) => update({ requireTransactionReference: checked })}
           />
           <SwitchRow
-            label="Lock closed payments"
-            description="The transactions of a closed, cancelled or waived payment cannot be edited."
+            label="Lock old payments on cancelled ones"
+            description="Money recorded here by hand, before bills were paid through Expenses, cannot be reversed on a cancelled or waived payment."
             checked={value.lockClosedPayments}
             disabled={!canEdit}
             onCheckedChange={(checked) => update({ lockClosedPayments: checked })}
           />
           <SwitchRow
             label="Allow finished payments to be reopened"
-            description="Someone with the Reopen right may send a closed, cancelled, rejected or waived payment back to a workflow step, with a reason. Off, nobody can."
+            description="Someone with the Reopen right may send a closed, cancelled, rejected or waived payment, or an approved one not yet with Expenses, back to a workflow step, with a reason. Off, nobody can."
             checked={value.allowAuthorizedReopen}
             disabled={!canEdit}
             onCheckedChange={(checked) => update({ allowAuthorizedReopen: checked })}

@@ -12,13 +12,14 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { dispatchNotification } from '@/lib/notifications';
+import { handOffToExpenses } from './recurring-payments-expense-client';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { addBusinessHours } from '@/lib/working-hours';
 import {
   DEFAULT_RECURRING_E_APPROVAL_SETTINGS,
   DEFAULT_RECURRING_PAYMENT_SETTINGS,
-  DEFAULT_RECURRING_WORKFLOW,
+  savedBillSteps,
   loadWorkingCalendar,
   routeRecurringWorkflow,
   RP_COLLECTIONS,
@@ -129,7 +130,7 @@ export async function loadRecurringEApprovalSettings(organizationId: string): Pr
 export async function loadRecurringWorkflow(): Promise<RecurringWorkflowStep[]> {
   const snapshot = await getDoc(doc(db, 'workflows', 'recurring-payments-workflow'));
   const steps = snapshot.exists() ? (snapshot.data().steps as RecurringWorkflowStep[] | undefined) : undefined;
-  return steps?.length ? steps : DEFAULT_RECURRING_WORKFLOW;
+  return savedBillSteps(steps);
 }
 
 async function loadPayment(paymentId: string): Promise<PaymentObligation | null> {
@@ -186,7 +187,7 @@ async function advancePayment(
   actor: EApprovalServiceActor,
   comment: string,
   calendar: Awaited<ReturnType<typeof loadWorkingCalendar>>,
-): Promise<{ moved: boolean; stage: string; notify: string[]; destinationStepId: string }> {
+): Promise<{ moved: boolean; stage: string; notify: string[]; destinationStepId: string; isDone?: boolean }> {
   const paymentRef = doc(db, RP_COLLECTIONS.payments, payment.id);
   const auditRef = doc(collection(paymentRef, RP_COLLECTIONS.auditLogs));
   let result: Awaited<ReturnType<typeof advancePayment>> = { moved: false, stage: '', notify: [], destinationStepId: '' };
@@ -239,10 +240,12 @@ async function advancePayment(
       metadata: { fromStep: step.name, destination: routed.stage, source: 'E-Approval' },
       createdAt: Timestamp.now(),
     });
-    result = { moved: true, stage: routed.stage, notify: routed.notify, destinationStepId: routed.destinationStepId };
+    result = { moved: true, stage: routed.stage, notify: routed.notify, destinationStepId: routed.destinationStepId, isDone: routed.workflowStatus === 'Completed' };
   });
 
   if (result.moved) {
+    // Its last step was decided in E-Approval: the request is raised from here as from any other screen.
+    if (result.isDone) void handOffToExpenses(payment.id);
     logRecurringActivity(
       { id: actor.userId, name: actor.userName, email: actor.userEmail },
       `Workflow: ${action}`,

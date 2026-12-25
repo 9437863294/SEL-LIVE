@@ -35,10 +35,10 @@ import { MasterRowMenu, type MasterRowAction } from './masters/master-row-menu';
 import { mastersSheet } from './masters/master-sheet';
 import { countOf, ENDING_SOON_DAYS, endsWithin, masterScope } from './masters/master-utils';
 import { PersonPicker } from './masters/person-picker';
+import { useAccountHeads } from './masters/use-expense-booking';
 import { useMastersOverview, type MasterRow } from './masters/use-masters-overview';
 import { ReportErrorBanner } from './report-ui';
 import { RP_PIN_END, RP_PIN_END_HEAD, RP_PIN_START, RP_PIN_START_HEAD, RpFilterField, RpMoreFilters, RpStatStrip, useRpSeries, type RpFigure } from './rp-ui';
-import { useGlobalScopes } from './use-global-scopes';
 import { useRecurringSortControl } from './use-sort-control';
 
 const ALL = 'all';
@@ -50,7 +50,8 @@ const VIEWS = [
   { key: 'draft', label: 'Draft', match: (row: MasterRow) => row.master.status === 'Draft' },
   { key: 'paused', label: 'Paused', match: (row: MasterRow) => row.master.status === 'Paused' },
   { key: 'ending', label: 'Ending soon', match: (row: MasterRow, today: string) => endsWithin(row.master, today, ENDING_SOON_DAYS) },
-  { key: 'attention', label: 'Not generating', match: (row: MasterRow) => row.issue !== null },
+  // Not generating as it should, or its bills could not be sent to Expenses.
+  { key: 'attention', label: 'Need attention', match: (row: MasterRow) => row.issue !== null || row.sendIssue !== null },
   { key: 'all', label: 'All', match: () => true },
 ] as const;
 type ViewKey = (typeof VIEWS)[number]['key'];
@@ -77,8 +78,8 @@ function MasterRegisterView() {
   const { can } = useAuthorization();
   const { toast } = useToast();
   const series = useRpSeries();
-  const { projects, departments } = useGlobalScopes();
-  const { rows, masters, generatedIds, today, loading, error, paymentsError } = useMastersOverview();
+  const accountHeads = useAccountHeads();
+  const { rows, masters, projects, departments, generatedIds, today, loading, error, paymentsError } = useMastersOverview();
   const columnControl = useMasterColumns();
   const categoryRecords = useCategoryRecords();
 
@@ -276,7 +277,12 @@ function MasterRegisterView() {
       await exportWorkbook(`recurring-masters-${recurringDateOnly(new Date())}.xlsx`, [
         mastersSheet(
           visible.map((row) => row.master),
-          (master) => ({ nextDue: facts.get(master.id)?.nextDue ?? null, monthlyCost: facts.get(master.id)?.monthlyCost ?? 0, outstanding: facts.get(master.id)?.outstanding ?? 0 }),
+          (master) => ({
+            nextDue: facts.get(master.id)?.nextDue ?? null,
+            monthlyCost: facts.get(master.id)?.monthlyCost ?? 0,
+            outstanding: facts.get(master.id)?.outstanding ?? 0,
+            expenseDepartment: departments.find((item) => item.id === master.expenseDepartmentId)?.name ?? '',
+          }),
           canEdit,
         ),
       ]);
@@ -295,6 +301,8 @@ function MasterRegisterView() {
   const monthly = active.reduce((sum, row) => sum + row.monthlyCost, 0);
   const unpriced = active.filter((row) => row.monthlyCost <= 0).length;
   const stopped = active.filter((row) => row.issue).length;
+  const unsendable = active.filter((row) => row.sendIssue).length;
+  const attention = active.filter((row) => row.issue || row.sendIssue).length;
   const ending = active.filter((row) => endsWithin(row.master, today, ENDING_SOON_DAYS));
   const costNote = unpriced ? `${countOf(unpriced, 'master')} without an amount` : countOf(active.length, 'active master');
   const figures: RpFigure[] = [
@@ -302,13 +310,15 @@ function MasterRegisterView() {
     { label: 'Monthly cost', value: inrShort(monthly), note: costNote, accent: series.aqua, info: 'What the active masters cost in an average month at their expected amounts. A yearly bill counts as one twelfth, a quarterly one as a third.' },
     { label: 'Yearly cost', value: inrShort(monthly * 12), note: costNote, accent: series.aqua, info: 'Twelve times the monthly cost, for active masters.' },
     {
-      label: 'Not generating',
-      value: paymentsError ? '—' : stopped,
-      note: paymentsError ? 'Payments could not be read' : stopped ? 'Off, ended or missing a cycle' : 'All are up to date',
+      label: 'Need attention',
+      value: paymentsError ? '—' : attention,
+      note: paymentsError
+        ? 'Payments could not be read'
+        : [stopped ? `${stopped} not generating` : '', unsendable ? `${unsendable} cannot be sent` : ''].filter(Boolean).join(', ') || 'All are up to date',
       accent: series.orange,
-      alert: !paymentsError && stopped > 0,
+      alert: !paymentsError && attention > 0,
       href: '/recurring-payments/masters?view=attention',
-      info: 'Active masters whose automatic generation is off, whose end date has passed, that have no start date, or that have a cycle past its day with no payment raised.',
+      info: 'Active masters whose automatic generation is off, whose end date has passed, that have no start date, or that have a cycle past its day with no payment raised. Also those whose bills could not become a request in Expenses: no project, department or head of account is known, or the department has no serial number there. A master can be both.',
     },
     { label: `Ending in ${ENDING_SOON_DAYS} days`, value: ending.length, note: ending.length ? `${inrShort(ending.reduce((sum, row) => sum + row.monthlyCost * 12, 0))} a year` : 'None', accent: series.orange, href: '/recurring-payments/masters?view=ending' },
   ];
@@ -607,7 +617,7 @@ function MasterRegisterView() {
           open={importing}
           onOpenChange={setImporting}
           masters={masters}
-          lists={{ users, projects, departments, categories: unique([...DEFAULT_PAYMENT_CATEGORIES, ...categoryRecords.filter((item) => item.active !== false).map((item) => item.name), ...rows.map((row) => row.master.category)]) }}
+          lists={{ users, projects, departments, accountHeads, categories: unique([...DEFAULT_PAYMENT_CATEGORIES, ...categoryRecords.filter((item) => item.active !== false).map((item) => item.name), ...rows.map((row) => row.master.category)]) }}
           onImported={() => openView('draft')}
         />
       )}

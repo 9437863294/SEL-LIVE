@@ -18,6 +18,7 @@ import { formatDay } from '@/lib/recurring-payments-analytics';
 import type { User } from '@/lib/types';
 import { RpEmpty, RpPanel } from '../rp-ui';
 import { categoryValueText, type CategoryField } from './category-fields';
+import type { ExpenseBooking } from './expense-booking';
 import { amountHistory, auditDate, MASTER_FIELD_LABELS, type MasterAuditRecord } from './master-history';
 import { masterScope, personLine, scheduleLines } from './master-utils';
 
@@ -155,6 +156,35 @@ export function DetailsPanel({ master, categoryFields, users }: { master: Recurr
               return [field.label, <a key={field.id} href={String(value)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">Open file<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></a>];
             return [field.label, categoryValueText(field, value, users)];
           }),
+        ]}
+      />
+    </RpPanel>
+  );
+}
+
+const DEPARTMENT_FROM = { expense: '', department: 'the master’s department', settings: 'the default in Settings' } as const;
+const HEAD_FROM = { master: '', category: 'its category', settings: 'the default in Settings' } as const;
+
+/** What the expense request of each bill will say, and where that comes from when it is not set on the master. */
+export function BookingPanel({ master, booking, departmentName, projectName }: { master: RecurringPaymentMaster; booking: ExpenseBooking; departmentName: string; projectName: string }) {
+  const known = (value: string, from: string | null | undefined): ReactNode =>
+    value ? (
+      <>
+        {value}
+        {from && <span className="block text-xs font-normal text-muted-foreground">From {from}</span>}
+      </>
+    ) : (
+      <span className="inline-flex items-center gap-1 text-amber-700"><AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />Not known</span>
+    );
+  return (
+    <RpPanel title="In Expenses" info="What the expense request of each bill will be booked to. Set it on this master, or leave it blank to use its category’s heads and the defaults in Settings › Payment through Expenses.">
+      <Facts
+        items={[
+          ['Department', known(departmentName, booking.departmentFrom && DEPARTMENT_FROM[booking.departmentFrom])],
+          ['Head of account', known(booking.headOfAccount, booking.headFrom && HEAD_FROM[booking.headFrom])],
+          ['Sub-head of account', known(booking.subHeadOfAccount, '')],
+          ['Project', known(projectName, '')],
+          ['Party', master.vendorName],
         ]}
       />
     </RpPanel>

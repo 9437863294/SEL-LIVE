@@ -8,7 +8,7 @@
 import { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { BellRing, Download, FileSpreadsheet, FileText, Loader2, Plus, ReceiptIndianRupee, UserRoundCog, X } from 'lucide-react';
+import { BellRing, Download, FileSpreadsheet, FileText, Loader2, Plus, ReceiptIndianRupee, Send, UserRoundCog, X } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { ListSortControl } from '@/components/shared/list-sort-control';
@@ -21,11 +21,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
-import { currency, RP_COLLECTIONS } from '@/lib/recurring-payments';
+import { currency, isWithExpenses, RP_COLLECTIONS } from '@/lib/recurring-payments';
+import { deleteBlock } from '@/lib/recurring-payments-action-rules';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { formatDay, inrShort } from '@/lib/recurring-payments-analytics';
 import { syncRecurringPaymentApprovalInBackground } from '@/lib/recurring-payments-e-approval-service';
 import type { RpBulkResult } from '@/lib/recurring-payments-actions';
+import type { SendOutcome } from '@/lib/recurring-payments-expense-client';
+import { useBillSteps, useMaySend } from './expenses/expense-data';
+import { SendToExpensesDialog } from './expenses/send-dialogs';
 import { ReassignDialog, ReminderDialog } from './payment-action-dialogs';
 import { ReportErrorBanner } from './report-ui';
 import { RpEmpty, RpStatStrip, useRpSeries } from './rp-ui';
@@ -33,9 +37,10 @@ import { useGlobalScopes } from './use-global-scopes';
 import { useObligations, useRpSettings, useToday } from './use-rp-data';
 import { useRecurringSortControl } from './use-sort-control';
 import type { RegisterContext } from './register/columns';
+import { useExpenseAccess } from './register/expense-links';
+import { asStored, isSendablePlace, placeOf, PLACE_OPTIONS } from './register/expense-place';
 import { exportRegisterCsv, exportRegisterExcel } from './register/export';
 import type { ChoiceOption } from './register/form-parts';
-import { PaymentDetailDialog } from './register/legacy-payment-dialogs';
 import {
   EMPTY_FILTERS, filterRows, matchesView, plural, registerTotals, REGISTER_VIEWS, rowOutstanding, statusesOf, UNASSIGNED,
   type RegisterRow, type RegisterState, type RegisterView,
@@ -75,8 +80,10 @@ function describe({ view, filters }: RegisterState, choices: RegisterChoices): s
     filters.department !== 'all' && `department ${labelOf(choices.department, filters.department)}`,
     filters.from && `due from ${formatDay(filters.from)}`,
     filters.to && `due to ${formatDay(filters.to)}`,
+    filters.place !== 'all' && `now ${statusesOf(filters.place).map((place) => PLACE_OPTIONS.find((option) => option.value === place)?.label.toLowerCase() ?? place).join(' or ')}`,
     filters.varianceOnly && 'unusual amounts only',
-    filters.missingReceipt && 'paid without a receipt',
+    filters.missingReceipt && 'paid by hand without a receipt',
+    filters.difference && 'paid differs from the bill',
     filters.search.trim() && `search "${filters.search.trim()}"`,
   ].filter(Boolean).join(', ');
 }
@@ -97,6 +104,10 @@ function PaymentRegisterView() {
   const series = useRpSeries();
   const { rows: payments, loading, error } = useObligations();
   const { settings } = useRpSettings();
+  // Waited for: against the default steps, a bill at one of the organization's own reads as finished.
+  const { steps, loading: stepsLoading } = useBillSteps();
+  const maySend = useMaySend();
+  const access = useExpenseAccess();
   const { projects, departments } = useGlobalScopes();
   const { state, change, changeFilters } = useRegisterState();
   const { columns, choose: chooseColumns } = useRegisterColumns(user?.id || 'me');
@@ -107,13 +118,9 @@ function PaymentRegisterView() {
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // The rows an open dialog acts on are kept as it closes, so it does not empty on its way out.
-  const [action, setAction] = useState<{ kind: 'reassign' | 'remind' | null; payments: RegisterRow[] }>({ kind: null, payments: [] });
+  const [action, setAction] = useState<{ kind: 'reassign' | 'remind' | 'send' | null; payments: RegisterRow[] }>({ kind: null, payments: [] });
   const [deleting, setDeleting] = useState<{ open: boolean; row: RegisterRow | null }>({ open: false, row: null });
   const [exporting, setExporting] = useState(false);
-  // The id only — the row itself is read from the live list below, so the detail and transaction
-  // dialogs show paid and outstanding as they stand after a transaction is recorded.
-  const [detailId, setDetailId] = useState<string | null>(null);
-  const [recordOpen, setRecordOpen] = useState(false);
 
   // The organization's own variance threshold; 0 switches the fallback warning off.
   const threshold = Number(settings.controls.varianceWarningPercent || 0);
@@ -126,9 +133,10 @@ function PaymentRegisterView() {
           ...payment,
           variancePercent: payment.variancePercent ?? variance,
           varianceWarning: payment.varianceWarning ?? (threshold > 0 && Math.abs(variance) >= threshold),
+          place: placeOf(payment, steps),
         };
       }),
-    [payments, threshold],
+    [payments, threshold, steps],
   );
 
   const scopeNames = useMemo(
@@ -140,8 +148,8 @@ function PaymentRegisterView() {
   );
   const context = useMemo<RegisterContext>(() => {
     const names = new Map(users.map((person) => [person.id, person.name]));
-    return { today, personName: (id) => names.get(id) || 'Former user' };
-  }, [today, users]);
+    return { today, personName: (id) => names.get(id) || 'Former user', steps, access };
+  }, [today, users, steps, access]);
 
   const { view, filters } = state;
   const shown = useMemo(
@@ -176,14 +184,16 @@ function PaymentRegisterView() {
   const pageRows = shown.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   // Only rows still in the list: a filter that hides a ticked payment takes it out of the selection.
   const ticked = shown.filter((row) => selected.has(row.id));
-  const detail = rows.find((row) => row.id === detailId) || null;
+  const toSend = ticked.filter((row) => isSendablePlace(row.place));
+  // Handing over and reminding are for people here; what Expenses has is left out of both.
+  const ours = ticked.filter((row) => !isWithExpenses(row));
 
   const onPayments = (name: string) => can(name, 'Recurring Payments.Payments');
   const rights: RegisterRights = {
     userId: user?.id || '',
     edit: onPayments('Edit'),
     remove: onPayments('Delete'),
-    record: can('Record Payment', 'Recurring Payments.Payment Processing') || onPayments('Record Payment'),
+    send: maySend,
     reassign: onPayments('Reassign'),
     remind: onPayments('Send Reminder'),
     viewMaster: can('View', 'Recurring Payments.Recurring Masters'),
@@ -207,15 +217,15 @@ function PaymentRegisterView() {
   const afterAction = (result: RpBulkResult) =>
     setSelected((current) => new Set([...current].filter((id) => !result.done.includes(id))));
 
+  const afterSending = (outcomes: SendOutcome[]) => {
+    const sent = new Set(outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.paymentId));
+    setSelected((current) => new Set([...current].filter((id) => !sent.has(id))));
+  };
+
   function askToDelete(row: RegisterRow) {
-    // A payment with money recorded against it is refused outright: hiding a settled one would drop
-    // it out of the paid totals every report reconciles against.
-    if (Number(row.settledAmount || row.paidAmount || 0) > 0)
-      return toast({
-        title: 'This payment has recorded transactions',
-        description: 'Cancel it instead. Deleting it would take the money out of the paid totals.',
-        variant: 'destructive',
-      });
+    // Refused outright with money on it, or while a request for it is out in Expenses.
+    const blocked = deleteBlock(row);
+    if (blocked) return toast({ title: 'This payment cannot be deleted', description: blocked, variant: 'destructive' });
     setDeleting({ open: true, row });
   }
 
@@ -226,6 +236,12 @@ function PaymentRegisterView() {
    */
   async function softDelete(payment: RegisterRow) {
     if (!user || !rights.remove) return;
+    // The question may have been open while automation raised its request.
+    const blocked = deleteBlock(rows.find((row) => row.id === payment.id) ?? payment);
+    if (blocked) {
+      toast({ title: 'This payment cannot be deleted', description: blocked, variant: 'destructive' });
+      return;
+    }
     try {
       const batch = writeBatch(db);
       const reference = doc(db, RP_COLLECTIONS.payments, payment.id);
@@ -266,7 +282,7 @@ function PaymentRegisterView() {
     }
   }
 
-  if (loading) return <Loading />;
+  if (loading || stepsLoading) return <Loading />;
 
   const clear = () => change({ filters: EMPTY_FILTERS });
   const listProps = {
@@ -278,7 +294,7 @@ function PaymentRegisterView() {
       <RowMenu
         row={row}
         rights={rights}
-        onRecord={() => { setDetailId(row.id); setRecordOpen(true); }}
+        onSend={() => setAction({ kind: 'send', payments: [asStored(row)] })}
         onReassign={() => setAction({ kind: 'reassign', payments: [row] })}
         onRemind={() => setAction({ kind: 'remind', payments: [row] })}
         onDelete={() => askToDelete(row)}
@@ -378,14 +394,23 @@ function PaymentRegisterView() {
                     {ticked.length < shown.length && (
                       <Button type="button" size="sm" variant="ghost" onClick={() => setSelected(new Set(shown.map((row) => row.id)))}>{`Select all ${shown.length.toLocaleString('en-IN')}`}</Button>
                     )}
+                    {ours.length < ticked.length && (bulkAssign || bulkRemind) && (
+                      <p className="text-xs text-muted-foreground">{`${(ticked.length - ours.length).toLocaleString('en-IN')} gone to Expenses, not reassigned or reminded`}</p>
+                    )}
+                    {rights.send && toSend.length > 0 && (
+                      <Button type="button" size="sm" onClick={() => setAction({ kind: 'send', payments: toSend.map(asStored) })}>
+                        <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                        {toSend.length < ticked.length ? `Send ${toSend.length.toLocaleString('en-IN')} to Expenses` : 'Send to Expenses'}
+                      </Button>
+                    )}
                     {bulkAssign && (
-                      <Button type="button" size="sm" variant="outline" onClick={() => setAction({ kind: 'reassign', payments: ticked })}>
+                      <Button type="button" size="sm" variant="outline" disabled={!ours.length} onClick={() => setAction({ kind: 'reassign', payments: ours })}>
                         <UserRoundCog className="mr-1.5 h-4 w-4" aria-hidden="true" />
                         Reassign
                       </Button>
                     )}
                     {bulkRemind && (
-                      <Button type="button" size="sm" variant="outline" onClick={() => setAction({ kind: 'remind', payments: ticked })}>
+                      <Button type="button" size="sm" variant="outline" disabled={!ours.length} onClick={() => setAction({ kind: 'remind', payments: ours })}>
                         <BellRing className="mr-1.5 h-4 w-4" aria-hidden="true" />
                         Send reminder
                       </Button>
@@ -424,14 +449,11 @@ function PaymentRegisterView() {
         </TabsContent>
       </Tabs>
 
-      <PaymentDetailDialog
-        payment={detail}
-        personName={context.personName}
-        canRecord={rights.record}
-        requireReference={settings.controls.requireTransactionReference}
-        recordOpen={recordOpen}
-        onRecordOpenChange={setRecordOpen}
-        onClose={() => { setDetailId(null); setRecordOpen(false); }}
+      <SendToExpensesDialog
+        open={action.kind === 'send'}
+        onOpenChange={(open) => { if (!open) setAction((current) => ({ ...current, kind: null })); }}
+        payments={action.payments}
+        onDone={afterSending}
       />
       <ReassignDialog
         open={action.kind === 'reassign'}

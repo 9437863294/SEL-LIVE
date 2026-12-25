@@ -16,6 +16,7 @@ import {
   Plus,
   ReceiptIndianRupee,
   Repeat2,
+  Send,
   Settings,
   Tags,
   Users,
@@ -23,7 +24,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { db } from '@/lib/firebase';
-import { DEFAULT_RECURRING_WORKFLOW, type RecurringWorkflowStep } from '@/lib/recurring-payments';
+import { DEFAULT_RECURRING_WORKFLOW, savedBillSteps, type RecurringWorkflowStep } from '@/lib/recurring-payments';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { ModuleShell, type ModuleNavGroup, type ModuleNavTab, type ModuleNavTone } from '@/components/shared/module-shell';
 import { useAssignedWorkflowSteps } from './use-assigned-workflow';
@@ -45,6 +46,9 @@ const coreItems: NavItem[] = [
   { href: '/recurring-payments/upcoming', label: 'Upcoming', resource: 'Payments', icon: CalendarClock, tone: 'cyan', group: 'payments' },
   { href: '/recurring-payments/overdue', label: 'Overdue', resource: 'Payments', icon: CircleDollarSign, tone: 'rose', group: 'payments' },
 ];
+
+/** Where approved bills go: after the bill's own steps, before the control pages. */
+const expenseItem: NavItem = { href: '/recurring-payments/expense-requests', label: 'Expense Requests', resource: 'Payments', icon: Send, tone: 'teal', group: 'workflow' };
 
 const managementItems: NavItem[] = [
   { href: '/recurring-payments/approvals', label: 'Pending Approvals', resource: 'Approvals', icon: ClipboardCheck, tone: 'amber', group: 'control' },
@@ -96,8 +100,7 @@ export default function RecurringPaymentsLayoutShell({ children }: { children: R
       onSnapshot(
         doc(db, 'workflows', 'recurring-payments-workflow'),
         (snapshot) => {
-          const steps = snapshot.data()?.steps as RecurringWorkflowStep[] | undefined;
-          if (steps?.length) setWorkflowSteps(steps);
+          setWorkflowSteps(savedBillSteps(snapshot.data()?.steps as RecurringWorkflowStep[] | undefined));
         },
         // A failed read keeps the steps already shown (the default workflow at worst), so the
         // sidebar stays usable instead of surfacing an uncaught listener error.
@@ -131,7 +134,7 @@ export default function RecurringPaymentsLayoutShell({ children }: { children: R
     const assignedApproval = workflowSteps.some(
       (step) => assignedStepIds.has(step.id) && step.name.toLowerCase().includes('approval'),
     );
-    return [...coreItems, ...workflowItems, ...managementItems].filter((item) =>
+    return [...coreItems, ...workflowItems, expenseItem, ...managementItems].filter((item) =>
       item.stepId
         // Assignment is the *only* gate on a workflow step queue, deliberately narrower than the
         // rest of the module. A step page renders nothing but the signed-in user's own assigned

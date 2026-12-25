@@ -4,12 +4,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
-import { diffFields } from '@/lib/activity-logger';
+import { diffFields, type FieldChange } from '@/lib/activity-logger';
 import { db } from '@/lib/firebase';
 import { mergeRecurringPaymentSettings, RP_COLLECTIONS, type RecurringPaymentSettings } from '@/lib/recurring-payments';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 
-export type RpSettingsGroup = 'notifications' | 'automation' | 'controls' | 'eApproval';
+export type RpSettingsGroup = 'notifications' | 'automation' | 'controls' | 'eApproval' | 'expense';
 
 export const settingsDocId = (organizationId: string) => organizationId.replace(/[^a-zA-Z0-9_-]/g, '_');
 
@@ -58,7 +58,7 @@ export function useSettingsGroup<K extends RpSettingsGroup>(organizationId: stri
 
   /** Writes the group and records who changed what. Shows its own toasts; true when it was saved. */
   const save = useCallback(
-    async (next: RecurringPaymentSettings[K], options: { title: string; action?: string; section?: string }) => {
+    async (next: RecurringPaymentSettings[K], options: { title: string; action?: string; section?: string; /** For the audit log, where the stored shape would not read well. */ changes?: Record<string, FieldChange> }) => {
       if (failed) return false;
       setSaving(true);
       try {
@@ -69,7 +69,7 @@ export function useSettingsGroup<K extends RpSettingsGroup>(organizationId: stri
         );
         logRecurringActivity(user, options.action ?? 'Update Settings', {
           section: options.section,
-          changes: diffFields(saved, next),
+          changes: options.changes ?? diffFields(saved, next),
         });
         setEdited(null);
         toast({ title: options.title });

@@ -7,7 +7,7 @@ import Link from 'next/link';
 import { PopoverAnchor } from '@radix-ui/react-popover';
 import { AlertTriangle, Ban, CalendarClock, CheckCircle2, CircleDot, Clock3, FileClock, Hourglass, SearchX, type LucideIcon } from 'lucide-react';
 import { Popover, PopoverContent } from '@/components/ui/popover';
-import { currency } from '@/lib/recurring-payments';
+import { currency, isOpenObligation, type PaymentObligation } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
 import { TRACKER_STATE_ORDER, TRACKER_STATE_TEXT, type TrackerCell, type TrackerItem, type TrackerRow, type TrackerState, type TrackerTotals } from '@/lib/recurring-payments-budgets';
 import { cn } from '@/lib/utils';
@@ -54,6 +54,12 @@ const amountText = (state: TrackerState, amount: number) => (state === 'cancelle
 
 const itemLink = (item: TrackerItem) => (item.payment ? `/recurring-payments/payments/${item.payment.id}` : `/recurring-payments/masters/${item.cycle?.masterId}`);
 
+/** Where a payment is, in the register's words. */
+export type StepOf = (payment?: PaymentObligation) => string;
+
+/** The step an unpaid payment is at, or how far its request has got; blank for one paid or not raised. */
+export const whereNow = (item: TrackerItem, stepOf: StepOf) => (item.payment && isOpenObligation(item.payment) ? stepOf(item.payment) : '');
+
 export interface OpenCell {
   row: TrackerRow;
   monthLabel: string;
@@ -62,7 +68,7 @@ export interface OpenCell {
 }
 
 /** One month of one row. A single payment opens straight away; anything else lists what is behind it. */
-export function TrackerMonthCell({ row, cell, monthLabel, onOpen }: { row: TrackerRow; cell: TrackerCell; monthLabel: string; onOpen: (open: OpenCell) => void }) {
+export function TrackerMonthCell({ row, cell, monthLabel, stepOf, onOpen }: { row: TrackerRow; cell: TrackerCell; monthLabel: string; stepOf: StepOf; onOpen: (open: OpenCell) => void }) {
   const { icon: Icon, tone } = LOOK[cell.state];
   const { short, label } = TRACKER_STATE_TEXT[cell.state];
   const [only] = cell.items;
@@ -72,6 +78,7 @@ export function TrackerMonthCell({ row, cell, monthLabel, onOpen }: { row: Track
     `${row.title}, ${monthLabel}: ${label}`,
     cell.state === 'cancelled' ? '' : cell.amount ? currency(cell.amount) : 'no amount set',
     several ? `${cell.items.length} cycles` : `due ${formatDay(only.dueDate)}`,
+    several ? '' : whereNow(only, stepOf),
   ].filter(Boolean).join(', ');
   const className = cn(
     'block w-full rounded border px-0.5 py-0.5 text-left outline-none transition-shadow hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring',
@@ -115,7 +122,7 @@ const cycleNote = (item: TrackerItem) =>
  * One pop-over for the whole table, attached to whichever cell was pressed. `opened` stays the last
  * cell while it closes, so it does not jump away on its way out.
  */
-export function TrackerCellPopover({ opened, open, onClose }: { opened: OpenCell; open: boolean; onClose: () => void }) {
+export function TrackerCellPopover({ opened, stepOf, open, onClose }: { opened: OpenCell; stepOf: StepOf; open: boolean; onClose: () => void }) {
   const { row, monthLabel, cell, anchor } = opened;
   const attach = useMemo(() => ({ current: anchor }), [anchor]);
   return (
@@ -144,6 +151,7 @@ export function TrackerCellPopover({ opened, open, onClose }: { opened: OpenCell
                 <Link className="shrink-0 font-medium underline-offset-2 hover:underline" href={itemLink(item)}>{item.payment ? 'Open payment' : 'Open master'}</Link>
               </span>
               {item.cycle && <span className="block text-xs text-muted-foreground">{cycleNote(item)}</span>}
+              {whereNow(item, stepOf) && <span className="block text-xs text-muted-foreground">{whereNow(item, stepOf)}</span>}
             </li>
           ))}
         </ul>

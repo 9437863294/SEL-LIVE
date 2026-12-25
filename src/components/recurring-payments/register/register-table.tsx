@@ -4,7 +4,6 @@ import type { MouseEvent, ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowDown, ArrowUp } from 'lucide-react';
-import { StatusBadge } from '@/components/shared/status-badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { currency } from '@/lib/recurring-payments';
@@ -13,7 +12,8 @@ import { cn } from '@/lib/utils';
 import { RP_PIN_END, RP_PIN_END_HEAD, RP_PIN_START, RP_PIN_START_HEAD } from '../rp-ui';
 import type { ListSortControl } from '../use-sort-control';
 import { DEFAULT_COLUMNS, type ColumnKey } from './column-keys';
-import { BillAmount, paymentHref, REGISTER_COLUMNS, TimingText, type RegisterColumn, type RegisterContext } from './columns';
+import { BillAmount, paymentHref, REGISTER_COLUMNS, RowStatus, TimingText, type RegisterColumn, type RegisterContext } from './columns';
+import { RequestNo, requestNoOf } from './expense-links';
 import { holdersOf, plural, rowOutstanding, type RegisterRow, type RegisterTotals } from './register-model';
 
 export interface RegisterListProps {
@@ -164,7 +164,7 @@ export function RegisterCards({ rows, context, selected, onToggle, menu }: Regis
               {menu(row)}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-7 text-xs">
-              <StatusBadge status={row.status} />
+              <RowStatus row={row} steps={context.steps} />
               <TimingText row={row} today={context.today} />
             </div>
             <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 pl-7 text-[13px]">
@@ -173,6 +173,7 @@ export function RegisterCards({ rows, context, selected, onToggle, menu }: Regis
               <Fact label="Outstanding">{currency(rowOutstanding(row))}</Fact>
               <Fact label="Due date">{formatDay(row.dueDate)}</Fact>
               <Fact label="With">{holders || '—'}</Fact>
+              {requestNoOf(row) && <Fact label="Request no." wide><RequestNo payment={row} access={context.access} /></Fact>}
             </dl>
           </li>
         );

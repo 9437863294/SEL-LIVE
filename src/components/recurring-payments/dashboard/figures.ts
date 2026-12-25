@@ -14,6 +14,7 @@ import {
 } from '../../../lib/recurring-payments-analytics.ts';
 import { hasPaymentProof, isOpenObligation, obligationAmountOf, outstandingAmountOf } from '../../../lib/recurring-payments-obligation.ts';
 import { pendingRecurringCycles, type RecurrenceOptions } from '../../../lib/recurring-payments-schedule.ts';
+import { PAYING_GROUPS, SLOW_EXPENSES_DAYS, commonestProblem, hasDifference, isAtBillStep, isNotSent, lateAtExpenses, payingGroupOf, placeOf } from '../register/expense-place.ts';
 
 /**
  * What the dashboard shows, worked out apart from how it is drawn. `today` and `now` are arguments;
@@ -81,8 +82,12 @@ export interface Tally {
 
 const tally = (payments: readonly PaymentObligation[], amount: (payment: PaymentObligation) => number): Tally => ({ count: payments.length, amount: sumOf(payments, amount) });
 
-/** Approved and still owed. A part-paid bill is approved and not fully paid, so it belongs here. */
-export const APPROVED_UNPAID_STATUSES = ['Approved', 'Payment Processing', 'Partially Paid'];
+/** Its bill is done here and it is not paid yet: to be sent, or with Expenses, Daily Requisition or Bank Balance. */
+export function isBeingPaid(payment: PaymentObligation, steps: readonly RecurringWorkflowStep[]): boolean {
+  const group = payingGroupOf(placeOf(payment, steps))?.key;
+  // A cancelled request pays nothing until it is sent again; it has its own line under "Needs attention".
+  return group !== undefined && group !== 'cancelled';
+}
 
 export const isDueWithin = (payment: PaymentObligation, today: string, days: number) =>
   isOpenObligation(payment) && payment.status !== 'Overdue' && payment.dueDate >= today && payment.dueDate <= addDaysTo(today, days);
@@ -101,14 +106,14 @@ export function isPaidMonthListed(payments: readonly PaymentObligation[], today:
   return listed.length === counted.length && counted.every((payment) => payment.billAmount != null);
 }
 
-export function headlineFigures(payments: readonly PaymentObligation[], today: string) {
+export function headlineFigures(payments: readonly PaymentObligation[], today: string, steps: readonly RecurringWorkflowStep[]) {
   const withStatus = (...statuses: string[]) => payments.filter((payment) => statuses.includes(payment.status));
   return {
     overdue: tally(withStatus('Overdue'), outstandingAmountOf),
     dueSoon: tally(payments.filter((payment) => isDueWithin(payment, today, 7)), outstandingAmountOf),
     awaitingBill: tally(withStatus('Awaiting Bill'), outstandingAmountOf),
     withApprovers: tally(withStatus('Pending Approval'), outstandingAmountOf),
-    approvedUnpaid: tally(withStatus(...APPROVED_UNPAID_STATUSES), outstandingAmountOf),
+    beingPaid: tally(payments.filter((payment) => isBeingPaid(payment, steps)), outstandingAmountOf),
     paidThisMonth: tally(payments.filter((payment) => isPaidInMonth(payment, today)), (payment) => Number(payment.paidAmount || 0)),
   };
 }
@@ -216,15 +221,13 @@ const millisOf = (value: unknown): number => {
   return stamp?.toMillis?.() ?? Number(stamp?.seconds || 0) * 1000;
 };
 
-export const isAtStep = (payment: PaymentObligation) => payment.workflowStatus === 'In Progress' && Boolean(payment.currentStepId);
-
 /**
  * Whether the step a payment sits at should have been done by now: past its stored deadline, which
  * already allows for working hours and holidays. One stored without a deadline is not called late.
  */
 export function isPastStepDeadline(payment: PaymentObligation, now: number): boolean {
   const deadline = millisOf(payment.workflowDeadline);
-  return isAtStep(payment) && deadline > 0 && now > deadline;
+  return payment.workflowStatus === 'In Progress' && Boolean(payment.currentStepId) && deadline > 0 && now > deadline;
 }
 
 export interface StepLoad {
@@ -235,19 +238,28 @@ export interface StepLoad {
   amount: number;
 }
 
-/** Payments waiting at each step, in workflow order, then those at a step since removed. */
+/**
+ * Payments waiting at each step of the bill, in workflow order, then on their way to being paid.
+ * One left at a step that paid or closed by hand is waiting to be sent, not at that step.
+ */
 export function stepLoads(payments: readonly PaymentObligation[], steps: readonly RecurringWorkflowStep[], now: number): { steps: StepLoad[]; notStarted: number } {
-  const loads = new Map<string, StepLoad>(steps.map((step) => [step.id, { id: step.id, name: step.name, count: 0, late: 0, amount: 0 }]));
+  const stop = ({ id, name }: { id: string; name: string }): [string, StepLoad] => [id, { id, name, count: 0, late: 0, amount: 0 }];
+  const loads = new Map([...steps.map(stop), ...PAYING_GROUPS.map((group) => stop({ id: group.key, name: group.label }))]);
+  let notStarted = 0;
   for (const payment of payments) {
-    if (!isAtStep(payment)) continue;
-    const id = payment.currentStepId as string;
-    const load = loads.get(id) ?? { id, name: payment.stage || 'A step no longer in the workflow', count: 0, late: 0, amount: 0 };
+    const place = placeOf(payment, steps);
+    const atStep = place === 'bill' && isAtBillStep(payment, steps);
+    const load = loads.get(payingGroupOf(place)?.key ?? (atStep ? (payment.currentStepId as string) : ''));
+    if (!load) {
+      notStarted += place === 'bill' && isOpenObligation(payment) ? 1 : 0;
+      continue;
+    }
     load.count += 1;
-    load.late += isPastStepDeadline(payment, now) ? 1 : 0;
-    load.amount += isVoided(payment) ? 0 : outstandingAmountOf(payment);
-    loads.set(id, load);
+    load.late += (atStep ? isPastStepDeadline(payment, now) : lateAtExpenses(payment, place, now) > 0) ? 1 : 0;
+    load.amount += outstandingAmountOf(payment);
   }
-  return { steps: [...loads.values()], notStarted: payments.filter((payment) => isOpenObligation(payment) && !isAtStep(payment)).length };
+  // Always there but for the cancelled requests, which are a fault and not a stage.
+  return { steps: [...loads.values()].filter((load) => load.id !== 'cancelled' || load.count > 0), notStarted };
 }
 
 /* ── what needs attention ───────────────────────────────────────────────────────────────────── */
@@ -282,7 +294,7 @@ export function missingCycles(masters: readonly RecurringPaymentMaster[], paymen
 }
 
 export interface AttentionItem {
-  key: 'long-overdue' | 'past-step' | 'no-proof' | 'over-expected' | 'missing-cycle' | 'ending' | 'no-owner';
+  key: 'long-overdue' | 'missing-cycle' | 'cancelled' | 'not-sent' | 'past-step' | 'slow-expenses' | 'over-expected' | 'difference' | 'no-proof' | 'ending' | 'no-owner';
   tone: 'danger' | 'warning' | 'info';
   title: string;
   detail: string;
@@ -336,8 +348,32 @@ export function attentionItems(input: {
     });
   }
 
+  const placed = payments.map((payment) => ({ payment, place: placeOf(payment, input.steps) }));
+  const placedWhere = (test: (row: (typeof placed)[number]) => boolean) => placed.filter(test).map((row) => row.payment);
+
+  const cancelled = placedWhere(({ place }) => place === 'cancelled');
+  if (cancelled.length) {
+    items.push({
+      key: 'cancelled',
+      tone: 'danger',
+      title: `${plural(cancelled.length, 'request')} cancelled in Daily Requisition`,
+      detail: `${inrShort(sumOf(cancelled, outstandingAmountOf))} still owed, and nothing will be paid until ${cancelled.length === 1 ? 'it is' : 'they are'} sent again`,
+    });
+  }
+
+  const notSent = placedWhere(({ payment, place }) => isNotSent(payment, place));
+  const reason = commonestProblem(notSent);
+  if (reason) {
+    items.push({
+      key: 'not-sent',
+      tone: 'danger',
+      title: `${plural(notSent.length, 'approved bill')} could not be sent to Expenses`,
+      detail: `${notSent.length === reason.count ? '' : `Most often (${reason.count}): `}${reason.reason}`,
+    });
+  }
+
   const steps = new Map(input.steps.map((step) => [step.id, step]));
-  const late = payments.filter((payment) => isPastStepDeadline(payment, now));
+  const late = placedWhere(({ payment, place }) => place === 'bill' && isPastStepDeadline(payment, now));
   if (late.length) {
     const byStep = new Map<string, number>();
     for (const payment of late) {
@@ -349,6 +385,16 @@ export function attentionItems(input: {
       tone: 'warning',
       title: `${plural(late.length, 'payment')} past the deadline of ${late.length === 1 ? 'its' : 'their'} step`,
       detail: [...byStep].sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name}: ${count}`).join(' · '),
+    });
+  }
+
+  const slow = placedWhere(({ payment, place }) => lateAtExpenses(payment, place, now) > 0);
+  if (slow.length) {
+    items.push({
+      key: 'slow-expenses',
+      tone: 'warning',
+      title: `${plural(slow.length, 'request')} with Expenses for more than ${SLOW_EXPENSES_DAYS} days`,
+      detail: `${inrShort(sumOf(slow, outstandingAmountOf))} not yet received by Daily Requisition`,
     });
   }
 
@@ -365,13 +411,23 @@ export function attentionItems(input: {
     }
   }
 
+  const different = payments.filter((payment) => hasDifference(payment));
+  if (different.length) {
+    items.push({
+      key: 'difference',
+      tone: 'warning',
+      title: `${plural(different.length, 'payment')} ${different.length === 1 ? 'differs' : 'differ'} from ${different.length === 1 ? 'its bill' : 'their bills'}`,
+      detail: `${inrShort(sumOf(different, (payment) => Math.abs(Number(payment.expense?.difference || 0))))} apart in all, after TDS and deductions`,
+    });
+  }
+
   const unproved = payments.filter((payment) => ['Paid', 'Closed'].includes(payment.status) && !hasPaymentProof(payment));
   if (unproved.length) {
     items.push({
       key: 'no-proof',
       tone: 'warning',
       title: `${plural(unproved.length, 'paid payment')} without proof of payment`,
-      detail: `${inrShort(sumOf(unproved, (payment) => Number(payment.paidAmount || 0)))} paid with no receipt attached`,
+      detail: `${inrShort(sumOf(unproved, (payment) => Number(payment.paidAmount || 0)))} recorded here by hand, with no receipt attached`,
     });
   }
 

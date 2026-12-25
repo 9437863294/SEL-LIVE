@@ -2,7 +2,8 @@
 
 /**
  * TDS & GST Register: every instalment paid, with the tax recorded on it and what the bill and the
- * vendor's record say. Nothing here is worked out from a rate: only what was entered is shown.
+ * vendor's record say. Nothing here is worked out from a rate: only what was entered is shown — for a
+ * payment made through Expenses, in Daily Requisition's GST & TDS check.
  */
 
 import { Suspense, useMemo, useState } from 'react';
@@ -18,6 +19,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { currency } from '@/lib/recurring-payments';
 import { financialYearMonths, financialYearOf, financialYearRange, financialYearsOf, formatDay } from '@/lib/recurring-payments-analytics';
 import type { ExcelSheet } from '@/lib/report-excel';
+import { useExpenseAccess, VoucherNo } from './register/expense-links';
 import { ReportFrame } from './report-frame';
 import { ReportLoading } from './report-ui';
 import { RP_PIN_START, RP_PIN_START_HEAD, RpFilterField, RpMoreFilters, RpStatStrip, useRpSeries, type RpFigure } from './rp-ui';
@@ -86,7 +88,7 @@ function TaxRegister() {
       if (byMonth ? !row.paymentDate.startsWith(period) : row.paymentDate < range.from || row.paymentDate > range.to) return false;
       if (category !== 'all' && row.category !== category) return false;
       if (project !== 'all' && row.projectName !== project) return false;
-      const text = `${row.vendorName} ${row.title} ${row.billNumber} ${row.pan} ${row.gstin} ${row.reference}`.toLowerCase();
+      const text = `${row.vendorName} ${row.title} ${row.billNumber} ${row.pan} ${row.gstin} ${row.reference} ${row.voucherNo}`.toLowerCase();
       return words.every((word) => text.includes(word));
     });
   }, [all, category, period, project, search, year]);
@@ -104,7 +106,7 @@ function TaxRegister() {
   const figures: RpFigure[] = [
     { label: 'Paid', accent: series.blue, value: currency(sum('paid', inPeriod)), note: plural(inPeriod.length, 'payment'), href: showHref('all') },
     { label: 'TDS taken', accent: series.orange, value: currency(sum('tds', inPeriod)), note: plural(matching('tds').length, 'payment'), href: showHref('tds') },
-    { label: 'GST', accent: series.aqua, value: currency(sum('gst', inPeriod)), note: plural(matching('gst').length, 'payment'), href: showHref('gst'), info: 'As entered with each payment. A manual bill that states its tax, with none entered on its payments, is counted once, on its first payment.' },
+    { label: 'GST', accent: series.aqua, value: currency(sum('gst', inPeriod)), note: plural(matching('gst').length, 'payment'), href: showHref('gst'), info: 'As recorded with each payment; for one made through Expenses, as checked in Daily Requisition, on its first voucher. A manual bill that states its tax, with none entered on its payments, is counted once, on its first payment.' },
     { label: 'No TDS taken', accent: series.muted, value: billCount(matching('no-tds')), note: 'bills it applies to', href: showHref('no-tds'), alert: matching('no-tds').length > 0, info: 'Bills whose master is marked “TDS applies”, or that carry a TDS amount themselves, where no payment took any.' },
     { label: 'No PAN', accent: series.muted, value: vendorCount(matching('no-pan')), note: 'vendors with TDS', href: showHref('no-pan'), alert: matching('no-pan').length > 0, info: 'Vendors with TDS taken or applying and no PAN on their record, or no record under that name.' },
     { label: 'No GSTIN', accent: series.muted, value: vendorCount(matching('no-gstin')), note: 'vendors with GST', href: showHref('no-gstin'), alert: matching('no-gstin').length > 0, info: 'Vendors with GST recorded or applying and no GSTIN on their record, or no record under that name.' },
@@ -148,6 +150,7 @@ function TaxRegister() {
         { header: 'GST', key: 'gst', width: 14, numFmt: MONEY },
         { header: 'TDS', key: 'tds', width: 14, numFmt: MONEY },
         { header: 'Net paid', key: 'paid', width: 16, numFmt: MONEY },
+        { header: 'Voucher', key: 'voucherNo', width: 18 },
         { header: 'Reference', key: 'reference', width: 22 },
         { header: 'To check', key: 'check', width: 44 },
       ],
@@ -161,6 +164,7 @@ function TaxRegister() {
         billDate: row.billDate ? formatDay(row.billDate) : NOT_RECORDED,
         billAmount: row.billAmount ?? NOT_RECORDED,
         taxable: row.taxable ?? NOT_RECORDED,
+        reference: row.reference || (row.voucherNo ? 'UTR not entered yet' : ''),
         check: checksOf(row).join('; '),
       })),
     },
@@ -282,6 +286,7 @@ const money = (value: number | null) => (value === null ? <Muted>{NOT_RECORDED}<
 
 function RegisterTable({ rows, all }: { rows: TaxRow[]; all: TaxRow[] }) {
   const router = useRouter();
+  const access = useExpenseAccess();
   const bills = billCount(all);
   const billsKnown = billCount(all.filter((row) => row.taxable !== null));
   return (
@@ -297,6 +302,7 @@ function RegisterTable({ rows, all }: { rows: TaxRow[]; all: TaxRow[] }) {
           <TableHead className="text-right">TDS</TableHead>
           <TableHead className="text-right">Net paid</TableHead>
           <TableHead>To check</TableHead>
+          <TableHead>Voucher</TableHead>
           <TableHead>PAN</TableHead>
           <TableHead>GSTIN</TableHead>
           <TableHead>Bill date</TableHead>
@@ -320,6 +326,7 @@ function RegisterTable({ rows, all }: { rows: TaxRow[]; all: TaxRow[] }) {
               <TableCell className="whitespace-nowrap text-right tabular-nums">{currency(row.tds)}</TableCell>
               <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{currency(row.paid)}</TableCell>
               <TableCell className="max-w-[12rem] truncate text-amber-800" title={checks || undefined}>{checks || <Muted>—</Muted>}</TableCell>
+              <TableCell className="whitespace-nowrap">{row.voucherNo ? <VoucherNo voucherNo={row.voucherNo} bankPaymentId={row.bankPaymentId} access={access} /> : <Muted>—</Muted>}</TableCell>
               <TableCell className="whitespace-nowrap">{row.pan || <Muted>{NOT_RECORDED}</Muted>}</TableCell>
               <TableCell className="whitespace-nowrap">{row.gstin || <Muted>{NOT_RECORDED}</Muted>}</TableCell>
               <TableCell className="whitespace-nowrap">{row.billDate ? formatDay(row.billDate) : <Muted>{NOT_RECORDED}</Muted>}</TableCell>
@@ -327,7 +334,7 @@ function RegisterTable({ rows, all }: { rows: TaxRow[]; all: TaxRow[] }) {
             </TableRow>
           );
         })}
-        {!rows.length && <TableEmpty colSpan={13}>No payment matches. Try another period or clear the filters.</TableEmpty>}
+        {!rows.length && <TableEmpty colSpan={14}>No payment matches. Try another period or clear the filters.</TableEmpty>}
       </TableBody>
       {all.length > 0 && (
         <TableFooter>
@@ -340,7 +347,7 @@ function RegisterTable({ rows, all }: { rows: TaxRow[]; all: TaxRow[] }) {
             <TableCell className="whitespace-nowrap text-right tabular-nums">{currency(all.reduce((sum, row) => sum + row.gst, 0))}</TableCell>
             <TableCell className="whitespace-nowrap text-right tabular-nums">{currency(all.reduce((sum, row) => sum + row.tds, 0))}</TableCell>
             <TableCell className="whitespace-nowrap text-right tabular-nums">{currency(all.reduce((sum, row) => sum + row.paid, 0))}</TableCell>
-            <TableCell colSpan={5} />
+            <TableCell colSpan={6} />
           </TableRow>
         </TableFooter>
       )}

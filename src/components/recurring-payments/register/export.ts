@@ -1,6 +1,8 @@
 import { exportWorkbook, type ExcelColumn, type ExcelSheet } from '@/lib/report-excel';
 import { downloadCsv, recurringDateOnly } from '@/lib/recurring-payments';
 import { sourceOf, type RegisterContext } from './columns';
+import { requestNoOf } from './expense-links';
+import { standingText, voucherNumbers } from './expense-place';
 import { holdersOf, registerTotals, rowOutstanding, timingOf, type RegisterRow } from './register-model';
 
 /** Every field of the register, whichever columns are on screen. */
@@ -23,7 +25,7 @@ const COLUMNS: ExportColumn[] = [
   { header: 'Due date', kind: 'date', value: (row) => row.dueDate || '' },
   { header: 'Status', width: 20, value: (row) => row.status },
   { header: 'Timing', width: 20, value: (row, { today }) => timingOf(row, today).text },
-  { header: 'Stage', width: 22, value: (row) => row.stage || '' },
+  { header: 'Stage', width: 24, value: (row, { steps }) => standingText(row, row.place, steps) },
   { header: 'With', width: 26, value: (row, { personName }) => holdersOf(row, personName) },
   { header: 'Owner', width: 24, value: (row, { personName }) => (row.assignedTo ? personName(row.assignedTo) : 'Unassigned') },
   { header: 'Bill number', width: 18, value: (row) => row.billNumber || '' },
@@ -34,6 +36,9 @@ const COLUMNS: ExportColumn[] = [
   { header: 'Variance %', kind: 'percent', value: (row) => (row.billAmount ? Math.round(Number(row.variancePercent || 0) * 10) / 10 : '') },
   { header: 'Paid', kind: 'money', value: (row) => Number(row.paidAmount || 0) },
   { header: 'Outstanding', kind: 'money', value: rowOutstanding },
+  { header: 'Request no.', width: 20, value: requestNoOf },
+  { header: 'Reception no.', width: 18, value: (row) => row.expense?.receptionNo || '' },
+  { header: 'Voucher', width: 20, value: (row) => voucherNumbers(row).join(', ') || (row.expense?.manualPaid ? 'Marked paid by hand' : '') },
   { header: 'Payment date', kind: 'date', value: (row) => row.paymentDate || '' },
   { header: 'Transaction reference', width: 24, value: (row) => row.transactionReference || '' },
   { header: 'Source', width: 12, value: sourceOf },

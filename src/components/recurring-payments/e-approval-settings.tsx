@@ -159,7 +159,7 @@ export default function RecurringEApprovalSettingsPage() {
           <RpField
             label="Steps to show there"
             htmlFor="link-scope"
-            info="With every step, bill collection and payment processing appear too, but are completed on the payment’s own form because they need a bill number or a UTR. With decision steps only, they stay in this module."
+            info="With every step, bill collection appears too, but is completed on the payment’s own form because it needs a bill number. With decision steps only, it stays in this module."
           >
             <Select value={settings.scope} disabled={locked} onValueChange={(scope) => update({ scope: scope as RecurringEApprovalSettings['scope'] })}>
               <SelectTrigger id="link-scope"><SelectValue /></SelectTrigger>

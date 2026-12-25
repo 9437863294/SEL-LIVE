@@ -17,7 +17,10 @@ import type { ApprovalSelection } from './selection-bar';
 import { primaryActionOf } from './step-action';
 import { formatMoment, whereNow, type Decision } from './stage-format';
 
-/** Statuses a payment can sit at a step under without being ordinary work: worth a column of its own. */
+/**
+ * Statuses a payment can sit at a step under without being ordinary work: worth a column of its own.
+ * "Payment Failed" and "Partially Paid" are left from when payments were recorded here.
+ */
 export const HELD_STATUSES = ['On Hold', 'Disputed', 'Payment Failed', 'Partially Paid', 'Returned for Correction'];
 
 const titleButton = 'line-clamp-2 w-full whitespace-normal text-left font-medium leading-snug hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';

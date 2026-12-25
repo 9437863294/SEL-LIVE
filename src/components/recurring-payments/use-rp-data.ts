@@ -10,6 +10,7 @@ import {
   effectiveStatus,
   mergeRecurringPaymentSettings,
   recurringDateOnly,
+  savedBillSteps,
   visibleObligations,
   type PaymentObligation,
   type RecurringPaymentMaster,
@@ -101,8 +102,7 @@ export function useWorkflowSteps() {
       onSnapshot(
         doc(db, 'workflows', 'recurring-payments-workflow'),
         (snapshot) => {
-          const saved = snapshot.data()?.steps as RecurringWorkflowStep[] | undefined;
-          if (saved?.length) setSteps(saved);
+          setSteps(savedBillSteps(snapshot.data()?.steps as RecurringWorkflowStep[] | undefined));
         },
         (error) => console.warn('Recurring payments workflow could not be loaded', error),
       ),

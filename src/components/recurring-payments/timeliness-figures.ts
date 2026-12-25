@@ -78,6 +78,9 @@ export type PeriodPunctuality = PunctualityGroup & Pick<PeriodColumn, 'key' | 'p
 export const punctualityByPeriod = (columns: readonly PeriodColumn[], rows: readonly JudgedPayment[]): PeriodPunctuality[] =>
   columns.map(({ key, label, from, to, phase }) => ({ key, phase, ...punctualityOf(label, rows.filter(({ payment }) => payment.dueDate >= from && payment.dueDate <= to)) }));
 
+/** Named as a step beside the bill's own: from its approval to its payment. */
+const BEING_PAID = 'Expenses and Daily Requisition';
+
 const millisOf = (value: unknown): number => {
   const stamp = value as { toMillis?: () => number; seconds?: number } | null | undefined;
   return stamp?.toMillis?.() ?? Number(stamp?.seconds || 0) * 1000;
@@ -88,6 +91,9 @@ const millisOf = (value: unknown): number => {
  * step, so the time since the entry before it was spent there; the first is counted from the day
  * the payment entered the workflow. Time after the payment date is not counted: a payment recorded
  * a week late was not made a week late.
+ *
+ * A payment made through Expenses leaves the history at its last step here; the rest of the time went
+ * on being paid.
  *
  * `null` when the history does not say — no entries, no times, or nothing before the payment.
  */
@@ -102,6 +108,7 @@ export function slowestStep(payment: PaymentObligation): { step: string; days: n
     if (from && entry.stepName) spent.set(entry.stepName, (spent.get(entry.stepName) ?? 0) + Math.max(0, Math.min(at, paidBy) - from));
     from = Math.max(from, at);
   }
+  if (payment.expense?.requestNo && from) spent.set(BEING_PAID, Math.max(0, paidBy - from));
   const longest = [...spent].sort((a, b) => b[1] - a[1])[0];
   return longest && longest[1] > 0 ? { step: longest[0], days: longest[1] / 86_400_000 } : null;
 }

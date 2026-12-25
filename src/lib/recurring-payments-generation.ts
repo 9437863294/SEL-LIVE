@@ -18,7 +18,7 @@ import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { addBusinessHours, makeIsWorkingDay } from '@/lib/working-hours';
 import {
   buildPaymentObligationFields,
-  DEFAULT_RECURRING_WORKFLOW,
+  savedBillSteps,
   loadWorkingCalendar,
   matchApprovalRule,
   recurringObligationId,
@@ -74,7 +74,7 @@ export async function loadManualGenerationContext(
     actor: { id: actor.id, name: actor.name || 'User' },
     rules: ruleSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as ApprovalRule),
     // An empty saved list is not a workflow; fall back exactly as the cron and the stage screen do.
-    workflow: steps?.length ? steps : DEFAULT_RECURRING_WORKFLOW,
+    workflow: savedBillSteps(steps),
     calendar,
     scheduleOptions: { isWorkingDay: makeIsWorkingDay(calendar.workingHours, calendar.holidays) },
   };

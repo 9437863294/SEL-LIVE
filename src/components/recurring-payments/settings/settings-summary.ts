@@ -39,6 +39,10 @@ export function notificationState(notifications: RecurringPaymentSettings['notif
 export const controlsState = (controls: RecurringPaymentSettings['controls']) =>
   `Reopening ${controls.allowAuthorizedReopen ? 'allowed' : 'off'}, warns at ${controls.varianceWarningPercent}% variance`;
 
+/** `incomplete` is how many active masters could not be sent; null while that is not known. */
+export const expenseState = (expense: RecurringPaymentSettings['expense'], incomplete: number | null) =>
+  `${expense.autoSend ? 'On' : 'Sent by hand'}${incomplete ? `, ${plural(incomplete, 'master')} incomplete` : ''}`;
+
 export const eApprovalState = (link: RecurringPaymentSettings['eApproval']) =>
   !link.enabled ? 'Off' : link.scope === 'All' ? 'On, every step' : 'On, decision steps only';
 

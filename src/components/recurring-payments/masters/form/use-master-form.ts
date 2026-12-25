@@ -20,10 +20,12 @@ import { formatDay } from '@/lib/recurring-payments-analytics';
 import { generateMasterCycle, loadManualGenerationContext } from '@/lib/recurring-payments-generation';
 import { useFieldControl } from '../../use-field-control';
 import { useGlobalScopes } from '../../use-global-scopes';
-import { useWorkflowSteps } from '../../use-rp-data';
+import { useRpSettings, useWorkflowSteps } from '../../use-rp-data';
 import { categoryFieldsOf, useCategoryRecords } from '../category-fields';
+import { bookingOf } from '../expense-booking';
 import type { FieldChanges } from '../master-actions';
 import { AMOUNT_TYPES, FREQUENCIES } from '../master-sheet';
+import { useAccountHeads } from '../use-expense-booking';
 import { useApprovalRules, useIsWorkingDay } from '../use-masters-overview';
 import { auditView, BLANK_MASTER, hydrateMasterDraft, masterProblems, recurrenceRulesOf, type MasterDraft } from './form-model';
 import { offeredCategoryNames } from '../../register/register-model';
@@ -39,6 +41,8 @@ export function useMasterForm(masterId?: string) {
   const categories = useCategoryRecords();
   const approvalRules = useApprovalRules();
   const workflowSteps = useWorkflowSteps();
+  const accountHeads = useAccountHeads();
+  const { settings, loading: settingsLoading } = useRpSettings();
   // So the preview resolves a "last working day of month" due date against the org's real calendar.
   const isWorkingDay = useIsWorkingDay();
   const organizationId = user?.organizationId || 'default';
@@ -130,6 +134,8 @@ export function useMasterForm(masterId?: string) {
   );
   const categoryFields = useMemo(() => categoryFieldsOf(categories, draft.category), [categories, draft.category]);
   const rules = useMemo(() => recurrenceRulesOf(draft), [draft]);
+  /** What the bills would be booked to in Expenses as the draft stands; null until the settings load. */
+  const booking = useMemo(() => (settingsLoading ? null : bookingOf(draft, settings.expense)), [draft, settings.expense, settingsLoading]);
   const cycles = useMemo(() => (rules ? buildRecurringCycleSchedule(rules, { isWorkingDay, count: 3 }) : []), [rules, isWorkingDay]);
   const problems = masterProblems(draft, field, files.length, categoryFields, new Set(Object.keys(categoryFiles)));
   const dirty = !saved && (draft !== loaded || files.length > 0 || Object.keys(categoryFiles).length > 0);
@@ -208,7 +214,7 @@ export function useMasterForm(masterId?: string) {
       };
       // What the edit changed, old value and new, so the amount a master carried last year can be
       // read back. Entries before this recorded only the amount it was saved with.
-      const context = { users, rules: approvalRules, categoryFields };
+      const context = { users, rules: approvalRules, categoryFields, departments: scopes.departments };
       const changes: FieldChanges | null = masterId
         ? {
             ...diffFields(auditView(loaded, context), auditView(payload as MasterDraft, context)),
@@ -307,6 +313,8 @@ export function useMasterForm(masterId?: string) {
     setFiles,
     approvalRules,
     workflowSteps,
+    accountHeads,
+    booking,
     rules,
     cycles,
     problems,

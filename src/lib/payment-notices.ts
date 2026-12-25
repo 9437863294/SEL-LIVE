@@ -18,6 +18,7 @@ import { ACTIVITY_MODULES } from './activity-modules';
 import { DAILY_REQUISITION_SETTINGS_PATH, resolveDataControl, todayLocal } from './daily-requisition-settings';
 import { db } from './firebase';
 import { dispatchNotification } from './notifications';
+import { refreshExpensePayments } from './recurring-payments-expense-client';
 import { dropRepeats, mergeNotices, planNotices, type NoticeMessage, type NoticeRequest, type PaymentNotice } from './payment-notices-core';
 
 export type { PaymentNotice, PaymentNoticeEvent } from './payment-notices-core';
@@ -83,6 +84,8 @@ async function financeFor(notices: readonly PaymentNotice[]): Promise<Map<string
 export async function sendPaymentNotices(notices: PaymentNotice[], actor: { id: string; name: string }): Promise<void> {
   try {
     if (!notices.length) return;
+    // A recurring bill paid through this request shows the change at once, whatever notices are on.
+    void refreshExpensePayments({ requestNos: [...new Set(notices.map((notice) => (notice.requisition.depNo ?? '').trim()).filter(Boolean))] });
     // Merged first: two lines of one voucher on one requisition are one payment, not a repeat of it.
     const fresh = dropRepeats(mergeNotices(notices), sent, Date.now());
     if (!fresh.length) return;

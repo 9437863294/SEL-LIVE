@@ -234,7 +234,6 @@ export default function RecurringFieldControlSettings() {
                   <TableCell>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       {field.locked && <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" aria-hidden="true" /> Locked</span>}
-                      {field.conditional && <span>Asked only where the payment mode needs it</span>}
                       {isChanged && <StatusBadge tone="info">Changed</StatusBadge>}
                     </div>
                   </TableCell>

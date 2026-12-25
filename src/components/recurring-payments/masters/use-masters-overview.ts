@@ -7,8 +7,11 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { loadWorkingCalendar, RP_COLLECTIONS, type ApprovalRule, type PaymentObligation, type RecurringPaymentMaster } from '@/lib/recurring-payments';
 import { monthlyCommitment } from '@/lib/recurring-payments-analytics';
 import { makeIsWorkingDay } from '@/lib/working-hours';
-import { useMasters, useObligations, useToday } from '../use-rp-data';
+import { useGlobalScopes } from '../use-global-scopes';
+import { useMasters, useObligations, useRpSettings, useToday } from '../use-rp-data';
+import type { ExpenseBooking } from './expense-booking';
 import { masterFacts, type MasterFacts } from './master-utils';
+import { useBookings } from './use-expense-booking';
 
 /**
  * The organization's working-day test, so a "last working day" due date shown here matches the one
@@ -50,6 +53,11 @@ export interface MasterRow extends MasterFacts {
   /** What it costs in an average month, whatever its billing frequency. */
   monthlyCost: number;
   ownerName: string;
+  /** What its bills would be booked to in Expenses; null until the settings load. */
+  booking: ExpenseBooking | null;
+  bookedDepartment: string;
+  /** Why the bills of an active master could not be sent to Expenses; null when they could, or it is not active. */
+  sendIssue: string | null;
 }
 
 const NO_PAYMENTS: PaymentObligation[] = [];
@@ -62,6 +70,9 @@ export function useMastersOverview() {
   const isWorkingDay = useIsWorkingDay();
   const { rows: masters, loading: mastersLoading, error: mastersError } = useMasters();
   const { rows: payments, all, loading: paymentsLoading, error: paymentsError } = useObligations();
+  const { settings, loading: settingsLoading } = useRpSettings();
+  const { projects, departments } = useGlobalScopes();
+  const { bookings, facts, issueOf } = useBookings(masters, settingsLoading ? null : settings.expense, departments);
 
   // Built once: a per-master Set re-copied every payment id for every master.
   const generatedIds = useMemo(() => new Set(all.map((payment) => payment.id)), [all]);
@@ -87,13 +98,18 @@ export function useMastersOverview() {
         master,
         monthlyCost: monthlyCommitment(master),
         ownerName: (master.assignedTo && names.get(master.assignedTo)) || master.assignedToName || '',
+        booking: bookings.get(master.id) ?? null,
+        bookedDepartment: facts.names.get(bookings.get(master.id)?.departmentId ?? '') ?? '',
+        sendIssue: master.status === 'Active' ? issueOf(master.id) : null,
       })),
-    [masters, byMaster, generatedIds, today, isWorkingDay, organizationId, names, paymentsError],
+    [masters, byMaster, generatedIds, today, isWorkingDay, organizationId, names, paymentsError, bookings, facts, issueOf],
   );
 
   return {
     rows,
     masters,
+    projects,
+    departments,
     generatedIds,
     today,
     loading: mastersLoading || paymentsLoading,

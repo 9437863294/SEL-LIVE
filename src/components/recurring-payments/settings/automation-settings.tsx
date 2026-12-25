@@ -3,6 +3,7 @@
 /** Settings › Automation: when the daily run happens, and (below it) what the last runs did. */
 
 import { Bot, CalendarClock } from 'lucide-react';
+import { InfoTip } from '@/components/shared/info-tip';
 import { SettingsNotice, SettingsSection, SwitchRow } from '@/components/settings/settings-ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,7 +26,7 @@ const TIMEZONES = [
 export function AutomationSettings({ organizationId }: { organizationId: string }) {
   const { can } = useAuthorization();
   const canEdit = can('Edit', 'Recurring Payments.Settings');
-  const { saved, value, update, reset, save, dirty, loading, failed, saving } = useSettingsGroup(organizationId, 'automation');
+  const { settings, saved, value, update, reset, save, dirty, loading, failed, saving } = useSettingsGroup(organizationId, 'automation');
 
   const problem = parseRunTime(value.runTime) === null
     ? 'Enter a run time.'
@@ -45,7 +46,17 @@ export function AutomationSettings({ organizationId }: { organizationId: string 
       badge={<UnsavedBadge show={dirty} />}
       actions={canEdit ? <SaveActions dirty={dirty} saving={saving} disabled={failed || Boolean(problem)} onSave={submit} onReset={reset} /> : undefined}
     >
-      <SettingsSection title="Schedule" icon={CalendarClock}>
+      <SettingsSection
+        title={
+          <span className="inline-flex items-center gap-1.5">
+            Schedule
+            <InfoTip label="About the schedule">
+              This is for raising payments and reminders. Expenses is looked at every 15 minutes whatever is set here: approved bills are sent, and what has been paid is read back.
+            </InfoTip>
+          </span>
+        }
+        icon={CalendarClock}
+      >
         <SwitchRow
           label="Run automatically"
           description="Once on each chosen day: raises the payments that are due to be raised, starts their workflow and sends the day’s reminders."
@@ -107,7 +118,7 @@ export function AutomationSettings({ organizationId }: { organizationId: string 
         )}
       </SettingsSection>
       {/* What is saved, not what is being typed: this is what the scheduler works from. */}
-      <AutomationOperations automation={saved} />
+      <AutomationOperations automation={saved} sendsBills={settings.expense.autoSend} />
     </RpSettingsPage>
   );
 }

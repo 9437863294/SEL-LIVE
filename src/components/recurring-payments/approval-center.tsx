@@ -29,7 +29,7 @@ import { exportWorkbook, type ExcelColumn } from '@/lib/report-excel';
 import { cn } from '@/lib/utils';
 import { RP_PIN_END, RP_PIN_END_HEAD, RP_PIN_START, RP_PIN_START_HEAD, RpEmpty, RpStatStrip } from './rp-ui';
 import { ACCENT, FLEX_CELL, LoadError, PageCheckbox, RowCheckbox, TimingBadge, VarianceValue } from './stage/cells';
-import { SelectionBar, SelectionDialogs, useApprovalSelection, type ApprovalSelection } from './stage/selection-bar';
+import { SelectionBar, SelectionDialogs, SelectionNotes, useApprovalSelection, type ApprovalSelection } from './stage/selection-bar';
 import { namesText, setAddressParams, useNow, usePeopleNames, useVisiblePayments } from './stage/stage-data';
 import {
   approvalLevelOf,
@@ -237,9 +237,9 @@ export default function ApprovalCenter() {
   };
 
   const TAB_INFO: Record<TabId, { title: string; info: string; empty: string }> = {
-    mine: { title: 'Waiting for me', info: 'Longest wait first. Review opens the payment with its bill, documents and earlier bills beside the decision.', empty: 'Nothing is waiting for your approval.' },
+    mine: { title: 'Waiting for me', info: 'Longest wait first. Review opens the payment with its bill, documents and earlier bills beside the decision. After the last approval the bill goes to Expenses to be paid.', empty: 'Nothing is waiting for your approval.' },
     organization: { title: 'Whole organization', info: 'Every payment waiting for an approval, with who it is waiting for. Longest wait first.', empty: 'No payment is waiting for an approval.' },
-    approved: { title: 'Approved by me', info: 'One line for each approval you gave, newest first.', empty: 'You have not approved a payment yet.' },
+    approved: { title: 'Approved by me', info: 'One line for each approval you gave, newest first. “Now at” says how far the payment has got since, in Expenses and Daily Requisition too.', empty: 'You have not approved a payment yet.' },
     refused: { title: 'Returned or rejected by me', info: 'One line for each payment you sent back or rejected, at any step, newest first.', empty: 'You have not returned or rejected a payment.' },
   };
 
@@ -257,6 +257,7 @@ export default function ApprovalCenter() {
         }
       />
       {error && <LoadError>Some payments could not be read, so these lists may be incomplete. Check your connection and reload the page.</LoadError>}
+      <SelectionNotes selection={selection} />
 
       <RpStatStrip
         label="My approvals"

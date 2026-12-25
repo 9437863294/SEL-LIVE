@@ -1,12 +1,13 @@
 'use client';
 
 /**
- * Pending Work: every payment sitting at a workflow step right now, by step and by person: how
- * long it has waited, and whether it is past the step's deadline. Workflow Completion looks back at
- * what was done; Automation Health covers payments that never reached a step.
+ * Pending Work: every payment waiting right now, at a step of its bill or on its way to being paid,
+ * by step and by who has it: how long it has waited, and whether it is late. Workflow Completion
+ * looks back at what was done; Automation Health covers payments that never reached a step.
  *
  * The wait runs from when the payment arrived at the step. `stepEnteredAt` alone is not that: every
- * action rewrites it, so putting a payment on hold set its wait back to zero.
+ * action rewrites it, so putting a payment on hold set its wait back to zero. Once its request is
+ * out, it runs from when that reached the stage it is at.
  */
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
@@ -21,10 +22,13 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { personOptionLabel } from '@/lib/people-directory';
-import { currency, isOpenObligation, obligationAmountOf, outstandingAmountOf, type PaymentObligation } from '@/lib/recurring-payments';
+import { currency, isOpenObligation, obligationAmountOf, outstandingAmountOf, type PaymentObligation, type RecurringWorkflowStep } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
 import type { ExcelSheet } from '@/lib/report-excel';
+import { useBillSteps } from './expenses/expense-data';
 import { ReassignDialog, ReminderDialog } from './payment-action-dialogs';
+import { requestNoOf } from './register/expense-links';
+import { isAtBillStep, lateAtExpenses, PAYING_GROUPS, payingGroupOf, placedSince, placeOf, standingText } from './register/expense-place';
 import { ReportFrame } from './report-frame';
 import { ReportLoading } from './report-ui';
 import { Cut, NameLink, formatStamp, paymentHref, plural } from './reports/cells';
@@ -33,19 +37,27 @@ import { ALL, askedFor, OptionSelect, optionsOf, useReportScope } from './report
 import { usePaged } from './reports/paged';
 import { formatWait, millisOf, walkWorkflow } from './reports/workflow-visits';
 import { RP_PIN_START_HEAD, RP_PIN_START, RpFilterField, RpMoreFilters, RpStatStrip } from './rp-ui';
-import { useObligations, useWorkflowSteps, type ObligationRow } from './use-rp-data';
+import { useObligations, type ObligationRow } from './use-rp-data';
 
 /** The filter value for payments with no assignee. */
 const NOBODY = 'nobody';
+/** The filter value for every step of the bill, whichever it is: work waiting for somebody here. */
+const HERE = 'here';
 /** Only the arrival time is read from the history here, and that needs no working hours. */
 const NO_CALENDAR = { workingHours: null, holidays: [] };
 
 interface PendingRow {
   payment: ObligationRow;
+  /** A step of the bill, or a stretch of the way to being paid (`PAYING_GROUPS`). */
   stepId: string;
   stepName: string;
-  assignees: string[];
-  assigneeNames: string[];
+  /** Exactly where, when the step is a stretch: "At finance". */
+  detail: string;
+  /** At a step of the bill, so somebody here can be reminded of it or relieved of it. */
+  isHere: boolean;
+  /** The people who have it, or the module it is in. Empty when nobody has. */
+  holders: string[];
+  holderNames: string[];
   /** 0 when not recorded. */
   arrivedAt: number;
   deadline: number;
@@ -53,6 +65,38 @@ interface PendingRow {
   /** Past the deadline by this much; 0 when it is not. */
   lateBy: number;
   onHold: boolean;
+}
+
+/** One payment as it waits, or `null` when nothing is left to do on it or it has not started. */
+function pendingRow(payment: ObligationRow, steps: RecurringWorkflowStep[], personName: (id: string) => string, now: number): PendingRow | null {
+  const place = placeOf(payment, steps);
+  const detail = standingText(payment, place, steps);
+  const cameFromHistory = () => walkWorkflow(payment, steps, NO_CALENDAR).arrivedAt || millisOf(payment.stepEnteredAt);
+  const wait = (arrivedAt: number) => (arrivedAt ? Math.max(0, now - arrivedAt) : null);
+  if (place === 'bill') {
+    if (!isAtBillStep(payment, steps)) return null;
+    const arrivedAt = cameFromHistory();
+    // Worked out from the company's working hours when the payment arrived, and the one its own page
+    // and the dashboard go by. A payment stored without one is not called late.
+    const deadline = millisOf(payment.workflowDeadline);
+    const holders = payment.assignees || [];
+    return {
+      payment, stepId: payment.currentStepId!, stepName: detail, detail, isHere: true,
+      // Somebody whose account is gone is still not "nobody": the payment has to be handed over.
+      holders, holderNames: holders.map(personName),
+      arrivedAt, deadline, waited: wait(arrivedAt), lateBy: deadline ? Math.max(0, now - deadline) : 0,
+      onHold: ['On Hold', 'Disputed', 'Payment Failed'].includes(payment.rawStatus),
+    };
+  }
+  const group = payingGroupOf(place);
+  if (!group) return null;
+  const arrivedAt = place === 'to-send' ? cameFromHistory() : placedSince(payment);
+  const lateBy = lateAtExpenses(payment, place, now);
+  return {
+    payment, stepId: group.key, stepName: group.label, detail, isHere: false,
+    holders: [group.holder], holderNames: [group.holder],
+    arrivedAt, deadline: lateBy ? now - lateBy : 0, waited: wait(arrivedAt), lateBy, onHold: false,
+  };
 }
 
 interface Summary {
@@ -121,7 +165,7 @@ function PendingWorkView() {
   const { users } = useAuth();
   const { can } = useAuthorization();
   const { rows: payments, all, loading, error } = useObligations();
-  const steps = useWorkflowSteps();
+  const { steps, loading: stepsLoading } = useBillSteps();
   const scope = useReportScope(payments, params);
   const { matches } = scope;
   const [search, setSearch] = useState('');
@@ -141,66 +185,51 @@ function PendingWorkView() {
   }, []);
 
   const people = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
-  const pending = useMemo<PendingRow[]>(() => {
-    const stepById = new Map(steps.map((item) => [item.id, item]));
-    return payments
-      .filter((payment) => payment.workflowStatus === 'In Progress' && payment.currentStepId)
-      .map((payment) => {
-        const current = stepById.get(payment.currentStepId!);
-        const arrivedAt = walkWorkflow(payment, steps, NO_CALENDAR).arrivedAt || millisOf(payment.stepEnteredAt);
-        // Worked out from the company's working hours when the payment arrived, and the one its own
-        // page and the dashboard go by. A payment stored without one is not called late.
-        const deadline = millisOf(payment.workflowDeadline);
-        return {
-          payment, stepId: payment.currentStepId!, stepName: current?.name || payment.stage || 'Unknown step',
-          assignees: payment.assignees || [],
-          // Somebody whose account is gone is still not "nobody": the payment has to be handed over.
-          assigneeNames: (payment.assignees || []).map((id) => people.get(id)?.name || 'Unknown person'),
-          arrivedAt, deadline,
-          waited: arrivedAt ? Math.max(0, now - arrivedAt) : null,
-          lateBy: deadline ? Math.max(0, now - deadline) : 0,
-          onHold: ['On Hold', 'Disputed', 'Payment Failed'].includes(payment.rawStatus),
-        };
-      });
-  }, [payments, steps, people, now]);
+  const pending = useMemo(
+    () => payments.map((payment) => pendingRow(payment, steps, (id) => people.get(id)?.name || 'Former user', now)).filter((row): row is PendingRow => row !== null),
+    [payments, steps, people, now],
+  );
 
   const needle = search.trim().toLowerCase();
   const base = pending.filter((row) =>
     matches(row.payment) &&
     (category === ALL || row.payment.category === category) &&
     (state === ALL || (state === 'late' ? row.lateBy > 0 : state === 'hold' ? row.onHold : !row.onHold && row.lateBy === 0)) &&
-    (!needle || `${row.payment.title} ${row.payment.vendorName} ${row.assigneeNames.join(' ')}`.toLowerCase().includes(needle)));
-  const isWith = (row: PendingRow, who: string) => who === ALL || (who === NOBODY ? row.assignees.length === 0 : row.assignees.includes(who));
-  const isAt = (row: PendingRow, at: string) => at === ALL || row.stepId === at;
+    (!needle || `${row.payment.title} ${row.payment.vendorName} ${row.holderNames.join(' ')} ${requestNoOf(row.payment)}`.toLowerCase().includes(needle)));
+  const isWith = (row: PendingRow, who: string) => who === ALL || (who === NOBODY ? row.holders.length === 0 : row.holders.includes(who));
+  const isAt = (row: PendingRow, at: string) => at === ALL || (at === HERE ? row.isHere : row.stepId === at);
   // Each summary ignores its own filter, so the other steps and people stay there to pick from.
   const forSteps = base.filter((row) => isWith(row, person));
   const forPeople = base.filter((row) => isAt(row, step));
   const rows = base.filter((row) => isWith(row, person) && isAt(row, step)).sort((a, b) => b.lateBy - a.lateBy || (b.waited ?? 0) - (a.waited ?? 0));
 
-  const stepOrder = [...steps.map((item) => item.id), ...new Set(pending.map((row) => row.stepId).filter((id) => !steps.some((item) => item.id === id)))];
+  const stepOrder = [...steps.map((item) => item.id), ...PAYING_GROUPS.map((group) => group.key)];
   const byStep = stepOrder
     .map((id) => ({ id, rows: forSteps.filter((row) => row.stepId === id) }))
     .filter((group) => group.rows.length)
     .map((group) => summarise(group.id, group.rows[0].stepName, group.rows));
-  const personIds = [...new Set(forPeople.flatMap((row) => (row.assignees.length ? row.assignees : [NOBODY])))];
+  const holderNames = new Map(pending.flatMap((row) => row.holders.map((id, index) => [id, row.holderNames[index]] as const)));
+  const personIds = [...new Set(forPeople.flatMap((row) => (row.holders.length ? row.holders : [NOBODY])))];
   const byPerson = personIds
-    .map((id) => summarise(id, id === NOBODY ? 'Nobody' : people.get(id)?.name || 'Unknown person', forPeople.filter((row) => isWith(row, id))))
+    .map((id) => summarise(id, id === NOBODY ? 'Nobody' : holderNames.get(id) ?? '', forPeople.filter((row) => isWith(row, id))))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
   const personOptions = useMemo(() => {
-    const ids = [...new Set(pending.flatMap((row) => row.assignees))];
-    const known = ids.map((id) => {
+    const option = (id: string) => {
       const user = people.get(id);
-      return { value: id, label: user ? personOptionLabel(user) : 'Unknown person' };
-    });
-    return [...known.sort((a, b) => a.label.localeCompare(b.label)), ...(pending.some((row) => !row.assignees.length) ? [{ value: NOBODY, label: 'Nobody' }] : [])];
+      return { value: id, label: user ? personOptionLabel(user) : 'Former user' };
+    };
+    const here = [...new Set(pending.flatMap((row) => (row.isHere ? row.holders : [])))].map(option).sort((a, b) => a.label.localeCompare(b.label));
+    const away = [...new Set(pending.flatMap((row) => (row.isHere ? [] : row.holders)))].map((name) => ({ value: name, label: name }));
+    return [...here, ...(pending.some((row) => !row.holders.length) ? [{ value: NOBODY, label: 'Nobody' }] : []), ...away];
   }, [pending, people]);
-  const stepOptions = stepOrder.map((id) => ({ value: id, label: steps.find((item) => item.id === id)?.name ?? pending.find((row) => row.stepId === id)?.stepName ?? 'Unknown step' }));
+  const stepOptions = [{ value: HERE, label: 'Any step of the bill' }, ...steps.map((item) => ({ value: item.id, label: item.name })), ...PAYING_GROUPS.map((group) => ({ value: group.key, label: group.label }))];
 
   const overall = summarise('all', 'All', rows);
   const longest = rows.reduce((most, row) => Math.max(most, row.waited ?? 0), 0);
   const toPay = rows.reduce((sum, row) => sum + (isOpenObligation(row.payment) ? outstandingAmountOf(row.payment) : 0), 0);
-  const unassigned = rows.filter((row) => !row.assignees.length).length;
+  const unassigned = rows.filter((row) => !row.holders.length).length;
+  const here = rows.filter((row) => row.isHere).length;
 
   const resetKey = `${step}|${person}|${state}|${category}|${scope.project}|${scope.department}|${needle}`;
   const { visible, pager } = usePaged(rows, resetKey);
@@ -209,11 +238,13 @@ function PendingWorkView() {
   const canReassign = can('Bulk Assign', 'Recurring Payments.Payments') || can('Reassign', 'Recurring Payments.Payments');
   const canTick = canRemind || canReassign;
   // Only what is on the list can be acted on: a tick under a filter that now hides it does nothing.
-  const chosen = canTick ? rows.filter((row) => ticked.has(row.payment.id)) : [];
+  // Nor does one on a payment that has gone to Expenses since: nobody here holds it any more.
+  const chosen = canTick ? rows.filter((row) => row.isHere && ticked.has(row.payment.id)) : [];
   const chosenIds = new Set(chosen.map((row) => row.payment.id));
   // The dialogs get the stored records, not the rows whose status reads "Overdue".
   const chosenPayments: PaymentObligation[] = chosen.length ? all.filter((payment) => chosenIds.has(payment.id)) : [];
-  const allTicked = visible.length > 0 && visible.every((row) => ticked.has(row.payment.id));
+  const tickable = visible.filter((row) => row.isHere);
+  const allTicked = tickable.length > 0 && tickable.every((row) => ticked.has(row.payment.id));
   const tick = (ids: string[], on: boolean) =>
     setTicked((current) => {
       const next = new Set(current);
@@ -231,26 +262,26 @@ function PendingWorkView() {
       name: 'Pending work',
       columns: [
         textColumn('Payment', 'title', 34), textColumn('Vendor', 'vendor', 26), textColumn('Category', 'category', 22), textColumn('Project', 'project', 22), textColumn('Department', 'department'),
-        textColumn('Step', 'step', 22), textColumn('With', 'with', 26), dayColumn('Due', 'due'), stampColumn('Waiting since', 'since'), textColumn('Waited', 'waited', 14),
+        textColumn('Step', 'step', 22), textColumn('Where it is', 'detail', 24), textColumn('With', 'with', 26), textColumn('Request no.', 'request', 20), dayColumn('Due', 'due'), stampColumn('Waiting since', 'since'), textColumn('Waited', 'waited', 14),
         stampColumn('Deadline', 'deadline'), textColumn('Late by', 'late', 14), moneyColumn('Amount', 'amount'), moneyColumn('Still to pay', 'owed'), textColumn('Status', 'status', 18),
       ],
       rows: rows.map((row) => ({
         title: row.payment.title, vendor: row.payment.vendorName, category: row.payment.category, project: row.payment.projectName || '', department: row.payment.department || '',
-        step: row.stepName, with: row.assigneeNames.join(', ') || 'Nobody', due: excelDay(row.payment.dueDate), since: excelStamp(row.arrivedAt),
+        step: row.stepName, detail: row.detail, with: row.holderNames.join(', ') || 'Nobody', request: requestNoOf(row.payment), due: excelDay(row.payment.dueDate), since: excelStamp(row.arrivedAt),
         waited: row.waited === null ? 'Not recorded' : formatWait(row.waited), deadline: excelStamp(row.deadline), late: row.lateBy ? formatWait(row.lateBy) : '',
         amount: obligationAmountOf(row.payment), owed: isOpenObligation(row.payment) ? outstandingAmountOf(row.payment) : 0, status: row.payment.status,
       })),
     },
     { name: 'By step', columns: summaryColumns('Step'), rows: summaryRows(byStep) },
-    { name: 'By person', columns: summaryColumns('Person'), rows: summaryRows(byPerson) },
+    { name: 'With whom', columns: summaryColumns('With'), rows: summaryRows(byPerson) },
   ];
 
   const moreCount = scope.activeCount + Number(category !== ALL);
   return (
-    <ReportFrame id="pending-work" loading={loading} error={error} sheets={error ? undefined : sheets} period={`As at ${formatStamp(now)} · ${scope.label}`}>
+    <ReportFrame id="pending-work" loading={loading || stepsLoading} error={error} sheets={error ? undefined : sheets} period={`As at ${formatStamp(now)} · ${scope.label}`}>
       <FilterBar
         className="print:hidden"
-        search={{ value: search, onChange: setSearch, placeholder: 'Payment, vendor, person…', className: 'sm:w-52' }}
+        search={{ value: search, onChange: setSearch, placeholder: 'Payment, vendor, person, request…', className: 'sm:w-52' }}
         activeCount={moreCount + Number(step !== ALL) + Number(person !== ALL) + Number(state !== ALL)}
         onClear={() => {
           scope.reset();
@@ -280,17 +311,17 @@ function PendingWorkView() {
       <RpStatStrip
         label="Pending work"
         figures={[
-          { label: 'Waiting', value: String(overall.count), note: plural(overall.count, 'payment'), accent: '#2a78d6' },
-          { label: 'Late', value: String(overall.late), note: 'past the step’s deadline', accent: '#e11d48', alert: overall.late > 0, info: 'Past the deadline set when the payment reached its step, counted in the company’s working hours.' },
-          { label: 'Average wait', value: overall.averageWait === null ? '—' : formatWait(overall.averageWait), note: longest ? `longest ${formatWait(longest)}` : undefined, accent: '#64748b', info: 'Time on the clock since the payment reached its step, nights and holidays included.' },
-          { label: 'Amount', value: currency(overall.amount), note: `${currency(toPay)} still to pay`, accent: '#eb6834', info: 'The bill once received, the estimate before. A payment waiting for its receipt is counted here, though nothing is left to pay on it.' },
+          { label: 'Waiting', value: String(overall.count), note: `${here} here, ${overall.count - here} being paid`, accent: '#2a78d6', info: 'Here: at a step of the bill. Being paid: approved, and to be sent to Expenses or already on its way through Expenses and Daily Requisition.' },
+          { label: 'Late', value: String(overall.late), note: 'past the time allowed', accent: '#e11d48', alert: overall.late > 0, info: 'At a step of the bill: past the deadline set when the payment reached it, counted in the company’s working hours. With Expenses: more than 7 days. No time is set for the other stages.' },
+          { label: 'Average wait', value: overall.averageWait === null ? '—' : formatWait(overall.averageWait), note: longest ? `longest ${formatWait(longest)}` : undefined, accent: '#64748b', info: 'Time on the clock since the payment reached its step or stage, nights and holidays included.' },
+          { label: 'Amount', value: currency(overall.amount), note: `${currency(toPay)} still to pay`, accent: '#eb6834', info: 'The bill once received, the estimate before. What is already paid on a part-paid one is in it, but not in what is still to pay.' },
           { label: 'With nobody', value: String(unassigned), note: 'at a step, not assigned', accent: '#94a3b8', alert: unassigned > 0 },
         ]}
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SummaryCard title="By step" header="Step" rows={byStep} active={step} onPick={setStep} info="Choose a step to list only what is waiting there." />
-        <SummaryCard title="By person" header="Person" rows={byPerson} active={person} onPick={setPerson} info="A payment given to two people counts for both, so this can add up to more than the total. Choose a person to list only theirs." />
+        <SummaryCard title="With whom" header="With" rows={byPerson} active={person} onPick={setPerson} info="The people working on the bills, and the module that has the rest. A payment given to two people counts for both, so this can add up to more than the total. Choose one to list only theirs." />
       </div>
 
       <TableCard
@@ -326,7 +357,7 @@ function PendingWorkView() {
             <TableRow>
               {canTick && (
                 <TableHead className="w-9 print:hidden">
-                  <Checkbox aria-label="Tick every payment on this page" checked={allTicked} onCheckedChange={(on) => tick(visible.map((row) => row.payment.id), on === true)} />
+                  <Checkbox aria-label="Tick every payment on this page" checked={allTicked} disabled={!tickable.length} onCheckedChange={(on) => tick(tickable.map((row) => row.payment.id), on === true)} />
                 </TableHead>
               )}
               <TableHead className={canTick ? undefined : RP_PIN_START_HEAD}>Payment</TableHead>
@@ -344,13 +375,13 @@ function PendingWorkView() {
               <TableRow key={row.payment.id} className="cursor-pointer" data-state={chosenIds.has(row.payment.id) ? 'selected' : undefined} onClick={() => router.push(paymentHref(row.payment.id))}>
                 {canTick && (
                   <TableCell className="w-9 print:hidden" onClick={(event) => event.stopPropagation()}>
-                    <Checkbox aria-label={`Tick ${row.payment.title}`} checked={ticked.has(row.payment.id)} onCheckedChange={(on) => tick([row.payment.id], on === true)} />
+                    {row.isHere && <Checkbox aria-label={`Tick ${row.payment.title}`} checked={ticked.has(row.payment.id)} onCheckedChange={(on) => tick([row.payment.id], on === true)} />}
                   </TableCell>
                 )}
                 <TableCell className={canTick ? undefined : RP_PIN_START}><NameLink href={paymentHref(row.payment.id)} name={row.payment.title} className="max-w-[12rem]" /></TableCell>
                 <TableCell><Cut text={row.payment.vendorName} className="max-w-[8rem]" /></TableCell>
-                <TableCell><Cut text={row.stepName} className="max-w-[8.5rem]" /></TableCell>
-                <TableCell>{row.assigneeNames.length ? <Cut text={row.assigneeNames.join(', ')} className="max-w-[8rem]" /> : <StatusBadge tone="warning">Nobody</StatusBadge>}</TableCell>
+                <TableCell><span className="block max-w-[8.5rem] truncate" title={row.detail}>{row.stepName}</span></TableCell>
+                <TableCell>{row.holderNames.length ? <Cut text={row.holderNames.join(', ')} className="max-w-[8rem]" /> : <StatusBadge tone="warning">Nobody</StatusBadge>}</TableCell>
                 <TableCell className={row.payment.status === 'Overdue' ? 'whitespace-nowrap font-medium text-rose-700' : 'whitespace-nowrap'}>{formatDay(row.payment.dueDate)}</TableCell>
                 <TableCell className="whitespace-nowrap text-right">{currency(obligationAmountOf(row.payment))}</TableCell>
                 <TableCell className="whitespace-nowrap text-right" title={row.arrivedAt ? `Since ${formatStamp(row.arrivedAt)}` : undefined}>{row.waited === null ? '—' : formatWait(row.waited)}</TableCell>

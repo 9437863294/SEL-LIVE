@@ -11,6 +11,8 @@ export interface RightGuide {
 }
 
 const BY_ASSIGNMENT = 'Nothing by itself. Whoever a workflow step names may work it, with no right needed.';
+const PAID_IN_EXPENSES = 'Nothing any more. Bills are paid through Expenses, Daily Requisition and Bank Balance, under the rights there.';
+const SENDS = 'Send approved bills to Expenses, link a request raised there, and correct what a request says.';
 
 export const RP_PERMISSION_GUIDE: Record<string, Record<string, RightGuide>> = {
   Dashboard: {
@@ -30,10 +32,10 @@ export const RP_PERMISSION_GUIDE: Record<string, Record<string, RightGuide>> = {
     'Send Reminder': { allows: 'Remind the people holding a payment.' },
     'Bulk Reminder': { allows: 'Remind the holders of several payments at once.' },
     'Add Comment': { allows: 'Write comments on a payment.' },
-    'Record Payment': { allows: 'Enter a payment made, outside the workflow step.' },
+    Submit: { allows: `${SENDS} Whoever does a bill’s last step sends it without this right.` },
+    'Record Payment': { allows: 'The same as Submit. Payments are no longer recorded here.' },
     'Upload Bill': { allows: BY_ASSIGNMENT, unused: true },
     Verify: { allows: BY_ASSIGNMENT, unused: true },
-    Submit: { allows: BY_ASSIGNMENT, unused: true },
     Approve: { allows: BY_ASSIGNMENT, unused: true },
   },
   Approvals: {
@@ -46,11 +48,11 @@ export const RP_PERMISSION_GUIDE: Record<string, Record<string, RightGuide>> = {
   },
   'Payment Processing': {
     View: { allows: BY_ASSIGNMENT, unused: true },
-    'Record Payment': { allows: 'Enter a payment made, outside the workflow step.' },
-    'Edit Transaction': { allows: 'Correct a recorded payment: date, amount, mode, reference, TDS and GST.' },
-    'Delete Transaction': { allows: 'Take out a payment recorded by mistake. It stays on the record, struck through, and counts in no total.' },
-    'Upload Receipt': { allows: 'Attach the proof of a payment already recorded.' },
-    'Close Payment': { allows: BY_ASSIGNMENT, unused: true },
+    'Record Payment': { allows: 'The same as Submit on Payments. Payments are no longer recorded here.' },
+    'Edit Transaction': { allows: PAID_IN_EXPENSES, unused: true },
+    'Delete Transaction': { allows: 'Reverse a payment recorded here by hand, before bills were paid through Expenses. It stays on the record, struck through, and counts in no total. One paid by voucher is reversed in Bank Balance.' },
+    'Upload Receipt': { allows: PAID_IN_EXPENSES, unused: true },
+    'Close Payment': { allows: PAID_IN_EXPENSES, unused: true },
   },
   'Recurring Masters': {
     View: { allows: 'Open the masters and their history.' },
@@ -81,7 +83,7 @@ export const RP_PERMISSION_GUIDE: Record<string, Record<string, RightGuide>> = {
   },
   Settings: {
     View: { allows: 'Open Settings and read every page of it.' },
-    Edit: { allows: 'Change approval rules, budgets, notifications, the automation schedule, organisation controls and the E-Approval link; run the automation by hand; unlink a payment from E-Approval.' },
+    Edit: { allows: 'Change approval rules, payment through Expenses, budgets, notifications, the automation schedule, organisation controls and the E-Approval link; run the automation by hand; unlink a payment from E-Approval.' },
     'Manage Approval Rules': { allows: 'Change approval rules without the rest of Edit.' },
     'Manage Automation': { allows: 'Run the automation by hand. Changing its schedule needs Edit.' },
     'Manage Field Control': { allows: 'Hide, rename or require fields, and set the order of the lists.' },
@@ -99,7 +101,7 @@ export const RP_ROLE_MODEL: Array<{ role: string; does: string; rights: string }
   { role: 'Payment owner', does: 'Collects the bill, enters it and answers questions about it', rights: 'Payments: View, Add Comment. The step comes from being the owner on the master' },
   { role: 'Verifier', does: 'Checks the bill, returns or rejects it', rights: 'Payments: View. The step comes from the workflow' },
   { role: 'Approver', does: 'Approves, or hands an approval on', rights: 'Approvals: View, Delegate, Bulk Approve. Not Payments: Add' },
-  { role: 'Accounts', does: 'Records payments, attaches proof and closes', rights: 'Payment Processing: Record Payment, Edit Transaction, Upload Receipt; Reports: View, Export' },
+  { role: 'Accounts', does: 'Sends approved bills that are waiting, and puts right what a request lacks', rights: 'Payments: View, Submit; Reports: View, Export. Paying is done in Daily Requisition and Bank Balance, under the rights there' },
   { role: 'Auditor', does: 'Reads records, documents and the audit log', rights: 'View on Payments, Recurring Masters, Vendors, Reports and Settings' },
   { role: 'Viewer', does: 'Reads the pages they are given', rights: 'View on those pages' },
 ];

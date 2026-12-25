@@ -17,6 +17,22 @@ export const FieldValue = {
   delete: () => ({ __op: 'delete' }),
 };
 
+/** Stored as plain data, as every value here is: read back, it has `ms` and no methods. */
+export class Timestamp {
+  constructor(ms) {
+    this.ms = ms;
+  }
+  static now() {
+    return new Timestamp(Date.now());
+  }
+  static fromMillis(ms) {
+    return new Timestamp(ms);
+  }
+  toMillis() {
+    return this.ms;
+  }
+}
+
 function assertNoUndefined(value, path) {
   if (value === undefined) throw new Error(`fake-firestore: Cannot use "undefined" as a Firestore value (found in field "${path}")`);
   if (Array.isArray(value)) value.forEach((item, index) => assertNoUndefined(item, `${path}.${index}`));
@@ -71,6 +87,11 @@ class DocRef {
   update(data) {
     this._db._apply({ type: 'update', ref: this, data });
     return Promise.resolve();
+  }
+  /** Only if absent, as the real one: code 6 is ALREADY_EXISTS. */
+  async create(data) {
+    if (this._db._store.has(this.path)) throw Object.assign(new Error(`${this.path} already exists`), { code: 6 });
+    this._db._apply({ type: 'set', ref: this, data });
   }
   delete() {
     this._db._apply({ type: 'delete', ref: this });
@@ -149,6 +170,11 @@ class Query {
 class CollectionRef extends Query {
   doc(id) {
     return new DocRef(this._db, this._collection, id ?? autoId());
+  }
+  async add(data) {
+    const ref = this.doc();
+    await ref.set(data);
+    return ref;
   }
 }
 

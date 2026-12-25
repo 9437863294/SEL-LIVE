@@ -12,6 +12,7 @@ import {
 } from '@/lib/recurring-payments';
 import type { Department, Project, User } from '@/lib/types';
 import { exportWorkbook, type ExcelSheet } from '@/lib/report-excel';
+import { headNames, readHeads, subHeadNames, type HeadLists } from './expense-booking';
 import { isValidIsoDate } from './master-utils';
 
 /**
@@ -70,6 +71,10 @@ export const MASTER_SHEET_COLUMNS: readonly MasterSheetColumn[] = [
   { header: 'Cost Centre', width: 16, help: 'Cost centre.', read: (m) => m.costCentre || '' },
   { header: 'Ledger', width: 18, help: 'General ledger code.', read: (m) => m.ledger || '' },
   { header: 'Budget Head', width: 18, help: 'Budget head.', read: (m) => m.budgetHead || '' },
+  // Only what is set on the master itself: a default written into the file would be imported back as its own.
+  { header: 'Expense Department', width: 24, help: 'The department its requests are raised under in Expenses. Blank to use Department, then the one in Settings › Payment through Expenses.', read: (m) => m.expenseDepartmentId || '' },
+  { header: 'Head of Account', width: 22, help: 'A head from the Lists sheet. Blank to use its category’s, then the one in Settings.', read: (m) => m.headOfAccount || '' },
+  { header: 'Sub-head of Account', width: 24, help: 'A sub-head under that head, from the Lists sheet. Needed when a head is given.', read: (m) => m.subHeadOfAccount || '' },
   { header: 'Approval Option', width: 16, help: APPROVAL_OPTIONS.join(', '), read: (m) => m.approvalConfiguration || '' },
   { header: 'Owner ID', required: true, width: 26, help: 'Who looks after it: employee code, email or full name from the Lists sheet.', example: 'E1597', read: (m) => m.assignedTo || '' },
   { header: 'Owner Name', width: 22, help: 'For reading only; used when Owner ID is blank.', read: (m) => m.assignedToName || '' },
@@ -89,6 +94,8 @@ export interface MasterExportExtras {
   nextDue: string | null;
   monthlyCost: number;
   outstanding: number;
+  /** The name of the master's own expense department; the master keeps only its id. */
+  expenseDepartment: string;
 }
 
 /**
@@ -109,6 +116,7 @@ export function mastersSheet(masters: RecurringPaymentMaster[], extras: (master:
       for (const column of MASTER_SHEET_COLUMNS) row[column.header] = column.read(master);
       if (!showAccounts) row['Account Number'] = maskAccount(master.accountNumber);
       const more = extras(master);
+      row['Expense Department'] = more.expenseDepartment;
       row['Next Due'] = more.nextDue || '';
       row['Monthly Cost'] = Math.round(more.monthlyCost);
       row.Outstanding = Math.round(more.outstanding);
@@ -122,6 +130,7 @@ export interface ImportLists {
   projects: Project[];
   departments: Department[];
   categories: string[];
+  accountHeads: HeadLists;
 }
 
 export async function downloadMasterTemplate(lists: ImportLists): Promise<void> {
@@ -129,7 +138,8 @@ export async function downloadMasterTemplate(lists: ImportLists): Promise<void> 
   const projects = lists.projects.filter((item) => item.status !== 'Inactive').map((item) => item.projectName);
   const departments = lists.departments.filter((item) => item.status !== 'Inactive').map((item) => item.name);
   const people = lists.users.filter((item) => item.status === 'Active');
-  const longest = Math.max(categories.length, projects.length, departments.length, people.length);
+  const heads = headNames(lists.accountHeads).flatMap((head) => subHeadNames(lists.accountHeads, head).map((subHead) => ({ head, subHead })));
+  const longest = Math.max(categories.length, projects.length, departments.length, people.length, heads.length);
   await exportWorkbook('recurring-masters-template.xlsx', [
     {
       name: 'Masters',
@@ -155,6 +165,8 @@ export async function downloadMasterTemplate(lists: ImportLists): Promise<void> 
         { header: 'Employee code', key: 'code', width: 16 },
         { header: 'Name', key: 'name', width: 28 },
         { header: 'Email', key: 'email', width: 32 },
+        { header: 'Head of account', key: 'head', width: 26 },
+        { header: 'Sub-head of account', key: 'subHead', width: 30 },
       ],
       rows: Array.from({ length: longest }, (_, index) => ({
         category: categories[index] ?? '',
@@ -163,6 +175,8 @@ export async function downloadMasterTemplate(lists: ImportLists): Promise<void> 
         code: people[index]?.employeeNo || '',
         name: people[index]?.name || '',
         email: people[index]?.email || '',
+        head: heads[index]?.head ?? '',
+        subHead: heads[index]?.subHead ?? '',
       })),
     },
   ]);
@@ -355,12 +369,19 @@ export function checkMasterRows(
 
     for (const column of ['Title', 'Category', 'Vendor']) if (!get(column)) issue(column, 'Is blank.');
     const category = lists.categories.find((name) => same(name, get('Category'))) ?? get('Category');
+    const departmentIn = (column: string) => {
+      const value = get(column);
+      const found = value ? lists.departments.find((item) => item.id === value || same(item.name, value)) : undefined;
+      if (value && !found) issue(column, `“${value}” is not a department in Settings › Departments.`);
+      return found;
+    };
     const projectValue = get('Project');
     const project = projectValue ? lists.projects.find((item) => item.id === projectValue || same(item.projectName, projectValue)) : undefined;
     if (projectValue && !project) issue('Project', `“${projectValue}” is not a project in Settings › Projects.`);
-    const departmentValue = get('Department');
-    const department = departmentValue ? lists.departments.find((item) => item.id === departmentValue || same(item.name, departmentValue)) : undefined;
-    if (departmentValue && !department) issue('Department', `“${departmentValue}” is not a department in Settings › Departments.`);
+    const department = departmentIn('Department');
+    const expenseDepartment = departmentIn('Expense Department');
+    const heads = readHeads(lists.accountHeads, get('Head of Account'), get('Sub-head of Account'));
+    if ('problem' in heads) issue(heads.column === 'head' ? 'Head of Account' : 'Sub-head of Account', heads.problem);
 
     const accountNumber = get('Account Number');
     if (accountNumber.includes(MASKED)) issue('Account Number', 'Is masked. Enter the full number, or leave it blank.');
@@ -413,6 +434,9 @@ export function checkMasterRows(
         costCentre: get('Cost Centre'),
         ledger: get('Ledger'),
         budgetHead: get('Budget Head'),
+        expenseDepartmentId: expenseDepartment?.id || '',
+        headOfAccount: 'problem' in heads ? '' : heads.headOfAccount,
+        subHeadOfAccount: 'problem' in heads ? '' : heads.subHeadOfAccount,
         frequency,
         ...(frequency === 'Custom' ? { customIntervalDays: whole('Custom Interval Days', 30, 1, 3660) } : {}),
         startDate,

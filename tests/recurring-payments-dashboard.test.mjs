@@ -20,6 +20,10 @@ const payment = (over = {}) => ({
 });
 const at = (iso) => ({ toMillis: () => new Date(iso).getTime() });
 const names = { projects: new Map([['p1', 'Tower A (new name)']]), departments: new Map() };
+const steps = [{ id: '1', name: 'Bill Collection', tat: 24, actions: ['Submit Bill'] }, { id: '2', name: 'Verification', tat: 8, actions: ['Verify'] }];
+/** Its bill is done; `expense` says where it has got to. */
+const done = (expense, over = {}) => payment({ status: 'Payment Processing', workflowStatus: 'Completed', currentStepId: null, expense, ...over });
+const request = (stage, over = {}) => ({ state: 'sent', open: true, requestNo: 'S/1', stage, label: stage, stageSince: '2026-12-24T05:00:00.000Z', ...over });
 
 test('scope follows a renamed project by id, and an old record by its name', () => {
   const renamed = { projectId: 'p1', projectName: 'Tower A' };
@@ -37,15 +41,17 @@ test('headline figures count what is owed, and paid money by the month it was pa
     payment({ id: 'today', dueDate: today }),
     payment({ id: 'seventh', dueDate: '2027-01-01', status: 'Pending Approval' }),
     payment({ id: 'eighth', dueDate: '2027-01-02' }),
-    payment({ id: 'part', status: 'Partially Paid', dueDate: '2027-02-01', settledAmount: 300, paidAmount: 300, paymentDate: '2026-12-01' }),
+    done(request('part-paid'), { id: 'part', status: 'Partially Paid', dueDate: '2027-02-01', settledAmount: 300, paidAmount: 300, paymentDate: '2026-12-01' }),
+    done(undefined, { id: 'approved', status: 'Approved', dueDate: '2027-02-01' }),
+    done(request('cancelled', { state: 'cancelled' }), { id: 'cancelled', status: 'Payment Failed', dueDate: '2027-02-01' }),
     payment({ id: 'november', status: 'Closed', paidAmount: 1000, paymentDate: '2026-11-30' }),
     payment({ id: 'void', status: 'Cancelled', paidAmount: 50, paymentDate: '2026-12-02' }),
-  ], today);
+  ], today, steps);
   assert.deepEqual(figures.overdue, { count: 1, amount: 500 });
   assert.deepEqual(figures.dueSoon, { count: 2, amount: 2000 });
   assert.deepEqual(figures.awaitingBill, { count: 2, amount: 2000 });
   assert.deepEqual(figures.withApprovers, { count: 1, amount: 1000 });
-  assert.deepEqual(figures.approvedUnpaid, { count: 1, amount: 700 });
+  assert.deepEqual(figures.beingPaid, { count: 2, amount: 1700 }, 'a cancelled request pays nothing');
   assert.deepEqual(figures.paidThisMonth, { count: 1, amount: 300 });
 });
 
@@ -94,24 +100,32 @@ test('a cycle that should have been raised is missing until it is raised, or rem
   assert.equal(missingCycles([master({ status: 'Paused' })], [], today).length, 0);
 });
 
-test('steps count what waits at them and what is past its deadline', () => {
+test('steps count what waits at them, what is past its deadline, and what is on its way to being paid', () => {
   const now = new Date('2026-12-25T10:00:00').getTime();
-  const steps = [{ id: '1', name: 'Bill Collection', tat: 24 }, { id: '2', name: 'Verification', tat: 8 }];
   const waiting = (over) => payment({ workflowStatus: 'In Progress', currentStepId: '1', ...over });
   const { steps: loads, notStarted } = stepLoads([
     waiting({ workflowDeadline: at('2026-12-24T10:00:00') }),
     waiting({ workflowDeadline: at('2026-12-26T10:00:00') }),
     waiting({ currentStepId: '2', stepEnteredAt: at('2026-12-25T01:00:00') }),
-    waiting({ currentStepId: '9', stage: 'Old step' }),
+    // At a step that paid by hand and is gone: to be sent, whatever its old deadline said.
+    waiting({ currentStepId: '9', stage: 'Payment Processing', status: 'Payment Processing', workflowDeadline: at('2026-12-01T10:00:00') }),
+    done(request('not-received', { stageSince: '2026-12-01T05:00:00.000Z' })),
+    done(request('not-received')),
+    done(request('verified')),
+    done(request('awaiting-payment')),
     payment({ status: 'Scheduled' }),
     payment({ status: 'Closed' }),
   ], steps, now);
-  assert.deepEqual(loads.map((load) => [load.name, load.count, load.late]), [['Bill Collection', 2, 1], ['Verification', 1, 0], ['Old step', 1, 0]]);
+  assert.deepEqual(loads.map((load) => [load.name, load.count, load.late]), [
+    ['Bill Collection', 2, 1], ['Verification', 1, 0], ['To send', 1, 0], ['With Expenses', 2, 1], ['In Daily Requisition', 1, 0], ['Awaiting payment', 1, 0],
+  ]);
   assert.equal(notStarted, 1);
+  const withCancelled = stepLoads([done(request('cancelled', { state: 'cancelled' }), { status: 'Payment Failed' })], steps, now).steps;
+  assert.equal(withCancelled.at(-1).name, 'Request cancelled');
 });
 
 test('attention lists only what applies', () => {
-  const input = { masters: [], missing: [], steps: [], variancePercent: 20, today, now: Date.parse('2026-12-25T10:00:00') };
+  const input = { masters: [], missing: [], steps, variancePercent: 20, today, now: Date.parse('2026-12-25T10:00:00') };
   assert.deepEqual(attentionItems({ ...input, payments: [payment()] }), []);
   const items = attentionItems({
     ...input,
@@ -125,6 +139,26 @@ test('attention lists only what applies', () => {
   });
   assert.deepEqual(items.map((item) => item.key), ['long-overdue', 'over-expected', 'no-proof', 'ending', 'no-owner']);
   assert.ok(items.every((item) => /^1 /.test(item.title)));
+});
+
+test('attention covers what goes wrong between approval and payment', () => {
+  const now = Date.parse('2026-12-25T10:00:00');
+  const unknown = 'Not known: department, head of account.';
+  const items = attentionItems({
+    masters: [], missing: [], steps, variancePercent: 20, today, now,
+    payments: [
+      done({ state: 'to-send', open: false, problem: unknown }, { status: 'Approved' }),
+      done({ state: 'to-send', open: false, problem: unknown }, { status: 'Approved' }),
+      done({ state: 'to-send', open: false, problem: 'No bill amount is recorded.' }, { status: 'Approved' }),
+      done(undefined, { status: 'Approved' }),
+      done(request('cancelled', { state: 'cancelled' }), { status: 'Payment Failed' }),
+      done(request('not-received', { stageSince: '2026-12-10T05:00:00.000Z' })),
+      done(request('paid', { difference: -40, vouchers: [{ id: 'v' }] }), { status: 'Paid', paidAmount: 1040 }),
+    ],
+  });
+  assert.deepEqual(items.map((item) => item.key), ['cancelled', 'not-sent', 'slow-expenses', 'difference'], 'a voucher is proof');
+  assert.match(items[1].title, /^3 approved bills could not/);
+  assert.equal(items[1].detail, 'Most often (2): Not known: department, head of account');
 });
 
 test('bills are compared with their estimate and with the bill before them', () => {
@@ -178,4 +212,7 @@ test('the slowest step comes from the history, up to the day it was paid', () =>
   assert.deepEqual(slowestStep(paid), { step: 'Approval', days: 9 });
   assert.equal(slowestStep({ ...paid, workflowHistory: [] }), null);
   assert.equal(slowestStep({ ...paid, paymentDate: '2026-10-01' }), null);
+  // Approved on the 14th and paid on the 28th: most of that was spent on being paid.
+  const throughExpenses = { ...paid, paymentDate: '2026-11-28', workflowHistory: paid.workflowHistory.slice(1), expense: request('paid') };
+  assert.deepEqual(slowestStep(throughExpenses), { step: 'Expenses and Daily Requisition', days: 15 });
 });

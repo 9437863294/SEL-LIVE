@@ -127,7 +127,7 @@ export default function UpcomingReport({ params }: { params: URLSearchParams }) 
     () => [
       columnSet.payment, columnSet.due, columnSet.left, columnSet.vendor, columnSet.holder, columnSet.owed, columnSet.status,
       columnSet.category, columnSet.project, columnSet.department, columnSet.branch, columnSet.owner, { ...columnSet.step, optional: true },
-      columnSet.basis, columnSet.expected, columnSet.bill, columnSet.paid, columnSet.billNumber, columnSet.source, columnSet.reference,
+      columnSet.basis, columnSet.expected, columnSet.bill, columnSet.paid, columnSet.billNumber, columnSet.requestNo, columnSet.source, columnSet.reference,
     ],
     [columnSet],
   );

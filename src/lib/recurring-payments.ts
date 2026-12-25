@@ -1,6 +1,19 @@
 import type { Timestamp } from 'firebase/firestore';
+import { billSteps } from './recurring-payments-expense';
+import { DEFAULT_RECURRING_WORKFLOW } from './recurring-payments-workflow';
 import type { RecurrenceRuleInput, RecurringCycle } from './recurring-payments-schedule';
 import { DEFAULT_BILLING_PERIOD_ADJUSTMENT_DAYS, parseRunTime } from './recurring-payments-schedule';
+
+export {
+  billSteps,
+  canSendToExpenses,
+  expenseDetailsOf,
+  expensePlaceOf,
+  isPaymentStep,
+  isWithExpenses,
+  type ExpenseDetails,
+  type ExpensePlace,
+} from './recurring-payments-expense';
 
 export { loadWorkingCalendar } from './working-hours-client';
 // The schedule math lives in its own dependency-free module (see recurring-payments-schedule.ts)
@@ -45,6 +58,7 @@ export {
   PAYMENT_PROOF_ACTIONS,
   effectiveStatus,
   hasPaymentProof,
+  isAwaitingFirstStep,
   isObligationEditable,
   isOpenObligation,
   matchesScopeFilter,
@@ -55,9 +69,11 @@ export {
 // Workflow assignment/activation also lives in its own dependency-free module (see
 // recurring-payments-workflow.ts) so it can be unit-tested, but stays reachable from here.
 export {
+  DEFAULT_RECURRING_WORKFLOW,
   isWorkflowActivationDue,
   RECURRING_DATA_ENTRY_ACTIONS,
   RECURRING_FORWARD_ACTIONS,
+  RECURRING_PAST_FORWARD_ACTIONS,
   recurringMirrorAction,
   recurringMirrorMode,
   resolveAssignees,
@@ -174,13 +190,11 @@ export interface RecurringWorkflowHistoryEntry {
   timestamp: Timestamp;
 }
 
-export const DEFAULT_RECURRING_WORKFLOW: RecurringWorkflowStep[] = [
-  { id: '1', name: 'Bill Collection', description: 'Collect the bill, confirm the billing period and enter the final amount.', tat: 24, assignmentType: 'Payment-owner', assignedTo: [], actions: ['Submit Bill', 'Dispute', 'On Hold'], uploadRequired: true },
-  { id: '2', name: 'Bill Verification', description: 'Verify vendor, account, amount, taxes and supporting bill details.', tat: 16, assignmentType: 'User-based', assignedTo: [], actions: ['Verify', 'Return for Correction', 'Reject'], uploadRequired: false },
-  { id: '3', name: 'Payment Approval', description: 'Approve the verified bill under the applicable approval rule.', tat: 8, assignmentType: 'Amount-based', assignedTo: [], actions: ['Approve', 'Return for Correction', 'Reject', 'On Hold'], uploadRequired: false },
-  { id: '4', name: 'Payment Processing', description: 'Process the payment and record the date, paid amount and transaction reference.', tat: 8, assignmentType: 'User-based', assignedTo: [], actions: ['Record Payment', 'Payment Failed', 'On Hold'], uploadRequired: false },
-  { id: '5', name: 'Receipt & Closure', description: 'Verify payment proof and close the obligation.', tat: 8, assignmentType: 'User-based', assignedTo: [], actions: ['Close', 'Return for Correction'], uploadRequired: true },
-];
+/** The saved workflow as the bill goes through it; the default one when nothing is saved. */
+export const savedBillSteps = (saved: RecurringWorkflowStep[] | undefined): RecurringWorkflowStep[] => {
+  const steps = billSteps(saved ?? []);
+  return steps.length ? steps : DEFAULT_RECURRING_WORKFLOW;
+};
 
 export interface RecurringPaymentSettings {
   organizationId: string;
@@ -217,7 +231,28 @@ export interface RecurringPaymentSettings {
     billingPeriodAdjustmentDays: number;
   };
   eApproval: RecurringEApprovalSettings;
+  expense: RecurringExpenseSettings;
 }
+
+/** How an approved bill becomes a request in Expenses. */
+export interface RecurringExpenseSettings {
+  /** Raise the request as soon as the last step is done. Off: somebody presses Send. */
+  autoSend: boolean;
+  /** Used where the payment and its master name none. */
+  departmentId: string;
+  headOfAccount: string;
+  subHeadOfAccount: string;
+  /** The heads for a category, used where its master names none. */
+  categoryHeads: Array<{ category: string; headOfAccount: string; subHeadOfAccount: string }>;
+}
+
+export const DEFAULT_RECURRING_EXPENSE_SETTINGS: RecurringExpenseSettings = {
+  autoSend: true,
+  departmentId: '',
+  headOfAccount: '',
+  subHeadOfAccount: '',
+  categoryHeads: [],
+};
 
 /**
  * Whether — and how — a payment's workflow is mirrored into the E-Approval module.
@@ -277,6 +312,7 @@ export const DEFAULT_RECURRING_PAYMENT_SETTINGS: RecurringPaymentSettings = {
     billingPeriodAdjustmentDays: DEFAULT_BILLING_PERIOD_ADJUSTMENT_DAYS,
   },
   eApproval: DEFAULT_RECURRING_E_APPROVAL_SETTINGS,
+  expense: DEFAULT_RECURRING_EXPENSE_SETTINGS,
 };
 
 /**
@@ -299,6 +335,11 @@ export function mergeRecurringPaymentSettings(
     automation: normalizeAutomation({ ...DEFAULT_RECURRING_PAYMENT_SETTINGS.automation, ...data?.automation }),
     controls: { ...DEFAULT_RECURRING_PAYMENT_SETTINGS.controls, ...data?.controls },
     eApproval: { ...DEFAULT_RECURRING_E_APPROVAL_SETTINGS, ...data?.eApproval },
+    expense: {
+      ...DEFAULT_RECURRING_EXPENSE_SETTINGS,
+      ...data?.expense,
+      categoryHeads: Array.isArray(data?.expense?.categoryHeads) ? data.expense.categoryHeads : [],
+    },
   };
 }
 
@@ -353,6 +394,10 @@ export interface RecurringPaymentMaster extends RecurrenceRuleInput {
   costCentre?: string;
   ledger?: string;
   budgetHead?: string;
+  /** What its expense requests are booked to in Expenses; blank falls back to the category, then the settings. */
+  expenseDepartmentId?: string;
+  headOfAccount?: string;
+  subHeadOfAccount?: string;
   amountType: 'Fixed' | 'Variable' | 'Estimated';
   amount: number;
   maximumAmount?: number;
@@ -423,6 +468,74 @@ export interface PaymentEApprovalMirror {
   detachedReason?: string;
   /** Last sync failure, kept so a silently-stuck mirror is visible on the payment rather than only in a console. */
   lastError?: string;
+}
+
+/** One payment made on the bill, as Bank Balance recorded it on the requisition. */
+export interface PaymentExpenseVoucher {
+  /** The `transactions` document it is kept under. */
+  id: string;
+  bankPaymentId: string;
+  voucherNo: string;
+  amount: number;
+  mode: string;
+  /** UTR, cheque or draft number. */
+  reference: string;
+  date: string;
+}
+
+/**
+ * The payment's place in Expenses → Daily Requisition → Bank Balance.
+ *
+ * Those modules own the payment; this is their answer, copied here so every screen, report and total
+ * of this module reads it without rights in theirs. Kept current by the server
+ * (`recurring-payments-expense-server.ts`) and never typed by a person.
+ */
+export interface PaymentExpenseLink {
+  /**
+   * `to-send`: approved, no request yet. `sent`: a request is live. `cancelled`: the requisition was
+   * cancelled or rejected, or the request is gone; nothing will be paid until somebody acts.
+   */
+  state: 'to-send' | 'sent' | 'cancelled';
+  /** Still to be paid or cancelled, so the scheduled check looks at it. */
+  open: boolean;
+  /** Why it could not be sent, or why it came back. */
+  problem?: string;
+  /** Somebody unlinked its request: automation leaves it for a person to send or link. */
+  waitsForPerson?: boolean;
+  /** The request that already carries this bill, when that is the problem. */
+  duplicateOf?: string;
+  requestId?: string;
+  requestNo?: string;
+  departmentId?: string;
+  departmentName?: string;
+  headOfAccount?: string;
+  subHeadOfAccount?: string;
+  raisedAt?: string;
+  raisedById?: string;
+  raisedByName?: string;
+  /** An existing request was linked rather than a new one raised. */
+  linkedByHand?: boolean;
+  /** Where it stands: `ProgressStage` of requisition-progress.ts, and its label in words. */
+  stage?: string;
+  label?: string;
+  stageSince?: string;
+  receptionNo?: string;
+  requisitionId?: string;
+  /** What Daily Requisition will pay (after its GST & TDS check), has paid, and still owes. */
+  net?: number;
+  paid?: number;
+  balance?: number;
+  /** `YYYY-MM-DD` it was paid in full. */
+  paidOn?: string;
+  /** Marked paid by hand in Daily Requisition, with no voucher. */
+  manualPaid?: boolean;
+  vouchers?: PaymentExpenseVoucher[];
+  /** Bill less what was paid and deducted, when they do not agree. */
+  difference?: number;
+  /** Recorded here by hand before the bill went to Expenses. */
+  priorPaid?: number;
+  priorSettled?: number;
+  syncedAt?: string;
 }
 
 export interface PaymentObligation {
@@ -509,6 +622,8 @@ export interface PaymentObligation {
    * every obligation generated with it off — which is what keeps the module working alone.
    */
   eApproval?: PaymentEApprovalMirror;
+  /** The expense request this bill is paid through, and how far it has got. Written by the server only. */
+  expense?: PaymentExpenseLink;
   /**
    * Soft-delete marker. An obligation carries financial history — transactions, approvals, an audit
    * trail — so "Delete" hides the record and leaves all of it intact and reportable, exactly as

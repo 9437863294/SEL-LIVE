@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, BarChart3, BookA, HelpCircle, LayoutDashboard, ListChecks, Settings, Tags, Users, type LucideIcon,
+  ArrowLeftRight, BarChart3, BookA, HelpCircle, LayoutDashboard, ListChecks, Route, Send, Settings, Tags, Users, type LucideIcon,
 } from 'lucide-react';
 import type { RecurringPaymentSettings, RecurringWorkflowStep } from '@/lib/recurring-payments';
 import { RP_REPORT_GROUPS, RP_REPORTS, rpReportHref } from './report-catalogue';
@@ -68,7 +68,29 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
   const { controls } = settings;
   const moveBy = Number(controls.billingPeriodAdjustmentDays || 0);
   const limit = Number(controls.varianceWarningPercent || 0);
+  const { autoSend } = settings.expense;
   return [
+    {
+      id: 'journey',
+      title: 'From bill to paid, in five steps',
+      icon: Route,
+      numbered: true,
+      groups: [
+        {
+          entries: [
+            { title: 'The bill is collected, checked and approved', who: 'Here', text: 'Each payment goes through the steps set for this module. They are listed further down, with who does each and how long they have.' },
+            {
+              title: 'It is sent to Expenses',
+              who: autoSend ? 'Automatic' : 'Somebody who may send',
+              text: `The approved bill becomes an expense request, with its vendor, bill number, GST, department, project and head of account. ${autoSend ? 'This happens as soon as the last step is done.' : 'Sending is set to wait for somebody at present: open Expense Requests and send it from there.'} The request’s number then shows on the payment.`,
+            },
+            { title: 'Daily Requisition receives and checks it', who: 'Finance', text: 'Finance receives the request, checks its GST and TDS, and sends it for payment.' },
+            { title: 'Bank Balance pays it', who: 'Whoever makes the payment', text: 'A voucher is made for the whole amount, or for a part of it.' },
+            { title: 'The payment here turns Paid by itself', who: 'Automatic', text: 'It takes over the voucher number, the UTR or cheque number, the bank, the TDS and the date. Nobody records, edits or closes a payment here.' },
+          ],
+        },
+      ],
+    },
     {
       id: 'words',
       title: 'The words used here',
@@ -77,7 +99,9 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
         {
           entries: [
             { title: 'Recurring master', text: 'The set-up for one bill that repeats: the vendor, category and amount, how often it comes, when it is due, and who works on it.' },
-            { title: 'Payment', text: 'One cycle of a master, such as November’s rent. This is what gets a bill, an approval and money paid against it. A one-off bill can also be added by hand, with no master.' },
+            { title: 'Payment', text: 'One cycle of a master, such as November’s rent. This is what gets a bill and an approval, and is then paid through Expenses. A one-off bill can also be added by hand, with no master.' },
+            { title: 'Expense request', text: 'What an approved bill becomes in the Expenses module, under a number of its department’s own. One bill has one request, even if it is cancelled and sent again.' },
+            { title: 'Voucher', text: 'The payment made in Bank Balance: a transfer, cheque or other mode. A bill paid in parts has several.' },
             { title: 'Raised, and not raised yet', text: 'A master raises each payment a set number of days before its bill is expected. Cycles further ahead do not exist as payments yet; the dashboard and the forecast count them separately as “not raised yet”.' },
             { title: 'Owner and backup owner', text: 'The owner collects the bill and gets the reminders. The backup owner takes both when a payment has no owner.' },
             { title: 'Grace period', text: 'Days allowed after the due date, set on the master. A payment is overdue only when they have run out. Payments added by hand have none.' },
@@ -92,7 +116,7 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
     },
     {
       id: 'path',
-      title: 'How a payment moves',
+      title: 'The steps a bill goes through here',
       icon: ArrowLeftRight,
       numbered: true,
       groups: [
@@ -104,7 +128,42 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
               who: step.name.toLowerCase().includes('approval') ? 'The approvers its approval rule names' : HOLDER[step.assignmentType],
               text: `${step.description ? `${step.description.trim().replace(/([^.])$/, '$1.')} ` : ''}Time allowed: ${count(Number(step.tat) || 0, 'working hour')}.${step.uploadRequired ? ' A document is needed.' : ''} Choices: ${inWords(step.actions)}.`,
             })),
-            { title: 'Closed', who: 'Nobody', text: `The last step done, the payment is closed.${controls.lockClosedPayments ? ' Its transactions are then locked.' : ''}` },
+            { title: 'Off to Expenses', who: autoSend ? 'Automatic' : 'Somebody who may send', text: 'The last step done, the bill has nothing left to do here. What happens to it next is under After approval.' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'expenses',
+      title: 'After approval',
+      icon: Send,
+      groups: [
+        {
+          name: 'Where it is, and what to do',
+          entries: [
+            { title: 'To send', text: `Approved, with no request in Expenses yet. ${autoSend ? 'It goes by itself, within 15 minutes at most. If it stays, Expense Requests says what is missing: fill that in and send it.' : 'Open Expense Requests and send it.'}` },
+            { title: 'With Expenses', text: 'The request is raised and Daily Requisition has not received it yet. Nothing to do here. If it stays there for days, ask finance, giving them the request number.' },
+            { title: 'In Daily Requisition', text: 'Finance has received it and is checking it. The payment shows the stage it is at there, such as At finance. If they ask for something, answer them; the payment itself cannot be changed from here meanwhile.' },
+            { title: 'Awaiting payment', text: 'Checked and passed for payment, waiting for its voucher in Bank Balance. Nothing to do here.' },
+            { title: 'Part paid', text: 'A voucher paid some of it. The rest stays due, and the payment turns Paid when the last voucher is made.' },
+            { title: 'Paid', text: 'Paid in full, with the voucher and date on the payment. If a cheque bounces or a voucher is cancelled in Bank Balance, the amount falls due again here by itself.' },
+            { title: 'Cancelled', text: 'Daily Requisition cancelled or rejected the request, so nothing will be paid until somebody acts. Ask finance why. Then correct the bill or the request and send it again, under Cancelled in Expense Requests; or cancel the payment, if it is not to be paid at all.' },
+          ],
+        },
+        {
+          name: 'What the request is booked to',
+          entries: [
+            { title: 'Department', text: 'The master’s Expense department, if it has one. If not, its Department; if not that, the one in Settings, under Payment through Expenses. The request number comes from the department’s own series, so the department needs a serial number in Expenses.' },
+            { title: 'Head and sub-head of account', text: 'The master’s own, if it has them. If not, those set for its category; if not those, the default. Both are in Settings, under Payment through Expenses. A head and its sub-head are always taken together from the same place.' },
+            { title: 'Project', text: 'The payment’s project, which comes from its master. There is no default for it.' },
+            { title: 'When something is missing', text: 'The bill stays under To send and says what is not known. Whoever sends it can fill it in for that bill. Set it on the master or its category as well, and the next bill goes by itself.' },
+          ],
+        },
+        {
+          name: 'Older payments',
+          entries: [
+            { title: 'Paid by hand before', text: 'Payments recorded here before bills went through Expenses stay as they are, with their dates, references and receipts. They can be read but not changed. One recorded by mistake can still be reversed.' },
+            { title: 'Approved, or part paid, and not finished', text: 'These wait under To send, marked Check Expenses, and are never sent by themselves, because somebody may already have raised them by hand. Look in Expenses: if there is a request, link it; if not, send the payment.' },
           ],
         },
       ],
@@ -139,11 +198,12 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
           ],
         },
         {
-          name: 'You make payments',
+          name: 'You send bills to Expenses',
           entries: [
-            { title: 'Record the payment', text: `Enter the date, amount, mode and bank account, any TDS or deduction, and attach the receipt.${controls.requireTransactionReference ? ' A transaction reference is needed for every mode but cash.' : ''}` },
-            { title: 'Part payments', text: 'Record as many as it takes. The payment stays at the step, as Partially Paid, until the whole amount is settled.' },
-            { title: 'Close it', text: 'Once the full amount is settled and its proof is in, close the payment at the last step.' },
+            { title: 'Look at Expense Requests', text: `To send lists the approved bills with no request yet. ${autoSend ? 'Most go by themselves; what stays there needs something from you.' : 'Tick them and send them; one can also be sent from its own page.'}` },
+            { title: 'Fill in what is missing', text: 'Send opens the request as it would be raised. Choose what is not known, such as the head of account, and send it.' },
+            { title: 'It was already raised by hand', text: 'Link the request instead of sending the bill again. The payment then follows that request. A request linked by mistake can be unlinked until money is paid on it.' },
+            { title: 'Paying it', text: 'This is done in Daily Requisition and Bank Balance, by the people there. There is nothing to record here.' },
           ],
         },
         {
@@ -151,6 +211,7 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
           entries: [
             { title: 'Set it up in this order', text: 'Categories and vendors first, then approval rules and the workflow’s people, then a master for each bill that repeats.' },
             { title: 'Keep every master owned', text: 'A payment whose first step has nobody to go to stays Scheduled and reaches no one. The dashboard lists masters without an owner, and the Automation Health report the payments that are stuck.' },
+            { title: 'Set the heads once', text: 'Give each category its head and sub-head of account in Settings, under Payment through Expenses. The same page lists every active master whose bills could not be sent, and why.' },
             { title: 'Watch agreements that are ending', text: 'A master stops raising payments after its end date. The dashboard warns 60 days ahead, and the Renewals & Commitments report lists them.' },
           ],
         },
@@ -165,17 +226,19 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
           entries: [
             { title: 'Reassign', who: 'Needs Reassign or Bulk Assign', text: 'Give one or several payments a new owner or backup owner, or hand over only the current step. A reason is needed, and it is kept in the audit trail.' },
             { title: 'Delegate an approval', who: 'Whoever holds it, with Delegate', text: 'Hand an approval waiting for you to another person. It cannot go to somebody who owns or raised the payment, submitted its bill, or verified it, nor to somebody already among its approvers.' },
+            { title: 'Send to Expenses, or link a request', who: 'Needs Submit on Payments', text: 'Raises the expense request of an approved bill, or follows one already raised in Expenses. See After approval above.' },
             { title: 'Send a reminder', who: 'Needs Send Reminder or Bulk Reminder', text: 'Reminds whoever holds the payment now, with a message if you wish. The same payment can be reminded again after four hours.' },
             { title: 'Approve several at once', who: 'Needs Bulk Approve', text: 'Tick the approvals waiting for you and approve them together. Any that cannot be approved from a list are left out, with the reason: no bill, a document still to attach, or a marked bill with no comment.' },
             {
               title: 'Reopen',
               who: 'Needs Reopen',
-              text: `Send a closed, cancelled, rejected or waived payment back to a step you choose, with a reason. If that step is at or before the approval, it must be approved again. ${controls.allowAuthorizedReopen ? 'Reopening is allowed at present.' : 'Reopening is switched off at present; it is switched on in Settings, under Organisation controls.'}`,
+              text: `Send a closed, cancelled, rejected or waived payment, or an approved one not yet with Expenses, back to a step you choose, with a reason. If that step is at or before the approval, it must be approved again. ${controls.allowAuthorizedReopen ? 'Reopening is allowed at present.' : 'Reopening is switched off at present; it is switched on in Settings, under Organisation controls.'}`,
             },
             { title: 'Edit', who: 'Needs Edit', text: 'The payment’s own details can be corrected until its bill is submitted. After that, it has to be returned for correction first.' },
-            { title: 'Delete a transaction', who: 'Needs Delete Transaction', text: 'For a payment recorded by mistake. It stays on the payment, struck through, and leaves every total. If money is owed again, the payment goes back to the step that records payments. A closed payment has to be reopened first.' },
+            { title: 'Change one that is with Expenses', who: 'Nobody here', text: 'While its request is live, a payment cannot be edited, cancelled, deleted, reopened or reassigned here. Have the request cancelled in Daily Requisition first.' },
+            { title: 'Reverse an old payment', who: 'Needs Delete Transaction', text: 'Only for a payment recorded here by hand, before bills went through Expenses. It stays on the record, struck through, and leaves every total; what is owed again waits under To send. A voucher is reversed in Bank Balance.' },
             { title: 'Cancel', who: 'Needs Cancel', text: 'For a cycle that will not be billed. It leaves every total and is kept, with its history.' },
-            { title: 'Delete', who: 'Needs Delete', text: 'Hides a payment raised by mistake; the record is kept for audit. One with money recorded against it cannot be deleted, only cancelled.' },
+            { title: 'Delete', who: 'Needs Delete', text: 'Hides a payment raised by mistake; the record is kept for audit. One with money paid on it cannot be deleted, only cancelled.' },
           ],
         },
       ],
@@ -194,19 +257,19 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
             { status: true, title: 'Awaiting Bill', text: 'At bill collection. The bill has not been submitted.' },
             { status: true, title: 'Under Verification', text: 'The bill is in and is being checked.' },
             { status: true, title: 'Pending Approval', text: 'Waiting for one or more approvers.' },
-            { status: true, title: 'Payment Processing', text: 'Approved, and waiting to be paid.' },
-            { status: true, title: 'Partially Paid', text: 'Some money recorded, some still owed.' },
+            { status: true, title: 'Approved', text: 'Every step here is done. It is about to go to Expenses, or waits under To send.' },
+            { status: true, title: 'Payment Processing', text: 'With Expenses, Daily Requisition or Bank Balance, and not paid yet. The payment says which.' },
+            { status: true, title: 'Partially Paid', text: 'Some of it is paid, some is still owed.' },
             { status: true, title: 'On Hold', text: 'Paused by whoever holds it. It stays at its step.' },
             { status: true, title: 'Disputed', text: 'The owner does not agree with the bill. It stays at its step.' },
-            { status: true, title: 'Payment Failed', text: 'A payment was tried and did not go through. It stays at its step.' },
+            { status: true, title: 'Payment Failed', text: 'Its request was cancelled or rejected in Daily Requisition, or is no longer in Expenses. Nothing is paid until it is corrected and sent again.' },
             { status: true, title: 'Generated', text: 'At a step your organisation added, which has no status of its own.' },
           ],
         },
         {
           name: 'Finished',
           entries: [
-            { status: true, title: 'Paid', text: 'Settled in full. It may still be waiting for its proof to be checked and the payment closed.' },
-            { status: true, title: 'Closed', text: 'Every step is done.' },
+            { status: true, title: 'Paid', text: 'Paid in full. The voucher and the date are on the payment.' },
             { status: true, title: 'Rejected', text: 'Ended by a verifier or an approver. Nothing is owed on it, and it is in no total.' },
             { status: true, title: 'Cancelled', text: 'Withdrawn. Nothing is owed on it, and it is in no total.' },
           ],
@@ -216,7 +279,7 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
           entries: [
             { status: true, title: 'Bill Received', text: 'The bill was in and waiting to be verified.' },
             { status: true, title: 'Returned for Correction', text: 'Sent back a step. A payment sent back now shows the status of the step it went back to.' },
-            { status: true, title: 'Approved', text: 'Approved and not yet paid.' },
+            { status: true, title: 'Closed', text: 'Paid, and closed by hand when that was still a step.' },
             { status: true, title: 'Paid Receipt Pending', text: 'Paid, with its receipt still to come.' },
             { status: true, title: 'Waived', text: 'Not to be paid. It is in no total.' },
           ],
@@ -235,6 +298,7 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
             { title: 'Upcoming', href: '/recurring-payments/upcoming', resource: 'Payments', text: 'Open payments that are not overdue, by due date.' },
             { title: 'Overdue', href: '/recurring-payments/overdue', resource: 'Payments', text: 'Payments past their due date and grace period, by how late.' },
             { title: 'Pending Approvals', href: '/recurring-payments/approvals', resource: 'Approvals', text: 'What is waiting for your approval, and what you have decided.' },
+            { title: 'Expense Requests', href: '/recurring-payments/expense-requests', resource: 'Payments', text: 'Every approved bill: still to send, on its way, cancelled or paid, with its request and voucher.' },
             { title: 'Payment Calendar', href: '/recurring-payments/calendar', resource: 'Payments', text: 'Payments on the days they fall due.' },
             { title: 'Recurring Masters', href: '/recurring-payments/masters', resource: 'Recurring Masters', text: 'Every bill that repeats. Add, import, pause and edit masters, or raise their payments by hand.' },
             { title: 'Vendors', href: '/recurring-payments/vendors', resource: 'Vendors', text: 'The vendors that masters and payments use, with their bank details.' },
@@ -260,10 +324,11 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
         {
           entries: [
             { title: 'Approval rules', href: '/recurring-payments/settings/approval-rules', resource: 'Settings', text: 'Who approves what, by amount, category and project, and whether in turn or together. The rule is chosen when a payment is raised.' },
+            { title: 'Payment through Expenses', href: '/recurring-payments/settings/expenses', resource: 'Settings', text: `${autoSend ? 'Approved bills are sent by themselves at present.' : 'Approved bills wait for somebody to send them at present.'} The page also holds the default department, the head and sub-head for each category, and a list of what would stop a bill.` },
             { title: 'Budgets', href: '/recurring-payments/settings/budgets', resource: 'Settings', text: 'A yearly budget for each category. The Budget vs Actual report compares it with what is billed and still to come.' },
             { title: 'Notifications', href: '/recurring-payments/settings/notification-rules', resource: 'Settings', text: reminderText(settings) },
-            { title: 'Automation', href: '/recurring-payments/settings/automation', resource: 'Settings', text: `${runText(settings)}. It raises payments, starts their workflow and sends the day’s reminders.` },
-            { title: 'Organisation controls', href: '/recurring-payments/settings/organization', resource: 'Settings', text: 'Whether a bill is needed before approval, the variance limit, how far a billing period may be moved, locking closed payments, and reopening.' },
+            { title: 'Automation', href: '/recurring-payments/settings/automation', resource: 'Settings', text: `${runText(settings)}. It raises payments, starts their workflow and sends the day’s reminders. Expenses is looked at separately, every 15 minutes.` },
+            { title: 'Organisation controls', href: '/recurring-payments/settings/organization', resource: 'Settings', text: 'Whether a bill is needed before approval, the variance limit, how far a billing period may be moved, and whether a finished payment may be reopened.' },
             { title: 'Workflow', href: '/recurring-payments/settings/workflow', resource: 'Settings', action: 'View Workflow', text: 'The steps, the time allowed at each, who works them and what they may do there.' },
             { title: 'E-Approval link', href: '/recurring-payments/settings/e-approval', resource: 'Settings', action: 'View Workflow', text: 'Shows each payment’s workflow in the E-Approval module as well, if you switch it on.' },
             { title: 'Field control', href: '/recurring-payments/settings/field-control', resource: 'Settings', text: 'Show, hide, rename or require the fields on each form, and set the order each list opens in.' },
@@ -281,9 +346,11 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
         {
           entries: [
             { title: 'When exactly is a payment raised?', text: 'Each master says when its bill is expected (the start or end of the period, a day of the month, or some days before or after the period) and how many days before that to raise it. The first automatic run on or after that day raises it. The master’s form shows its next cycles with these dates worked out.' },
-            { title: 'A payment I expected is not there. Why?', text: 'Look at the Payment Tracker report, which marks missing cycles, or at the “Not generating” view of Recurring Masters. Usual reasons: the master is paused or a draft, its end date has passed, or its automatic generation is off.' },
+            { title: 'A payment I expected is not there. Why?', text: 'Look at the Payment Tracker report, which marks missing cycles, or at the “Need attention” view of Recurring Masters. Usual reasons: the master is paused or a draft, its end date has passed, or its automatic generation is off.' },
             { title: 'Can I raise a payment early?', text: 'Yes, with the right to add payments. Open the master and generate its next cycle, or generate for every master from the list. A cycle that already has a payment is never raised twice.' },
             { title: 'Why does a payment past its due date not say Overdue?', text: 'It is inside the grace period set on its master.' },
+            { title: 'Where do I record that a bill was paid?', text: 'Nowhere here. Make the voucher in Bank Balance against the requisition, and the payment turns Paid by itself. If it was paid some other way, finance marks the requisition paid in Daily Requisition, and that comes back too.' },
+            { title: 'It was paid today and still does not say so. Why?', text: 'A voucher usually shows within a minute or two, and within 15 minutes at the latest. Check now, on Expense Requests, looks at once. If it still does not change, check that the voucher was made against the same request number.' },
             { title: 'Why is a payment missing from the On-Time Payment report?', text: 'It judges fully paid payments by their payment date. Payments with no payment date are counted there as left out.' },
             { title: 'A page or button is missing. Whom do I ask?', text: 'Your administrator. Each page and action has its own right. A workflow step needs none: it appears when a payment there is given to you.' },
           ],

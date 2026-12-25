@@ -135,7 +135,6 @@ export function ApprovalRulesSettings({ organizationId }: { organizationId: stri
               <TableHead>Project</TableHead>
               <TableHead>Approvers</TableHead>
               <TableHead>They approve</TableHead>
-              <TableHead>Accounts check</TableHead>
               <TableHead>In use</TableHead>
               {canEdit && <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Edit</span></TableHead>}
             </TableRow>
@@ -151,7 +150,6 @@ export function ApprovalRulesSettings({ organizationId }: { organizationId: stri
                   <TableCell className="max-w-[10rem] truncate" title={projectName(rule.project)}>{projectName(rule.project)}</TableCell>
                   <TableCell className="max-w-[14rem] truncate" title={names || undefined}>{names || 'Nobody'}</TableCell>
                   <TableCell className="whitespace-nowrap">{rule.mode === 'Parallel' ? 'All at once' : 'In turn'}</TableCell>
-                  <TableCell>{rule.finalAccountsVerification === false ? 'No' : 'Yes'}</TableCell>
                   <TableCell>
                     {canEdit ? (
                       // Held until projects load: the overlap check resolves older project names to ids.
@@ -171,7 +169,7 @@ export function ApprovalRulesSettings({ organizationId }: { organizationId: stri
               );
             })}
             {!rules.length && (
-              <TableEmpty colSpan={canEdit ? 9 : 8}>
+              <TableEmpty colSpan={canEdit ? 8 : 7}>
                 {error ? 'The rules could not be loaded.' : 'No rules yet. Until there is one, the people set on the approval step of the workflow approve every payment.'}
               </TableEmpty>
             )}
@@ -279,11 +277,8 @@ function RuleTester({ rules, categories }: { rules: ApprovalRule[]; categories: 
                 </p>
               )
             )}
-            {rule && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                {people.length > 1 ? (rule.mode === 'Parallel' ? 'All of them must approve, in any order. ' : 'They approve one after another. ') : ''}
-                {rule.finalAccountsVerification === false ? 'The payment closes once it is paid.' : 'After payment, accounts checks the receipt before it closes.'}
-              </p>
+            {rule && people.length > 1 && (
+              <p className="mt-2 text-xs text-muted-foreground">{rule.mode === 'Parallel' ? 'All of them must approve, in any order.' : 'They approve one after another.'}</p>
             )}
           </>
         )}
@@ -320,7 +315,6 @@ function ApprovalRuleDialog({
   const [category, setCategory] = useState(scopeOf(rule?.category) || ALL);
   const [project, setProject] = useState(scopeOf(rule?.project) || ALL);
   const [approvers, setApprovers] = useState<string[]>(rule?.approvers || []);
-  const [accounts, setAccounts] = useState(rule?.finalAccountsVerification !== false);
 
   // The stored category and project are always offered, or saving would silently widen the rule to "All".
   const categoryOptions = [...new Set([...categories, ...(scopeOf(rule?.category) ? [rule!.category] : [])])];
@@ -330,7 +324,7 @@ function ApprovalRuleDialog({
     if (!approvers.length) return toast({ title: 'Choose at least one approver', variant: 'destructive' });
     const missing = validateFieldControlRequirements(
       'approvalRule',
-      { name, mode, minAmount, maxAmount, category, project, approvers, accounts: accounts ? 'yes' : 'no' },
+      { name, mode, minAmount, maxAmount, category, project, approvers },
       field,
     );
     if (missing) return toast({ title: `${missing} is required`, variant: 'destructive' });
@@ -343,7 +337,6 @@ function ApprovalRuleDialog({
       project: project === ALL ? '' : project,
       mode,
       approvers,
-      finalAccountsVerification: accounts,
       active: rule?.active ?? true,
       updatedAt: serverTimestamp(),
     };
@@ -434,17 +427,6 @@ function ApprovalRuleDialog({
             <SelectContent>
               <SelectItem value="Sequential">In turn, one after another</SelectItem>
               <SelectItem value="Parallel">All at once, in any order</SelectItem>
-            </SelectContent>
-          </Select>
-        </RpField>
-      )}
-      {field('accounts').visible && (
-        <RpField label={field('accounts').label} htmlFor="rule-accounts" info="With this off, a payment closes as soon as it is paid and skips the receipt and closure step.">
-          <Select value={accounts ? 'yes' : 'no'} onValueChange={(value) => setAccounts(value === 'yes')}>
-            <SelectTrigger id="rule-accounts"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="yes">Required</SelectItem>
-              <SelectItem value="no">Not required</SelectItem>
             </SelectContent>
           </Select>
         </RpField>

@@ -25,7 +25,7 @@ const STUBS = {
     export function after(task) { (globalThis.__after ??= []).push(task); }
     export const NextResponse = { json: (body, init) => new Response(JSON.stringify(body), { status: init?.status ?? 200, headers: { 'content-type': 'application/json' } }) };
   `,
-  'firebase-admin/firestore': `export { FieldValue } from ${JSON.stringify(fakeFirestore)};`,
+  'firebase-admin/firestore': `export { FieldValue, Timestamp } from ${JSON.stringify(fakeFirestore)};`,
   '@/lib/firebase-admin': `
     export const getFirebaseAdminFirestore = () => globalThis.__db;
     // Storage: an in-memory bucket (globalThis.__bucket.files: path → { bytes, contentType }).
@@ -55,6 +55,7 @@ const STUBS = {
   '@/lib/activity-logger-server': `
     export async function logServerActivity(entry) { (globalThis.__logs ??= []).push(entry); }
     export const requestProvenance = () => ({});
+    export const SYSTEM_LOG_ACTOR = { userId: 'system', userName: 'System' };
   `,
   '@/lib/access-control-server': `
     export class AccessDeniedError extends Error { constructor(message, status = 403) { super(message); this.status = status; this.name = 'AccessDeniedError'; } }
@@ -62,6 +63,7 @@ const STUBS = {
     // A test of a whole request says who is calling: globalThis.__authenticate(request) → context.
     export async function authenticateAccess(request) { if (globalThis.__authenticate) return globalThis.__authenticate(request); throw new Error('not used in tests'); }
     export const authenticateAccessViewingAs = authenticateAccess;
+    export function requireAnyAccess(context) { if (context?.refused) throw new AccessDeniedError('not allowed'); }
     export async function authenticateUserById(userId) { if (globalThis.__authenticateUser) return globalThis.__authenticateUser(userId); throw new AccessDeniedError("not registered"); }
   `,
 };

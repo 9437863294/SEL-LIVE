@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { BellRing, Bot, Building2, ChevronRight, GitBranch, History, KeyRound, Link2, Settings, ShieldCheck, SlidersHorizontal, Target, type LucideIcon } from 'lucide-react';
+import { BellRing, Bot, Building2, ChevronRight, GitBranch, History, KeyRound, Link2, Send, Settings, ShieldCheck, SlidersHorizontal, Target, type LucideIcon } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { PageAccessDenied } from '@/components/shared/module-shell';
 import { PageHeader, SectionHeader } from '@/components/shared/page-header';
@@ -17,11 +17,13 @@ import { RP_COLLECTIONS } from '@/lib/recurring-payments';
 import { financialYearOf } from '@/lib/recurring-payments-analytics';
 import { budgetDocId, readBudgetBook } from '@/lib/recurring-payments-budgets';
 import { permissionModules } from '@/lib/permissions';
+import { useBookings } from './masters/use-expense-booking';
 import { fieldOverrides } from './settings/field-overrides';
-import { approvalRulesState, automationState, controlsState, eApprovalState, notificationState, plural, workflowState } from './settings/settings-summary';
+import { approvalRulesState, automationState, controlsState, eApprovalState, expenseState, notificationState, plural, workflowState } from './settings/settings-summary';
 import { useApprovalRules } from './settings/use-organization-docs';
 import { fieldControlDocId, type RPFieldControlDoc } from './use-field-control';
-import { useRpSettings, useToday, useWorkflowSteps } from './use-rp-data';
+import { useGlobalScopes } from './use-global-scopes';
+import { useMasters, useRpSettings, useToday, useWorkflowSteps } from './use-rp-data';
 
 interface SettingsCard {
   icon: LucideIcon;
@@ -68,13 +70,20 @@ export default function RecurringPaymentsSettingsHub() {
   const budgeted = budgetDoc ? readBudgetBook(budgetDoc).years[year]?.lines.length ?? 0 : null;
   const stored = settingsLoading ? undefined : settings;
 
+  const masters = useMasters();
+  const { departments } = useGlobalScopes();
+  const active = useMemo(() => masters.rows.filter((master) => master.status === 'Active'), [masters.rows]);
+  const { problemsOf } = useBookings(active, stored?.expense ?? null, departments);
+  const incomplete = masters.loading || masters.error ? null : active.filter((master) => problemsOf(master.id).length > 0).length;
+
   const groups: Array<{ name: string; cards: SettingsCard[] }> = [
     {
       name: 'Rules',
       cards: [
         { icon: ShieldCheck, title: 'Approval rules', href: 'approval-rules', scope: 'View', about: 'Who approves a payment, by amount, category and project.', state: rules.loading || rules.error ? undefined : approvalRulesState(rules.rows) },
         { icon: GitBranch, title: 'Workflow', href: 'workflow', scope: 'View Workflow', about: 'The steps a payment goes through, who holds each, for how long, and what they may do.', state: workflowState(steps) },
-        { icon: Building2, title: 'Organisation controls', href: 'organization', scope: 'View', about: 'Checks on bills and payments, locking and reopening.', state: stored && controlsState(stored.controls) },
+        { icon: Send, title: 'Payment through Expenses', href: 'expenses', scope: 'View', about: 'When an approved bill becomes a request in Expenses, and the department and heads it is booked to.', state: stored && expenseState(stored.expense, incomplete) },
+        { icon: Building2, title: 'Organisation controls', href: 'organization', scope: 'View', about: 'Checks on bills, and whether finished payments may be reopened.', state: stored && controlsState(stored.controls) },
         { icon: Target, title: 'Budgets', href: 'budgets', scope: 'View', about: 'What each category may cost in a year, and when to warn.', state: budgeted === null ? undefined : budgeted ? `${plural(budgeted, 'category', 'categories')} in ${year}` : `None set for ${year}` },
       ],
     },

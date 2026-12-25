@@ -2,17 +2,18 @@
 
 /**
  * Automation Health: is the daily run happening, and has it done its job? When it last ran and runs
- * next, billing cycles with no payment, payments nobody is being asked to work on, and masters that
- * are not generating, each with the reason and the page that puts it right.
+ * next, billing cycles with no payment, payments nobody is being asked to work on, approved bills
+ * that have not gone to Expenses, and masters that are not generating, each with the reason and what
+ * puts it right.
  *
  * The checks follow the run's own rules (`reports/automation-checks.ts`), so what the next run will
  * settle by itself is shown as such and is not counted as a problem.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Bot, CalendarX2, PauseCircle, Settings2, UserRoundX } from 'lucide-react';
+import { Bot, CalendarX2, PauseCircle, Send, Settings2, UserRoundX, type LucideIcon } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { InfoTip } from '@/components/shared/info-tip';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -25,15 +26,17 @@ import type { RpReassignTarget } from '@/lib/recurring-payments-actions';
 import { formatDay, monthlyCommitment } from '@/lib/recurring-payments-analytics';
 import type { ExcelSheet } from '@/lib/report-excel';
 import { makeIsWorkingDay } from '@/lib/working-hours';
+import { useBillSteps, useMaySend } from './expenses/expense-data';
+import { SendToExpensesDialog } from './expenses/send-dialogs';
 import { ReassignDialog } from './payment-action-dialogs';
 import { ReportFrame } from './report-frame';
-import { failedIn, isScheduledRun, latestDueRun, missingCycles, runStartedAt, stuckPayments, type StuckPayment } from './reports/automation-checks';
+import { failedIn, isScheduledRun, latestDueRun, missingCycles, runStartedAt, stuckPayments, unsentBills, type StuckPayment } from './reports/automation-checks';
 import { Cut, NameLink, formatStamp, paymentHref, plural } from './reports/cells';
 import { countColumn, dayColumn, excelDay, excelStamp, moneyColumn, stampColumn, textColumn } from './reports/excel';
 import { usePaged } from './reports/paged';
 import { useAutomationLogs, useWorkingCalendar } from './reports/use-report-data';
 import { RP_PIN_END, RP_PIN_END_HEAD, RP_PIN_START, RP_PIN_START_HEAD, RpFindings, RpStatStrip, type RpFinding } from './rp-ui';
-import { useMasters, useObligations, useRpSettings, useWorkflowSteps } from './use-rp-data';
+import { useMasters, useObligations, useRpSettings } from './use-rp-data';
 
 const RUNS_SHOWN = 20;
 /** Shown in place of "nothing is wrong" when a read failed: an empty list proves nothing then. */
@@ -64,6 +67,53 @@ function ReasonCell({ text, needsAction }: { text: string; needsAction: boolean 
 
 const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
+/** Payments held up, each with the reason and what puts it right. */
+function HeldTable({ title, icon, info, rows, visible, pager, ownerOf, fix, empty }: {
+  title: string;
+  icon: LucideIcon;
+  info: string;
+  rows: StuckPayment[];
+  /** The page shown. */
+  visible: StuckPayment[];
+  pager: ReactNode;
+  ownerOf: (payment: PaymentObligation) => string;
+  fix: (row: StuckPayment) => ReactNode;
+  empty: string;
+}) {
+  const router = useRouter();
+  return (
+    <TableCard title={title} icon={icon} count={rows.length} noun="payment" descriptionAs="info" description={info} scroll="natural" footer={pager}>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className={RP_PIN_START_HEAD}>Payment</TableHead>
+            <TableHead>Vendor</TableHead>
+            <TableHead>Due</TableHead>
+            <TableHead>Owner</TableHead>
+            <TableHead className="text-right">Amount</TableHead>
+            <TableHead>Why</TableHead>
+            <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Fix</span></TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {visible.map((row) => (
+            <TableRow key={row.payment.id} className="cursor-pointer" onClick={() => router.push(paymentHref(row.payment.id))}>
+              <TableCell className={RP_PIN_START}><NameLink href={paymentHref(row.payment.id)} name={row.payment.title} className="max-w-[12rem]" /></TableCell>
+              <TableCell><Cut text={row.payment.vendorName} className="max-w-[8rem]" /></TableCell>
+              <TableCell className="whitespace-nowrap">{formatDay(row.payment.dueDate)}</TableCell>
+              <TableCell>{ownerOf(row.payment) ? <Cut text={ownerOf(row.payment)} className="max-w-[8rem]" /> : <StatusBadge tone="warning">No owner</StatusBadge>}</TableCell>
+              <TableCell className="whitespace-nowrap text-right">{currency(obligationAmountOf(row.payment))}</TableCell>
+              <ReasonCell text={row.why} needsAction={row.needsAction} />
+              <TableCell className={RP_PIN_END} onClick={stop}>{fix(row)}</TableCell>
+            </TableRow>
+          ))}
+          {!rows.length && <TableEmpty colSpan={7}>{empty}</TableEmpty>}
+        </TableBody>
+      </Table>
+    </TableCard>
+  );
+}
+
 export default function AutomationHealthReport() {
   const router = useRouter();
   const { users } = useAuth();
@@ -71,9 +121,11 @@ export default function AutomationHealthReport() {
   const obligations = useObligations();
   const masters = useMasters();
   const { settings, loading: settingsLoading } = useRpSettings();
-  const steps = useWorkflowSteps();
+  const { steps, loading: stepsLoading } = useBillSteps();
+  const maySend = useMaySend();
   const logs = useAutomationLogs();
   const calendar = useWorkingCalendar();
+  const [sending, setSending] = useState<PaymentObligation | null>(null);
   const [assigning, setAssigning] = useState<{ payment: PaymentObligation; target: RpReassignTarget } | null>(null);
   // Read again every minute, so "next run" does not go stale on a screen left open.
   const [now, setNow] = useState(() => new Date());
@@ -104,6 +156,8 @@ export default function AutomationHealthReport() {
   );
   // The stored records: the check has to tell a draft past its date from a payment that is overdue.
   const stuck = useMemo(() => stuckPayments(visibleObligations(obligations.all), steps, schedule), [obligations.all, steps, schedule]);
+  const { autoSend } = settings.expense;
+  const unsent = useMemo(() => unsentBills(visibleObligations(obligations.all), steps, autoSend), [obligations.all, steps, autoSend]);
   const idle = useMemo(
     () =>
       masters.rows
@@ -117,9 +171,11 @@ export default function AutomationHealthReport() {
 
   const cyclesToFix = cycles.filter((cycle) => cycle.needsAction);
   const stuckToFix = stuck.filter((row) => row.needsAction);
+  const unsentToFix = unsent.filter((row) => row.needsAction);
   const active = masters.rows.filter((master) => master.status === 'Active').length;
   const cyclePages = usePaged(cycles, 'cycles', 25);
   const stuckPages = usePaged(stuck, 'stuck', 25);
+  const unsentPages = usePaged(unsent, 'unsent', 25);
   const idlePages = usePaged(idle, 'idle', 25);
 
   const people = useMemo(() => new Map(users.map((user) => [user.id, user.name])), [users]);
@@ -137,17 +193,19 @@ export default function AutomationHealthReport() {
     ...(lastRun && failedIn(lastRun) > 0 ? [{ key: 'failed', tone: 'danger' as const, title: `The last run skipped ${plural(failedIn(lastRun), 'record')} that failed`, detail: lastRun.errorDetails?.split('\n')[0] || 'No reason was recorded' }] : []),
   ];
 
+  const heldSheet = (name: string, rows: StuckPayment[]): ExcelSheet => ({
+    name,
+    columns: [textColumn('Payment', 'title', 34), textColumn('Vendor', 'vendor', 26), dayColumn('Due', 'due'), textColumn('Owner', 'owner', 24), moneyColumn('Amount', 'amount'), textColumn('Why', 'why', 60), textColumn('Needs action', 'action', 14)],
+    rows: rows.map((row) => ({ title: row.payment.title, vendor: row.payment.vendorName, due: excelDay(row.payment.dueDate), owner: ownerOf(row.payment) || 'No owner', amount: obligationAmountOf(row.payment), why: row.why, action: row.needsAction ? 'Yes' : 'No' })),
+  });
   const sheets = (): ExcelSheet[] => [
     {
       name: 'Missing cycles',
       columns: [textColumn('Master', 'title', 34), textColumn('Vendor', 'vendor', 26), textColumn('Cycle', 'cycle', 24), dayColumn('Should be raised', 'raise', 16), dayColumn('Due', 'due'), moneyColumn('Amount', 'amount'), textColumn('Why', 'why', 60), textColumn('Needs action', 'action', 14)],
       rows: cycles.map((cycle) => ({ title: cycle.master.title, vendor: cycle.master.vendorName, cycle: cycle.cycleLabel, raise: excelDay(cycle.generationDate), due: excelDay(cycle.dueDate), amount: Number(cycle.master.amount || 0), why: cycle.why, action: cycle.needsAction ? 'Yes' : 'No' })),
     },
-    {
-      name: 'Payments not moving',
-      columns: [textColumn('Payment', 'title', 34), textColumn('Vendor', 'vendor', 26), dayColumn('Due', 'due'), textColumn('Owner', 'owner', 24), moneyColumn('Amount', 'amount'), textColumn('Why', 'why', 60), textColumn('Needs action', 'action', 14)],
-      rows: stuck.map((row) => ({ title: row.payment.title, vendor: row.payment.vendorName, due: excelDay(row.payment.dueDate), owner: ownerOf(row.payment) || 'No owner', amount: obligationAmountOf(row.payment), why: row.why, action: row.needsAction ? 'Yes' : 'No' })),
-    },
+    heldSheet('Payments not moving', stuck),
+    heldSheet('Bills not sent', unsent),
     {
       name: 'Masters not generating',
       columns: [textColumn('Master', 'title', 34), textColumn('Vendor', 'vendor', 26), textColumn('Category', 'category', 22), textColumn('Why', 'why', 26), textColumn('Frequency', 'frequency', 14), moneyColumn('Amount', 'amount'), moneyColumn('A month', 'monthly')],
@@ -168,6 +226,14 @@ export default function AutomationHealthReport() {
       <Link href={href} aria-label={`${label}: ${title}`}>{label}</Link>
     </Button>
   );
+  const sendButton = (row: StuckPayment) =>
+    maySend ? (
+      <Button type="button" size="sm" variant="outline" className="h-8 print:hidden" aria-label={`${row.fixLabel}: ${row.payment.title}`} onClick={() => setSending(row.payment)}>
+        {row.fixLabel}
+      </Button>
+    ) : (
+      fixLink(row.fixHref, 'Open', row.payment.title)
+    );
   const fixButton = (row: StuckPayment) =>
     row.fix !== 'link' && mayAssign ? (
       <Button type="button" size="sm" variant="outline" className="h-8 print:hidden" aria-label={`${row.fixLabel}: ${row.payment.title}`} onClick={() => setAssigning({ payment: row.payment, target: row.fix === 'owner' ? 'owner' : 'step' })}>
@@ -180,7 +246,7 @@ export default function AutomationHealthReport() {
   return (
     <ReportFrame
       id="automation-health"
-      loading={obligations.loading || masters.loading || settingsLoading || logs.loading || !calendar}
+      loading={obligations.loading || masters.loading || settingsLoading || logs.loading || stepsLoading || !calendar}
       error={failed}
       sheets={failed ? undefined : sheets}
       period={`As at ${formatStamp(now.getTime())}`}
@@ -202,7 +268,8 @@ export default function AutomationHealthReport() {
           { label: 'Next run', value: next ? `${formatDay(next.date).slice(0, 6)}, ${next.time}` : 'Not set', note: next ? next.weekday : schedule.enabled ? 'no run days' : 'switched off', accent: '#1baf7a', alert: !next, info: `By the schedule in Settings › Automation, in ${schedule.timezone} time.` },
           { label: 'Runs with failures', value: String(failedRuns.length), note: recent.length ? `of the last ${recent.length}` : 'no runs yet', accent: '#e11d48', alert: failedRuns.length > 0, info: 'Runs that could not process at least one master or payment. The rest of the run still went ahead.' },
           { label: 'Missing cycles', value: String(cyclesToFix.length), note: cycles.length > cyclesToFix.length ? `${cycles.length - cyclesToFix.length} more next run` : 'to raise', accent: '#eb6834', alert: cyclesToFix.length > 0, info: 'Billing cycles whose payment should exist by now and does not, and which the next run will not raise by itself.' },
-          { label: 'Payments not moving', value: String(stuckToFix.length), note: stuck.length > stuckToFix.length ? `${stuck.length - stuckToFix.length} more next run` : 'to fix', accent: '#7c3aed', alert: stuckToFix.length > 0, info: 'Open payments nobody is being asked to work on: no owner, no due date, nobody at the step, or a step that no longer exists.' },
+          { label: 'Payments not moving', value: String(stuckToFix.length), note: stuck.length > stuckToFix.length ? `${stuck.length - stuckToFix.length} more next run` : 'to fix', accent: '#7c3aed', alert: stuckToFix.length > 0, info: 'Open payments nobody is being asked to work on: no owner, no due date, or nobody at the step.' },
+          { label: 'Bills not sent', value: String(unsentToFix.length), note: unsent.length > unsentToFix.length ? `${unsent.length - unsentToFix.length} more go by themselves` : 'to Expenses', accent: '#0891b2', alert: unsentToFix.length > 0, info: 'Approved bills with no live request in Expenses that will not go there by themselves. Nothing is paid on them until they do.' },
           { label: 'Masters generating', value: String(active - idle.filter((row) => row.master.status === 'Active').length), note: `of ${plural(masters.rows.length, 'master')}`, accent: '#64748b' },
         ]}
       />
@@ -248,44 +315,29 @@ export default function AutomationHealthReport() {
         </Table>
       </TableCard>
 
-      <TableCard
+      <HeldTable
         title="Payments not moving"
         icon={UserRoundX}
-        count={stuck.length}
-        noun="payment"
-        descriptionAs="info"
-        description="Open payments that are in nobody’s queue: raised but never sent to a first step, or at a step with nobody on it. Drafts are left out, as they wait for whoever is writing them."
-        scroll="natural"
-        footer={stuckPages.pager}
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className={RP_PIN_START_HEAD}>Payment</TableHead>
-              <TableHead>Vendor</TableHead>
-              <TableHead>Due</TableHead>
-              <TableHead>Owner</TableHead>
-              <TableHead className="text-right">Amount</TableHead>
-              <TableHead>Why</TableHead>
-              <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Fix</span></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {stuckPages.visible.map((row) => (
-              <TableRow key={row.payment.id} className="cursor-pointer" onClick={() => router.push(paymentHref(row.payment.id))}>
-                <TableCell className={RP_PIN_START}><NameLink href={paymentHref(row.payment.id)} name={row.payment.title} className="max-w-[12rem]" /></TableCell>
-                <TableCell><Cut text={row.payment.vendorName} className="max-w-[8rem]" /></TableCell>
-                <TableCell className="whitespace-nowrap">{formatDay(row.payment.dueDate)}</TableCell>
-                <TableCell>{ownerOf(row.payment) ? <Cut text={ownerOf(row.payment)} className="max-w-[8rem]" /> : <StatusBadge tone="warning">No owner</StatusBadge>}</TableCell>
-                <TableCell className="whitespace-nowrap text-right">{currency(obligationAmountOf(row.payment))}</TableCell>
-                <ReasonCell text={row.why} needsAction={row.needsAction} />
-                <TableCell className={RP_PIN_END} onClick={stop}>{fixButton(row)}</TableCell>
-              </TableRow>
-            ))}
-            {!stuck.length && <TableEmpty colSpan={7}>{obligations.error ? NOT_CHECKED : 'Every open payment is with somebody.'}</TableEmpty>}
-          </TableBody>
-        </Table>
-      </TableCard>
+        info="Open payments that are in nobody’s queue: raised but never sent to a first step, or at a step with nobody on it. Drafts are left out, as they wait for whoever is writing them."
+        rows={stuck}
+        visible={stuckPages.visible}
+        pager={stuckPages.pager}
+        ownerOf={ownerOf}
+        fix={fixButton}
+        empty={obligations.error ? NOT_CHECKED : 'Every open payment is with somebody.'}
+      />
+
+      <HeldTable
+        title="Approved bills not sent"
+        icon={Send}
+        info="Bills whose own steps are done and that no live request in Expenses carries. The check runs every 15 minutes and sends what it can; the rest wait for what is written beside them."
+        rows={unsent}
+        visible={unsentPages.visible}
+        pager={unsentPages.pager}
+        ownerOf={ownerOf}
+        fix={sendButton}
+        empty={obligations.error ? NOT_CHECKED : 'Every approved bill is with Expenses.'}
+      />
 
       <TableCard
         title="Masters not generating"
@@ -371,6 +423,13 @@ export default function AutomationHealthReport() {
         </Table>
       </TableCard>
 
+      <SendToExpensesDialog
+        open={sending !== null}
+        onOpenChange={(open) => {
+          if (!open) setSending(null);
+        }}
+        payments={sending ? [sending] : []}
+      />
       <ReassignDialog
         open={assigning !== null}
         onOpenChange={(open) => {

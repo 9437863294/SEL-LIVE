@@ -23,14 +23,10 @@ const ACTIONS: Array<{ name: string; does: string }> = [
   { name: 'Submit Bill', does: 'Enters the bill and sends the payment on' },
   { name: 'Verify', does: 'Confirms the bill and sends the payment on' },
   { name: 'Approve', does: 'Approves and sends the payment on' },
-  { name: 'Record Payment', does: 'Enters the payment; goes on once paid in full' },
-  { name: 'Close', does: 'Finishes the payment' },
-  { name: 'Create Expense Request', does: 'Raises a request in Expenses and sends the payment on' },
   { name: 'Return for Correction', does: 'Sends it back one step' },
   { name: 'Reject', does: 'Ends the payment, unpaid' },
   { name: 'Dispute', does: 'Marks it disputed; it stays here' },
   { name: 'On Hold', does: 'Pauses it; it stays here' },
-  { name: 'Payment Failed', does: 'Marks the failure; it stays here' },
 ];
 
 /** The words a step's name is read for (`stepStatus`, `resolveAssignees`, the router). */
@@ -39,7 +35,7 @@ const NAME_WORDS: Array<[string, string]> = [
   ['verification', '“Under Verification”'],
   ['approval', '“Pending Approval”; the approval rules decide who holds it'],
   ['processing', '“Payment Processing”'],
-  ['receipt or closure', '“Paid”; skipped when the approval rule needs no accounts check'],
+  ['receipt or closure', '“Paid”, though nothing has been paid yet, so better left out'],
 ];
 
 export interface StepCardProps {

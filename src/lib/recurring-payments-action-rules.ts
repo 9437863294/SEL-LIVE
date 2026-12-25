@@ -9,13 +9,18 @@ import type {
 // Explicit extensions, as `recurring-payments-analytics.ts` uses: this module is unit-tested directly
 // under Node, whose ESM resolver will not guess them.
 import { isOpenObligation, obligationAmountOf, outstandingAmountOf } from './recurring-payments-obligation.ts';
-import { RECURRING_FORWARD_ACTIONS, resolveAssignees, resolveEntryAssignees, stepStatus } from './recurring-payments-workflow.ts';
+import { RECURRING_PAST_FORWARD_ACTIONS, resolveAssignees, resolveEntryAssignees, stepStatus } from './recurring-payments-workflow.ts';
+import { billSteps, canSendToExpenses, expensePlaceOf, isWithExpenses, type ExpensePlace } from './recurring-payments-expense.ts';
 import { daysBetween } from './recurring-payments-analytics.ts';
 
 /**
  * What may be done to a payment outside its workflow step, and exactly what each action changes:
- * hand it over, remind, approve in bulk, reopen, reverse a transaction. Pure, so every rule here has a
- * test; `recurring-payments-actions.ts` reads, writes and notifies around it.
+ * hand it over, remind, approve in bulk, reopen, cancel, reverse an old hand-recorded transaction.
+ * Pure, so every rule here has a test; `recurring-payments-actions.ts` reads, writes and notifies
+ * around it.
+ *
+ * Paying is not among them. Once its bill steps are done a payment belongs to Expenses, and nothing
+ * here may change it until that lets go of it (`expenseLockOf`).
  *
  * A `plan…` function returns the fields to write, or throws an Error whose message is the reason a
  * person reads. It is always run on the record as it is inside the Firestore transaction.
@@ -29,9 +34,11 @@ function refuse(reason: string): never {
 const round = (value: number) => Math.round(value * 100) / 100;
 const unique = (ids: Array<string | undefined>) => [...new Set(ids.filter(Boolean))] as string[];
 
-/** A Firestore timestamp, a `Date` or a plain `{ seconds }`, in milliseconds. 0 when there is none. */
+/** A Firestore timestamp, a `Date`, an ISO string or a plain `{ seconds }`, in milliseconds. 0 when there is none. */
 export function millisOf(value: unknown): number {
   if (value instanceof Date) return value.getTime();
+  // What the server writes on the Expenses link and on a voucher it takes back.
+  if (typeof value === 'string') return Date.parse(value) || 0;
   const data = value as { toMillis?: () => number; seconds?: number } | null | undefined;
   if (data?.toMillis) return data.toMillis();
   return data?.seconds ? data.seconds * 1000 : 0;
@@ -57,7 +64,11 @@ export interface TransactionReversal {
   reversedReference?: string;
 }
 
-export type RpTransaction = PaymentTransaction & TransactionReversal;
+/** `source` is `Bank Balance` on a payment that came back from Expenses, and absent on one recorded here by hand. */
+export type RpTransaction = PaymentTransaction & TransactionReversal & { source?: string };
+
+/** Paid through Expenses: kept by the server, and changed only where it was paid. */
+export const isFromBank = (transaction: object): boolean => (transaction as RpTransaction).source === 'Bank Balance';
 
 export const isReversed = (transaction: object): boolean => (transaction as TransactionReversal).reversed === true;
 
@@ -101,12 +112,48 @@ export function currentHandoverOf(payment: Pick<PaymentObligation, 'currentStepI
 
 const ENDED: PaymentStatus[] = ['Closed', 'Cancelled', 'Waived', 'Rejected'];
 
+/** " as request S/PRJ/0007", or nothing where the number is not known. */
+const asRequest = (payment: Pick<PaymentObligation, 'expense'>) => (payment.expense?.requestNo ? ` as request ${payment.expense.requestNo}` : '');
+
 /**
- * Nobody has anything left to do on it. Not the same as "nothing owed": a paid payment waiting at
- * Receipt & Closure still has a holder, who can be reminded or replaced.
+ * Why nothing about a payment may be changed here, or `null`: a request for it is live in Expenses,
+ * and a change on one side only would leave the two saying different things about the same money.
  */
-export function isEnded(payment: Pick<PaymentObligation, 'status' | 'currentStepId'>): boolean {
-  return ENDED.includes(payment.status) || (!payment.currentStepId && !isOpenObligation(payment));
+export function expenseLockOf(payment: Pick<PaymentObligation, 'expense' | 'status'>): string | null {
+  if (!isWithExpenses(payment)) return null;
+  if (isOpenObligation(payment)) return `With Expenses${asRequest(payment)}. Cancel it in Daily Requisition first.`;
+  return `Paid through Expenses${asRequest(payment)}. If that was wrong, correct it in ${payment.expense?.manualPaid ? 'Daily Requisition' : 'Bank Balance'}.`;
+}
+
+/**
+ * `expensePlaceOf`, for a payment that may have been taken up again. A request cancelled in Daily
+ * Requisition is where the payment stands only until somebody acts on it: reopened to a bill step, or
+ * approved a second time, it is there again.
+ */
+export function paymentPlaceOf(payment: PaymentObligation, workflow: readonly RecurringWorkflowStep[]): ExpensePlace {
+  const place = expensePlaceOf(payment, workflow);
+  if (place !== 'cancelled' || payment.status === 'Payment Failed') return place;
+  return canSendToExpenses(payment, workflow) ? 'to-send' : 'bill';
+}
+
+/**
+ * Whether the bill's own figures may be corrected after its approval: only once Daily Requisition has
+ * cancelled the request, so that it can be sent again right. What is corrected goes on the same request
+ * and through every check there a second time.
+ */
+export function isBillCorrectable(payment: Pick<PaymentObligation, 'status' | 'deleted' | 'currentStepId' | 'expense'>): boolean {
+  return payment.deleted !== true && payment.expense?.state === 'cancelled' && payment.status === 'Payment Failed' && !payment.currentStepId;
+}
+
+/**
+ * Nobody has anything left to do on it. Not the same as "nothing owed": a payment settled in full and
+ * then reopened keeps reading Paid while somebody works its bill again. With `workflow`, one left at a
+ * closing step that no longer exists has ended too.
+ */
+export function isEnded(payment: Pick<PaymentObligation, 'status' | 'currentStepId'>, workflow?: readonly RecurringWorkflowStep[]): boolean {
+  if (ENDED.includes(payment.status)) return true;
+  if (isOpenObligation(payment)) return false;
+  return !payment.currentStepId || Boolean(workflow && !billSteps(workflow).some((step) => step.id === payment.currentStepId));
 }
 
 export const isApprovalStep = (step: Pick<RecurringWorkflowStep, 'name'>) => step.name.toLowerCase().includes('approval');
@@ -153,13 +200,17 @@ export function planReassignment(
 ): ReassignmentPlan {
   const { target, to, actorId } = input;
   if (payment.deleted) refuse('This payment was deleted.');
-  if (isEnded(payment)) refuse(`This payment is ${payment.status.toLowerCase()}, so nobody holds it.`);
+  const locked = expenseLockOf(payment);
+  if (locked) refuse(locked);
+  if (isEnded(payment, workflow)) refuse(`This payment is ${payment.status.toLowerCase()}, so nobody holds it.`);
   const step = currentStepOf(payment, workflow);
   const holders = payment.assignees || [];
 
   if (target === 'step') {
-    if (!payment.currentStepId) refuse('It has not entered its workflow yet. Change its owner instead.');
-    if (!step) return refuse('Its workflow step no longer exists. An administrator has to correct the workflow.');
+    if (!payment.currentStepId) {
+      refuse(payment.workflowStatus === 'Completed' ? 'Its bill steps are done, so there is no step to hand over. Change its owner instead.' : 'It has not entered its workflow yet. Change its owner instead.');
+    }
+    if (!step) return refuse('Its step is no longer in the workflow. Send it to Expenses, or change its owner.');
     if (holders.length === 1 && holders[0] === to.id) refuse(`${to.name} already holds it.`);
     if (isApprovalStep(step)) {
       const conflict = approvalConflictOf(payment, to.id);
@@ -231,9 +282,11 @@ export function reminderRecipients(payment: PaymentObligation): string[] {
 }
 
 /** Why a reminder cannot go out, or `null`. `lastReminder` is the latest one known, in milliseconds. */
-export function reminderBlock(payment: PaymentObligation, actorId: string, lastReminder: number, now: number): string | null {
+export function reminderBlock(payment: PaymentObligation, actorId: string, lastReminder: number, now: number, workflow?: readonly RecurringWorkflowStep[]): string | null {
   if (payment.deleted) return 'This payment was deleted.';
-  if (isEnded(payment)) return `This payment is ${payment.status.toLowerCase()}, so there is nothing to remind about.`;
+  // Whoever has it now is in another module, where it is followed.
+  if (isWithExpenses(payment) && isOpenObligation(payment)) return `With Expenses${asRequest(payment)}. Nobody here holds it; follow it in Daily Requisition.`;
+  if (isEnded(payment, workflow)) return `This payment is ${payment.status.toLowerCase()}, so there is nothing to remind about.`;
   const recipients = reminderRecipients(payment);
   if (!recipients.length) return 'Nobody holds this payment. Reassign it first.';
   if (recipients.every((id) => id === actorId)) return 'It is waiting for you.';
@@ -284,23 +337,32 @@ export function bulkApprovalBlock(
 
 /* ── reopen ─────────────────────────────────────────────────────────────────────────────────── */
 
-/**
- * Whether a payment's workflow is over and can be started again: closed, cancelled, rejected or
- * waived, or finished with money still owed (a transaction reversed after the last step).
- */
-export function isReopenable(payment: Pick<PaymentObligation, 'status' | 'currentStepId' | 'workflowStatus' | 'deleted'>): boolean {
-  if (payment.deleted) return false;
-  return ENDED.includes(payment.status) || (!payment.currentStepId && ['Completed', 'Rejected'].includes(payment.workflowStatus || ''));
+/** Why a payment cannot be put back to a bill step, or `null`: it is still in its workflow, or Expenses has it. */
+export function reopenBlock(payment: Pick<PaymentObligation, 'status' | 'currentStepId' | 'workflowStatus' | 'deleted' | 'expense'>): string | null {
+  if (payment.deleted) return 'This payment was deleted.';
+  const locked = expenseLockOf(payment);
+  if (locked) return locked;
+  const isOver = ENDED.includes(payment.status) || (!payment.currentStepId && ['Completed', 'Rejected'].includes(payment.workflowStatus || ''));
+  return isOver ? null : 'This payment is still in its workflow.';
 }
 
+/**
+ * Whether a payment's workflow is over and can be started again: closed, cancelled, rejected or
+ * waived, approved but not with Expenses, or cancelled by Daily Requisition.
+ */
+export const isReopenable = (payment: Parameters<typeof reopenBlock>[0]): boolean => reopenBlock(payment) === null;
+
+/** Back to a step about the bill. Money already paid stays counted; only what is left is sent again. */
 export function planReopen(payment: PaymentObligation, workflow: RecurringWorkflowStep[], stepId: string) {
-  if (!isReopenable(payment)) refuse(payment.deleted ? 'This payment was deleted.' : 'This payment is still in its workflow.');
-  const index = workflow.findIndex((item) => item.id === stepId);
-  const step = workflow[index];
+  const blocked = reopenBlock(payment);
+  if (blocked) refuse(blocked);
+  const steps = billSteps(workflow);
+  const index = steps.findIndex((item) => item.id === stepId);
+  const step = steps[index];
   if (!step) return refuse('That workflow step no longer exists.');
   // Back at or before an approval, the decisions given earlier no longer stand: they were given to
   // figures that may now change. Later than that, they do.
-  const lastApproval = workflow.reduce((last, item, at) => (isApprovalStep(item) ? at : last), -1);
+  const lastApproval = steps.reduce((last, item, at) => (isApprovalStep(item) ? at : last), -1);
   const approval =
     index <= lastApproval
       ? { currentApprovalLevel: payment.approvalLevels?.length ? 1 : Number(payment.currentApprovalLevel || 0), approvalCompletedBy: [] as string[] }
@@ -309,25 +371,46 @@ export function planReopen(payment: PaymentObligation, workflow: RecurringWorkfl
   const assignees = index === 0 ? resolveEntryAssignees(step, routed) : resolveAssignees(step, routed);
   if (!assignees.length) refuse(`Nobody is set to work ${step.name} for this payment. Set the step's people first, or choose another step.`);
 
-  const settled = Number(payment.settledAmount || payment.paidAmount || 0);
-  const owes = outstandingAmountOf(payment) > CENT;
+  const isSettled = Number(payment.settledAmount || payment.paidAmount || 0) > CENT && outstandingAmountOf(payment) <= CENT;
   const natural = stepStatus(step);
-  if (owes && natural === 'Paid') refuse(`An amount is still outstanding, so it cannot wait at ${step.name}. Choose an earlier step.`);
   // A payment already settled in full keeps reading Paid while it is worked again. The step's own
-  // status ("Awaiting Bill") would make it open, and so Overdue, with nothing owed on it.
-  const status: PaymentStatus = settled > CENT && !owes ? 'Paid' : settled > CENT && natural === 'Payment Processing' ? 'Partially Paid' : natural;
+  // status ("Awaiting Bill") would make it open, and so Overdue, with nothing owed on it. The other
+  // way round, a bill step whose name happens to say "receipt" must not make an unpaid bill read Paid.
+  const status: PaymentStatus = isSettled ? 'Paid' : natural === 'Paid' ? 'Generated' : natural;
   return { step, patch: { ...approval, status, workflowStatus: 'In Progress' as const, stage: step.name, currentStepId: step.id, assignees } };
 }
 
-/* ── reverse a transaction ──────────────────────────────────────────────────────────────────── */
+/* ── cancel and delete ──────────────────────────────────────────────────────────────────────── */
+
+/** Why a payment cannot be cancelled here, or `null`. */
+export function cancelBlock(payment: Pick<PaymentObligation, 'status' | 'deleted' | 'expense'>): string | null {
+  if (payment.deleted) return 'This payment was deleted.';
+  return expenseLockOf(payment) ?? (ENDED.includes(payment.status) ? `This payment is already ${payment.status.toLowerCase()}.` : null);
+}
+
+/**
+ * Why a payment cannot be deleted, or `null`. Refused once money is on it: hiding the record would
+ * pull that money out of the paid totals.
+ */
+export function deleteBlock(payment: Pick<PaymentObligation, 'status' | 'deleted' | 'expense' | 'paidAmount' | 'settledAmount'>): string | null {
+  if (payment.deleted) return 'This payment was already deleted.';
+  const locked = expenseLockOf(payment);
+  if (locked) return locked;
+  return Number(payment.settledAmount || payment.paidAmount || 0) > 0 ? 'Money is recorded on it, and deleting it would take that out of the paid totals.' : null;
+}
+
+/* ── reverse a hand-recorded transaction ────────────────────────────────────────────────────── */
 
 /** Statuses that say money was recorded, and so stop being true when it is taken back out. */
 const PAID_STATUSES: PaymentStatus[] = ['Paid', 'Partially Paid', 'Paid Receipt Pending'];
 
-/** Why this payment's transactions cannot be reversed, or `null`. */
-export function reversalBlock(payment: Pick<PaymentObligation, 'status' | 'deleted'>, controls: Pick<RecurringPaymentSettings['controls'], 'lockClosedPayments'>): string | null {
+/** Why this payment's hand-recorded transactions cannot be reversed, or `null`. */
+export function reversalBlock(payment: Pick<PaymentObligation, 'status' | 'deleted' | 'expense'>, controls: Pick<RecurringPaymentSettings['controls'], 'lockClosedPayments'>): string | null {
   if (payment.deleted) return 'This payment was deleted.';
-  if (payment.status === 'Closed') return 'This payment is closed. Reopen it at the step that records payments, then reverse the transaction.';
+  // The request was raised for what these left to pay, and the link remembers their total: taken out
+  // now, they would still be counted the next time the request is read back.
+  if (payment.expense?.requestNo) return `Request ${payment.expense.requestNo} was raised for what was left after this payment, so it can no longer be reversed.`;
+  if (payment.status === 'Closed') return 'This payment is closed. Reopen it first, then reverse the transaction.';
   if (controls.lockClosedPayments && ['Cancelled', 'Waived'].includes(payment.status)) return `This payment is ${payment.status.toLowerCase()} and its transactions are locked.`;
   return null;
 }
@@ -336,10 +419,14 @@ export function reversalBlock(payment: Pick<PaymentObligation, 'status' | 'delet
  * Takes a transaction's money back out of the payment's totals. `others` are the payment's remaining
  * transactions (reversed ones are ignored): the latest of them supplies the payment date and reference.
  *
+ * Only for money recorded here by hand, before payments moved to Expenses. What Bank Balance paid is
+ * reversed there, and comes back by itself.
+ *
  * `tdsAmount` on the obligation is the bill's own TDS, entered with a manual bill and never added to
  * by a recorded payment, so it is left alone; the transaction's TDS goes out through `settledAmount`.
  */
 export function planReversal(payment: PaymentObligation, transaction: RpTransaction, others: RpTransaction[], workflow: RecurringWorkflowStep[]) {
+  if (isFromBank(transaction)) refuse('This was paid through Expenses. Reverse its voucher in Bank Balance.');
   if (isReversed(transaction)) refuse('This transaction was already reversed.');
   const settledBefore = Number(payment.settledAmount || payment.paidAmount || 0);
   const settledAmount = Math.max(0, round(settledBefore - settledByTransaction(transaction)));
@@ -359,24 +446,25 @@ export function planReversal(payment: PaymentObligation, transaction: RpTransact
       item.reference === transaction.receiptUrl ? { ...item, action: 'Transaction reversed', category: 'Receipt of a reversed transaction' } : item,
     );
   }
-  let movedTo: RecurringWorkflowStep | undefined;
+  let isToSend = false;
   if (outstandingAmount > CENT && PAID_STATUSES.includes(payment.status)) {
-    // Past the step that records payments, nobody could enter the money again: Receipt & Closure
-    // refuses to close while an amount is owed. So it goes back to that step.
-    const at = workflow.findIndex((step) => step.id === payment.currentStepId);
-    const recordAt = workflow.findIndex((step) => step.actions.includes('Record Payment'));
-    let step = workflow[at] as RecurringWorkflowStep | undefined;
-    if (recordAt >= 0 && at > recordAt) {
-      const assignees = resolveAssignees(workflow[recordAt], payment);
-      if (assignees.length) {
-        step = movedTo = workflow[recordAt];
-        Object.assign(patch, { currentStepId: step.id, stage: step.name, assignees, workflowStatus: 'In Progress' as const });
-      }
+    const step = billSteps(workflow).find((item) => item.id === payment.currentStepId);
+    if (step) {
+      // Reopened to a bill step: it carries on from there, and is sent once its steps are done.
+      const natural = stepStatus(step);
+      patch.status = natural === 'Paid' ? 'Generated' : natural;
+    } else {
+      // Its bill steps are behind it and no step here pays, so what is owed again goes to Expenses.
+      // Not "Approved", which automation sends unasked: the money may well have been paid and only
+      // written down wrongly, so a person decides.
+      isToSend = true;
+      Object.assign(patch, {
+        status: settledAmount > CENT ? 'Partially Paid' : 'Payment Processing',
+        workflowStatus: 'Completed', currentStepId: null, assignees: [], stage: 'Ready to send to Expenses',
+      } satisfies Partial<PaymentObligation>);
     }
-    const natural = step ? stepStatus(step) : 'Approved';
-    patch.status = settledAmount > CENT ? 'Partially Paid' : natural === 'Paid' || natural === 'Generated' ? 'Payment Processing' : natural;
   }
-  return { patch, movedTo };
+  return { patch, isToSend };
 }
 
 /* ── the workflow, step by step ─────────────────────────────────────────────────────────────── */
@@ -408,12 +496,14 @@ const PARKING_ACTIONS = ['On Hold', 'Dispute', 'Payment Failed'];
  */
 export function workflowProgress(payment: PaymentObligation, workflow: RecurringWorkflowStep[], now: number): ProgressStep[] {
   const history = [...(payment.workflowHistory || [])].sort((a, b) => millisOf(a.timestamp) - millisOf(b.timestamp));
-  const completions = (stepId: string) => history.filter((entry) => entry.stepId === stepId && RECURRING_FORWARD_ACTIONS.includes(entry.action));
+  const completions = (stepId: string) => history.filter((entry) => entry.stepId === stepId && RECURRING_PAST_FORWARD_ACTIONS.includes(entry.action));
   const lastOf = (entries: RecurringWorkflowHistoryEntry[]) => entries[entries.length - 1];
   const currentAt = workflow.findIndex((step) => step.id === payment.currentStepId);
   const rejection = payment.status === 'Rejected' ? lastOf(history.filter((entry) => entry.action === 'Reject')) : undefined;
   const stoppedAt = rejection ? workflow.findIndex((step) => step.id === rejection.stepId) : -1;
-  const finished = payment.status === 'Closed' || (payment.workflowStatus === 'Completed' && payment.status !== 'Cancelled');
+  // Left at a step that paid or closed by hand: every step about the bill is behind it.
+  const isPastBill = Boolean(payment.currentStepId) && currentAt < 0 && stoppedAt < 0;
+  const finished = isPastBill || payment.status === 'Closed' || (payment.workflowStatus === 'Completed' && payment.status !== 'Cancelled');
 
   let enteredAt = millisOf(payment.workflowStartedAt) || millisOf(payment.createdAt);
   return workflow.map((step, index): ProgressStep => {
@@ -446,6 +536,57 @@ export function workflowProgress(payment: PaymentObligation, workflow: Recurring
     enteredAt = Math.max(enteredAt, at);
     return { ...base, state: 'done', by: unique(signed.map((entry) => entry.userName).reverse()), at: at || undefined, tookMs };
   });
+}
+
+/** After the bill's own steps: Expenses, Daily Requisition, Paid. */
+export interface JourneyStop {
+  id: 'expenses' | 'requisition' | 'paid';
+  name: string;
+  state: ProgressStep['state'];
+  /** Where it stands there, in words. */
+  label: string;
+  /** When it got there, in milliseconds. */
+  since?: number;
+  /** `YYYY-MM-DD` it was paid. A day only: the bank gives no time. */
+  day?: string;
+}
+
+/**
+ * What happens to a payment after its bill steps, read from its link to Expenses. One paid by hand
+ * before payments moved there never had a request, so for it only the last stop is shown.
+ */
+export function expenseJourney(payment: PaymentObligation, workflow: readonly RecurringWorkflowStep[]): JourneyStop[] {
+  const place = paymentPlaceOf(payment, workflow);
+  const link = payment.expense;
+  const since = millisOf(link?.stageSince) || undefined;
+  const raised = millisOf(link?.raisedAt) || undefined;
+  const stop = (id: JourneyStop['id'], name: string, state: JourneyStop['state'], label: string, at?: number): JourneyStop => ({ id, name, state, label, since: at });
+  const requestLabel = link?.linkedByHand ? 'Request linked' : 'Request raised';
+  const isLinked = Boolean(link?.requestNo) && link?.state !== 'to-send';
+
+  if (place === 'paid') {
+    const day = link?.paidOn || payment.paymentDate || undefined;
+    if (!isLinked) return [{ ...stop('paid', 'Paid', 'done', 'Recorded by hand'), day }];
+    return [
+      stop('expenses', 'Expenses', 'done', requestLabel, raised),
+      stop('requisition', 'Daily Requisition', 'done', link?.manualPaid ? 'Marked paid by hand' : 'Sent for payment'),
+      { ...stop('paid', 'Paid', 'done', link?.label || 'Paid'), day },
+    ];
+  }
+  const waiting = [stop('requisition', 'Daily Requisition', 'waiting', 'Not started'), stop('paid', 'Paid', 'waiting', 'Not paid yet')];
+  if (place === 'to-send') return [stop('expenses', 'Expenses', 'current', link?.problem ? 'Not sent yet' : 'Waiting to be sent'), ...waiting];
+  if (place === 'expenses') return [stop('expenses', 'Expenses', 'current', 'Not received yet', raised), ...waiting];
+  // Ended here after that: the line still says how far it had got.
+  if (place === 'cancelled' || (place === 'closed' && link?.state === 'cancelled')) {
+    // No reception number: the request itself is gone, and Daily Requisition never had it.
+    return link?.receptionNo
+      ? [stop('expenses', 'Expenses', 'done', requestLabel, raised), stop('requisition', 'Daily Requisition', 'stopped', 'Cancelled', since), waiting[1]]
+      : [stop('expenses', 'Expenses', 'stopped', link?.label || 'Request not found', since), ...waiting];
+  }
+  if (place === 'requisition' || place === 'awaiting-payment' || place === 'part-paid') {
+    return [stop('expenses', 'Expenses', 'done', requestLabel, raised), stop('requisition', 'Daily Requisition', 'current', link?.label || 'Received', since), place === 'part-paid' ? stop('paid', 'Paid', 'waiting', 'Part paid') : waiting[1]];
+  }
+  return [stop('expenses', 'Expenses', 'waiting', 'Not started'), ...waiting];
 }
 
 /** "40 min", "6 h", "3 days" — calendar time. */

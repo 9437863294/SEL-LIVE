@@ -4,23 +4,18 @@
  * dialog beside it only collects the answers and shows the outcome.
  */
 
-import { arrayUnion, collection, doc, getDoc, getDocs, query, runTransaction, setDoc, Timestamp, where } from 'firebase/firestore';
+import { arrayUnion, collection, doc, getDocs, query, runTransaction, setDoc, Timestamp, where } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
-import { createExpenseRequest } from '@/ai';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { db } from '@/lib/firebase';
 import { storage } from '@/lib/firebase-storage';
 import { dispatchNotification } from '@/lib/notifications';
 import {
   billingPeriodAdjustmentError,
-  currency,
   obligationAmountOf,
-  outstandingAmountOf,
-  recurringDateOnly,
   RECURRING_FORWARD_ACTIONS,
   routeRecurringWorkflow,
   RP_COLLECTIONS,
-  type PaymentMode,
   type PaymentObligation,
   type RecurringPaymentSettings,
   type RecurringWorkflowHistoryEntry,
@@ -28,20 +23,20 @@ import {
 } from '@/lib/recurring-payments';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { syncRecurringPaymentApprovalInBackground } from '@/lib/recurring-payments-e-approval-service';
+import { handOffToExpenses, type SendOutcome } from '@/lib/recurring-payments-expense-client';
 import type { Holiday, User, WorkingHours } from '@/lib/types';
 import { addBusinessHours } from '@/lib/working-hours';
 import { fetchBillCheck } from '../bill-check-client';
-import { paymentModeFieldRequired, validateFieldControlRequirements, type RPFieldSetting } from '../use-field-control';
-import { toDate } from './stage-format';
+import type { RPFieldSetting } from '../use-field-control';
 
 export type FieldReader = (key: string) => RPFieldSetting;
 
 /** Actions that need a reason written down. */
-export const COMMENT_REQUIRED = ['Return for Correction', 'Reject', 'Dispute', 'On Hold', 'Payment Failed'];
+export const COMMENT_REQUIRED = ['Return for Correction', 'Reject', 'Dispute', 'On Hold'];
 /** Actions a step that asks for a document lets through without one: they do not complete the step. */
-export const UPLOAD_EXEMPT = ['Reject', 'On Hold', 'Dispute', 'Payment Failed', 'Return for Correction'];
+export const UPLOAD_EXEMPT = ['Reject', 'On Hold', 'Dispute', 'Return for Correction'];
 /** Drawn as destructive buttons. */
-export const DESTRUCTIVE_ACTIONS = ['Reject', 'Payment Failed'];
+export const DESTRUCTIVE_ACTIONS = ['Reject'];
 
 export const VERIFICATION_CHECK_KEYS = Array.from({ length: 8 }, (_, index) => `check${index + 1}`);
 
@@ -117,58 +112,30 @@ export interface StepActionContext {
   payments: PaymentObligation[];
   /** Reads the whole register. Anyone else has the server compare the bill for them. */
   moduleWide: boolean;
-  recordPaymentField: FieldReader;
-  expenseField: FieldReader;
+  submitBillField: FieldReader;
   checklist: Array<{ label: string; required: boolean }>;
 }
 
 type StepForm = ReturnType<typeof readStepForm>;
 
-export function readStepForm(form: FormData, action: string, payment: PaymentObligation) {
+export function readStepForm(form: FormData, payment: PaymentObligation) {
   const text = (key: string, fallback = '') => String(form.get(key) || fallback).trim();
-  const number = (key: string) => Number(form.get(key) || 0);
-  const paymentAmount = number('paymentAmount');
-  const tdsAmount = number('tdsAmount');
-  const deductionAmount = number('deductionAmount');
-  const adjustmentAmount = number('adjustmentAmount');
-  const appliedAmount = paymentAmount + tdsAmount + deductionAmount + adjustmentAmount;
-  const currentOutstanding = outstandingAmountOf(payment);
   return {
     comment: text('comment'),
     billAmount: Number(form.get('billAmount') || payment.billAmount || payment.expectedAmount),
     billNumber: text('billNumber', payment.billNumber),
     billReceivedDate: text('billReceivedDate', payment.billReceivedDate),
+    // Undefined when Field Control hides the field, which then keeps what the payment holds; one
+    // shown and left empty is cleared. GST left empty is "not recorded" (null), which is not 0.
+    billDate: form.has('billDate') ? text('billDate') : undefined,
+    taxAmount: form.has('taxAmount') ? (text('taxAmount') ? Number(text('taxAmount')) : null) : undefined,
     // The bill on hand can cover a slightly different period than the one generated — a meter read a
     // few days late, a cycle the vendor shifted. A field hidden in Field Control isn't submitted, so
     // it falls back to the period as it stands, i.e. no change.
     period: { start: text('billingPeriodStart', payment.billingPeriodStart), end: text('billingPeriodEnd', payment.billingPeriodEnd) },
     checked: form.getAll('verificationChecklist').map(String),
-    paymentAmount,
-    tdsAmount,
-    gstAmount: number('gstAmount'),
-    deductionAmount,
-    adjustmentAmount,
-    appliedAmount,
-    currentOutstanding,
-    // A bill returned from Receipt & Closure arrives here already settled in full. There is nothing
-    // left to pay, so the step is completed with a zero amount — otherwise every check refused it
-    // and the payment could only sit at this step.
-    confirmingSettled: action === 'Record Payment' && currentOutstanding <= 0.01 && appliedAmount === 0,
-    transactionReference: text('transactionReference'),
-    paymentMode: text('mode', 'NEFT') as PaymentMode,
-    paymentDate: text('paymentDate'),
-    bankAccount: text('bankAccount'),
-    chequeNumber: text('chequeNumber'),
-    receiptFile: form.get('receiptFile'),
     documentFile: form.get('documentFile'),
     documentReference: text('documentReference'),
-    expenseDepartmentId: text('expenseDepartmentId'),
-    expenseAmount: number('expenseAmount'),
-    expensePartyName: text('expensePartyName', payment.vendorName),
-    expenseHeadOfAccount: text('expenseHeadOfAccount'),
-    expenseSubHeadOfAccount: text('expenseSubHeadOfAccount'),
-    expenseDescription: text('expenseDescription', payment.description || payment.title),
-    entries: Object.fromEntries(form.entries()) as Record<string, unknown>,
   };
 }
 
@@ -182,11 +149,18 @@ export interface StepProblem {
 
 /** Why the action cannot be taken as the form stands, or null. */
 export function stepActionProblem(context: StepActionContext, values: StepForm): StepProblem | null {
-  const { action, payment, settings, recordPaymentField, expenseField, checklist } = context;
+  const { action, payment, settings, submitBillField, checklist } = context;
   if (COMMENT_REQUIRED.includes(action) && !values.comment) return { title: 'A reason is required for this action' };
 
   if (action === 'Submit Bill') {
     if (values.billAmount <= 0 || !values.billNumber || !values.billReceivedDate) return { title: 'Bill number, received date and final amount are required' };
+    for (const [key, value] of [['billDate', values.billDate], ['taxAmount', values.taxAmount]] as const) {
+      const setting = submitBillField(key);
+      if (setting.visible && setting.required && (value === '' || value == null)) return { title: `${setting.label} is required` };
+    }
+    if (values.taxAmount != null && (values.taxAmount < 0 || values.taxAmount >= values.billAmount)) {
+      return { title: 'GST must be less than the bill amount', description: 'Enter the GST that is already inside the final bill amount.' };
+    }
     if (periodChanged(values, payment)) {
       const problem = billingPeriodAdjustmentError(generatedPeriodOf(payment), values.period, settings.controls.billingPeriodAdjustmentDays);
       if (problem) return { title: 'Billing period not accepted', description: problem };
@@ -197,44 +171,8 @@ export function stepActionProblem(context: StepActionContext, values: StepForm):
     return { title: 'Complete the checklist', description: 'Every required check must be ticked before the bill can move on.' };
   }
 
-  if (action === 'Record Payment') {
-    if (values.paymentAmount <= 0 && !values.confirmingSettled) return { title: 'Paid amount is required' };
-    // Each follows its Field Control setting (Recurring Payments › Settings › Field Control), applied
-    // to the chosen mode — see `paymentModeFieldRequired`. A cash payment has no UTR to record, so
-    // the transaction reference is never required of it.
-    const missing = (key: 'bankAccount' | 'chequeNumber' | 'transactionReference', value: string) =>
-      !values.confirmingSettled && !value && paymentModeFieldRequired(key, values.paymentMode, recordPaymentField(key), settings.controls.requireTransactionReference);
-    if (missing('transactionReference', values.transactionReference)) return { title: `${recordPaymentField('transactionReference').label} is required` };
-    if (missing('chequeNumber', values.chequeNumber)) return { title: `${recordPaymentField('chequeNumber').label} is required for cheque payments` };
-    if (missing('bankAccount', values.bankAccount)) return { title: `${recordPaymentField('bankAccount').label} is required for electronic payments` };
-    // `recurringDateOnly`, not `toISOString()`: the approval is compared with a date input's value,
-    // which is a local calendar date. In UTC an approval recorded before 05:30 IST read as the
-    // previous day, and the guard let a backdated payment through.
-    const approvedAt = toDate([...(payment.workflowHistory || [])].reverse().find((item) => item.action === 'Approve')?.timestamp);
-    if (values.paymentDate && approvedAt && values.paymentDate < recurringDateOnly(approvedAt)) return { title: 'Payment date cannot be before the approval date' };
-    if (values.appliedAmount > values.currentOutstanding + 0.01) return { title: 'Settlement exceeds the outstanding amount', description: `Maximum settlement is ${currency(values.currentOutstanding)}.` };
-  }
-
-  if (action === 'Close' && values.currentOutstanding > 0.01) return { title: 'Payment cannot be closed while an amount is outstanding' };
   if (action === 'Approve' && settings.controls.requireBillBeforeApproval && !payment.billAmount) return { title: 'A submitted bill is required before approval' };
   if (['Verify', 'Approve'].includes(action) && payment.varianceWarning && !values.comment) return { title: 'A comment on the variance is required' };
-
-  if (action === 'Create Expense Request') {
-    if (!values.expenseDepartmentId) return { title: 'Select a department for the expense request' };
-    if (values.expenseAmount <= 0) return { title: 'Expense amount is required' };
-    if (!values.expenseHeadOfAccount || !values.expenseSubHeadOfAccount) return { title: 'Select a head and sub-head of account' };
-  }
-
-  if (action === 'Record Payment' && !values.confirmingSettled) {
-    const { paymentAmount, tdsAmount, gstAmount, deductionAmount, adjustmentAmount } = values;
-    const label = validateFieldControlRequirements('recordPayment', { ...values.entries, paymentAmount, tdsAmount, gstAmount, deductionAmount, adjustmentAmount }, recordPaymentField);
-    if (label) return { title: `${label} is required` };
-  }
-  if (action === 'Create Expense Request') {
-    const { expenseDepartmentId, expenseAmount, expensePartyName, expenseHeadOfAccount, expenseSubHeadOfAccount, expenseDescription } = values;
-    const label = validateFieldControlRequirements('expenseRequest', { ...values.entries, expenseDepartmentId, expenseAmount, expensePartyName, expenseHeadOfAccount, expenseSubHeadOfAccount, expenseDescription }, expenseField);
-    if (label) return { title: `${label} is required` };
-  }
   return null;
 }
 
@@ -281,41 +219,16 @@ async function checkBillNumber(context: StepActionContext, billNumber: string): 
   return { duplicate: server.duplicate, server };
 }
 
-/**
- * Raises the expense request, outside the payment's own transaction: `createExpenseRequest` has its
- * own against the department's serial numbers, and one cannot be nested in another. So the checks
- * that transaction makes are run here first, against a fresh read — otherwise a payment that has
- * moved on, or whose next step has no assignee, got a committed expense request that nothing links
- * to, and every retry raised another one.
- */
-async function raiseExpenseRequest(context: StepActionContext, values: StepForm): Promise<string> {
-  const { payment, stage, action, user, workflow } = context;
-  const snapshot = await getDoc(doc(db, RP_COLLECTIONS.payments, payment.id));
-  if (!snapshot.exists()) throw new Error('Payment no longer exists.');
-  const live = { id: snapshot.id, ...snapshot.data() } as PaymentObligation;
-  if (live.currentStepId !== stage.id) throw new Error('This task has already moved to another step.');
-  if (!(live.assignees || []).includes(user.id)) throw new Error('This task is not assigned to you.');
-  routeRecurringWorkflow({ workflow, step: stage, action, actorId: user.id, advance: RECURRING_FORWARD_ACTIONS.includes(action), payment: { ...live, billAmount: values.billAmount } });
-  const result = await createExpenseRequest({
-    departmentId: values.expenseDepartmentId,
-    projectId: payment.projectId || '',
-    amount: values.expenseAmount,
-    description: values.expenseDescription,
-    headOfAccount: values.expenseHeadOfAccount,
-    subHeadOfAccount: values.expenseSubHeadOfAccount,
-    remarks: values.comment || `Generated from recurring payment ${payment.title} (${payment.cycleKey})`,
-    partyName: values.expensePartyName,
-  });
-  if (!result?.success || !result?.requestNo) throw new Error(result?.message || 'Failed to create expense request.');
-  return result.requestNo;
-}
-
 export interface StepActionResult {
   /** Where the payment is now, in words. */
   destination: string;
   /** It stayed where it was, waiting for its next action. */
   remains: boolean;
-  expenseRequestNo: string;
+  /**
+   * Set when that was the last step: how sending it to Expenses went, or null when the organization
+   * sends by hand. The action itself is saved either way.
+   */
+  handOff?: SendOutcome | null;
 }
 
 /**
@@ -349,7 +262,7 @@ export async function runStepAction(context: StepActionContext, values: StepForm
 
 async function commitStepAction(context: StepActionContext, values: StepForm): Promise<StepActionResult> {
   const { stage, action, payment: selected, user, workflow, settings, workingHours, holidays, payments } = context;
-  const { comment, billAmount, billNumber, paymentAmount, appliedAmount, confirmingSettled, transactionReference, currentOutstanding } = values;
+  const { comment, billAmount, billNumber } = values;
 
   let billCheck: BillCheck | null = null;
   if (action === 'Submit Bill') {
@@ -361,28 +274,15 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
   const documentReference = (await upload(values.documentFile, selected, 'documents')) || values.documentReference;
   if (stage.uploadRequired && !documentReference && !UPLOAD_EXEMPT.includes(action)) throw new Error('Upload the required supporting document or enter its reference.');
 
-  let receiptUrl = '';
-  if (action === 'Record Payment') {
-    receiptUrl = await upload(values.receiptFile, selected, 'transactions');
-    // Cash payments (and any other mode recorded without a reference) leave this blank — don't treat
-    // that shared empty string as a duplicate across separate cash instalments on the same bill.
-    if (transactionReference) {
-      const duplicates = await getDocs(query(collection(db, RP_COLLECTIONS.payments, selected.id, RP_COLLECTIONS.transactions), where('transactionReference', '==', transactionReference)));
-      if (!duplicates.empty) throw new Error('This transaction reference has already been recorded.');
-    }
-  }
-
-  const expenseRequestNo = action === 'Create Expense Request' ? await raiseExpenseRequest(context, values) : '';
-
   // The same master's earlier cycles; from the server when this user cannot read them all.
   const variance = billVarianceOf(selected, billAmount, earlierBillsOf(selected, billCheck?.history ?? payments), settings.controls.varianceWarningPercent);
 
   const paymentRef = doc(db, RP_COLLECTIONS.payments, selected.id);
-  const transactionRef = doc(collection(paymentRef, RP_COLLECTIONS.transactions));
   const auditRef = doc(collection(paymentRef, RP_COLLECTIONS.auditLogs));
   let notify: string[] = [];
   let destination = stage.name;
   let destinationStepId = stage.id;
+  let isFinished = false;
   let periodNote = '';
 
   await runTransaction(db, async (transaction) => {
@@ -395,9 +295,8 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
     const historyEntry: RecurringWorkflowHistoryEntry = { action, comment, userId: user.id, userName: user.name, stepId: stage.id, stepName: stage.name, timestamp: Timestamp.now() };
     const patch: Record<string, unknown> = { workflowHistory: arrayUnion(historyEntry), updatedAt: Timestamp.now() };
 
-    const newDocuments: NonNullable<PaymentObligation['documentReferences']> = [];
     if (documentReference) {
-      newDocuments.push({
+      patch.documentReferences = arrayUnion({
         stepId: stage.id,
         action,
         reference: documentReference,
@@ -408,28 +307,14 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
         version: (current.documentReferences || []).filter((item) => item.stepId === stage.id && item.action === action).length + 1,
       });
     }
-    // The receipt is also listed as a document under 'Record Payment' — that entry is what
-    // `hasPaymentProof` reads, so a receipt kept only on the transaction left the payment flagged
-    // "Missing payment proof".
-    if (receiptUrl) {
-      newDocuments.push({
-        stepId: stage.id,
-        action: 'Record Payment',
-        reference: receiptUrl,
-        addedBy: user.id,
-        addedAt: Timestamp.now(),
-        category: 'Payment Proof',
-        fileType: fileTypeOf(values.receiptFile, 'file'),
-        version: (current.documentReferences || []).filter((item) => item.stepId === stage.id && item.category === 'Payment Proof').length + 1,
-      });
-    }
-    if (newDocuments.length) patch.documentReferences = arrayUnion(...newDocuments);
 
     if (action === 'Submit Bill') {
       Object.assign(patch, {
         billAmount,
         billNumber,
         billReceivedDate: values.billReceivedDate,
+        ...(values.billDate === undefined ? {} : { billDate: values.billDate }),
+        ...(values.taxAmount === undefined ? {} : { taxAmount: values.taxAmount }),
         ...variance,
         outstandingAmount: Math.max(0, billAmount - (current.settledAmount || current.paidAmount || 0)),
       });
@@ -447,51 +332,6 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
         periodNote = ` Billing period changed from ${current.billingPeriodStart} – ${current.billingPeriodEnd} to ${values.period.start} – ${values.period.end}.`;
       }
     }
-    if (action === 'Create Expense Request') patch.expenseRequestNo = expenseRequestNo;
-
-    let advance = RECURRING_FORWARD_ACTIONS.includes(action);
-    if (action === 'Record Payment') {
-      const oldSettled = Number(current.settledAmount || current.paidAmount || 0);
-      const totalSettled = oldSettled + appliedAmount;
-      const obligationAmount = obligationAmountOf(current);
-      // Re-checked against the live record: the form's check used the row as it was when the dialog
-      // opened, and another instalment may have been recorded since.
-      if (appliedAmount > obligationAmount - oldSettled + 0.01) throw new Error(`Settlement exceeds the outstanding amount — only ${currency(Math.max(0, obligationAmount - oldSettled))} is still outstanding.`);
-      if (confirmingSettled && obligationAmount - oldSettled > 0.01) throw new Error(`An amount is outstanding again (${currency(obligationAmount - oldSettled)}) — enter the paid amount.`);
-      advance = totalSettled >= obligationAmount - 0.01;
-      if (confirmingSettled) {
-        // A zero confirmation leaves the recorded payment — its date, UTR and amounts — as it was.
-        patch.status = 'Paid';
-      } else {
-        Object.assign(patch, {
-          paidAmount: Number(current.paidAmount || 0) + paymentAmount,
-          settledAmount: totalSettled,
-          outstandingAmount: Math.max(0, obligationAmount - totalSettled),
-          paymentDate: values.paymentDate,
-          transactionReference,
-          status: advance ? 'Paid' : 'Partially Paid',
-        });
-        transaction.set(transactionRef, {
-          organizationId: current.organizationId,
-          paymentId: current.id,
-          paymentDate: values.paymentDate,
-          amount: paymentAmount,
-          mode: values.paymentMode,
-          bankAccount: values.bankAccount,
-          transactionReference,
-          chequeNumber: values.chequeNumber,
-          tdsAmount: values.tdsAmount,
-          gstAmount: values.gstAmount,
-          deductionAmount: values.deductionAmount,
-          adjustmentAmount: values.adjustmentAmount,
-          remarks: comment,
-          receiptUrl,
-          paidBy: user.id,
-          paidByName: user.name,
-          createdAt: Timestamp.now(),
-        });
-      }
-    }
 
     // Where the payment goes next, and who holds it — decided by the shared, unit-tested router in
     // `recurring-payments-workflow.ts` rather than inline here, because the E-Approval mirror has to
@@ -501,12 +341,11 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
       step: stage,
       action,
       actorId: user.id,
-      advance,
-      baseStatus: (patch.status || current.status) as PaymentObligation['status'],
       payment: { ...current, ...patch, billAmount } as PaymentObligation,
     });
     destination = routed.stage;
     destinationStepId = routed.destinationStepId;
+    isFinished = routed.workflowStatus === 'Completed';
     notify = routed.notify;
 
     Object.assign(patch, {
@@ -528,22 +367,13 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
       organizationId: current.organizationId,
       paymentId: current.id,
       action,
-      summary:
-        action === 'Record Payment'
-          ? confirmingSettled
-            ? 'Already settled in full — confirmed with no new payment.'
-            : `${currency(paymentAmount)} recorded against ${currency(currentOutstanding)} outstanding.`
-          : action === 'Create Expense Request'
-            ? `Expense request ${expenseRequestNo} created for ${currency(values.expenseAmount)}.`
-            : `${stage.name}: ${action}${periodNote}`,
+      summary: `${stage.name}: ${action}${periodNote}`,
       userId: user.id,
       userName: user.name,
       metadata: {
         fromStep: stage.name,
         destination,
         comment,
-        transactionReference: transactionReference || null,
-        expenseRequestNo: expenseRequestNo || null,
         verificationChecklist: action === 'Verify' ? values.checked : null,
       },
       createdAt: Timestamp.now(),
@@ -570,7 +400,6 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
   // otherwise recording this step against it. A no-op when the bridge is off, and never a reason for
   // the action above to be reported as failed: it is already committed.
   syncRecurringPaymentApprovalInBackground(selected.id, user);
-  const paid = action === 'Record Payment' && !confirmingSettled;
   logRecurringActivity(
     user,
     `Workflow: ${action}`,
@@ -580,26 +409,34 @@ async function commitStepAction(context: StepActionContext, values: StepForm): P
       comment: comment || undefined,
       billNumber: action === 'Submit Bill' ? billNumber : undefined,
       billAmount: action === 'Submit Bill' ? billAmount : undefined,
-      paidAmount: paid ? paymentAmount : undefined,
-      paymentMode: paid ? values.paymentMode : undefined,
-      transactionReference: transactionReference || undefined,
-      expenseRequestNo: expenseRequestNo || undefined,
+      billDate: (action === 'Submit Bill' && values.billDate) || undefined,
+      gstAmount: (action === 'Submit Bill' && values.taxAmount) || undefined,
       billingPeriodChange: periodNote.trim() || undefined,
     },
     { recordId: selected.id, recordRef: selected.title },
   );
-  return { destination, remains: destination === stage.name, expenseRequestNo };
+  // The last step: the bill is approved and the server raises its expense request. Never throws, so
+  // the action saved above is never reported as failed because Expenses could not be reached.
+  if (isFinished) return { destination, remains: false, handOff: await handOffToExpenses(selected.id) };
+  return { destination, remains: destination === stage.name };
+}
+
+export interface StepPreview {
+  text: string;
+  blocked: boolean;
+  /** It is the last step: the payment goes to Expenses (`ExpenseHandOffNote` says as what). */
+  finishes?: boolean;
 }
 
 /**
  * Where the action would send the payment, said before it is taken — including the refusal somebody
  * would otherwise meet only after filling the form in. Null when there is nothing to say.
  */
-export function previewStepAction(workflow: RecurringWorkflowStep[], stage: RecurringWorkflowStep, action: string, payment: PaymentObligation, actorId: string): { text: string; blocked: boolean } | null {
+export function previewStepAction(workflow: RecurringWorkflowStep[], stage: RecurringWorkflowStep, action: string, payment: PaymentObligation, actorId: string): StepPreview | null {
   try {
     const routed = routeRecurringWorkflow({ workflow, step: stage, action, actorId, payment: { ...payment, billAmount: obligationAmountOf(payment) } });
     if (routed.workflowStatus === 'Rejected') return { text: 'Ends the payment. Nothing more is paid against it.', blocked: false };
-    if (routed.workflowStatus === 'Completed') return { text: 'This is the last step: the payment is closed.', blocked: false };
+    if (routed.workflowStatus === 'Completed') return { text: 'This is the last step.', blocked: false, finishes: true };
     if (routed.target) return { text: action === 'Return for Correction' ? `Goes back to ${routed.target.name}.` : `Goes to ${routed.target.name} next.`, blocked: false };
     if (routed.notify.length) return { text: payment.approvalMode === 'Parallel' ? 'Waits here for the other approvers.' : 'Goes to the next approver.', blocked: false };
     return { text: 'Stays at this step, with you.', blocked: false };

@@ -7,21 +7,25 @@ import type { PaymentObligation, PaymentStatus } from '../../../lib/recurring-pa
 import { hasPaymentProof, isOpenObligation, obligationAmountOf, outstandingAmountOf } from '../../../lib/recurring-payments-obligation.ts';
 import { addDaysTo, daysPaidLate, isVoided } from '../../../lib/recurring-payments-analytics.ts';
 import { paymentTiming } from '../../../lib/recurring-payments-schedule.ts';
+import { hasDifference, holderText, type ExpensePlace } from './expense-place.ts';
 
 /** `status` reads Overdue; `rawStatus` is the stored one, which decides what may be done. */
 export interface RegisterRow extends PaymentObligation {
   rawStatus: PaymentStatus;
+  /** At a step here, on its way through Expenses, or paid. */
+  place: ExpensePlace;
 }
 
 /* ── quick views ────────────────────────────────────────────────────────────────────────────── */
 
-export type RegisterView = 'open' | 'due7' | 'overdue' | 'waiting' | 'paid' | 'all';
+export type RegisterView = 'open' | 'due7' | 'overdue' | 'waiting' | 'send' | 'paid' | 'all';
 
 export const REGISTER_VIEWS: ReadonlyArray<{ key: RegisterView; label: string; hint: string }> = [
   { key: 'open', label: 'Open', hint: 'Still to be paid or worked on' },
   { key: 'due7', label: 'Due in 7 days', hint: 'Open and due from today to seven days ahead' },
   { key: 'overdue', label: 'Overdue', hint: 'Past the due date and any days of grace' },
   { key: 'waiting', label: 'Waiting for bill', hint: 'At bill collection: the bill has not been submitted' },
+  { key: 'send', label: 'To send', hint: 'Approved, with no request in Expenses yet' },
   { key: 'paid', label: 'Paid', hint: 'Paid or closed' },
   { key: 'all', label: 'All', hint: 'Every payment, cancelled ones included' },
 ];
@@ -35,6 +39,7 @@ export function matchesView(row: RegisterRow, view: RegisterView, today: string)
     case 'overdue': return row.status === 'Overdue';
     // The stored status: a bill that is late as well as missing is still a bill to chase.
     case 'waiting': return row.rawStatus === 'Awaiting Bill';
+    case 'send': return row.place === 'to-send';
     case 'paid': return PAID_STATUSES.includes(row.status);
     default: return true;
   }
@@ -51,11 +56,15 @@ export interface RegisterFilters {
   owner: string;
   project: string;
   department: string;
+  /** Where it is: a place of `expense-place.ts`, or several separated by commas. */
+  place: string;
   from: string;
   to: string;
   varianceOnly: boolean;
-  /** Paid or closed with no receipt attached: the dashboard's missing payment proof. */
+  /** Paid by hand with no receipt attached: the dashboard's missing payment proof. */
   missingReceipt: boolean;
+  /** Paid through Expenses, for more or less than the bill. */
+  difference: boolean;
 }
 
 export const EMPTY_FILTERS: RegisterFilters = {
@@ -66,18 +75,20 @@ export const EMPTY_FILTERS: RegisterFilters = {
   owner: 'all',
   project: 'all',
   department: 'all',
+  place: 'all',
   from: '',
   to: '',
   varianceOnly: false,
   missingReceipt: false,
+  difference: false,
 };
 
 /** Filter value for "this field is blank", worded as the reports' groups word it. */
 export const NOT_RECORDED = 'Not recorded';
 export const UNASSIGNED = 'unassigned';
 
-const CHOICE_KEYS = ['status', 'category', 'vendor', 'owner', 'project', 'department'] as const;
-const MORE_KEYS = ['vendor', 'owner', 'project', 'department', 'from', 'to', 'varianceOnly', 'missingReceipt'] as const;
+const CHOICE_KEYS = ['status', 'category', 'vendor', 'owner', 'project', 'department', 'place'] as const;
+const MORE_KEYS = ['vendor', 'owner', 'project', 'department', 'place', 'from', 'to', 'varianceOnly', 'missingReceipt', 'difference'] as const;
 
 const isSet = (filters: RegisterFilters, key: keyof RegisterFilters) => filters[key] !== EMPTY_FILTERS[key];
 
@@ -111,6 +122,7 @@ export function registerStateFromQuery(params: Pick<URLSearchParams, 'get'>): Re
     to: read('to'),
     varianceOnly: read('varianceOnly') === '1',
     missingReceipt: read('missingReceipt') === '1',
+    difference: read('difference') === '1',
   };
   for (const key of CHOICE_KEYS) filters[key] = read(key) || 'all';
   const asked = REGISTER_VIEWS.find((view) => view.key === read('view'))?.key;
@@ -127,15 +139,17 @@ export function registerQuery({ view, filters, page }: RegisterState): string {
   if (filters.to) params.set('to', filters.to);
   if (filters.varianceOnly) params.set('varianceOnly', '1');
   if (filters.missingReceipt) params.set('missingReceipt', '1');
+  if (filters.difference) params.set('difference', '1');
   if (filters.search.trim()) params.set('search', filters.search.trim());
   if (page > 1) params.set('page', String(page));
   return params.toString();
 }
 
+/** The values of a filter that may hold several, separated by commas. */
 export const statusesOf = (status: string) => status.split(',').map((value) => value.trim()).filter(Boolean);
 
-/** Whether a paid or closed payment has no payment proof. The dashboard counts it the same way. */
-export const isMissingReceipt = (row: Pick<PaymentObligation, 'status' | 'documentReferences'>) =>
+/** Whether a paid or closed payment has no payment proof. The dashboard counts it the same way. A bank voucher is proof, so only payments once recorded here by hand can lack it. */
+export const isMissingReceipt = (row: Pick<PaymentObligation, 'status' | 'documentReferences' | 'expense'>) =>
   ['Paid', 'Closed'].includes(row.status) && !hasPaymentProof(row);
 
 /** Spaces around a name are ignored: an address drops them, and some vendors were typed with one. */
@@ -161,16 +175,20 @@ export interface ScopeNames {
 const searchText = (row: RegisterRow) =>
   [
     row.title, row.vendorName, row.category, row.cycleKey, row.billNumber, row.branchName, row.projectName, row.department,
-    row.costCentre, row.transactionReference, row.expenseRequestNo,
+    row.costCentre, row.transactionReference, row.expenseRequestNo, row.expense?.requestNo, row.expense?.receptionNo,
+    ...(row.expense?.vouchers ?? []).flatMap((voucher) => [voucher.voucherNo, voucher.reference]),
   ].filter(Boolean).join(' ').toLowerCase();
 
 /** Every filter but the quick view. */
 export function filterRows(rows: RegisterRow[], filters: RegisterFilters, names: ScopeNames): RegisterRow[] {
   const statuses = filters.status === 'all' ? null : statusesOf(filters.status);
+  const places = filters.place === 'all' ? null : statusesOf(filters.place);
   const words = filters.search.toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter((row) => {
     if (statuses && !statuses.includes(row.status)) return false;
+    if (places && !places.includes(row.place)) return false;
     if (filters.missingReceipt && !isMissingReceipt(row)) return false;
+    if (filters.difference && !hasDifference(row)) return false;
     if (filters.varianceOnly && !row.varianceWarning) return false;
     if (!matchesText(filters.category, row.category) || !matchesText(filters.vendor, row.vendorName)) return false;
     if (filters.owner !== 'all' && (filters.owner === UNASSIGNED ? Boolean(row.assignedTo) : row.assignedTo !== filters.owner)) return false;
@@ -247,12 +265,8 @@ export function timingOf(row: RegisterRow, today: string): { text: string; tone:
   return { text: `Due in ${timing.daysUntilDue} days`, tone: timing.daysUntilDue <= 7 ? 'soon' : 'plain' };
 }
 
-/** Who a payment is waiting on, in words. Blank once nobody has anything left to do on it. */
-export function holdersOf(row: RegisterRow, personName: (id: string) => string): string {
-  if (row.currentStepId) return (row.assignees || []).map(personName).join(', ') || 'Nobody';
-  if (!isOpenObligation(row)) return '';
-  return row.rawStatus === 'Draft' ? 'Not submitted' : 'Not started';
-}
+/** Who a payment is waiting on, in words: people here, or the module that has it. */
+export const holdersOf = (row: RegisterRow, personName: (id: string) => string): string => holderText(row, row.place, personName);
 
 /* ── the same bill twice ────────────────────────────────────────────────────────────────────── */
 

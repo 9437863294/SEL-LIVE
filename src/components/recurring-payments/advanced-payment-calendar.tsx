@@ -253,7 +253,6 @@ function PaymentCalendar({ params }: { params: URLSearchParams }) {
         who={who}
         userId={user?.id}
         onClose={() => setOpened(null)}
-        canRecord={can('Record Payment', 'Recurring Payments.Payment Processing') || can('Record Payment', 'Recurring Payments.Payments')}
         canOpenMasters={can('View', 'Recurring Payments.Recurring Masters')}
       />
     </div>

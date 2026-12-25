@@ -6,6 +6,7 @@
 
 import {
   isOpenObligation,
+  isWithExpenses,
   obligationAmountOf,
   paymentTiming,
   recurringDateOnly,
@@ -46,8 +47,8 @@ export function money(value: number): string {
 const at = (today: string) => new Date(`${today}T00:00:00`);
 
 /**
- * Where a payment stands against its due date, or null once it has none left to miss — one already
- * paid and waiting at Receipt & Closure is shown by its status instead.
+ * Where a payment stands against its due date, or null once it has none left to miss: one already
+ * paid is shown by its status instead.
  */
 export function timingOf(payment: PaymentObligation, today: string): { text: string; tone: StatusTone; overdue: boolean; daysUntilDue: number } | null {
   if (!isOpenObligation(payment) || !payment.dueDate) return null;
@@ -155,8 +156,21 @@ export function decisionsOf(payments: PaymentObligation[], match: (entry: Recurr
 /** A stored stage name as it should read: the router writes "2 approval(s) remaining" into it. */
 export const stageText = (stage: string) => stage.replace(/(\d+) approval\(s\)/, (_, count: string) => plural(Number(count), 'approval'));
 
-/** Where a payment is now, for a list of past actions. */
-export const whereNow = (payment: PaymentObligation) => stageText(payment.stage || payment.status);
+/** Where a payment is now, for a list of past actions: in Expenses' own words once it is there. */
+export const whereNow = (payment: PaymentObligation) => (isWithExpenses(payment) && payment.expense?.label) || stageText(payment.stage || payment.status);
+
+/** What an action did, for the message that follows it. */
+const DONE_WORDS: Record<string, string> = {
+  'Submit Bill': 'Bill submitted',
+  Verify: 'Verified',
+  Approve: 'Approved',
+  'Return for Correction': 'Returned for correction',
+  Reject: 'Rejected',
+  Dispute: 'Marked as disputed',
+  'On Hold': 'Put on hold',
+};
+
+export const doneWords = (action: string) => DONE_WORDS[action] ?? `${action} done`;
 
 /** Finds the search words in what names a payment. */
 export function matchesSearch(payment: PaymentObligation, search: string): boolean {

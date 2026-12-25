@@ -1,8 +1,9 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { currency, matchApprovalRule, resolveAssignees, type AssigneeResolutionPayment, type RecurringWorkflowStep } from '@/lib/recurring-payments';
-import { useWorkflowSteps } from '../use-rp-data';
+import { useRpSettings, useWorkflowSteps } from '../use-rp-data';
 import { approvalFields, useApprovalRules, verificationStepOf } from './manual-submission';
 
 export interface PreviewPayment {
@@ -16,18 +17,31 @@ export interface PreviewPayment {
   ownerId: string;
   verifierId: string;
   approverId: string;
-  accountsProcessorId: string;
+  accountsProcessorId?: string;
 }
 
 const isApproval = (step: RecurringWorkflowStep) => step.name.toLowerCase().includes('approval');
-const isClosure = (step: RecurringWorkflowStep) => /receipt|closure/i.test(step.name);
+
+function Stop({ number, name, children }: { number: number; name: string; children: ReactNode }) {
+  return (
+    <li className="flex gap-2.5 text-sm">
+      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground" aria-hidden="true">{number}</span>
+      <div className="min-w-0">
+        <p className="font-medium">{name}</p>
+        {children}
+      </div>
+    </li>
+  );
+}
 
 /**
  * What submitting will do, step by step: who gets the payment first, which approval rule it falls
- * under, and who has it after that — with the steps nobody is set for, where it would stop.
+ * under, who has it after that — with the steps nobody is set for, where it would stop — and how it
+ * is then paid, through Expenses.
  */
 export function WorkflowPreview({ payment, personName }: { payment: PreviewPayment; personName: (id: string) => string }) {
   const workflow = useWorkflowSteps();
+  const { settings } = useRpSettings();
   const { rules, status } = useApprovalRules();
   const first = verificationStepOf(workflow);
   const rule = payment.netPayable > 0
@@ -45,8 +59,6 @@ export function WorkflowPreview({ payment, personName }: { payment: PreviewPayme
   };
   const steps = workflow
     .slice(Math.max(0, workflow.findIndex((step) => step.id === first?.id)))
-    // An organization that skips the final accounts check ends the workflow at the payment.
-    .filter((step) => approval.finalAccountsVerification || !isClosure(step))
     .map((step) => {
       const levels = isApproval(step) ? approval.approvalLevels : [];
       const people = step.id === first?.id ? [payment.verifierId].filter(Boolean) : levels.length ? levels : resolveAssignees(step, resolved);
@@ -58,20 +70,22 @@ export function WorkflowPreview({ payment, personName }: { payment: PreviewPayme
     <div className="space-y-3">
       <ol className="space-y-2.5">
         {steps.map(({ step, people }, index) => (
-          <li key={step.id} className="flex gap-2.5 text-sm">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground" aria-hidden="true">{index + 1}</span>
-            <div className="min-w-0">
-              <p className="font-medium">{step.name}</p>
-              {people ? (
-                <p className="break-words text-muted-foreground">{people}</p>
-              ) : index === 0 ? (
-                <p className="text-muted-foreground">Choose a verifier</p>
-              ) : (
-                <p className="flex items-center gap-1 text-amber-700"><AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />Nobody is set for this step</p>
-              )}
-            </div>
-          </li>
+          <Stop key={step.id} number={index + 1} name={step.name}>
+            {people ? (
+              <p className="break-words text-muted-foreground">{people}</p>
+            ) : index === 0 ? (
+              <p className="text-muted-foreground">Choose a verifier</p>
+            ) : (
+              <p className="flex items-center gap-1 text-amber-700"><AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />Nobody is set for this step</p>
+            )}
+          </Stop>
         ))}
+        <Stop number={steps.length + 1} name="Sent to Expenses">
+          <p className="text-muted-foreground">{settings.expense.autoSend ? 'By itself, once approved' : 'By somebody here, once approved'}</p>
+        </Stop>
+        <Stop number={steps.length + 2} name="Paid">
+          <p className="text-muted-foreground">Through Daily Requisition; it shows here by itself</p>
+        </Stop>
       </ol>
       <p className="border-t pt-3 text-sm">
         {status === 'loading' ? 'Checking the approval rules…'

@@ -4,16 +4,22 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { AlertTriangle } from 'lucide-react';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { currency } from '@/lib/recurring-payments';
+import { currency, type RecurringWorkflowStep } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
 import { cn } from '@/lib/utils';
+import { ExpensePlaceBadge } from '../expenses/send-dialogs';
 import { COLUMN_KEYS, type ColumnKey } from './column-keys';
+import { ReceptionNo, RequestNo, VoucherNos, type ExpenseAccess } from './expense-links';
+import { asStored, standingText } from './expense-place';
 import { holdersOf, rowOutstanding, timingOf, type RegisterRow, type RegisterTotals } from './register-model';
 
 export interface RegisterContext {
   today: string;
   /** A person's name from their `users` id. */
   personName: (id: string) => string;
+  steps: RecurringWorkflowStep[];
+  /** Which of the other modules' numbers are links. */
+  access: ExpenseAccess;
 }
 
 export interface RegisterColumn {
@@ -39,6 +45,12 @@ export function TimingText({ row, today }: { row: RegisterRow; today: string }) 
   const timing = timingOf(row, today);
   if (!timing.text) return dash;
   return <span className={cn(timing.tone === 'late' && 'font-medium text-rose-700', timing.tone === 'soon' && 'text-amber-700')}>{timing.text}</span>;
+}
+
+/** Its status, or once there is a request, how far that has got. */
+export function RowStatus({ row, steps }: { row: RegisterRow; steps: RecurringWorkflowStep[] }) {
+  if (!row.expense?.requestNo || row.place === 'closed') return <StatusBadge status={row.status} />;
+  return <ExpensePlaceBadge payment={asStored(row)} steps={steps} />;
 }
 
 const variancePercent = (row: RegisterRow) => Number(row.variancePercent || 0);
@@ -75,9 +87,9 @@ const COLUMNS: Record<ColumnKey, Omit<RegisterColumn, 'key'>> = {
     cell: (row) => (row.billingPeriodStart ? `${formatDay(row.billingPeriodStart)} – ${formatDay(row.billingPeriodEnd)}` : dash),
   },
   dueDate: { label: 'Due date', sortField: 'dueDate', cell: (row) => formatDay(row.dueDate) },
-  status: { label: 'Status', sortField: 'status', cell: (row) => <StatusBadge status={row.status} /> },
+  status: { label: 'Status', sortField: 'status', cell: (row, { steps }) => <RowStatus row={row} steps={steps} /> },
   timing: { label: 'Timing', cell: (row, { today }) => <TimingText row={row} today={today} /> },
-  stage: { label: 'Stage', cell: (row) => text(row.stage) },
+  stage: { label: 'Stage', cell: (row, { steps }) => text(standingText(row, row.place, steps)) },
   billNumber: { label: 'Bill number', cell: (row) => text(row.billNumber) },
   expected: { label: 'Expected', align: 'right', sortField: 'expectedAmount', cell: (row) => currency(row.expectedAmount), total: (totals) => currency(totals.expected) },
   bill: { label: 'Bill amount', align: 'right', sortField: 'billAmount', cell: (row) => <BillAmount row={row} />, total: (totals) => currency(totals.value) },
@@ -91,6 +103,9 @@ const COLUMNS: Record<ColumnKey, Omit<RegisterColumn, 'key'>> = {
       return holders ? <span className={cn(TWO_LINES, holders === 'Nobody' && 'font-medium text-rose-700')} title={holders}>{holders}</span> : dash;
     },
   },
+  requestNo: { label: 'Request no.', cell: (row, { access }) => <RequestNo payment={row} access={access} /> },
+  receptionNo: { label: 'Reception no.', cell: (row, { access }) => <ReceptionNo payment={row} access={access} /> },
+  voucher: { label: 'Voucher', cell: (row, { access }) => <VoucherNos payment={row} access={access} /> },
   owner: { label: 'Owner', cell: (row, { personName }) => text(row.assignedTo ? personName(row.assignedTo) : 'Unassigned') },
   source: { label: 'Source', cell: (row) => sourceOf(row) },
 };

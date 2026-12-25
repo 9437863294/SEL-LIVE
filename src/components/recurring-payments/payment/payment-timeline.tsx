@@ -38,22 +38,26 @@ const KINDS: Record<Kind, { label: string; icon: LucideIcon }> = {
   change: { label: 'Changes', icon: PencilLine },
 };
 
-/** A workflow action as something that happened. */
+/** A workflow action as something that happened. The last four are no longer offered, but histories hold them. */
 const DONE: Record<string, string> = {
   'Submit Bill': 'Bill submitted',
   Verify: 'Verified',
   Approve: 'Approved',
-  'Record Payment': 'Payment recorded',
-  Close: 'Closed',
   Reject: 'Rejected',
   'Return for Correction': 'Returned for correction',
   Dispute: 'Disputed',
   'On Hold': 'Put on hold',
   'Payment Failed': 'Payment failed',
+  'Record Payment': 'Payment recorded',
+  Close: 'Closed',
   'Create Expense Request': 'Expense request created',
 };
-const PAYMENT_ACTIONS = ['Payment transaction recorded', 'Transaction edited', 'Transaction reversed', 'Receipt uploaded'];
-const WORKFLOW_ACTIONS = ['Step handed over', 'Payment reopened', 'Workflow action blocked', 'Workflow activation skipped', 'Payment cancelled'];
+const PAYMENT_ACTIONS = ['Payment transaction recorded', 'Transaction edited', 'Transaction reversed', 'Receipt uploaded', 'Paid', 'Part paid', 'Payment reversed'];
+const WORKFLOW_ACTIONS = [
+  'Step handed over', 'Payment reopened', 'Workflow action blocked', 'Workflow activation skipped', 'Payment cancelled', 'Workflow finished',
+  // On its way through Expenses and Daily Requisition.
+  'Sent to Expenses', 'Linked to a request', 'Request unlinked', 'Payment progress', 'Payment cancelled in Daily Requisition',
+];
 
 function kindOf(action: string): Kind {
   if (action === 'Record Payment' || PAYMENT_ACTIONS.includes(action)) return 'payment';

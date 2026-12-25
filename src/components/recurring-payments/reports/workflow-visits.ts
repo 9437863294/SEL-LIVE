@@ -1,7 +1,7 @@
 import type { PaymentObligation, RecurringWorkflowStep } from '@/lib/recurring-payments';
 import type { Holiday, WorkingHours } from '@/lib/types';
 import { recurringDateOnly } from '../../../lib/recurring-payments-schedule.ts';
-import { RECURRING_FORWARD_ACTIONS } from '../../../lib/recurring-payments-workflow.ts';
+import { RECURRING_PAST_FORWARD_ACTIONS } from '../../../lib/recurring-payments-workflow.ts';
 
 /**
  * A payment's workflow history read as visits to steps: when it arrived, what was done there, how
@@ -11,7 +11,8 @@ import { RECURRING_FORWARD_ACTIONS } from '../../../lib/recurring-payments-workf
  * Only real step actions count: moving it on, returning, rejecting or holding it. Anything else in
  * the history ("Created and submitted") says who was involved, not that a step was worked.
  * Reopening is kept outside the history, as `reopenedAt`; it starts a new visit, because the payment
- * has arrived at a step again.
+ * has arrived at a step again. Payments recorded and closed by hand, before Expenses took that over,
+ * were work done and still read as such.
  */
 
 export const RETURN_ACTION = 'Return for Correction';
@@ -22,7 +23,7 @@ export const HOLD_ACTIONS = ['On Hold', 'Dispute', 'Payment Failed'];
 export type ActionKind = 'done' | 'returned' | 'rejected' | 'held';
 
 export const kindOfAction = (action: string): ActionKind | null =>
-  RECURRING_FORWARD_ACTIONS.includes(action) ? 'done'
+  RECURRING_PAST_FORWARD_ACTIONS.includes(action) ? 'done'
     : action === RETURN_ACTION ? 'returned'
       : action === REJECT_ACTION ? 'rejected'
         : HOLD_ACTIONS.includes(action) ? 'held'
@@ -96,7 +97,7 @@ export interface StepVisit {
 export interface WorkflowWalk {
   actions: StepAction[];
   visits: StepVisit[];
-  /** When the payment reached the step it is at now; 0 when not recorded. */
+  /** When the payment reached the step it is at now, or left its last one; 0 when not recorded. */
   arrivedAt: number;
 }
 

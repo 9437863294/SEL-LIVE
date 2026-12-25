@@ -32,6 +32,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { RecordActivity } from '@/components/shared/record-history';
+import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { formatInr } from '@/lib/bank-balance-ledger';
 import { openPrintWindow } from '@/lib/open-print-window';
@@ -572,6 +573,26 @@ export function printExpenseRequest({
   });
 }
 
+/** The bill in Recurring Payments that raised this request; a link for people who can open that module. */
+function RaisedFrom({ expense }: { expense: ExpenseRequest }) {
+  const { canAccessModule } = useAuthorization();
+  const { source } = expense as ExpenseRequest & { source?: { module?: string; recordId?: string; title?: string } };
+  if (source?.module !== 'Recurring Payments') return null;
+  const title = source.title || 'a recurring payment';
+  return (
+    <p className="break-words px-5 pt-3 text-[13px] text-muted-foreground">
+      Raised from Recurring Payments:{' '}
+      {source.recordId && canAccessModule('Recurring Payments') ? (
+        <Link href={`/recurring-payments/payments/${source.recordId}`} className="font-medium text-primary hover:underline">
+          {title}
+        </Link>
+      ) : (
+        <span className="font-medium text-foreground">{title}</span>
+      )}
+    </p>
+  );
+}
+
 export function ExpenseDetailsDialog({
   expense,
   projectName,
@@ -672,6 +693,8 @@ export function ExpenseDetailsDialog({
               {testReason && (
                 <Note tone="amber">{testReason}. If this was only a test, it still counts in every total.</Note>
               )}
+
+              <RaisedFrom expense={expense} />
 
               <div className="grid grid-cols-1 gap-x-5 gap-y-3 px-5 pt-4 sm:grid-cols-2">
                 <Field label="Timestamp" value={expense.createdAt ? formatExpenseTimestamp(expense.createdAt) : undefined} />

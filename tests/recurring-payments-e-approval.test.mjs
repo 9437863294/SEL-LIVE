@@ -28,6 +28,7 @@ import {
   routeRecurringWorkflow,
 } from '../src/lib/recurring-payments-workflow.ts';
 import { buildEApprovalSteps, applyEApprovalAction } from '../src/lib/e-approval-policy.ts';
+import { billSteps } from '../src/lib/recurring-payments-expense.ts';
 
 /* ── harness ─────────────────────────────────────────────────────────────────────────────────── */
 
@@ -555,11 +556,14 @@ test('the router refuses to park a payment at a step with nobody on it', () => {
   );
 });
 
-test('the last step closes the payment out of the workflow', () => {
-  const pay = payment({ currentStepId: '5', status: 'Paid' });
-  const routed = routeRecurringWorkflow({ workflow: WORKFLOW, step: WORKFLOW[4], action: 'Close', payment: pay, actorId: 'u-accounts' });
+test('the last step leaves the bill approved and ready for Expenses, not paid', () => {
+  // The saved workflow still holds the two payment steps; read through billSteps they are gone.
+  const workflow = billSteps(WORKFLOW);
+  assert.deepEqual(workflow.map((step) => step.id), ['1', '2', '3']);
+  const pay = payment({ currentStepId: '3', status: 'Pending Approval', approvalLevels: ['u-approve'], approvalMode: 'Sequential', currentApprovalLevel: 1 });
+  const routed = routeRecurringWorkflow({ workflow, step: workflow[2], action: 'Approve', payment: pay, actorId: 'u-approve' });
   assert.equal(routed.workflowStatus, 'Completed');
-  assert.equal(routed.status, 'Closed');
+  assert.equal(routed.status, 'Approved');
   assert.equal(routed.currentStepId, null);
   assert.deepEqual(routed.assignees, []);
 });

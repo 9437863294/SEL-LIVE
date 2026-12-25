@@ -6,7 +6,9 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { loadWorkingCalendar, type PaymentObligation } from '@/lib/recurring-payments';
 import { plannedCycles } from '@/lib/recurring-payments-analytics';
 import { makeIsWorkingDay } from '@/lib/working-hours';
-import { useMasters, useWorkflowSteps } from '../use-rp-data';
+import { useBillSteps } from '../expenses/expense-data';
+import { holderText as holderOf, placeOf, standingGroup, standingText, type PlacedPayment } from '../register/expense-place';
+import { useMasters } from '../use-rp-data';
 import { itemFromCycle, type DueItem } from './due-items';
 
 /** The company's working days and holidays, for marking dates and for "last working day" due rules. */
@@ -51,35 +53,27 @@ export function usePlannedItems(payments: PaymentObligation[], from: string, to:
   return { items, loading, error };
 }
 
-/** Whose payment it is, which step it stands at, and who has that step now. */
+/**
+ * Whose payment it is, where it is — a step of its bill, or how far its request has got — and who has
+ * it now, in the register's words.
+ */
 export function useWhoHolds() {
   const { users } = useAuth();
-  const steps = useWorkflowSteps();
+  const { steps } = useBillSteps();
   const names = useMemo(() => new Map(users.map((person) => [person.id, person.name])), [users]);
-  const stepNames = useMemo(() => new Map(steps.map((step) => [step.id, step.name])), [steps]);
-  const personName = useCallback((id?: string) => (id ? names.get(id) || 'Unknown person' : ''), [names]);
-  const stepOf = useCallback(
-    (payment?: PaymentObligation) => {
-      if (!payment) return 'Not raised yet';
-      if (!payment.currentStepId) return payment.workflowStatus === 'Completed' ? 'Completed' : 'Not started';
-      return stepNames.get(payment.currentStepId) || payment.stage || 'Unknown step';
-    },
-    [stepNames],
-  );
-  /** Everyone the current step is assigned to. Empty when nobody has it. */
-  const holdersOf = useCallback(
-    (payment?: PaymentObligation) => (payment?.currentStepId ? (payment.assignees ?? []).map(personName) : []),
-    [personName],
-  );
-  const holderText = useCallback(
-    (payment?: PaymentObligation) => {
-      if (!payment) return 'Not raised yet';
-      if (!payment.currentStepId) return 'Not started';
-      return holdersOf(payment).join(', ') || 'Nobody assigned';
-    },
-    [holdersOf],
-  );
-  return useMemo(() => ({ personName, stepOf, holdersOf, holderText }), [personName, stepOf, holdersOf, holderText]);
+  const personName = useCallback((id?: string) => (id ? names.get(id) || 'Former user' : ''), [names]);
+  return useMemo(() => {
+    const say = (read: (payment: PlacedPayment) => string) => (payment?: PlacedPayment) => (payment ? read(payment) : 'Not raised yet');
+    return {
+      personName,
+      /** "Bill Verification", "At finance", "Awaiting payment". */
+      stepOf: say((payment) => standingText(payment, placeOf(payment, steps), steps)),
+      /** The same, with every stage inside Daily Requisition as one: for totals. */
+      groupOf: say((payment) => standingGroup(payment, placeOf(payment, steps), steps)),
+      /** People, or the module that has it; blank once it is paid. */
+      holderText: say((payment) => holderOf(payment, placeOf(payment, steps), personName)),
+    };
+  }, [personName, steps]);
 }
 
 export type WhoHolds = ReturnType<typeof useWhoHolds>;

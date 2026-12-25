@@ -40,8 +40,11 @@ function useRows<T extends { id: string }>(key: string, build: () => Query): Loa
 
 const useOrganizationId = () => useAuth().user?.organizationId || 'default';
 
-/** One recorded payment. `reversed` marks one taken back after it was recorded by mistake. */
-export type PaymentMade = PaymentTransaction & { reversed?: boolean };
+/**
+ * One payment made. `source` is `Bank Balance` on one that came back from Expenses, and absent on one
+ * recorded here by hand. `reversed` marks one taken back: entered by mistake, or its voucher bounced.
+ */
+export type PaymentMade = PaymentTransaction & { reversed?: boolean; source?: string };
 
 /** Every payment recorded against any obligation of the organization. */
 export function usePaymentsMade() {

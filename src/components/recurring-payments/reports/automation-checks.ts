@@ -9,11 +9,14 @@ import {
   type RecurrenceOptions,
 } from '../../../lib/recurring-payments-schedule.ts';
 import { resolveEntryAssignees } from '../../../lib/recurring-payments-workflow.ts';
+import { sendStateOf } from '../expenses/expense-rows.ts';
+import { placeOf } from '../register/expense-place.ts';
 import { millisOf } from './workflow-visits.ts';
 
 /**
  * What the Automation Health report checks: whether the daily run happened, which billing cycles
- * should have a payment and have none, and which payments nobody will be asked to work on. Pure:
+ * should have a payment and have none, which payments nobody will be asked to work on, and which
+ * approved bills have not gone to Expenses. Pure:
  * each check follows the rule the run itself applies (`api/recurring-payments/generate`), so the
  * report cannot call something broken that the next run would do anyway.
  */
@@ -165,8 +168,8 @@ export interface StuckPayment {
   payment: PaymentObligation;
   why: string;
   needsAction: boolean;
-  /** What puts it right: give it an owner, give the step a person, or open something. */
-  fix: 'owner' | 'step' | 'link';
+  /** What puts it right: give it an owner, give the step a person, send it, or open something. */
+  fix: 'owner' | 'step' | 'send' | 'link';
   fixLabel: string;
   fixHref: string;
 }
@@ -177,17 +180,16 @@ export interface StuckPayment {
  */
 export function stuckPayments(payments: PaymentObligation[], steps: RecurringWorkflowStep[], schedule: Schedule): StuckPayment[] {
   const stuck: StuckPayment[] = [];
-  const stepIds = new Set(steps.map((step) => step.id));
   const first = steps[0];
   for (const payment of payments) {
+    // Past its bill's steps it is not for anybody here to work: `unsentBills` has the ones held up.
+    if (placeOf(payment, steps) !== 'bill') continue;
     const page = `/recurring-payments/payments/${payment.id}`;
     const link = { payment, needsAction: true, fix: 'link' as const, fixLabel: 'Open', fixHref: page };
 
     if (payment.currentStepId) {
       if (payment.workflowStatus !== 'In Progress') continue;
-      if (!stepIds.has(payment.currentStepId)) {
-        stuck.push({ ...link, why: `Its step (${payment.stage || payment.currentStepId}) is no longer in the workflow` });
-      } else if (!payment.assignees?.length) {
+      if (!payment.assignees?.length) {
         stuck.push({ ...link, fix: 'step', fixLabel: 'Assign', why: `Nobody holds it at ${payment.stage || 'its step'}` });
       } else if (payment.eApproval?.lastError && !payment.eApproval.detachedAt) {
         stuck.push({ ...link, why: `E-Approval could not be updated: ${payment.eApproval.lastError}` });
@@ -204,5 +206,26 @@ export function stuckPayments(payments: PaymentObligation[], steps: RecurringWor
       stuck.push({ ...link, fixLabel: 'Settings', fixHref: '/recurring-payments/settings/automation', why: 'Automation is switched off, so it is not sent to its first step' });
     } else stuck.push({ ...link, needsAction: false, why: `The next run sends it to ${first?.name || 'its first step'}` });
   }
-  return stuck.sort((a, b) => Number(b.needsAction) - Number(a.needsAction) || (a.payment.dueDate || '').localeCompare(b.payment.dueDate || ''));
+  return stuck.sort(byUrgency);
+}
+
+const byUrgency = (a: StuckPayment, b: StuckPayment) =>
+  Number(b.needsAction) - Number(a.needsAction) || (a.payment.dueDate || '').localeCompare(b.payment.dueDate || '');
+
+/**
+ * Bills whose own steps are done and that no live request carries, with the reason. Pass payments with
+ * their stored status. One that goes by itself at the next check is listed and is not a problem.
+ */
+export function unsentBills(payments: PaymentObligation[], steps: RecurringWorkflowStep[], autoSend: boolean): StuckPayment[] {
+  return payments
+    .flatMap((payment): StuckPayment[] => {
+      const place = placeOf(payment, steps);
+      if (payment.deleted || (place !== 'to-send' && place !== 'cancelled')) return [];
+      const { state, note } = sendStateOf(payment, steps, autoSend);
+      return [{
+        payment, why: note.replace(/\.$/, ''), needsAction: place === 'cancelled' || state !== 'ready' || !autoSend,
+        fix: 'send', fixLabel: place === 'cancelled' ? 'Send again' : 'Send', fixHref: `/recurring-payments/payments/${payment.id}`,
+      }];
+    })
+    .sort(byUrgency);
 }

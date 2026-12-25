@@ -2,10 +2,11 @@ import { NextResponse } from 'next/server';
 import { FieldValue, Timestamp, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { accessErrorResponse, authenticateAccess, requireAnyAccess } from '@/lib/access-control-server';
-import { ALL_WEEKDAYS, automationRunDue, DEFAULT_AUTOMATION_RUN_TIME, buildPaymentObligationFields, CONCLUDED_PAYMENT_STATUSES, DEFAULT_RECURRING_PAYMENT_SETTINGS, DEFAULT_RECURRING_WORKFLOW, matchApprovalRule, pendingRecurringCycles, recurringObligationId, resolveEntryAssignees, stepStatus, type ApprovalRule, type PaymentObligation, type RecurringPaymentMaster, type RecurringWorkflowStep } from '@/lib/recurring-payments';
+import { ALL_WEEKDAYS, automationRunDue, DEFAULT_AUTOMATION_RUN_TIME, buildPaymentObligationFields, CONCLUDED_PAYMENT_STATUSES, DEFAULT_RECURRING_PAYMENT_SETTINGS, isAwaitingFirstStep, matchApprovalRule, pendingRecurringCycles, recurringObligationId, resolveEntryAssignees, savedBillSteps, stepStatus, type ApprovalRule, type PaymentObligation, type RecurringPaymentMaster, type RecurringWorkflowStep } from '@/lib/recurring-payments';
 import { addBusinessHours, makeIsWorkingDay, normalizeWorkingHoursDoc } from '@/lib/working-hours';
 import { dispatchNotificationOnce } from '@/lib/notifications-server';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
+import { sweepExpenses, type SweepResult } from '@/lib/recurring-payments-expense-server';
 import { logServerActivity, requestProvenance, SYSTEM_LOG_ACTOR } from '@/lib/activity-logger-server';
 import type { Holiday } from '@/lib/types';
 
@@ -156,7 +157,16 @@ export async function GET(request: Request) {
       ran.push({ organizationId, localDate: check.localDate, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  return NextResponse.json({ ok: ran.every((item) => !item.error), checkedAt: now.toISOString(), ran, waiting });
+  // Every tick, whoever's run is due: approved bills not yet in Expenses are raised, and the ones out
+  // are read back. Paid ones are looked at again on the ticks that also ran an organization's day.
+  let expenses: SweepResult | { error: string };
+  try {
+    expenses = await sweepExpenses(db, { full: ran.length > 0 });
+  } catch (error) {
+    console.error('[recurring-payments] The Expenses check failed', error);
+    expenses = { error: error instanceof Error ? error.message : String(error) };
+  }
+  return NextResponse.json({ ok: ran.every((item) => !item.error) && !('error' in expenses), checkedAt: now.toISOString(), ran, waiting, expenses });
 }
 
 async function runRecurringAutomation(targetOrganizationId: string, jobName = 'Manual organization automation run') {
@@ -298,7 +308,7 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
   const savedSteps = workflowSnap.data()?.steps as RecurringWorkflowStep[] | undefined;
   // An empty saved list is not a workflow — `[]` is truthy, so `steps || DEFAULT` left no first
   // step and silently stopped every obligation from ever entering a queue.
-  const workflow = savedSteps?.length ? savedSteps : DEFAULT_RECURRING_WORKFLOW;
+  const workflow = savedBillSteps(savedSteps);
   const firstStep = workflow[0];
   if (firstStep) {
     for (const paymentDoc of openPaymentDocs) {
@@ -306,10 +316,7 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
         const payment = paymentDoc.data() as PaymentObligation;
         // `deleted` first: a soft-deleted obligation is hidden from every register and report, so
         // activating it would put a record nobody can open into somebody's workflow queue.
-        if (payment.deleted || payment.currentStepId || CONCLUDED_PAYMENT_STATUSES.includes(payment.status) || !payment.dueDate) continue;
-        // A draft was saved without being submitted, and is submitted from its Edit page. This sweep used
-        // to send it to the first step the next morning, finished or not.
-        if (payment.status === 'Draft') continue;
+        if (!isAwaitingFirstStep(payment)) continue;
         const organizationId = String(payment.organizationId || 'default');
         const settings = await loadSettings(organizationId);
         // No activation window: an obligation enters its first step as soon as it exists, exactly as
@@ -486,7 +493,12 @@ export async function POST(request: Request) {
     const { message, status } = accessErrorResponse(error);
     return NextResponse.json({ error: message }, { status });
   }
-  const result = await runRecurringAutomation(organizationId);
+  const generated = await runRecurringAutomation(organizationId);
+  const expenses = await sweepExpenses(getFirebaseAdminFirestore(), { full: true }).catch((error: unknown) => {
+    console.error('[recurring-payments] The Expenses check failed', error);
+    return null;
+  });
+  const result = { ...generated, expenseRequestsRaised: expenses?.raised ?? 0, expenseRequestsHeld: expenses?.held ?? 0, paymentsUpdated: expenses?.changed ?? 0 };
   await logServerActivity({
     ...actor,
     module: ACTIVITY_MODULES.RECURRING_PAYMENTS,

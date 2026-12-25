@@ -4,12 +4,13 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { ExternalLink, Repeat2, Upload, WalletCards } from 'lucide-react';
+import { ExternalLink, Repeat2, Upload } from 'lucide-react';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { currency } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
+import { RequestNo, requestNoOf, useExpenseAccess } from '../register/expense-links';
 import { masterHref, paymentHref, type DueItem } from '../route-reports/due-items';
 import type { WhoHolds, WorkingDays } from '../route-reports/use-due-data';
 import { DayList } from './calendar-parts';
@@ -24,11 +25,12 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function EventDialog({ item, who, userId, onClose, canRecord, canOpenMasters }: { item: DueItem | null; who: WhoHolds; userId?: string; onClose: () => void; canRecord: boolean; canOpenMasters: boolean }) {
+export function EventDialog({ item, who, userId, onClose, canOpenMasters }: { item: DueItem | null; who: WhoHolds; userId?: string; onClose: () => void; canOpenMasters: boolean }) {
+  const access = useExpenseAccess();
   const payment = item?.payment;
   const cycle = item?.cycle;
   // "Overdue" is laid over the stored status, and it is the stored one that says what may be done:
-  // an overdue bill still needs uploading and paying.
+  // an overdue bill still needs uploading.
   const stored = payment?.rawStatus ?? payment?.status ?? '';
   // A step's queue opens only for the people assigned at it, whatever their role allows, so the
   // button is theirs: for anyone else it led to a page saying they have no task there.
@@ -46,7 +48,9 @@ export function EventDialog({ item, who, userId, onClose, canRecord, canOpenMast
               <Fact label={payment?.billAmount ? 'Bill amount' : 'Expected amount'}>{currency(item.amount)}</Fact>
               <Fact label="Status"><StatusBadge status={item.status} className={item.planned ? 'border-dashed' : undefined} /></Fact>
               {payment && <Fact label="Still owed">{currency(item.owed)}</Fact>}
-              {payment && <Fact label="With">{who.holderText(payment)}</Fact>}
+              {payment && <Fact label="Where it is">{who.stepOf(payment)}</Fact>}
+              {payment && who.holderText(payment) && <Fact label="With">{who.holderText(payment)}</Fact>}
+              {payment && requestNoOf(payment) && <Fact label="Request no."><RequestNo payment={payment} access={access} /></Fact>}
               {cycle && <Fact label="Will be raised on">{formatDay(cycle.generationDate)}</Fact>}
               {cycle && <Fact label="Billing period">{formatDay(cycle.billingPeriodStart)} to {formatDay(cycle.billingPeriodEnd)}</Fact>}
               <Fact label="Owner">{who.personName(item.assignedTo) || 'No owner'}</Fact>
@@ -60,11 +64,6 @@ export function EventDialog({ item, who, userId, onClose, canRecord, canOpenMast
           {payment && isMine && ['Awaiting Bill', 'Generated'].includes(stored) && payment.currentStepId && (
             <Button asChild variant="outline">
               <Link href={`/recurring-payments/stage/${payment.currentStepId}`}><Upload className="mr-2 h-4 w-4" aria-hidden="true" />Upload bill</Link>
-            </Button>
-          )}
-          {payment && (canRecord || isMine) && ['Approved', 'Payment Processing', 'Partially Paid'].includes(stored) && (
-            <Button asChild variant="outline">
-              <Link href={`${paymentHref(payment.id)}/record-payment`}><WalletCards className="mr-2 h-4 w-4" aria-hidden="true" />Record payment</Link>
             </Button>
           )}
           {payment && (

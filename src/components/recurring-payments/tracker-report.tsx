@@ -17,9 +17,10 @@ import { cn } from '@/lib/utils';
 import { ALL, ChoiceSelect, LandscapePrint, ViewSwitch, YearSelect, choicesOf } from './matrix/controls';
 import { useCycleOptions, useOwnerLabel, useScopeNames, useYearOptions } from './matrix/hooks';
 import { FIGURE_TEXT, InRupees, MONTH_TABLE, PRINT_ONCE_FOOTER, ShortAmount, monthSheetColumns, monthSheetRow } from './matrix/month-table';
-import { TrackerCellPopover, TrackerLegend, TrackerMonthCell, TrackerMonthList, type OpenCell } from './matrix/tracker-cells';
+import { TrackerCellPopover, TrackerLegend, TrackerMonthCell, TrackerMonthList, whereNow, type OpenCell, type StepOf } from './matrix/tracker-cells';
 import { ReportFrame } from './report-frame';
 import { RP_PIN_START, RP_PIN_START_HEAD, RpFilterField, RpMoreFilters, RpStatStrip } from './rp-ui';
+import { useWhoHolds } from './route-reports/use-due-data';
 import { useMasters, useObligations, useToday } from './use-rp-data';
 
 type GroupBy = 'category' | 'project';
@@ -33,6 +34,7 @@ export default function TrackerReport() {
   const { today } = useToday();
   const { projectOf, departmentOf } = useScopeNames();
   const cycleOptions = useCycleOptions();
+  const { stepOf } = useWhoHolds();
   const [year, setYear] = useState(() => financialYearOf(today));
   const [groupBy, setGroupBy] = useState<GroupBy>('category');
   const [filters, setFilters] = useState(NO_FILTERS);
@@ -101,7 +103,7 @@ export default function TrackerReport() {
     filters.search.trim() && `“${filters.search.trim()}”`,
   ].filter(Boolean).join(' · ');
 
-  const sheets = () => trackerSheets({ rows, groups, totals, months, groupBy, projectOf, ownerLabel });
+  const sheets = () => trackerSheets({ rows, groups, totals, months, groupBy, projectOf, ownerLabel, stepOf });
   const failed = obligations.error || masters.error;
 
   return (
@@ -151,7 +153,7 @@ export default function TrackerReport() {
             count={rows.length}
             noun="row"
             descriptionAs="info"
-            description="Each payment sits in the month of its due date: a bill for November that is due on 5 December is under December. The amount is the bill once received and the expected amount before, in rupees; L is lakh, Cr is crore. “Waiting” is waiting for the bill, “Ongoing” is in progress. A month with several cycles shows how many, and the state that needs attention most. Press a month to open what is behind it."
+            description="Each payment sits in the month of its due date: a bill for November that is due on 5 December is under December. The amount is the bill once received and the expected amount before, in rupees; L is lakh, Cr is crore. “Waiting” is waiting for the bill; “Ongoing” is in progress: at a step of the bill, to be sent, with Expenses, in Daily Requisition or awaiting payment. A month with several cycles shows how many, and the state that needs attention most. Press a month to open what is behind it."
             actions={
               <>
                 <ViewSwitch label="Group rows by" value={groupBy} onChange={(next) => { setGroupBy(next); setClosed(new Set()); }} options={[{ value: 'category', label: 'By category' }, { value: 'project', label: 'By project' }]} />
@@ -162,23 +164,24 @@ export default function TrackerReport() {
               </>
             }
           >
-            <TrackerTable groups={groups} totals={totals} months={months} thisMonth={thisMonth} closed={closed} onToggle={toggle} onOpen={openCell} filtered={activeCount > 0 || Boolean(filters.search)} />
+            <TrackerTable groups={groups} totals={totals} months={months} thisMonth={thisMonth} closed={closed} stepOf={stepOf} onToggle={toggle} onOpen={openCell} filtered={activeCount > 0 || Boolean(filters.search)} />
             {/* Keyed by the year, so another year opens on its own month. */}
             <PhoneTracker key={year} groups={groups} totals={totals} months={months} thisMonth={thisMonth} />
           </TableCard>
         </>
       )}
-      {opened && <TrackerCellPopover opened={opened} open={cellOpen} onClose={() => setCellOpen(false)} />}
+      {opened && <TrackerCellPopover opened={opened} stepOf={stepOf} open={cellOpen} onClose={() => setCellOpen(false)} />}
     </ReportFrame>
   );
 }
 
-function TrackerTable({ groups, totals, months, thisMonth, closed, onToggle, onOpen, filtered }: {
+function TrackerTable({ groups, totals, months, thisMonth, closed, stepOf, onToggle, onOpen, filtered }: {
   groups: readonly TrackerGroup[];
   totals: TrackerTotals;
   months: readonly MonthColumn[];
   thisMonth: string;
   closed: ReadonlySet<string>;
+  stepOf: StepOf;
   onToggle: (group: string) => void;
   onOpen: (cell: OpenCell) => void;
   filtered: boolean;
@@ -221,7 +224,7 @@ function TrackerTable({ groups, totals, months, thisMonth, closed, onToggle, onO
               ))}
               <TableCell className={cn('px-1.5 py-1 text-right font-semibold', FIGURE_TEXT)}><ShortAmount value={group.totals.total} /></TableCell>
             </TableRow>
-            {!isClosed && group.rows.map((row) => <TrackerTableRow key={row.id} row={row} months={months} onOpen={onOpen} />)}
+            {!isClosed && group.rows.map((row) => <TrackerTableRow key={row.id} row={row} months={months} stepOf={stepOf} onOpen={onOpen} />)}
           </TableBody>
         );
       })}
@@ -245,7 +248,7 @@ function TrackerTable({ groups, totals, months, thisMonth, closed, onToggle, onO
   );
 }
 
-function TrackerTableRow({ row, months, onOpen }: { row: TrackerRow; months: readonly MonthColumn[]; onOpen: (cell: OpenCell) => void }) {
+function TrackerTableRow({ row, months, stepOf, onOpen }: { row: TrackerRow; months: readonly MonthColumn[]; stepOf: StepOf; onOpen: (cell: OpenCell) => void }) {
   const about = [row.title, row.vendorName, row.frequency].filter(Boolean).join(' · ');
   return (
     <TableRow className="break-inside-avoid">
@@ -255,7 +258,7 @@ function TrackerTableRow({ row, months, onOpen }: { row: TrackerRow; months: rea
       </TableCell>
       {months.map((month) => (
         <TableCell key={month.key} className="p-0.5">
-          {row.cells[month.key] && <TrackerMonthCell row={row} cell={row.cells[month.key]} monthLabel={month.label} onOpen={onOpen} />}
+          {row.cells[month.key] && <TrackerMonthCell row={row} cell={row.cells[month.key]} monthLabel={month.label} stepOf={stepOf} onOpen={onOpen} />}
         </TableCell>
       ))}
       <TableCell className={cn('px-1.5 py-1 text-right font-semibold', FIGURE_TEXT)}><ShortAmount value={row.total} /></TableCell>
@@ -291,7 +294,7 @@ function PhoneTracker({ groups, totals, months, thisMonth }: { groups: readonly 
   );
 }
 
-function trackerSheets({ rows, groups, totals, months, groupBy, projectOf, ownerLabel }: {
+function trackerSheets({ rows, groups, totals, months, groupBy, projectOf, ownerLabel, stepOf }: {
   rows: readonly TrackerRow[];
   groups: readonly TrackerGroup[];
   totals: TrackerTotals;
@@ -299,6 +302,7 @@ function trackerSheets({ rows, groups, totals, months, groupBy, projectOf, owner
   groupBy: GroupBy;
   projectOf: (record: ScopeRecord | TrackerRow) => string;
   ownerLabel: (id?: string) => string;
+  stepOf: StepOf;
 }): ExcelSheet[] {
   const ordered = groups.flatMap((group) => group.rows.map((row) => ({ group: group.name, row })));
   const about = [
@@ -332,7 +336,7 @@ function trackerSheets({ rows, groups, totals, months, groupBy, projectOf, owner
       name: 'Every cycle',
       columns: [
         { header: 'Master', key: 'name', width: 32 }, { header: 'Cycle', key: 'cycle', width: 24 }, { header: 'Vendor', key: 'vendor', width: 24 }, { header: 'Category', key: 'category', width: 22 },
-        { header: 'Project', key: 'project', width: 24 }, { header: 'Due date', key: 'due', width: 13 }, { header: 'State', key: 'state', width: 17 },
+        { header: 'Project', key: 'project', width: 24 }, { header: 'Due date', key: 'due', width: 13 }, { header: 'State', key: 'state', width: 17 }, { header: 'Where it is', key: 'where', width: 24 },
         { header: 'Amount', key: 'amount', width: 14, numFmt: '#,##0.00' }, { header: 'Paid', key: 'paid', width: 14, numFmt: '#,##0.00' }, { header: 'Still to pay', key: 'outstanding', width: 14, numFmt: '#,##0.00' },
       ],
       rows: rows.flatMap((row) => Object.values(row.cells).flatMap((cell) => cell.items.map((item) => ({
@@ -343,6 +347,7 @@ function trackerSheets({ rows, groups, totals, months, groupBy, projectOf, owner
         project: projectOf(item.payment ?? row) || NOT_RECORDED,
         due: item.dueDate,
         state: TRACKER_STATE_TEXT[item.state].label,
+        where: whereNow(item, stepOf),
         amount: item.amount,
         paid: item.paid,
         outstanding: item.outstanding,

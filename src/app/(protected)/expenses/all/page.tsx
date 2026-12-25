@@ -13,7 +13,8 @@
  * Requisition through src/lib/requisition-progress.ts, as every module does.
  */
 
-import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Fragment, Suspense, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { format, formatDistanceStrict } from 'date-fns';
 import {
@@ -228,7 +229,22 @@ function StageChip({ row, unavailable }: { row: RegisterRow; unavailable: boolea
 
 /* ── the page ──────────────────────────────────────────────────────────────────────────────────── */
 
+/** A link from another module opens the list on one request (`?q=<request no>`). */
 export default function AllExpensesPage() {
+  return (
+    <Suspense>
+      <LinkedExpenses />
+    </Suspense>
+  );
+}
+
+/** Keyed by the number, so a second link followed from here opens on its own request. */
+function LinkedExpenses() {
+  const requestNo = (useSearchParams()?.get('q') ?? '').trim();
+  return <AllExpenses key={requestNo} requestNo={requestNo} />;
+}
+
+function AllExpenses({ requestNo }: { requestNo: string }) {
   const { toast } = useToast();
   const { loading: isAuthLoading } = useAuth();
   const { can } = useAuthorization();
@@ -245,7 +261,7 @@ export default function AllExpensesPage() {
   const [isExporting, setIsExporting] = useState(false);
   const [detailsExpense, setDetailsExpense] = useState<ExpenseRequest | null>(null);
 
-  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [filters, setFilters] = useState(() => ({ ...EMPTY_FILTERS, requestNo }));
   const [period, setPeriod] = useState<FigurePeriod>('all');
   const [hideTests, setHideTests] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>('none');

@@ -23,6 +23,7 @@ import { dispatchNotification, type NotificationPayload } from '@/lib/notificati
 import { addBusinessHours } from '@/lib/working-hours';
 import {
   RP_COLLECTIONS,
+  canSendToExpenses,
   currency,
   loadWorkingCalendar,
   mergeRecurringPaymentSettings,
@@ -36,10 +37,13 @@ import {
 } from '@/lib/recurring-payments';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { loadRecurringWorkflow, syncRecurringPaymentApprovalInBackground } from '@/lib/recurring-payments-e-approval-service';
+import { handOffToExpenses } from '@/lib/recurring-payments-expense-client';
 import {
   REMINDER_AUDIT_ACTION,
   bulkApprovalBlock,
+  cancelBlock,
   currentStepOf,
+  deleteBlock,
   dueText,
   isApprovalStep,
   isReversed,
@@ -57,9 +61,10 @@ import {
 
 /**
  * What an authorised person may do to a payment outside its workflow step: hand it to somebody else,
- * reopen it, remind whoever holds it, approve several at once, or remove a wrongly recorded
- * transaction. One implementation, used by the register, the payment page and the approval centre,
- * so each action checks, writes, audits and notifies the same way wherever it is pressed.
+ * reopen it, remind whoever holds it, approve several at once, cancel or delete it, or reverse a
+ * transaction recorded by hand before payments moved to Expenses. One implementation, used by the
+ * register, the payment page and the approval centre, so each action checks, writes, audits and
+ * notifies the same way wherever it is pressed.
  *
  * What is allowed and what changes is decided in `recurring-payments-action-rules.ts`, on the record
  * as it is inside the transaction — the row a screen holds may be minutes old. The caller checks the
@@ -85,6 +90,10 @@ export interface RpPerson {
 export interface RpBulkResult {
   done: string[];
   failed: Array<{ id: string; title: string; reason: string }>;
+  /** Done, with something still to see to: approved, but its expense request could not be raised. */
+  notes?: Array<{ id: string; title: string; reason: string }>;
+  /** Numbers of the expense requests raised along the way. */
+  requestNos?: string[];
 }
 
 /** `owner` / `backup` change who the payment belongs to; `step` hands over the current step only. */
@@ -266,10 +275,13 @@ export async function remindPayments(payments: PaymentObligation[], input: { mes
     if (!snapshot.exists()) throw new Error('This payment no longer exists.');
     const current = { id: snapshot.id, ...snapshot.data() } as PaymentObligation;
     const lastReminder = Math.max(millisOf((current as RpActionFields).lastReminderAt), ...earlier.docs.map((entry) => millisOf(entry.data().createdAt)));
-    const blocked = reminderBlock(current, actor.id, lastReminder, Date.now());
+    const blocked = reminderBlock(current, actor.id, lastReminder, Date.now(), workflow);
     if (blocked) throw new Error(blocked);
 
-    const stepName = currentStepOf(current, workflow)?.name || current.stage;
+    const step = currentStepOf(current, workflow);
+    // Its bill steps are done and no request is live: what is left to do is on the payment's own page.
+    const isToSend = canSendToExpenses(current, workflow);
+    const stepName = step?.name || current.stage;
     const timing = dueText(current, recurringDateOnly(new Date()));
     const outstanding = outstandingAmountOf(current);
     const recipients = reminderRecipients(current).filter((userId) => userId !== actor.id);
@@ -279,13 +291,13 @@ export async function remindPayments(payments: PaymentObligation[], input: { mes
       body: [
         `${timing}.`,
         outstanding > 0 ? `${currency(outstanding)} outstanding.` : '',
-        current.currentStepId ? `It is waiting for you at ${stepName}.` : '',
+        step ? `It is waiting for you at ${step.name}.` : isToSend ? 'It has still to be sent to Expenses.' : '',
         message,
         `Sent by ${actor.name}.`,
       ].filter(Boolean).join(' '),
       severity: 'WARNING',
       stepName,
-      link: current.currentStepId ? stageLink(current.currentStepId) : pagePath(id),
+      link: step ? stageLink(step.id) : pagePath(id),
     });
     if (!sent) throw new Error('The reminder could not be delivered. Try again.');
 
@@ -306,12 +318,18 @@ export async function remindPayments(payments: PaymentObligation[], input: { mes
 
 /* ── approve ────────────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * Approves each payment, then hands the ones whose workflow that finished to Expenses. The hand-off
+ * comes after every approval, one at a time: requests of one department share a number series. An
+ * approval stands whether or not its request could be raised — the payment keeps the reason.
+ */
 export async function approvePayments(payments: PaymentObligation[], input: { comment?: string }, actor: RpActionActor): Promise<RpBulkResult> {
   const comment = input.comment?.trim() || '';
   const organizationId = payments[0]?.organizationId || 'default';
   const [workflow, settings, calendar] = await Promise.all([loadRecurringWorkflow(), loadSettings(organizationId), loadWorkingCalendar()]);
+  const finished: PaymentObligation[] = [];
 
-  return each(payments, async (payment) => {
+  const result = await each(payments, async (payment) => {
     const paymentRef = paymentRefOf(payment.id);
     const auditRef = newAuditRef(payment.id);
     let outcome;
@@ -352,6 +370,7 @@ export async function approvePayments(payments: PaymentObligation[], input: { co
       throw error;
     }
     const { current, step, routed } = outcome;
+    if (routed.workflowStatus === 'Completed') finished.push(current);
     await notify(routed.notify, current, {
       title: `Action required: ${routed.stage}`, severity: 'WARNING', stepName: routed.stage,
       body: `${current.title} has moved to your workflow queue.`, link: stageLink(routed.destinationStepId),
@@ -359,6 +378,15 @@ export async function approvePayments(payments: PaymentObligation[], input: { co
     syncRecurringPaymentApprovalInBackground(current.id, actor);
     logRecurringActivity(actor, 'Workflow: Approve', { step: step.name, movedTo: routed.stage, comment: comment || undefined, source: 'Approved from a list' }, { recordId: current.id, recordRef: current.title });
   });
+
+  const notes: NonNullable<RpBulkResult['notes']> = [];
+  const requestNos: string[] = [];
+  for (const payment of finished) {
+    const outcome = await handOffToExpenses(payment.id);
+    if (outcome?.ok) requestNos.push(outcome.requestNo);
+    else if (outcome) notes.push({ id: payment.id, title: payment.title, reason: outcome.reason });
+  }
+  return { ...result, notes, requestNos };
 }
 
 /* ── reopen ─────────────────────────────────────────────────────────────────────────────────── */
@@ -406,12 +434,70 @@ export async function reopenPayment(payment: PaymentObligation, input: { stepId:
   }
 }
 
-/* ── reverse a transaction ──────────────────────────────────────────────────────────────────── */
+/* ── cancel and delete ──────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Ends a payment that is not to be paid. Decided on the record as it is now: a payment approved a
+ * moment ago may already be with Expenses, where cancelling only here would leave it to be paid.
+ */
+export async function cancelPayment(payment: PaymentObligation, input: { reason: string }, actor: RpActionActor): Promise<void> {
+  const reason = input.reason.trim();
+  if (!reason) throw new Error('A reason is required.');
+  const paymentRef = paymentRefOf(payment.id);
+  const auditRef = newAuditRef(payment.id);
+  try {
+    const current = await runTransaction(db, async (transaction) => {
+      const current = await readPayment(transaction, paymentRef);
+      const blocked = cancelBlock(current);
+      if (blocked) throw new Error(blocked);
+      transaction.update(paymentRef, { status: 'Cancelled', workflowStatus: 'Completed', currentStepId: null, assignees: [], updatedAt: serverTimestamp() });
+      transaction.set(auditRef, {
+        ...auditEntry(current, actor, 'Payment cancelled', `${current.status} → Cancelled. Reason: ${reason}`, { reason, expenseRequestNo: current.expense?.requestNo }),
+        reason, previousValue: { status: current.status }, newValue: { status: 'Cancelled' },
+      });
+      return current;
+    });
+    logRecurringActivity(actor, 'Cancel Payment', { previousStatus: current.status, reason }, { recordId: payment.id, recordRef: current.title });
+  } catch (error) {
+    throw new Error(reasonOf(error));
+  }
+  // Withdraws a mirrored E-Approval request, which would otherwise stay open on a dead payment.
+  syncRecurringPaymentApprovalInBackground(payment.id, actor);
+}
+
+/**
+ * Hides a payment (see `visibleObligations`), which is not the same as cancelling it: a cancelled one
+ * stays on the register as a decision, while deleting withdraws a record that should never have
+ * existed and keeps its trail.
+ */
+export async function deletePayment(payment: PaymentObligation, actor: RpActionActor): Promise<void> {
+  const paymentRef = paymentRefOf(payment.id);
+  const auditRef = newAuditRef(payment.id);
+  try {
+    const current = await runTransaction(db, async (transaction) => {
+      const current = await readPayment(transaction, paymentRef);
+      const blocked = deleteBlock(current);
+      if (blocked) throw new Error(blocked);
+      transaction.update(paymentRef, { deleted: true, deletedAt: serverTimestamp(), deletedBy: actor.id, updatedAt: serverTimestamp() });
+      transaction.set(auditRef, {
+        ...auditEntry(current, actor, 'Payment deleted', `${current.title} (${current.status}) hidden from registers and reports`, {}),
+        previousValue: { deleted: false, status: current.status }, newValue: { deleted: true },
+      });
+      return current;
+    });
+    logRecurringActivity(actor, 'Delete Payment', { status: current.status, dueDate: current.dueDate }, { recordId: payment.id, recordRef: current.title });
+  } catch (error) {
+    throw new Error(reasonOf(error));
+  }
+  syncRecurringPaymentApprovalInBackground(payment.id, actor);
+}
+
+/* ── reverse a hand-recorded transaction ────────────────────────────────────────────────────── */
 
 /**
  * Marks the transaction `reversed` and takes its money back out of the payment, in one transaction.
  * The security rules allow no deletes here, and the entry is worth keeping: it is shown struck
- * through, with who removed it and why.
+ * through, with who removed it and why. What is owed again then waits to be sent to Expenses.
  */
 export async function deleteTransaction(payment: PaymentObligation, transaction: PaymentTransaction, input: { reason: string }, actor: RpActionActor): Promise<void> {
   const reason = input.reason.trim();
@@ -420,15 +506,15 @@ export async function deleteTransaction(payment: PaymentObligation, transaction:
   const transactions = collection(paymentRef, RP_COLLECTIONS.transactions);
   const auditRef = newAuditRef(payment.id);
   try {
-    const [workflow, settings, calendar, before, listed] = await Promise.all([
-      loadRecurringWorkflow(), loadSettings(payment.organizationId || 'default'), loadWorkingCalendar(), getDoc(paymentRef), getDocs(transactions),
+    const [workflow, settings, before, listed] = await Promise.all([
+      loadRecurringWorkflow(), loadSettings(payment.organizationId || 'default'), getDoc(paymentRef), getDocs(transactions),
     ]);
     const { current, target, plan } = await runTransaction(db, async (write) => {
       const current = await readPayment(write, paymentRef);
       const blocked = reversalBlock(current, settings.controls);
       if (blocked) throw new Error(blocked);
       // A Firestore transaction cannot run a query, so the list was read just before it. Totals that
-      // moved since mean an instalment was recorded in between, which that list does not hold.
+      // moved since mean one was reversed or paid in between, which that list does not show.
       if (Number(current.settledAmount || 0) !== Number(before.data()?.settledAmount || 0)) throw new Error('This payment changed while you were reversing. Check it and try again.');
       const rows: RpTransaction[] = [];
       for (const item of listed.docs) {
@@ -451,11 +537,11 @@ export async function deleteTransaction(payment: PaymentObligation, transaction:
       });
       write.update(paymentRef, {
         ...plan.patch,
-        ...(plan.movedTo ? { stepEnteredAt: Timestamp.now(), workflowDeadline: deadlineFor(plan.movedTo.tat, calendar) } : {}),
+        ...(plan.isToSend ? { stepEnteredAt: Timestamp.now(), workflowDeadline: null } : {}),
         updatedAt: Timestamp.now(),
       });
       write.set(auditRef, auditEntry(current, actor, 'Transaction reversed',
-        `${currency(target.amount)} paid on ${target.paymentDate} by ${target.mode}${target.transactionReference ? ` (${target.transactionReference})` : ''}.${plan.movedTo ? ` Back to ${plan.movedTo.name}.` : ''} Reason: ${reason}`,
+        `${currency(target.amount)} paid on ${target.paymentDate} by ${target.mode}${target.transactionReference ? ` (${target.transactionReference})` : ''}.${plan.isToSend ? ' What is owed again waits to be sent to Expenses.' : ''} Reason: ${reason}`,
         {
           reason, transactionId: target.id,
           transaction: defined({
@@ -468,15 +554,16 @@ export async function deleteTransaction(payment: PaymentObligation, transaction:
       ));
       return { current, target, plan };
     });
-    if (plan.movedTo) {
-      await notify(plan.patch.assignees || [], current, {
-        title: `Action required: ${plan.movedTo.name}`, severity: 'WARNING', stepName: plan.movedTo.name, link: stageLink(plan.movedTo.id),
-        body: `${actor.name} reversed a payment of ${currency(target.amount)} on ${current.title}. ${currency(plan.patch.outstandingAmount || 0)} is outstanding again.`,
+    const owner = current.assignedTo || current.backupAssignedTo;
+    if (plan.isToSend && owner && owner !== actor.id) {
+      await notify([owner], current, {
+        title: `To be paid again: ${current.title}`, severity: 'WARNING', link: pagePath(payment.id),
+        body: `${actor.name} reversed a payment of ${currency(target.amount)}. ${currency(plan.patch.outstandingAmount || 0)} is outstanding and has still to be sent to Expenses.`,
       });
     }
     syncRecurringPaymentApprovalInBackground(payment.id, actor);
     logRecurringActivity(actor, 'Reverse Payment Transaction', {
-      transactionAmount: target.amount, transactionDate: target.paymentDate, transactionReference: target.transactionReference || undefined, reason, movedTo: plan.movedTo?.name,
+      transactionAmount: target.amount, transactionDate: target.paymentDate, transactionReference: target.transactionReference || undefined, reason, waitsToBeSent: plan.isToSend || undefined,
     }, { recordId: payment.id, recordRef: current.title });
   } catch (error) {
     // The security rules know no "Delete Transaction" on a transaction; they ask for one of these.

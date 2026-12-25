@@ -7,6 +7,9 @@
  * The period is when the work was done. It used to be the payments' due month, so a December report
  * left out work done in December on January's bills and listed work done long before.
  *
+ * The steps are the bill's. Payments used to be recorded and closed by hand at two more; what was done
+ * there is still listed, under the steps' old names.
+ *
  * Steps are judged by visit (arrival to leaving), people by what each of them did; see
  * `reports/workflow-visits.ts` for what counts as either.
  */
@@ -181,7 +184,7 @@ function WorkflowCompletionView() {
         rejected: visits.filter((visit) => visit.outcome === 'rejected').length,
         held: actions.filter((action) => action.kind === 'held').length,
         // The position now, whatever the period: work not finished has no date to be in it by.
-        waiting: payments.filter((payment) =>
+        waiting: !known ? 0 : payments.filter((payment) =>
           payment.workflowStatus === 'In Progress' && payment.currentStepId === id && matches(payment) &&
           (category === ALL || payment.category === category) && (owner === ALL || payment.assignedTo === owner) &&
           (person === ALL || Boolean(payment.assignees?.includes(person)))).length,
@@ -221,6 +224,10 @@ function WorkflowCompletionView() {
     }
     return [...names].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   }, [walked.actions, people]);
+  const stepOptions = useMemo(() => {
+    const past = new Map(walked.actions.filter((action) => !steps.some((item) => item.id === action.stepId)).map((action) => [action.stepId, `${action.stepName} (past step)`]));
+    return [...steps.map((item) => ({ value: item.id, label: item.name })), ...[...past].map(([value, label]) => ({ value, label }))];
+  }, [walked.actions, steps]);
   const ownerOptions = useMemo(
     () =>
       [...new Set(payments.map((payment) => payment.assignedTo).filter((id): id is string => Boolean(id)))]
@@ -281,7 +288,7 @@ function WorkflowCompletionView() {
         }}
       >
         <PeriodFilter value={period.period} onChange={period.setPeriod} dates={actionDays} today={today} />
-        <OptionSelect label="Step" value={step} onChange={setStep} options={steps.map((item) => ({ value: item.id, label: item.name }))} allLabel="All steps" />
+        <OptionSelect label="Step" value={step} onChange={setStep} options={stepOptions} allLabel="All steps" />
         <OptionSelect label="Done by" value={person} onChange={setPerson} options={personOptions} allLabel="Everybody" />
         <RpMoreFilters activeCount={moreCount}>
           <RpFilterField label="Result (list only)" htmlFor="completion-result">

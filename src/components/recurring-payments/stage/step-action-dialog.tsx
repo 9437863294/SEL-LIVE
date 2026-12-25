@@ -21,9 +21,10 @@ import {
 } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
 import { PaymentEApprovalCard } from '../e-approval-link-card';
+import { EXPENSE_REQUESTS_HREF, ExpenseHandOffNote } from './expense-hand-off';
 import { DESTRUCTIVE_ACTIONS, previewStepAction, type StepProblem } from './step-action';
 import { StepActionFields, type ChecklistItem, type StepFields } from './step-action-fields';
-import { useEarlierBills, type EarlierBills, type ExpenseLists } from './stage-data';
+import { useEarlierBills, type EarlierBills } from './stage-data';
 import { approvalLevelOf, formatMoment, money, signedPercent, timingOf, varianceText, whereNow } from './stage-format';
 
 /* ── what is being decided ──────────────────────────────────────────────────────────────────── */
@@ -60,6 +61,8 @@ function KeyFacts({ payment, today }: { payment: PaymentObligation; today: strin
         <Fact label="Still owed">{money(outstandingAmountOf(payment))}</Fact>
         <Fact label="Bill number">{payment.billNumber || 'Not recorded'}</Fact>
         <Fact label="Bill received">{payment.billReceivedDate ? formatDay(payment.billReceivedDate) : 'Not recorded'}</Fact>
+        {payment.billDate && <Fact label="Bill date">{formatDay(payment.billDate)}</Fact>}
+        {Number(payment.taxAmount) > 0 && <Fact label="GST in the bill">{money(Number(payment.taxAmount))}</Fact>}
         {settled > 0 && <Fact label="Settled so far">{money(settled)}</Fact>}
         <Fact label="Category">{payment.category || 'Not recorded'}</Fact>
         {payment.projectName && <Fact label="Project">{payment.projectName}</Fact>}
@@ -67,6 +70,12 @@ function KeyFacts({ payment, today }: { payment: PaymentObligation; today: strin
         {(payment.approvalLevels?.length ?? 0) > 1 && <Fact label="Approval level">{approvalLevelOf(payment).text}</Fact>}
         {timing && <Fact label="Timing"><StatusBadge tone={timing.tone}>{timing.text}</StatusBadge></Fact>}
       </dl>
+      {payment.expense?.state === 'cancelled' && payment.expense.requestNo && (
+        <div className="flex gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <p><span className="font-semibold">Came back from Expenses, request {payment.expense.requestNo}: </span>{payment.expense.problem ?? 'It was cancelled.'} After the last step it can be sent again.</p>
+        </div>
+      )}
       {payment.varianceWarning && (
         <div className="flex gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -171,7 +180,6 @@ export function StepActionDialog({
   checklist,
   payments,
   moduleWide,
-  expenseLists,
   working,
   problem,
   onAction,
@@ -192,7 +200,6 @@ export function StepActionDialog({
   checklist: ChecklistItem[];
   payments: PaymentObligation[];
   moduleWide: boolean;
-  expenseLists: ExpenseLists;
   working: boolean;
   /** Why the last attempt did not go through. */
   problem: StepProblem | null;
@@ -236,7 +243,7 @@ export function StepActionDialog({
                 </div>
                 {action && (
                   <form id={formId} key={`${payment.id}:${action}`} onSubmit={submit}>
-                    <StepActionFields payment={payment} stage={stage} action={action} fields={fields} checklist={checklist} settings={settings} earlier={earlier.bills} expenseLists={expenseLists} />
+                    <StepActionFields payment={payment} stage={stage} action={action} fields={fields} checklist={checklist} settings={settings} earlier={earlier.bills} />
                   </form>
                 )}
               </div>
@@ -253,7 +260,8 @@ export function StepActionDialog({
         )}
 
         {/* Its own line, not in the footer: that stacks upside down on a phone. */}
-        {preview && (
+        {preview?.finishes && <ExpenseHandOffNote key={payment.id} payment={payment} expense={settings.expense} entersBill={action === 'Submit Bill'} />}
+        {preview && !preview.finishes && (
           <p className={`shrink-0 text-sm ${preview.blocked ? 'text-amber-700' : 'text-muted-foreground'}`}>
             {preview.blocked && <AlertTriangle className="mr-1.5 inline h-4 w-4" aria-hidden="true" />}
             {preview.text}
@@ -278,7 +286,7 @@ export function StepActionDialog({
 }
 
 /** After an action, with more waiting: what happened, and straight on to the next payment. */
-export function StepDoneDialog({ title, outcome, next, remaining, onNext, onClose }: { title: string; outcome: string; next: PaymentObligation; remaining: number; onNext: () => void; onClose: () => void }) {
+export function StepDoneDialog({ title, outcome, toExpenses, next, remaining, onNext, onClose }: { title: string; outcome: string; /** Offers the Expense Requests page, for a payment that has just gone there. */ toExpenses: boolean; next: PaymentObligation; remaining: number; onNext: () => void; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent size="md" className="gap-4" windowControls={false}>
@@ -287,7 +295,10 @@ export function StepDoneDialog({ title, outcome, next, remaining, onNext, onClos
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
             {title}
           </DialogTitle>
-          <DialogDescription>{outcome}</DialogDescription>
+          <DialogDescription>
+            {outcome}
+            {toExpenses && <> <Link href={EXPENSE_REQUESTS_HREF} className="font-medium text-primary underline-offset-2 hover:underline">Expense Requests</Link></>}
+          </DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3">
           <div className="col-span-2 min-w-0">

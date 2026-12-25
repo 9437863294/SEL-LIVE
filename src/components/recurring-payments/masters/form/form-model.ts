@@ -1,6 +1,6 @@
 import { maskAccount, normalizeDueDateRule, type ApprovalRule, type RecurrenceRuleInput, type RecurringPaymentMaster } from '@/lib/recurring-payments';
 import { RP_FORM_REGISTRY } from '@/lib/recurring-payments-field-registry';
-import type { User } from '@/lib/types';
+import type { Department, User } from '@/lib/types';
 import { validateFieldControlRequirements, type RPFieldSetting } from '../../use-field-control';
 import { categoryValueText, type CategoryField } from '../category-fields';
 import { isValidIsoDate } from '../master-utils';
@@ -95,7 +95,7 @@ const SECTION_FIELDS: Record<Exclude<SectionId, 'category'>, string[]> = {
   basic: ['title', 'category', 'vendorName', 'accountNumber', 'internalReference', 'branchName', 'projectId', 'departmentId', 'description'],
   period: ['frequency', 'customIntervalDays', 'startDate', 'endDate', 'periodAnchorDay'],
   dates: ['billDateRule', 'billDayOffset', 'dueDateRule', 'dueDay', 'gracePeriodDays', 'generateLeadDays', 'autoGenerationEnabled'],
-  amount: ['amountType', 'amount', 'maximumAmount', 'taxAmount', 'varianceTolerancePercent', 'costCentre', 'ledger', 'budgetHead', 'tdsApplicable', 'gstApplicable'],
+  amount: ['amountType', 'amount', 'maximumAmount', 'taxAmount', 'varianceTolerancePercent', 'costCentre', 'ledger', 'budgetHead', 'tdsApplicable', 'gstApplicable', 'expenseDepartmentId', 'headOfAccount', 'subHeadOfAccount'],
   people: ['assignedTo', 'backupAssignedTo', 'verifierId', 'approverId', 'accountsProcessorId', 'escalationAuthorityId'],
   approval: ['approvalConfiguration', 'customApprovalRuleId', 'highVarianceAdditionalApproval'],
   reminders: ['reminderRecipients', 'escalationRecipients', 'masterDocuments'],
@@ -121,6 +121,9 @@ export function fieldApplies(key: string, draft: MasterDraft): boolean {
       return ['Days after bill date', 'Fixed day of month'].includes(normalizeDueDateRule(draft.dueDateRule));
     case 'customApprovalRuleId':
       return draft.approvalConfiguration === 'Custom rule';
+    // The sub-heads offered are those of the head.
+    case 'subHeadOfAccount':
+      return Boolean(draft.headOfAccount);
     default:
       return true;
   }
@@ -153,7 +156,8 @@ const LIMITED_FIELDS = ['customIntervalDays', 'periodAnchorDay', 'billDayOffset'
 
 /**
  * A field's setting as the form shows it. Three labels follow the choice they depend on, and the
- * amount is only required when it is fixed — a variable bill has none to give.
+ * amount is only required when it is fixed — a variable bill has none to give. A head of account and
+ * its sub-head stand or fall together: Expenses takes neither alone, so hiding one hides both.
  */
 export function masterField(key: string, field: FieldLookup, draft: MasterDraft): RPFieldSetting {
   const setting = field(key);
@@ -165,6 +169,10 @@ export function masterField(key: string, field: FieldLookup, draft: MasterDraft)
       // customizes it, respect their wording as-is.
       label: setting.label === 'Amount' ? (draft.amountType === 'Fixed' ? 'Fixed amount' : 'Estimated amount') : setting.label,
     };
+  if (key === 'headOfAccount' || key === 'subHeadOfAccount') {
+    const [head, subHead] = [field('headOfAccount'), field('subHeadOfAccount')];
+    return { ...setting, visible: head.visible && subHead.visible, required: key === 'subHeadOfAccount' || head.required || subHead.required };
+  }
   if (key === 'billDayOffset')
     return { ...setting, label: draft.billDateRule === 'Fixed day of month' ? 'Bill day of month' : draft.billDateRule === 'Days before period start' ? 'Days before period starts' : 'Days after period end' };
   if (key === 'dueDay') return { ...setting, label: normalizeDueDateRule(draft.dueDateRule) === 'Fixed day of month' ? 'Due day of month' : 'Days after bill date' };
@@ -227,7 +235,7 @@ export function masterProblems(
   const values = { ...draft, masterDocuments: [...(draft.masterDocuments ?? []), ...Array(chosenFiles).fill(true)] };
   for (const { key } of RP_FORM_REGISTRY.master.fields) {
     if (!fieldApplies(key, draft)) continue;
-    if (validateFieldControlRequirements('master', values, (asked) => (asked === key ? field(asked) : HIDDEN))) need(key);
+    if (validateFieldControlRequirements('master', values, (asked) => (asked === key ? masterField(asked, field, draft) : HIDDEN))) need(key);
   }
 
   for (const item of categoryFields) {
@@ -246,7 +254,7 @@ export function masterProblems(
  * A master as its history should read it: names instead of ids, and the account number masked. The
  * keys are the fields' own, which is how the master's page finds their labels.
  */
-export function auditView(master: MasterDraft, context: { users: User[]; rules: ApprovalRule[]; categoryFields: CategoryField[] }): Record<string, unknown> {
+export function auditView(master: MasterDraft, context: { users: User[]; rules: ApprovalRule[]; categoryFields: CategoryField[]; departments: Department[] }): Record<string, unknown> {
   const person = (id?: string) => (id ? context.users.find((user) => user.id === id)?.name || id : '');
   const details = Object.fromEntries(
     context.categoryFields
@@ -282,6 +290,9 @@ export function auditView(master: MasterDraft, context: { users: User[]; rules: 
     costCentre: master.costCentre,
     ledger: master.ledger,
     budgetHead: master.budgetHead,
+    expenseDepartmentId: master.expenseDepartmentId ? context.departments.find((item) => item.id === master.expenseDepartmentId)?.name || master.expenseDepartmentId : '',
+    headOfAccount: master.headOfAccount || '',
+    subHeadOfAccount: master.subHeadOfAccount || '',
     varianceTolerancePercent: Number(master.varianceTolerancePercent ?? 20),
     tdsApplicable: Boolean(master.tdsApplicable),
     gstApplicable: Boolean(master.gstApplicable),

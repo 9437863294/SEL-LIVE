@@ -12,7 +12,8 @@
  */
 
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Loader2 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -21,18 +22,21 @@ import { ListSortControl } from '@/components/shared/list-sort-control';
 import { PageHeader } from '@/components/shared/page-header';
 import { Pager } from '@/components/shared/pager';
 import { TableCard } from '@/components/shared/table-card';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ToastAction } from '@/components/ui/toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { currency, isOpenObligation, outstandingAmountOf, type PaymentObligation } from '@/lib/recurring-payments';
 import { inrShort } from '@/lib/recurring-payments-analytics';
 import { RpEmpty, RpFilterField, RpMoreFilters, RpStatStrip } from './rp-ui';
 import { ACCENT, LoadError } from './stage/cells';
-import { SelectionBar, SelectionDialogs, useApprovalSelection } from './stage/selection-bar';
-import { setAddressParams, useExpenseLists, useNow, useStepWorkflow, useVisiblePayments } from './stage/stage-data';
-import { deadlineOf, decisionsOf, matchesSearch, plural, stageText, sumAmounts, timingOf, valuesOf } from './stage/stage-format';
+import { EXPENSE_REQUESTS_HREF, handOffText } from './stage/expense-hand-off';
+import { SelectionBar, SelectionDialogs, SelectionNotes, useApprovalSelection } from './stage/selection-bar';
+import { setAddressParams, useNow, useStepWorkflow, useVisiblePayments } from './stage/stage-data';
+import { deadlineOf, decisionsOf, doneWords, matchesSearch, plural, stageText, sumAmounts, timingOf, valuesOf } from './stage/stage-format';
 import { primaryActionOf, readStepForm, runStepAction, stepActionProblem, VERIFICATION_CHECK_KEYS, type StepActionContext, type StepProblem } from './stage/step-action';
 import { StepActionDialog, StepDoneDialog } from './stage/step-action-dialog';
 import { HELD_STATUSES, StepDoneList, StepQueueList } from './stage/step-queue';
@@ -48,7 +52,7 @@ const SHOW_OPTIONS = [
   { value: 'overdue', label: 'Overdue only' },
   { value: 'due-soon', label: 'Due in 3 days' },
   { value: 'past-deadline', label: "Past the step's deadline" },
-  { value: 'held', label: 'On hold, disputed or part paid' },
+  { value: 'held', label: 'Held or disputed' },
 ];
 
 interface Selection {
@@ -60,6 +64,7 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
   const { user } = useAuth();
   const { can } = useAuthorization();
   const { toast } = useToast();
+  const router = useRouter();
   const params = useSearchParams();
   const { today } = useToday();
   const now = useNow();
@@ -70,8 +75,6 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
 
   const { field: submitBillField } = useFieldControl('submitBill');
   const { field: verifyField } = useFieldControl('verifyBill');
-  const { field: recordPaymentField } = useFieldControl('recordPayment');
-  const { field: expenseField } = useFieldControl('expenseRequest');
   const { field: commonField } = useFieldControl('workflowCommon');
   const checklist = VERIFICATION_CHECK_KEYS.map((key) => ({ key, ...verifyField(key) })).filter((item) => item.visible);
 
@@ -81,7 +84,6 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
   // role as well only blocked the person the workflow had named.
   const stage = useMemo(() => workflow?.find((item) => item.id === stageId) ?? null, [stageId, workflow]);
   const stepNumber = (workflow?.findIndex((item) => item.id === stageId) ?? -1) + 1;
-  const expenseLists = useExpenseLists(Boolean(stage?.actions.includes('Create Expense Request')));
 
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState(ALL);
@@ -99,9 +101,9 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
     [payments, sortTaskRows, stageId, userId],
   );
 
-  // A payment already paid (waiting at Receipt & Closure, say) has no due date left to miss, so only
-  // open ones are timed — the Timing column applies the same rule. "Due in 3 days" is upcoming only:
-  // anything past its due date is in grace or overdue.
+  // A payment already settled has no due date left to miss, so only open ones are timed — the Timing
+  // column applies the same rule. "Due in 3 days" is upcoming only: anything past its due date is in
+  // grace or overdue.
   const groups = useMemo(() => {
     const timed = pending.map((payment) => ({ payment, timing: timingOf(payment, today) }));
     return {
@@ -139,7 +141,8 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
   const action = stage && open ? (open.action && stage.actions.includes(open.action) ? open.action : primaryActionOf(stage)) : null;
 
   const [problem, setProblem] = useState<StepProblem | null>(null);
-  const [finished, setFinished] = useState<{ title: string; outcome: string; nextIds: string[] } | null>(null);
+  const [finished, setFinished] = useState<{ title: string; outcome: string; toExpenses: boolean; nextIds: string[] } | null>(null);
+  const canOpenPayment = can('View', 'Recurring Payments.Payments');
   const next = finished?.nextIds.map((id) => pending.find((payment) => payment.id === id)).find(Boolean) ?? null;
 
   function openPayment(payment: PaymentObligation, nextAction: string | null) {
@@ -155,8 +158,8 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
 
   async function submit(form: FormData) {
     if (working || !selected || !stage || !workflow || !action || !user) return;
-    const context: StepActionContext = { stage, action, payment: selected, user, organizationId, workflow, settings, workingHours, holidays, payments, moduleWide, recordPaymentField, expenseField, checklist };
-    const values = readStepForm(form, action, selected);
+    const context: StepActionContext = { stage, action, payment: selected, user, organizationId, workflow, settings, workingHours, holidays, payments, moduleWide, submitBillField, checklist };
+    const values = readStepForm(form, selected);
     const found = stepActionProblem(context, values);
     setProblem(found);
     if (found) return;
@@ -167,11 +170,22 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
     setSaving(selected);
     try {
       const result = await runStepAction(context, values);
-      const title = action === 'Create Expense Request' ? `Expense request ${result.expenseRequestNo} created` : `${action} completed`;
-      const outcome = result.remains ? 'The payment stays in your queue for the next action.' : `Moved to ${stageText(result.destination)}.`;
-      toast({ title, description: outcome });
+      const title = doneWords(action);
+      const { handOff } = result;
+      const outcome =
+        handOff !== undefined
+          ? handOffText(handOff, selected.expense?.requestNo)
+          : result.remains
+            ? 'The payment stays in your queue for the next action.'
+            : `Moved to ${stageText(result.destination)}.`;
+      const toExpenses = handOff !== undefined && canOpenPayment;
+      toast({
+        title,
+        description: outcome,
+        action: toExpenses ? <ToastAction altText="Open Expense Requests" onClick={() => router.push(EXPENSE_REQUESTS_HREF)}>Expense Requests</ToastAction> : undefined,
+      });
       closePayment();
-      setFinished({ title: `${title}: ${selected.title}`, outcome, nextIds });
+      setFinished({ title: `${title}: ${selected.title}`, outcome, toExpenses, nextIds });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not update the payment.';
       setProblem({ title: 'Not saved', description: message });
@@ -196,7 +210,10 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
         <CardContent className="py-16 text-center">
           <AlertTriangle className="mx-auto mb-3 h-9 w-9 text-amber-500" aria-hidden="true" />
           <p className="font-semibold">This workflow step no longer exists</p>
-          <p className="mt-1 text-sm text-muted-foreground">Open the step from the menu instead.</p>
+          <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
+            Open a step from the menu instead. If this one recorded payments: approved bills are now paid through Expenses and listed under Expense Requests.
+          </p>
+          {canOpenPayment && <Button asChild variant="outline" className="mt-4"><Link href={EXPENSE_REQUESTS_HREF}>Expense Requests</Link></Button>}
         </CardContent>
       </Card>
     );
@@ -227,6 +244,7 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
         }
       />
       {paymentsError && <LoadError>Some payments could not be read, so this list may be incomplete. Check your connection and reload the page.</LoadError>}
+      <SelectionNotes selection={selection} />
 
       {linkedId && open && !selected && (
         <p role="status" className="rounded-xl border bg-card p-3 text-sm">The payment you were sent to is not waiting for you at this step any more.</p>
@@ -334,15 +352,14 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
           workflow={workflow}
           action={action}
           canAct={canAct}
-          canOpenPayment={can('View', 'Recurring Payments.Payments')}
+          canOpenPayment={canOpenPayment}
           userId={userId}
           today={today}
           settings={settings}
-          fields={{ submitBill: submitBillField, recordPayment: recordPaymentField, expense: expenseField, common: commonField }}
+          fields={{ submitBill: submitBillField, common: commonField }}
           checklist={checklist}
           payments={payments}
           moduleWide={moduleWide}
-          expenseLists={expenseLists}
           working={working}
           problem={problem}
           onAction={(nextAction) => openPayment(selected, nextAction)}
@@ -351,7 +368,7 @@ export default function ProfessionalRecurringWorkflowStage({ stageId }: { stageI
         />
       )}
       {finished && next && !selected && (
-        <StepDoneDialog title={finished.title} outcome={finished.outcome} next={next} remaining={pending.length} onNext={() => openPayment(next, null)} onClose={() => setFinished(null)} />
+        <StepDoneDialog title={finished.title} outcome={finished.outcome} toExpenses={finished.toExpenses} next={next} remaining={pending.length} onNext={() => openPayment(next, null)} onClose={() => setFinished(null)} />
       )}
       <SelectionDialogs selection={selection} />
     </div>

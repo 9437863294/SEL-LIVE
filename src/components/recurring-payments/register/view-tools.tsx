@@ -16,6 +16,7 @@ import { useToast } from '@/hooks/use-toast';
 import { RpFilterField, RpMoreFilters } from '../rp-ui';
 import { COLUMN_KEYS, DEFAULT_COLUMNS, type ColumnKey } from './column-keys';
 import { REGISTER_COLUMNS } from './columns';
+import { PLACE_OPTIONS } from './expense-place';
 import { ChoiceSelect, type ChoiceOption } from './form-parts';
 import { activeFilterCount, moreFilterCount, statusesOf, type RegisterFilters, type RegisterView } from './register-model';
 import type { SavedView } from './use-register-state';
@@ -44,7 +45,7 @@ export function RegisterFilterBar({ filters, choices, onChange, onClear }: {
 }) {
   return (
     <FilterBar
-      search={{ value: filters.search, onChange: (search) => onChange({ search }), placeholder: 'Search payment, vendor, bill or UTR', label: 'Search payments' }}
+      search={{ value: filters.search, onChange: (search) => onChange({ search }), placeholder: 'Search payment, vendor, bill, request or UTR', label: 'Search payments' }}
       activeCount={activeFilterCount(filters)}
       onClear={onClear}
     >
@@ -71,6 +72,14 @@ export function RegisterFilterBar({ filters, choices, onChange, onClear }: {
         <RpFilterField label="Department" htmlFor="rp-filter-department">
           <ChoiceSelect control={{ id: 'rp-filter-department' }} value={filters.department} onChange={(department) => onChange({ department })} options={withAll('All departments', choices.department, filters.department)} />
         </RpFilterField>
+        <RpFilterField label="Where it is" htmlFor="rp-filter-place">
+          <ChoiceSelect
+            control={{ id: 'rp-filter-place' }}
+            value={filters.place}
+            onChange={(place) => onChange({ place })}
+            options={withAll('Anywhere', [...PLACE_OPTIONS], filters.place, statusesOf(filters.place).map((value) => PLACE_OPTIONS.find((option) => option.value === value)?.label ?? value).join(', '))}
+          />
+        </RpFilterField>
         <RpFilterField label="Due from" htmlFor="rp-filter-from">
           <Input id="rp-filter-from" type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => onChange({ from: event.target.value })} />
         </RpFilterField>
@@ -83,7 +92,11 @@ export function RegisterFilterBar({ filters, choices, onChange, onClear }: {
         </label>
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={filters.missingReceipt} onCheckedChange={(checked) => onChange({ missingReceipt: checked === true })} />
-          Paid without a receipt
+          Paid by hand, no receipt
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={filters.difference} onCheckedChange={(checked) => onChange({ difference: checked === true })} />
+          Paid differs from the bill
         </label>
       </RpMoreFilters>
     </FilterBar>

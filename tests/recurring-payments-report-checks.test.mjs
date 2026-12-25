@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inRange, monthsOfRange, rangeOf, yearsBack } from '../src/components/recurring-payments/reports/period.ts';
 import { formatWait, walkWorkflow, workingHoursBetween } from '../src/components/recurring-payments/reports/workflow-visits.ts';
-import { failedIn, latestDueRun, missingCycles, stuckPayments } from '../src/components/recurring-payments/reports/automation-checks.ts';
+import { failedIn, latestDueRun, missingCycles, stuckPayments, unsentBills } from '../src/components/recurring-payments/reports/automation-checks.ts';
 import { addBusinessHours } from '../src/lib/working-hours.ts';
 
 const HOUR = 3_600_000;
@@ -114,5 +114,21 @@ test('payments nobody is asked to work on', () => {
   assert.equal(check({ status: 'Cancelled' }), undefined);
   assert.equal(check({ status: 'Awaiting Bill', workflowStatus: 'In Progress', currentStepId: '1', assignees: ['u1'] }), undefined);
   assert.equal(check({ status: 'Awaiting Bill', workflowStatus: 'In Progress', currentStepId: '1' }).fix, 'step');
-  assert.match(check({ status: 'Awaiting Bill', workflowStatus: 'In Progress', currentStepId: '9', assignees: ['u1'] }).why, /no longer in the workflow/);
+  const approved = { status: 'Approved', workflowStatus: 'Completed' };
+  assert.equal(check(approved), undefined, 'past its bill: not for anybody here to work');
+  assert.equal(check({ status: 'Payment Processing', workflowStatus: 'In Progress', currentStepId: '9', assignees: ['u1'] }), undefined);
+});
+
+test('approved bills that have not gone to Expenses, and why', () => {
+  const bill = (over) => ({ id: 'p', title: 'Rent', status: 'Approved', workflowStatus: 'Completed', currentStepId: null, dueDate: '2026-12-05', billAmount: 100, ...over });
+  const check = (over, autoSend = true) => unsentBills([bill(over)], steps, autoSend)[0];
+  assert.equal(check({}).needsAction, false, 'goes by itself');
+  assert.equal(check({}, false).needsAction, true);
+  const held = check({ expense: { state: 'to-send', open: false, problem: 'Not known: department.' } });
+  assert.deepEqual([held.needsAction, held.why], [true, 'Not known: department']);
+  const cancelled = check({ status: 'Payment Failed', expense: { state: 'cancelled', open: true, requestNo: 'S/1', stage: 'cancelled', problem: 'Daily Requisition cancelled or rejected it.' } });
+  assert.deepEqual([cancelled.needsAction, cancelled.fixLabel], [true, 'Send again']);
+  assert.equal(check({ status: 'Payment Processing', workflowStatus: 'In Progress', currentStepId: '9' }).needsAction, true, 'left at a step that is gone: a person decides');
+  assert.equal(check({ status: 'Payment Processing', expense: { state: 'sent', open: true, requestNo: 'S/1', stage: 'pending' } }), undefined);
+  assert.equal(check({ status: 'Awaiting Bill', workflowStatus: 'In Progress', currentStepId: '1' }), undefined);
 });

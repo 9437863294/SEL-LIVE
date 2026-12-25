@@ -249,7 +249,7 @@ function MissingDocuments() {
         description={
           <>
             <p>A bill, its number and its date are asked for once the bill has come in, and only in categories marked “Bill required”.</p>
-            <p className="mt-1.5">Proof is asked for once something is paid, and only in categories marked “Payment proof required”. A reference is asked for unless the payment was in cash{referenceRequired ? '' : '; Organisation controls has this switched off'}.</p>
+            <p className="mt-1.5">Proof is asked for once something is paid, and only in categories marked “Payment proof required”; a bank voucher is proof, so only payments once recorded here by hand can lack it. A reference is asked for unless the payment was in cash{referenceRequired ? '' : '; Organisation controls has this switched off'}.</p>
             <p className="mt-1.5">Cancelled, waived and rejected payments are left out.</p>
           </>
         }

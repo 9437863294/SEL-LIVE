@@ -2,10 +2,10 @@
  * Field Control registry for the Recurring Payments module.
  *
  * Every form in the module (Recurring Master, Vendor, Category, Manual Payment, Payment Edit,
- * Approval Rule, and the workflow action dialogs — Submit Bill, Bill Verification, Record
- * Payment, Create Expense Request) is described here as a flat list of fields. An admin can, per
- * organization, override each field's label, whether it's required, and whether it's shown at
- * all — from Settings > Field Control.
+ * Approval Rule, and the workflow action dialogs — Submit Bill, Bill Verification) is described here
+ * as a flat list of fields. An admin can, per organization, override each field's label, whether it's
+ * required, and whether it's shown at all — from Settings > Field Control. Paying a bill has no form
+ * here: that is done through Expenses.
  *
  * A field marked `locked: true` cannot have its `visible`/`required` overridden — only its label
  * can be customized. Fields are locked when the surrounding form has a hardcoded validation guard
@@ -24,8 +24,6 @@ export type RPFormKey =
   | "approvalRule"
   | "submitBill"
   | "verifyBill"
-  | "recordPayment"
-  | "expenseRequest"
   | "workflowCommon";
 
 export interface RPFieldDef {
@@ -34,13 +32,6 @@ export interface RPFieldDef {
   defaultRequired: boolean;
   /** Visible/required are fixed when true — only the label can be customized. */
   locked?: boolean;
-  /**
-   * Required only in some situations the form itself decides — the payment-mode fields of Record
-   * Payment. Field Control still shows/hides and sets "required" for them, but the generic
-   * required-field check skips them, because "required" means "required where it applies" (a bank
-   * account for an electronic payment, not for cash) and only the form knows the mode.
-   */
-  conditional?: boolean;
 }
 
 export interface RPFormDef {
@@ -52,7 +43,7 @@ export interface RPFormDef {
 export const RP_FORM_REGISTRY: Record<RPFormKey, RPFormDef> = {
   master: {
     title: "Recurring Master",
-    description: "The form used to create or edit a recurring payment master.",
+    description: "The form used to create or edit a recurring payment master. The head and sub-head of account are shown or hidden together, and required together.",
     fields: [
       { key: "branchName", defaultLabel: "Branch", defaultRequired: false },
       { key: "projectId", defaultLabel: "Project", defaultRequired: false },
@@ -82,6 +73,9 @@ export const RP_FORM_REGISTRY: Record<RPFormKey, RPFormDef> = {
       { key: "costCentre", defaultLabel: "Cost centre", defaultRequired: false },
       { key: "ledger", defaultLabel: "General ledger code", defaultRequired: false },
       { key: "budgetHead", defaultLabel: "Budget head", defaultRequired: false },
+      { key: "expenseDepartmentId", defaultLabel: "Expense department", defaultRequired: false },
+      { key: "headOfAccount", defaultLabel: "Head of account", defaultRequired: false },
+      { key: "subHeadOfAccount", defaultLabel: "Sub-head of account", defaultRequired: false },
       { key: "varianceTolerancePercent", defaultLabel: "Variance tolerance %", defaultRequired: false },
       { key: "tdsApplicable", defaultLabel: "TDS applicable", defaultRequired: false },
       { key: "gstApplicable", defaultLabel: "GST applicable", defaultRequired: false },
@@ -160,7 +154,6 @@ export const RP_FORM_REGISTRY: Record<RPFormKey, RPFormDef> = {
       { key: "ownerId", defaultLabel: "Payment owner", defaultRequired: true, locked: true },
       { key: "verifierId", defaultLabel: "Verifier", defaultRequired: true, locked: true },
       { key: "approverId", defaultLabel: "Approver", defaultRequired: false },
-      { key: "accountsProcessorId", defaultLabel: "Accounts person", defaultRequired: false },
       { key: "billFile", defaultLabel: "Bill document", defaultRequired: false },
       { key: "supportingFile", defaultLabel: "Supporting document", defaultRequired: false },
       { key: "notes", defaultLabel: "Notes", defaultRequired: false },
@@ -194,16 +187,17 @@ export const RP_FORM_REGISTRY: Record<RPFormKey, RPFormDef> = {
       { key: "category", defaultLabel: "Category", defaultRequired: false },
       { key: "project", defaultLabel: "Project", defaultRequired: false },
       { key: "approvers", defaultLabel: "Approvers", defaultRequired: true, locked: true },
-      { key: "accounts", defaultLabel: "Final accounts verification", defaultRequired: false },
     ],
   },
   submitBill: {
     title: "Submit Bill",
-    description: "The Bill Collection step's action dialog. The bill number, date and amount are required by the step's own logic, so only their labels can be customized. The billing period dates can be hidden to stop them being adjusted; how far they may move is set under Settings › Organization.",
+    description: "The Bill Collection step's action dialog. The bill number, received date and amount are required by the step's own logic, so only their labels can be customized. The billing period dates can be hidden to stop them being adjusted; how far they may move is set under Settings › Organisation controls.",
     fields: [
       { key: "billNumber", defaultLabel: "Bill number", defaultRequired: true, locked: true },
       { key: "billReceivedDate", defaultLabel: "Bill received date", defaultRequired: true, locked: true },
       { key: "billAmount", defaultLabel: "Final bill amount", defaultRequired: true, locked: true },
+      { key: "billDate", defaultLabel: "Bill date", defaultRequired: false },
+      { key: "taxAmount", defaultLabel: "GST amount in the bill", defaultRequired: false },
       { key: "billingPeriodStart", defaultLabel: "Billing period start", defaultRequired: true },
       { key: "billingPeriodEnd", defaultLabel: "Billing period end", defaultRequired: true },
     ],
@@ -220,35 +214,6 @@ export const RP_FORM_REGISTRY: Record<RPFormKey, RPFormDef> = {
       { key: "check6", defaultLabel: "Cost centre, project and budget head are correct", defaultRequired: true },
       { key: "check7", defaultLabel: "Supporting documents are complete", defaultRequired: true },
       { key: "check8", defaultLabel: "Variance and duplicate-payment risks are reviewed", defaultRequired: true },
-    ],
-  },
-  recordPayment: {
-    title: "Record Payment",
-    description: "The Payment Processing step's action dialog. Payment date and amount are locked because the step's own logic needs them. Bank account, cheque number and transaction / UTR apply by payment mode: \"Required\" means required where they apply — bank account for electronic modes, cheque number for cheques, the reference for every mode except cash (and only while Settings › Organization still requires transaction references).",
-    fields: [
-      { key: "paymentDate", defaultLabel: "Payment date", defaultRequired: true, locked: true },
-      { key: "paymentAmount", defaultLabel: "Paid amount", defaultRequired: true, locked: true },
-      { key: "mode", defaultLabel: "Payment mode", defaultRequired: false },
-      { key: "bankAccount", defaultLabel: "Bank account", defaultRequired: true, conditional: true },
-      { key: "chequeNumber", defaultLabel: "Cheque number", defaultRequired: true, conditional: true },
-      { key: "transactionReference", defaultLabel: "Transaction / UTR", defaultRequired: true, conditional: true },
-      { key: "tdsAmount", defaultLabel: "TDS amount", defaultRequired: false },
-      { key: "gstAmount", defaultLabel: "GST amount", defaultRequired: false },
-      { key: "deductionAmount", defaultLabel: "Other deduction", defaultRequired: false },
-      { key: "adjustmentAmount", defaultLabel: "Adjustment", defaultRequired: false },
-      { key: "receiptFile", defaultLabel: "Payment receipt", defaultRequired: false },
-    ],
-  },
-  expenseRequest: {
-    title: "Create Expense Request",
-    description: "The 'Create Expense Request' action available from any workflow step.",
-    fields: [
-      { key: "expenseDepartmentId", defaultLabel: "Department", defaultRequired: true, locked: true },
-      { key: "expensePartyName", defaultLabel: "Party name", defaultRequired: false },
-      { key: "expenseAmount", defaultLabel: "Amount", defaultRequired: true, locked: true },
-      { key: "expenseHeadOfAccount", defaultLabel: "Head of account", defaultRequired: true, locked: true },
-      { key: "expenseSubHeadOfAccount", defaultLabel: "Sub-head of account", defaultRequired: true, locked: true },
-      { key: "expenseDescription", defaultLabel: "Expense description", defaultRequired: false },
     ],
   },
   workflowCommon: {

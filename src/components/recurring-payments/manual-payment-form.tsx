@@ -18,7 +18,7 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
 import { markNextNavigationAsReplace } from '@/lib/navigation-history';
-import { currency, matchApprovalRule, recurringDateOnly, RP_COLLECTIONS } from '@/lib/recurring-payments';
+import { currency, expenseDetailsOf, matchApprovalRule, recurringDateOnly, RP_COLLECTIONS } from '@/lib/recurring-payments';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { syncRecurringPaymentApprovalInBackground } from '@/lib/recurring-payments-e-approval-service';
 import { RP_FORM_REGISTRY } from '@/lib/recurring-payments-field-registry';
@@ -46,7 +46,7 @@ const BLANK_BILL = {
 /** Who and where: usually the same for the next bill, so kept. */
 const BLANK_SETUP = {
   vendorName: '', category: '', priority: 'Normal', branchName: '', projectId: 'none', departmentId: 'none',
-  ownerId: '', verifierId: '', approverId: '', accountsProcessorId: '',
+  ownerId: '', verifierId: '', approverId: '',
 };
 const BLANK_FORM = { ...BLANK_BILL, ...BLANK_SETUP };
 
@@ -95,9 +95,9 @@ export default function ManualPaymentForm() {
     deduction: Number(values.deductionAmount || 0),
     adjustment: Number(values.adjustmentAmount || 0),
   };
-  // The payment settles against the gross invoice (bill + tax). TDS, deductions and adjustments are
-  // recorded at payment time as components of `settledAmount`, so they stay informational here and
-  // `netPayableAmount` is only the expected cash outflow.
+  // The payment settles against the gross invoice (bill + tax), which is what Expenses is asked for.
+  // TDS and deductions are settled by Daily Requisition's own check, so they stay informational here
+  // and `netPayableAmount` is only the expected cash outflow.
   const gross = toRupees(amounts.bill + amounts.tax);
   const netPayable = toRupees(Math.max(0, gross - amounts.tds - amounts.deduction + amounts.adjustment));
   // The period as it will be stored, after the bill-date and due-date fallbacks.
@@ -111,9 +111,17 @@ export default function ManualPaymentForm() {
     () => similarOpenPayments(payments, { vendorName: values.vendorName, amounts: [gross, amounts.bill], periodStart, periodEnd }),
     [payments, values.vendorName, gross, amounts.bill, periodStart, periodEnd],
   );
+  // What the expense request will need and neither this form nor the settings say yet. Asked for
+  // here only where the form has a place for it; the rest is asked for when it is sent.
+  const requestNeeds = expenseDetailsOf(
+    { title: values.title, category: values.category, vendorName: values.vendorName, projectId, departmentId, billingPeriodStart: periodStart, billingPeriodEnd: periodEnd, billAmount: gross, expectedAmount: gross, paidAmount: 0 },
+    null,
+    liveSettings.expense,
+  ).missing.filter((need) => need !== 'vendor' && need !== 'amount');
   const personName = (id: string) => users.find((person) => person.id === id)?.name || 'Former user';
 
   const missing = RP_FORM_REGISTRY.manualPayment.fields.filter((item) => {
+    // Nobody pays a bill in this module any more, so the form does not ask who will.
     const setting = field(item.key);
     if (!setting.visible || !setting.required) return false;
     if (item.key === 'billFile' || item.key === 'supportingFile') return !files[item.key]?.size;
@@ -231,7 +239,6 @@ export default function ManualPaymentForm() {
         assignedTo: values.ownerId,
         verifierId: values.verifierId,
         approverId: chosen(values.approverId),
-        accountsProcessorId: chosen(values.accountsProcessorId),
         ...approvalFields(approvalRule),
         generatedAutomatically: false,
         ...(submitted ?? DRAFT_FIELDS),
@@ -304,7 +311,7 @@ export default function ManualPaymentForm() {
       {(control) => <AmountInput control={control} value={values[key]} onChange={set(key)} allowNegative={key === 'adjustmentAmount'} />}
     </FormField>
   );
-  const personField = (key: 'ownerId' | 'verifierId' | 'approverId' | 'accountsProcessorId', info: string) => (
+  const personField = (key: 'ownerId' | 'verifierId' | 'approverId', info: string) => (
     <FormField setting={field(key)} error={errors[key]} info={info}>
       {(control) => (
         <ChoiceSelect
@@ -389,7 +396,7 @@ export default function ManualPaymentForm() {
               <div className={FORM_GRID}>
                 {amountField('billAmount', 'The bill before tax.')}
                 {amountField('taxAmount')}
-                {amountField('tdsAmount', 'Held back from the vendor. It still settles the bill, so it is recorded again when the payment is made.')}
+                {amountField('tdsAmount', 'Held back from the vendor. Daily Requisition checks it again before the bill is paid.')}
                 {amountField('deductionAmount')}
                 {amountField('adjustmentAmount', 'Added to what the vendor receives. Enter a minus for a reduction.')}
               </div>
@@ -397,10 +404,10 @@ export default function ManualPaymentForm() {
 
             <RpPanel title="Where it is charged" icon={MapPin}>
               <div className={FORM_GRID}>
-                <FormField setting={field('projectId')} error={errors.projectId}>
+                <FormField setting={field('projectId')} error={errors.projectId} hint={requestNeeds.includes('project') ? 'Needed for the expense request' : undefined}>
                   {(control) => <ChoiceSelect control={control} value={values.projectId} onChange={set('projectId')} options={scopeOptions(activeProjects.map((item) => ({ value: item.id, label: item.projectName })), 'No project', values.projectId, projectName)} />}
                 </FormField>
-                <FormField setting={field('departmentId')} error={errors.departmentId}>
+                <FormField setting={field('departmentId')} error={errors.departmentId} hint={requestNeeds.includes('department') ? 'Needed for the expense request' : undefined}>
                   {(control) => <ChoiceSelect control={control} value={values.departmentId} onChange={set('departmentId')} options={scopeOptions(activeDepartments.map((item) => ({ value: item.id, label: item.name })), 'No department', values.departmentId)} />}
                 </FormField>
                 {textField('branchName')}
@@ -412,7 +419,6 @@ export default function ManualPaymentForm() {
                 {personField('ownerId', 'Answers for this payment and gets its reminders.')}
                 {personField('verifierId', 'Checks the bill first, once the payment is submitted.')}
                 {personField('approverId', 'Approves where neither an approval rule nor the workflow step names somebody.')}
-                {personField('accountsProcessorId', 'Makes the payment where the workflow step names nobody.')}
               </div>
             </RpPanel>
 
@@ -442,15 +448,18 @@ export default function ManualPaymentForm() {
             <RpPanel
               title="After you submit"
               icon={ListChecks}
-              info="A draft goes to nobody when you save it. Submit it later from its Edit page."
+              info="A draft goes to nobody when you save it. Submit it later from its Edit page. Once approved, a bill is paid through Expenses, Daily Requisition and Bank Balance."
             >
               <WorkflowPreview
                 personName={personName}
                 payment={{
                   category: values.category, projectId, projectName, gross, netPayable,
-                  ownerId: values.ownerId, verifierId: values.verifierId, approverId: chosen(values.approverId), accountsProcessorId: chosen(values.accountsProcessorId),
+                  ownerId: values.ownerId, verifierId: values.verifierId, approverId: chosen(values.approverId),
                 }}
               />
+              {requestNeeds.length > 0 && (
+                <p className="mt-3 border-t pt-3 text-sm text-muted-foreground">{`Expenses will also ask for: ${requestNeeds.join(', ')}. Without that, the approved payment waits to be sent by hand.`}</p>
+              )}
             </RpPanel>
           </aside>
         </div>

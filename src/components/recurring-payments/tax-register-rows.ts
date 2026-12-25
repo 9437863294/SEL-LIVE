@@ -50,6 +50,9 @@ export interface TaxRow {
   tds: number;
   paid: number;
   reference: string;
+  /** The bank voucher it was paid by; blank for one recorded by hand. */
+  voucherNo: string;
+  bankPaymentId: string;
   /** The master, or the bill itself, says TDS applies, and no instalment of the bill took any. */
   noTds: boolean;
   /** TDS was taken or applies, and the vendor has no PAN on record. */
@@ -115,6 +118,7 @@ export function buildTaxRows(input: {
     const tdsApplies = master?.tdsApplicable === true || amountOf(payment?.tdsAmount) > 0;
     const gstApplies = master?.gstApplicable === true || gstOnBill > 0 || gstPaid > 0;
     instalments.forEach((item, index) => {
+      const voucher = payment?.expense?.vouchers?.find((entry) => entry.id === item.id);
       rows.push({
         id: `${paymentId}_${item.id}`,
         paymentId,
@@ -137,6 +141,8 @@ export function buildTaxRows(input: {
         tds: amountOf(item.tdsAmount),
         paid: amountOf(item.amount),
         reference: item.chequeNumber || item.transactionReference || '',
+        voucherNo: voucher?.voucherNo || '',
+        bankPaymentId: voucher?.bankPaymentId || '',
         noTds: tdsApplies && tdsTaken === 0,
         noPan: Boolean(payment) && !vendor?.pan && (tdsApplies || tdsTaken > 0),
         noGstin: Boolean(payment) && !vendor?.gstin && gstApplies,

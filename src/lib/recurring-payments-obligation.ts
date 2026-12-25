@@ -65,6 +65,19 @@ export function isOpenObligation(payment: Pick<PaymentObligation, 'status'>): bo
   return !CONCLUDED_PAYMENT_STATUSES.includes(payment.status);
 }
 
+/**
+ * Whether a payment still has to enter the workflow's first step: raised, and not started.
+ *
+ * A bill with no current step is not enough. One that has *finished* its steps has none either — it is
+ * approved, or already with Expenses — and starting it again would send it back to Bill Collection.
+ */
+export function isAwaitingFirstStep(payment: Pick<PaymentObligation, 'status' | 'deleted' | 'currentStepId' | 'workflowStatus' | 'dueDate' | 'expense' | 'expenseRequestNo'>): boolean {
+  if (payment.deleted || payment.currentStepId || !payment.dueDate || !isOpenObligation(payment)) return false;
+  // Saved without being submitted: it is submitted from its Edit page.
+  if (payment.status === 'Draft') return false;
+  return !['Completed', 'Rejected'].includes(payment.workflowStatus || '') && !payment.expense && !payment.expenseRequestNo;
+}
+
 /** What the obligation is expected to settle: the bill once one is received, the estimate before. */
 export function obligationAmountOf(payment: Pick<PaymentObligation, 'billAmount' | 'expectedAmount'>): number {
   return Number(payment.billAmount || payment.expectedAmount || 0);
@@ -89,7 +102,9 @@ export const PAYMENT_PROOF_ACTIONS = ['Record Payment', 'Close'];
  * page and dashboard can all answer this from the obligation alone, without reading its
  * transactions subcollection row by row.
  */
-export function hasPaymentProof(payment: Pick<PaymentObligation, 'documentReferences'>): boolean {
+export function hasPaymentProof(payment: Pick<PaymentObligation, 'documentReferences' | 'expense'>): boolean {
+  // Paid through Expenses: the bank voucher on the requisition is the proof.
+  if (payment.expense?.vouchers?.length || payment.expense?.manualPaid) return true;
   return (payment.documentReferences || []).some((document) => PAYMENT_PROOF_ACTIONS.includes(document.action));
 }
 

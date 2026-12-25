@@ -17,7 +17,7 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { auth, db } from '@/lib/firebase';
 import {
-  isOpenObligation,
+  isAwaitingFirstStep,
   loadWorkingCalendar,
   nextAutomationRun,
   parseRunTime,
@@ -30,6 +30,7 @@ import {
   type RecurringPaymentSettings,
 } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
+import { isAutoSendable } from '@/lib/recurring-payments-expense';
 import { makeIsWorkingDay } from '@/lib/working-hours';
 import { RpStatStrip, useRpSeries, type RpFigure } from './rp-ui';
 import { plural } from './settings/settings-summary';
@@ -58,7 +59,18 @@ interface RunResult {
   remindersQueued?: number;
   assigneeMissing?: number;
   failed?: number;
+  /** Requests raised in Expenses, approved bills that could not be, and payments whose standing there changed. */
+  expenseRequestsRaised?: number;
+  expenseRequestsHeld?: number;
+  paymentsUpdated?: number;
   error?: string;
+}
+
+interface RunPreview {
+  toRaise: number;
+  toStart: number;
+  /** Approved bills with no request in Expenses yet. */
+  toSend: number;
 }
 
 function millisOf(value: unknown): number {
@@ -102,7 +114,7 @@ function useRunLogs(organizationId: string) {
 }
 
 /** What a run would raise and start now, counted the way the run itself counts. */
-async function previewRun(organizationId: string) {
+async function previewRun(organizationId: string): Promise<RunPreview> {
   const mine = where('organizationId', '==', organizationId);
   const [masterSnap, paymentSnap, calendar] = await Promise.all([
     getDocs(query(collection(db, RP_COLLECTIONS.masters), mine)),
@@ -118,13 +130,13 @@ async function previewRun(organizationId: string) {
     toRaise += pendingRecurringCycles(master, new Date(), { isWorkingDay })
       .filter((cycle) => !existing.has(recurringObligationId(organizationId, item.id, cycle.key))).length;
   }
-  const toStart = paymentSnap.docs
-    .map((item) => item.data() as PaymentObligation)
-    .filter((payment) => payment.deleted !== true && !payment.currentStepId && payment.dueDate && isOpenObligation(payment)).length;
-  return { toRaise, toStart };
+  const payments = paymentSnap.docs.map((item) => item.data() as PaymentObligation);
+  const toSend = payments.filter(isAutoSendable).length;
+  const toStart = payments.filter(isAwaitingFirstStep).length;
+  return { toRaise, toStart, toSend };
 }
 
-export default function AutomationOperations({ automation }: { automation: RecurringPaymentSettings['automation'] }) {
+export default function AutomationOperations({ automation, sendsBills }: { automation: RecurringPaymentSettings['automation']; /** Approved bills go to Expenses by themselves. */ sendsBills: boolean }) {
   const { user } = useAuth();
   const { can } = useAuthorization();
   const { toast } = useToast();
@@ -133,7 +145,7 @@ export default function AutomationOperations({ automation }: { automation: Recur
   const canRun = can('Manage Automation', 'Recurring Payments.Settings') || can('Edit', 'Recurring Payments.Settings');
   const { logs, failed: logsFailed } = useRunLogs(organizationId);
   const [confirming, setConfirming] = useState(false);
-  const [preview, setPreview] = useState<{ toRaise: number; toStart: number } | 'loading' | 'failed'>('loading');
+  const [preview, setPreview] = useState<RunPreview | 'loading' | 'failed'>('loading');
   const [problemsOf, setProblemsOf] = useState<RunLog | null>(null);
 
   const now = new Date();
@@ -171,9 +183,11 @@ export default function AutomationOperations({ automation }: { automation: Recur
         title: 'Run finished',
         description:
           `${plural(result.generated ?? 0, 'payment')} raised, ${result.workflowTriggered ?? 0} started, ${plural(result.remindersQueued ?? 0, 'reminder')}.`
+          + ` ${plural(result.expenseRequestsRaised ?? 0, 'bill')} sent to Expenses, ${plural(result.paymentsUpdated ?? 0, 'payment')} brought up to date from there.`
+          + (result.expenseRequestsHeld ? ` ${plural(result.expenseRequestsHeld, 'approved bill')} could not be sent; Expense Requests says why.` : '')
           + (result.assigneeMissing ? ` ${plural(result.assigneeMissing, 'payment')} could not start: nobody is assigned.` : '')
           + (result.failed ? ` ${plural(result.failed, 'record')} failed; the run history says why.` : ''),
-        variant: result.assigneeMissing || result.failed ? 'destructive' : undefined,
+        variant: result.assigneeMissing || result.failed || result.expenseRequestsHeld ? 'destructive' : undefined,
       });
     } catch (error) {
       toast({ title: 'The run failed', description: error instanceof Error ? error.message : 'Please try again.', variant: 'destructive' });
@@ -265,6 +279,16 @@ export default function AutomationOperations({ automation }: { automation: Recur
             </li>
           )}
           <li>Tells the people on the first step about each payment that starts.</li>
+          <li>
+            {!sendsBills
+              ? 'No approved bill is sent to Expenses, because Payment through Expenses is set to wait for somebody.'
+              : preview === 'loading' || preview === 'failed'
+                ? 'Sends every approved bill that has no request in Expenses yet.'
+                : preview.toSend
+                  ? `Sends ${plural(preview.toSend, 'approved bill')} to Expenses, where nothing is missing.`
+                  : 'No approved bill is waiting to be sent to Expenses.'}
+          </li>
+          <li>Reads back from Expenses what has been paid, part paid or cancelled.</li>
           <li>Sends today’s reminders to owners who have not had one today.</li>
         </ul>
       </ConfirmDialog>

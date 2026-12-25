@@ -25,7 +25,6 @@ import { addDaysTo, ageingOf, financialYearOf, financialYearRange, financialYear
 import { exportWorkbook, type ExcelSheet } from '@/lib/report-excel';
 import { BarRows, FilterSelect, LateMark, MoneyOutChart, ViewSwitch } from './dashboard/parts';
 import {
-  APPROVED_UNPAID_STATUSES,
   HORIZON_DAYS,
   attentionItems,
   daysAhead,
@@ -47,14 +46,16 @@ import {
   type DashboardScope,
   type ScopeNames,
 } from './dashboard/figures';
+import { useBillSteps } from './expenses/expense-data';
 import { useCycleOptions } from './matrix/hooks';
 import { ReportErrorBanner } from './report-ui';
 import { RpBarList, RpEmpty, RpFilterField, RpFindings, RpLegend, RpMoreFilters, RpPanel, RpStatStrip, useRpSeries, type RpFigure } from './rp-ui';
 import { useGlobalScopes } from './use-global-scopes';
-import { useMasters, useObligations, useRpSettings, useToday, useWorkflowSteps } from './use-rp-data';
+import { useMasters, useObligations, useRpSettings, useToday } from './use-rp-data';
 
 const REGISTER = '/recurring-payments/payments';
 const REPORTS = '/recurring-payments/reports';
+const REQUESTS = '/recurring-payments/expense-requests';
 const TOP = 8;
 
 const EVERY_SCOPE = ['project', 'department', 'branch', 'category'] as const;
@@ -84,7 +85,7 @@ export default function ProfessionalRecurringDashboard() {
   const { rows: payments, all, loading, error } = useObligations();
   const { rows: masters, loading: mastersLoading, error: mastersError } = useMasters();
   const { settings, loading: settingsLoading } = useRpSettings();
-  const steps = useWorkflowSteps();
+  const { steps, loading: stepsLoading } = useBillSteps();
   const { projects, departments } = useGlobalScopes();
   const cycleOptions = useCycleOptions();
   const { today, now, refresh } = useClock();
@@ -125,7 +126,7 @@ export default function ProfessionalRecurringDashboard() {
   }, [scopedMasters, all, year, options.years, today, cycleOptions]);
 
   /* as things stand today */
-  const headline = useMemo(() => headlineFigures(scoped, today), [scoped, today]);
+  const headline = useMemo(() => headlineFigures(scoped, today, steps), [scoped, today, steps]);
   const ahead = useMemo(() => daysAhead(scoped, planned, today), [scoped, planned, today]);
   const ages = useMemo(() => ageingOf(scoped, today), [scoped, today]);
   const waiting = useMemo(() => stepLoads(scoped, steps, now), [scoped, steps, now]);
@@ -178,6 +179,7 @@ export default function ProfessionalRecurringDashboard() {
   }
   const register = (query: Record<string, string>) => rowsAt(REGISTER, query, canPayments, ['project', 'department', 'category']);
   const dueList = (path: string, query: Record<string, string>) => rowsAt(path, query, canPayments && canReports);
+  const requests = (query: Record<string, string>) => rowsAt(REQUESTS, query, canPayments, []);
   const month = today.slice(0, 7);
   const paidList = isPaidMonthListed(scoped, today) ? rowsAt(`${REPORTS}/expenses`, { dateField: 'paymentDate', from: `${month}-01`, to: lastDayOf(month) }, canReports) : undefined;
 
@@ -186,7 +188,7 @@ export default function ProfessionalRecurringDashboard() {
     { label: 'Due in 7 days', value: currency(headline.dueSoon.amount), note: plural(headline.dueSoon.count, 'payment'), accent: series.blue, info: 'Still owed on payments due from today to seven days from now.', href: dueList('/recurring-payments/upcoming', { days: '7' }) },
     { label: 'Awaiting bill', value: currency(headline.awaitingBill.amount), note: `${plural(headline.awaitingBill.count, 'payment')}, estimated`, accent: '#7c3aed', info: 'Waiting for the vendor’s bill, at the expected amount. Late ones count under Overdue.', href: register({ status: 'Awaiting Bill' }) },
     { label: 'With approvers', value: currency(headline.withApprovers.amount), note: plural(headline.withApprovers.count, 'payment'), accent: '#d97706', info: 'Verified and waiting for approval. Late ones count under Overdue.', href: register({ status: 'Pending Approval' }) },
-    { label: 'Approved, unpaid', value: currency(headline.approvedUnpaid.amount), note: plural(headline.approvedUnpaid.count, 'payment'), accent: '#0891b2', info: 'What is left to pay on approved payments, part-paid ones included. Late ones count under Overdue.', href: register({ status: APPROVED_UNPAID_STATUSES.join(',') }) },
+    { label: 'Being paid', value: currency(headline.beingPaid.amount), note: plural(headline.beingPaid.count, 'payment'), accent: '#0891b2', info: 'What is left to pay on approved bills: still to be sent to Expenses, with Expenses, in Daily Requisition, or awaiting payment. Late ones are in Overdue as well.', href: requests({ place: 'being-paid' }) },
     { label: 'Paid this month', value: currency(headline.paidThisMonth.amount), note: plural(headline.paidThisMonth.count, 'payment'), accent: series.aqua, info: 'Paid amounts of payments whose latest payment date is in this month. An earlier instalment of the same payment is included.', href: paidList },
   ];
 
@@ -198,7 +200,11 @@ export default function ProfessionalRecurringDashboard() {
   const attentionLinks: Record<AttentionItem['key'], { href?: string; label: string }> = {
     'long-overdue': { href: dueList('/recurring-payments/overdue', { to: longOverdueBefore(today) }), label: 'Show them' },
     'missing-cycle': canMasters ? { href: mastersAt({ view: 'attention' }), label: 'Open masters' } : { href: canReports ? `${REPORTS}/tracker` : undefined, label: 'Payment tracker' },
-    'past-step': { href: pendingWork({ late: '1' }) ?? (canReports ? `${REPORTS}/pending-work` : undefined), label: 'Pending work' },
+    cancelled: { href: requests({ tab: 'cancelled' }) ?? register({ place: 'cancelled' }), label: 'Show them' },
+    'not-sent': requests({}) ? { href: requests({}), label: 'Expense requests' } : { href: canReports ? `${REPORTS}/automation-health` : undefined, label: 'Automation health' },
+    'slow-expenses': { href: pendingWork({ step: 'expenses', late: '1' }), label: 'Show them' },
+    difference: { href: register({ difference: '1' }), label: 'Show them' },
+    'past-step': { href: pendingWork({ late: '1', step: 'here' }) ?? (canReports ? `${REPORTS}/pending-work` : undefined), label: 'Pending work' },
     'over-expected': { href: rowsAt(`${REPORTS}/variance`, { year: 'all', open: '1', direction: 'over', min: String(settings.controls.varianceWarningPercent) }, canReports), label: 'Show them' },
     'no-proof': { href: register({ missingReceipt: '1' }), label: 'Show them' },
     ending: endingList ? { href: endingList, label: 'Show them' } : { href: canReports ? `${REPORTS}/renewals` : undefined, label: 'Renewals' },
@@ -234,7 +240,7 @@ export default function ProfessionalRecurringDashboard() {
             { figure: 'Due in 7 days', ...headline.dueSoon },
             { figure: 'Awaiting bill (estimated)', ...headline.awaitingBill },
             { figure: 'With approvers', ...headline.withApprovers },
-            { figure: 'Approved and unpaid', ...headline.approvedUnpaid },
+            { figure: 'Being paid', ...headline.beingPaid },
             { figure: 'Paid this month', ...headline.paidThisMonth },
             ...ages.map((age) => ({ figure: `Overdue ${age.label.toLowerCase()}`, count: age.count, amount: age.amount })),
           ],
@@ -287,7 +293,7 @@ export default function ProfessionalRecurringDashboard() {
     }
   }
 
-  if (loading || mastersLoading || settingsLoading)
+  if (loading || mastersLoading || settingsLoading || stepsLoading)
     return (
       <div className="flex min-h-[55vh] items-center justify-center" role="status" aria-label="Loading the dashboard">
         <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" aria-hidden="true" />
@@ -405,7 +411,7 @@ export default function ProfessionalRecurringDashboard() {
 
           <RpFindings
             title="Needs attention"
-            empty="No long-overdue payments, missed steps, missing cycles or agreements about to end."
+            empty="No long-overdue payments, missed steps, missing cycles, bills held back from Expenses or agreements about to end."
             findings={attention.map((item) => {
               const link = attentionLinks[item.key];
               return {
@@ -496,7 +502,7 @@ export default function ProfessionalRecurringDashboard() {
             <RpPanel
               icon={ListChecks}
               title="Waiting at each step"
-              info="Payments at each step of the workflow now. Late means past the deadline set for that step, which allows for working hours and holidays."
+              info="Payments at each step of the bill now, and then on their way to being paid. Late means past the deadline set for that step, which allows for working hours and holidays; with Expenses, more than 7 days."
               aside={reportLink(`${REPORTS}/pending-work`, 'Pending work')}
             >
               {inWorkflow ? (
@@ -527,7 +533,7 @@ export default function ProfessionalRecurringDashboard() {
               ) : (
                 <RpEmpty>Nothing is waiting at a step.</RpEmpty>
               )}
-              {waiting.notStarted > 0 && <p className="mt-3 text-xs text-muted-foreground">{plural(waiting.notStarted, 'open payment')} not in the workflow.</p>}
+              {waiting.notStarted > 0 && <p className="mt-3 text-xs text-muted-foreground">{plural(waiting.notStarted, 'open payment')} not started yet.</p>}
             </RpPanel>
             <RpPanel
               icon={Timer}

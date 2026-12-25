@@ -32,6 +32,7 @@ import {
   millisOf,
   planReassignment,
   planReopen,
+  reopenBlock,
   reminderBlock,
   reminderRecipients,
   type RpActionFields,
@@ -123,8 +124,8 @@ function Field({ label, htmlFor, required, children }: { label: string; htmlFor?
 }
 
 /**
- * Runs a bulk action with its busy state and one toast: how many were done, and the name and reason
- * of each that was not. Resolves to `null` when nothing could even start.
+ * Runs a bulk action with its busy state and one toast: how many were done, the requests that raised,
+ * and the name and reason of each that was not done or not sent. Resolves to `null` when nothing could even start.
  */
 function useBulkAction(onOpenChange: (open: boolean) => void, onDone?: (result: RpBulkResult) => void) {
   const { toast } = useToast();
@@ -134,11 +135,18 @@ function useBulkAction(onOpenChange: (open: boolean) => void, onDone?: (result: 
     setBusy(true);
     try {
       const result = await work();
-      const failures = result.failed.slice(0, 3).map((item) => `${item.title}: ${item.reason}`).join(' ');
-      const rest = result.failed.length > 3 ? ` And ${result.failed.length - 3} more.` : '';
+      const listed = (items: RpBulkResult['failed']) =>
+        `${items.slice(0, 3).map((item) => `${item.title}: ${item.reason}`).join(' ')}${items.length > 3 ? ` And ${items.length - 3} more.` : ''}`;
+      const requestNos = result.requestNos ?? [];
+      const notes = result.notes ?? [];
+      const lines = [
+        requestNos.length ? `Sent to Expenses as ${requestNos.slice(0, 3).join(', ')}${requestNos.length > 3 ? ` and ${requestNos.length - 3} more` : ''}.` : '',
+        notes.length ? `${countOf(notes.length)} not sent to Expenses yet. ${listed(notes)}` : '',
+        result.failed.length ? `${result.done.length ? `${countOf(result.failed.length)} left out. ` : ''}${listed(result.failed)}` : '',
+      ].filter(Boolean);
       toast({
         title: result.done.length ? doneText(result.done.length) : failedTitle,
-        description: result.failed.length ? `${result.done.length ? `${countOf(result.failed.length)} left out. ` : ''}${failures}${rest}` : undefined,
+        description: lines.length ? lines.join(' ') : undefined,
         variant: result.done.length ? undefined : 'destructive',
       });
       // Nothing went through: the dialog stays, so the choice or the message is not lost.
@@ -254,6 +262,7 @@ export function ReminderDialog(props: PaymentActionDialogProps) {
 function ReminderForm({ open, onOpenChange, payments, onDone }: PaymentActionDialogProps) {
   const { user } = useAuth();
   const { namesOf } = useNames();
+  const steps = useWorkflowSteps();
   const { today } = useToday();
   const { busy, run } = useBulkAction(onOpenChange, onDone);
   const [message, setMessage] = useState('');
@@ -261,7 +270,7 @@ function ReminderForm({ open, onOpenChange, payments, onDone }: PaymentActionDia
   const rows: Affected[] = payments.map((payment) => ({
     payment,
     detail: `${dueText(payment, today)} · ${namesOf(reminderRecipients(payment)) || 'nobody'}`,
-    blocked: reminderBlock(payment, user?.id || '', millisOf((payment as RpActionFields).lastReminderAt), openedAt),
+    blocked: reminderBlock(payment, user?.id || '', millisOf((payment as RpActionFields).lastReminderAt), openedAt, steps),
   }));
   const going = rows.filter((row) => !row.blocked);
   return (
@@ -366,8 +375,10 @@ function ReopenForm({ open, onOpenChange, payment, onDone }: { open: boolean; on
   const [busy, setBusy] = useState(false);
 
   const allowed = settings.controls.allowAuthorizedReopen && can('Reopen', 'Recurring Payments.Payments');
-  const refusal = stepId ? refusalOf(() => planReopen(payment, steps, stepId)) : null;
-  const plan = stepId && !refusal ? planReopen(payment, steps, stepId) : null;
+  // With Expenses, or never finished: no step to choose would change that.
+  const blocked = reopenBlock(payment);
+  const refusal = stepId && !blocked ? refusalOf(() => planReopen(payment, steps, stepId)) : null;
+  const plan = stepId && !blocked && !refusal ? planReopen(payment, steps, stepId) : null;
   const settled = Number(payment.settledAmount || payment.paidAmount || 0);
 
   async function submit() {
@@ -393,8 +404,13 @@ function ReopenForm({ open, onOpenChange, payment, onDone }: { open: boolean; on
           {settings.controls.allowAuthorizedReopen ? 'Your role does not allow reopening a payment.' : 'Reopening is switched off in Settings › Organization.'}
         </p>
       )}
+      {allowed && blocked && (
+        <p className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="alert">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />{blocked}
+        </p>
+      )}
       <Field label="Back to" htmlFor="reopen-step" required>
-        <Select value={stepId} onValueChange={setStepId}>
+        <Select value={stepId} onValueChange={setStepId} disabled={Boolean(blocked)}>
           <SelectTrigger id="reopen-step"><SelectValue placeholder="Choose a step" /></SelectTrigger>
           <SelectContent>
             {steps.map((step) => <SelectItem key={step.id} value={step.id}>{step.name}</SelectItem>)}
@@ -408,7 +424,7 @@ function ReopenForm({ open, onOpenChange, payment, onDone }: { open: boolean; on
       </Field>
       {settled > 0 && (
         <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
-          {currency(settled)} already recorded stays on the payment. {outstandingAmountOf(payment) > 0.01 ? `${currency(outstandingAmountOf(payment))} is outstanding.` : 'Nothing is outstanding.'}
+          {currency(settled)} already paid stays counted. {outstandingAmountOf(payment) > 0.01 ? `After the last step the remaining ${currency(outstandingAmountOf(payment))} goes to Expenses.` : 'Nothing is outstanding.'}
         </p>
       )}
     </FormDialog>

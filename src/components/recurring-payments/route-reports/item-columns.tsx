@@ -6,6 +6,7 @@ import { daysBetween, formatDay } from '@/lib/recurring-payments-analytics';
 import type { DueItem } from './due-items';
 import { masterHref, paymentHref, sumOwed } from './due-items';
 import { CellLink, CellText, EXCEL_DATE, EXCEL_MONEY, excelDay, type ReportColumn } from './report-table';
+import { requestNoOf } from '../register/expense-links';
 import type { WhoHolds } from './use-due-data';
 
 /** Opens the payment, or the master that will raise a planned one (only for those who may see it). */
@@ -50,6 +51,7 @@ export function dueItemColumns({ today, who, canOpenMasters }: { today: string; 
     vendor: text('vendor', 'Vendor', (item) => item.vendorName, { excelWidth: 28 }),
     holder: text('holder', 'With', (item) => who.holderText(item.payment), { excelWidth: 26 }),
     step: text('step', 'Step', (item) => who.stepOf(item.payment)),
+    requestNo: text('requestNo', 'Request no.', (item) => item.payment && requestNoOf(item.payment), { optional: true }),
     owed: {
       key: 'owed',
       label: 'To pay',

@@ -144,7 +144,6 @@ export function stepStatus(step?: RecurringWorkflowStep): PaymentStatus {
   if (name.includes('verification')) return 'Under Verification';
   if (name.includes('approval')) return 'Pending Approval';
   if (name.includes('processing')) return 'Payment Processing';
-  if (name.includes('receipt') || name.includes('closure')) return 'Paid';
   return 'Generated';
 }
 
@@ -152,8 +151,25 @@ export function stepStatus(step?: RecurringWorkflowStep): PaymentStatus {
  * Routing an action through the workflow
  * ---------------------------------------------------------------------------------------------- */
 
+/**
+ * The bill's own steps. Paying it is not one of them: once the last step here is done the payment is
+ * raised as an expense request, Daily Requisition and Bank Balance take it from there, and what
+ * happens to it comes back by itself (`recurring-payments-expense.ts`).
+ */
+export const DEFAULT_RECURRING_WORKFLOW: RecurringWorkflowStep[] = [
+  { id: '1', name: 'Bill Collection', description: 'Collect the bill, confirm the billing period and enter the final amount.', tat: 24, assignmentType: 'Payment-owner', assignedTo: [], actions: ['Submit Bill', 'Dispute', 'On Hold'], uploadRequired: true },
+  { id: '2', name: 'Bill Verification', description: 'Verify vendor, account, amount, taxes and supporting bill details.', tat: 16, assignmentType: 'User-based', assignedTo: [], actions: ['Verify', 'Return for Correction', 'Reject'], uploadRequired: false },
+  { id: '3', name: 'Payment Approval', description: 'Approve the verified bill under the applicable approval rule.', tat: 8, assignmentType: 'Amount-based', assignedTo: [], actions: ['Approve', 'Return for Correction', 'Reject', 'On Hold'], uploadRequired: false },
+];
+
 /** Actions that move an obligation *forward* when they succeed, as opposed to parking or ending it. */
-export const RECURRING_FORWARD_ACTIONS = ['Submit Bill', 'Verify', 'Approve', 'Record Payment', 'Close', 'Create Expense Request'];
+export const RECURRING_FORWARD_ACTIONS = ['Submit Bill', 'Verify', 'Approve'];
+
+/**
+ * The same, for reading what was done before payments moved to Expenses: histories hold these, and a
+ * report that skipped them would show past work as never finished. Nothing offers them any more.
+ */
+export const RECURRING_PAST_FORWARD_ACTIONS = [...RECURRING_FORWARD_ACTIONS, 'Record Payment', 'Close', 'Create Expense Request'];
 
 /**
  * Actions that need data only the Recurring Payments form can collect — a bill number, a UTR, an
@@ -255,9 +271,6 @@ export function routeRecurringWorkflow(input: RouteRecurringWorkflowInput): Rout
 
   if (advance) {
     target = workflow[workflow.findIndex((item) => item.id === step.id) + 1];
-    // An organization that does not run a separate receipt/closure check ends the workflow at the
-    // payment itself rather than parking it at a step nobody is meant to work.
-    if (action === 'Record Payment' && target && (target.name.toLowerCase().includes('receipt') || target.name.toLowerCase().includes('closure')) && payment.finalAccountsVerification === false) target = undefined;
     if (target) {
       currentStepId = target.id;
       assignees = resolveAssignees(target, { ...payment, currentApprovalLevel, approvalCompletedBy });
@@ -267,11 +280,13 @@ export function routeRecurringWorkflow(input: RouteRecurringWorkflowInput): Rout
       destinationStepId = target.id;
       notify = assignees;
     } else {
+      // The bill's own steps are done. It is approved, not paid: the server raises the expense request
+      // and the payment is followed from there (`canSendToExpenses`).
       workflowStatus = 'Completed';
-      status = 'Closed';
+      status = 'Approved';
       currentStepId = null;
       assignees = [];
-      stage = 'Completed';
+      stage = 'Ready to send to Expenses';
       destinationStepId = '';
     }
   } else if (action === 'Return for Correction') {

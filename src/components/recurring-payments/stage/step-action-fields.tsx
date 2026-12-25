@@ -2,7 +2,7 @@
 
 /**
  * The form of each step action. Every control has a `name`, and the submit reads them as FormData
- * (`readStepForm`), so what is hidden by Field Control or by the payment mode is simply not sent.
+ * (`readStepForm`), so what is hidden by Field Control is simply not sent.
  */
 
 import { useState, type ReactNode } from 'react';
@@ -11,32 +11,25 @@ import { InfoTip } from '@/components/shared/info-tip';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
   billingPeriodAdjustmentWindow,
   daysUntilDate,
-  obligationAmountOf,
-  outstandingAmountOf,
-  PAYMENT_MODES,
   recurringDateOnly,
-  type PaymentMode,
   type PaymentObligation,
   type RecurringPaymentSettings,
   type RecurringWorkflowStep,
 } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
+import { gstRateOf } from '@/lib/recurring-payments-expense';
 import { cn } from '@/lib/utils';
 import { ControlledField } from '../controlled-field';
-import { paymentModeFieldRequired, type RPFieldSetting } from '../use-field-control';
+import type { RPFieldSetting } from '../use-field-control';
 import { billVarianceOf, commentRequired, generatedPeriodOf, UPLOAD_EXEMPT, type FieldReader } from './step-action';
-import type { ExpenseLists } from './stage-data';
 import { money, plural, signedPercent } from './stage-format';
 
 export interface StepFields {
   submitBill: FieldReader;
-  recordPayment: FieldReader;
-  expense: FieldReader;
   common: FieldReader;
 }
 
@@ -49,11 +42,11 @@ export interface ChecklistItem {
 const TWO_COLUMNS = 'grid grid-cols-1 gap-3 sm:grid-cols-2';
 
 /** A figure worked out from the form as it is typed. */
-function LiveRow({ label, value, strong = false, tone }: { label: string; value: string; strong?: boolean; tone?: 'bad' | 'good' }) {
+function LiveRow({ label, value, strong = false, tone }: { label: string; value: string; strong?: boolean; tone?: 'bad' }) {
   return (
     <div className="flex items-baseline justify-between gap-3 text-sm">
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className={cn('tabular-nums', strong && 'text-base font-semibold', tone === 'bad' && 'text-rose-700', tone === 'good' && 'text-emerald-700')}>{value}</dd>
+      <dd className={cn('text-right tabular-nums', strong && 'text-base font-semibold', tone === 'bad' && 'text-rose-700')}>{value}</dd>
     </div>
   );
 }
@@ -76,7 +69,9 @@ function LiveBox({ children, note, bad = false }: { children: ReactNode; note?: 
 
 function SubmitBillFields({ payment, field, settings, earlier }: { payment: PaymentObligation; field: FieldReader; settings: RecurringPaymentSettings; earlier: PaymentObligation[] | null }) {
   const [amount, setAmount] = useState(String(payment.billAmount || payment.expectedAmount || ''));
+  const [tax, setTax] = useState(payment.taxAmount == null ? '' : String(payment.taxAmount));
   const billAmount = Number(amount) || 0;
+  const gst = field('taxAmount').visible ? Number(tax) || 0 : 0;
   const variance = billVarianceOf(payment, billAmount, earlier ?? [], settings.controls.varianceWarningPercent);
   const baseline = variance.varianceComparisons.previous ? 'the last bill' : 'the estimate';
   const settled = Number(payment.settledAmount || payment.paidAmount || 0);
@@ -87,11 +82,17 @@ function SubmitBillFields({ payment, field, settings, earlier }: { payment: Paym
         <ControlledField setting={field('billNumber')}>
           <Input name="billNumber" aria-label={field('billNumber').label} defaultValue={payment.billNumber || ''} autoComplete="off" required />
         </ControlledField>
+        <ControlledField setting={field('billDate')} info="The date printed on the bill. It goes on the expense request with the bill number.">
+          <Input name="billDate" aria-label={field('billDate').label} type="date" defaultValue={payment.billDate || ''} required={field('billDate').required} />
+        </ControlledField>
         <ControlledField setting={field('billReceivedDate')}>
           <Input name="billReceivedDate" aria-label={field('billReceivedDate').label} type="date" defaultValue={payment.billReceivedDate || recurringDateOnly(new Date())} required />
         </ControlledField>
         <ControlledField setting={field('billAmount')}>
           <Input name="billAmount" aria-label={field('billAmount').label} type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} required />
+        </ControlledField>
+        <ControlledField setting={field('taxAmount')} info="The GST already inside the final bill amount. Leave it empty if the bill shows none. TDS is not asked here: Daily Requisition works it out.">
+          <Input name="taxAmount" aria-label={field('taxAmount').label} type="number" inputMode="decimal" min="0" step="0.01" value={tax} onChange={(event) => setTax(event.target.value)} required={field('taxAmount').required} />
         </ControlledField>
       </div>
       {billAmount > 0 && (
@@ -106,12 +107,21 @@ function SubmitBillFields({ payment, field, settings, earlier }: { payment: Paym
           }
         >
           <LiveRow label={`Against ${baseline} (${money(variance.varianceBaseline)})`} value={variance.varianceBaseline ? signedPercent(variance.variancePercent) : 'Nothing to compare'} />
+          {gst > 0 && <GstRow bill={billAmount} gst={gst} />}
           <LiveRow label="To pay on this bill" value={money(Math.max(0, billAmount - settled))} strong />
         </LiveBox>
       )}
       {showPeriod && <BillingPeriodFields payment={payment} days={settings.controls.billingPeriodAdjustmentDays} field={field} />}
     </div>
   );
+}
+
+/** The bill split as its expense request will split it: only at a standard GST rate, never at a guess. */
+function GstRow({ bill, gst }: { bill: number; gst: number }) {
+  if (gst >= bill) return <LiveRow label="GST" value="Must be less than the bill" tone="bad" />;
+  const rate = gstRateOf(bill, gst);
+  if (rate === null) return <LiveRow label={`GST ${money(gst)}`} value="Not a standard rate, so sent as one amount" />;
+  return <LiveRow label={`Taxable ${money(bill - gst)} + GST ${rate}%`} value={money(gst)} />;
 }
 
 /**
@@ -205,165 +215,6 @@ function VerifyChecklist({ items }: { items: ChecklistItem[] }) {
   );
 }
 
-/* ── Record Payment ─────────────────────────────────────────────────────────────────────────── */
-
-function RecordPaymentFields({ payment, field, requireTransactionReference }: { payment: PaymentObligation; field: FieldReader; requireTransactionReference: boolean }) {
-  const outstanding = outstandingAmountOf(payment);
-  const owes = outstanding > 0.01;
-  // Which of the mode-specific fields below are shown — a cash payment has no bank account or UTR,
-  // so showing them only made people think they were required.
-  const [mode, setMode] = useState<PaymentMode>('NEFT');
-  const [amounts, setAmounts] = useState({ paymentAmount: '', tdsAmount: '0', gstAmount: '0', deductionAmount: '0', adjustmentAmount: '0' });
-  const set = (key: keyof typeof amounts) => (event: React.ChangeEvent<HTMLInputElement>) => setAmounts((previous) => ({ ...previous, [key]: event.target.value }));
-  const value = (key: keyof typeof amounts) => Number(amounts[key]) || 0;
-
-  const withheld = value('tdsAmount') + value('deductionAmount') + value('adjustmentAmount');
-  const netPayable = Math.round((outstanding - withheld) * 100) / 100;
-  const applied = value('paymentAmount') + withheld;
-  const balance = Math.round((outstanding - applied) * 100) / 100;
-  const bill = obligationAmountOf(payment);
-
-  const required = (key: 'bankAccount' | 'chequeNumber' | 'transactionReference') => paymentModeFieldRequired(key, mode, field(key), requireTransactionReference);
-  // The paise step matters: with none, the browser takes whole rupees only and refuses a TDS of 1,234.50.
-  const amountInput = (key: 'tdsAmount' | 'gstAmount' | 'deductionAmount' | 'adjustmentAmount', signed = false) => (
-    <ControlledField setting={field(key)}>
-      <Input name={key} aria-label={field(key).label} type="number" inputMode="decimal" min={signed ? undefined : '0'} step="0.01" value={amounts[key]} onChange={set(key)} required={field(key).required} />
-    </ControlledField>
-  );
-
-  return (
-    <div className="space-y-4">
-      <div className={TWO_COLUMNS}>
-        <ControlledField setting={field('paymentDate')}>
-          <Input name="paymentDate" aria-label={field('paymentDate').label} type="date" defaultValue={recurringDateOnly(new Date())} required />
-        </ControlledField>
-        <ControlledField setting={field('paymentAmount')}>
-          <Input
-            name="paymentAmount"
-            aria-label={field('paymentAmount').label}
-            type="number"
-            inputMode="decimal"
-            min={owes ? '0.01' : '0'}
-            step="0.01"
-            max={outstanding || undefined}
-            required={owes}
-            placeholder={owes ? undefined : 'Settled in full: leave empty'}
-            value={amounts.paymentAmount}
-            onChange={set('paymentAmount')}
-          />
-          {owes && netPayable > 0 && netPayable <= outstanding && value('paymentAmount') !== netPayable && (
-            <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setAmounts((previous) => ({ ...previous, paymentAmount: String(netPayable) }))}>
-              Pay the full {money(netPayable)}
-            </Button>
-          )}
-        </ControlledField>
-        {field('mode').visible && (
-          <ControlledField setting={field('mode')}>
-            <Select name="mode" value={mode} onValueChange={(next) => setMode(next as PaymentMode)}>
-              <SelectTrigger aria-label={field('mode').label}><SelectValue /></SelectTrigger>
-              <SelectContent>{PAYMENT_MODES.map((item) => <SelectItem value={item} key={item}>{item}</SelectItem>)}</SelectContent>
-            </Select>
-          </ControlledField>
-        )}
-        {/* Bank account and reference apply only once money moves through a bank. Field Control can
-            hide them or make them optional; "required" counts only in the modes each belongs to
-            (`paymentModeFieldRequired`), the reference also following Settings' "require
-            transaction reference". */}
-        {mode !== 'Cash' && (
-          <ControlledField setting={{ ...field('bankAccount'), required: required('bankAccount') }}>
-            <Input name="bankAccount" aria-label={field('bankAccount').label} required={required('bankAccount')} />
-          </ControlledField>
-        )}
-        {mode === 'Cheque' && (
-          <ControlledField setting={{ ...field('chequeNumber'), required: required('chequeNumber') }}>
-            <Input name="chequeNumber" aria-label={field('chequeNumber').label} required={required('chequeNumber')} />
-          </ControlledField>
-        )}
-        {mode === 'Cash' ? (
-          <ControlledField setting={{ ...field('transactionReference'), required: false, label: 'Cash voucher / receipt no.' }}>
-            <Input name="transactionReference" aria-label="Cash voucher or receipt number" />
-          </ControlledField>
-        ) : (
-          <ControlledField setting={{ ...field('transactionReference'), required: required('transactionReference') }}>
-            <Input name="transactionReference" aria-label={field('transactionReference').label} required={required('transactionReference')} />
-          </ControlledField>
-        )}
-        {amountInput('tdsAmount')}
-        {amountInput('gstAmount')}
-        {amountInput('deductionAmount')}
-        {amountInput('adjustmentAmount', true)}
-        <ControlledField setting={field('receiptFile')}>
-          <Input name="receiptFile" aria-label={field('receiptFile').label} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" required={field('receiptFile').required} />
-        </ControlledField>
-      </div>
-
-      <LiveBox
-        bad={balance < -0.01}
-        note={
-          !owes
-            ? 'This bill is already settled in full. Confirm with no amount to move it on.'
-            : balance < -0.01
-              ? `${money(-balance)} more than is owed.`
-              : applied <= 0
-                ? 'Enter the paid amount. A part payment keeps the payment at this step.'
-                : balance > 0.01
-                  ? 'Part payment: the payment stays at this step until the balance is paid.'
-                  : 'This clears the bill.'
-        }
-      >
-        <LiveRow label="Owed now" value={money(outstanding)} />
-        <LiveRow label="TDS" value={value('tdsAmount') ? `${money(value('tdsAmount'))}${bill ? ` (${((value('tdsAmount') / bill) * 100).toFixed(1)}% of the bill)` : ''}` : 'None'} />
-        <LiveRow label="Net payable" value={money(Math.max(0, netPayable))} strong />
-        <LiveRow label="Balance after this payment" value={money(Math.max(0, balance))} strong tone={balance < -0.01 ? 'bad' : owes && Math.abs(balance) <= 0.01 ? 'good' : undefined} />
-      </LiveBox>
-    </div>
-  );
-}
-
-/* ── Create Expense Request ─────────────────────────────────────────────────────────────────── */
-
-function ExpenseRequestFields({ payment, field, lists }: { payment: PaymentObligation; field: FieldReader; lists: ExpenseLists }) {
-  const [head, setHead] = useState('');
-  const [subHead, setSubHead] = useState('');
-  if (lists.loading) return <p className="text-sm text-muted-foreground">Loading departments and account heads…</p>;
-  if (lists.error) return <p role="alert" className="text-sm text-destructive">Departments and account heads could not be loaded. Close this and try again.</p>;
-  const headId = lists.accountHeads.find((item) => item.name === head)?.id;
-  const subHeads = lists.subAccountHeads.filter((item) => !headId || !item.headId || item.headId === headId);
-  return (
-    <div className={TWO_COLUMNS}>
-      <ControlledField setting={field('expenseDepartmentId')}>
-        <Select name="expenseDepartmentId" defaultValue={payment.departmentId || undefined}>
-          <SelectTrigger aria-label={field('expenseDepartmentId').label}><SelectValue placeholder="Select department" /></SelectTrigger>
-          <SelectContent>{lists.departments.map((item) => <SelectItem value={item.id} key={item.id}>{item.name}</SelectItem>)}</SelectContent>
-        </Select>
-      </ControlledField>
-      <ControlledField setting={field('expensePartyName')}>
-        <Input name="expensePartyName" aria-label={field('expensePartyName').label} defaultValue={payment.vendorName} required={field('expensePartyName').required} />
-      </ControlledField>
-      <ControlledField setting={field('expenseAmount')}>
-        <Input name="expenseAmount" aria-label={field('expenseAmount').label} type="number" inputMode="decimal" min="0.01" step="0.01" defaultValue={obligationAmountOf(payment) || ''} required />
-      </ControlledField>
-      <ControlledField setting={field('expenseHeadOfAccount')}>
-        <Select name="expenseHeadOfAccount" value={head} onValueChange={(next) => { setHead(next); setSubHead(''); }}>
-          <SelectTrigger aria-label={field('expenseHeadOfAccount').label}><SelectValue placeholder="Select head" /></SelectTrigger>
-          <SelectContent>{lists.accountHeads.map((item) => <SelectItem value={item.name} key={item.id}>{item.name}</SelectItem>)}</SelectContent>
-        </Select>
-      </ControlledField>
-      <ControlledField setting={field('expenseSubHeadOfAccount')}>
-        <Select name="expenseSubHeadOfAccount" value={subHead} onValueChange={setSubHead}>
-          <SelectTrigger aria-label={field('expenseSubHeadOfAccount').label}><SelectValue placeholder="Select sub-head" /></SelectTrigger>
-          <SelectContent>{subHeads.map((item) => <SelectItem value={item.name} key={item.id}>{item.name}</SelectItem>)}</SelectContent>
-        </Select>
-      </ControlledField>
-      <div className="sm:col-span-2">
-        <ControlledField setting={field('expenseDescription')}>
-          <Textarea name="expenseDescription" aria-label={field('expenseDescription').label} defaultValue={payment.description || payment.title} required={field('expenseDescription').required} />
-        </ControlledField>
-      </div>
-    </div>
-  );
-}
-
 /* ── the whole form ─────────────────────────────────────────────────────────────────────────── */
 
 export function StepActionFields({
@@ -374,7 +225,6 @@ export function StepActionFields({
   checklist,
   settings,
   earlier,
-  expenseLists,
 }: {
   payment: PaymentObligation;
   stage: RecurringWorkflowStep;
@@ -383,7 +233,6 @@ export function StepActionFields({
   checklist: ChecklistItem[];
   settings: RecurringPaymentSettings;
   earlier: PaymentObligation[] | null;
-  expenseLists: ExpenseLists;
 }) {
   const needsDocument = stage.uploadRequired && !UPLOAD_EXEMPT.includes(action);
   const comment = fields.common('comment');
@@ -391,8 +240,6 @@ export function StepActionFields({
     <div className="space-y-4">
       {action === 'Submit Bill' && <SubmitBillFields payment={payment} field={fields.submitBill} settings={settings} earlier={earlier} />}
       {action === 'Verify' && <VerifyChecklist items={checklist} />}
-      {action === 'Record Payment' && <RecordPaymentFields payment={payment} field={fields.recordPayment} requireTransactionReference={settings.controls.requireTransactionReference} />}
-      {action === 'Create Expense Request' && <ExpenseRequestFields payment={payment} field={fields.expense} lists={expenseLists} />}
       {needsDocument && (
         <fieldset className="rounded-lg border p-3">
           <legend className="px-1 text-sm font-medium">Document for this step: a file or its reference <span className="text-destructive">*</span></legend>

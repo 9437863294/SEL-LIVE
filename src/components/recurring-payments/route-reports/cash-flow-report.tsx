@@ -112,7 +112,7 @@ export default function CashFlowReport({ params }: { params: URLSearchParams }) 
     () => [
       columnSet.payment, columnSet.due, columnSet.vendor, columnSet.category, { ...columnSet.basis, optional: false }, columnSet.raised, columnSet.owed, columnSet.status,
       columnSet.project, columnSet.department, columnSet.branch, columnSet.owner, { ...columnSet.holder, optional: true }, { ...columnSet.step, optional: true },
-      columnSet.expected, columnSet.bill, columnSet.paid, columnSet.billNumber, columnSet.source, columnSet.reference,
+      columnSet.expected, columnSet.bill, columnSet.paid, columnSet.billNumber, columnSet.requestNo, columnSet.source, columnSet.reference,
     ],
     [columnSet],
   );

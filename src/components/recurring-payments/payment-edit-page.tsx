@@ -2,7 +2,8 @@
 
 /**
  * Editing a payment that nobody has signed off yet. A manual draft can also be sent to verification
- * from here: saving one used to be the last thing a person could do with it.
+ * from here: saving one used to be the last thing a person could do with it. One that Daily
+ * Requisition cancelled opens on its bill alone (`BillCorrectionForm`).
  */
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -22,11 +23,13 @@ import { useToast } from '@/hooks/use-toast';
 import { diffFields } from '@/lib/activity-logger';
 import { db } from '@/lib/firebase';
 import {
-  currency, isObligationEditable, matchApprovalRule, obligationAmountOf, outstandingAmountOf, RP_COLLECTIONS, type PaymentObligation,
+  currency, isObligationEditable, isOpenObligation, matchApprovalRule, obligationAmountOf, outstandingAmountOf, RP_COLLECTIONS, type PaymentObligation,
 } from '@/lib/recurring-payments';
+import { expenseLockOf, isBillCorrectable } from '@/lib/recurring-payments-action-rules';
 import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { addDaysTo, daysBetween, formatDay } from '@/lib/recurring-payments-analytics';
 import { syncRecurringPaymentApprovalInBackground } from '@/lib/recurring-payments-e-approval-service';
+import { BillCorrectionForm } from './payment/bill-correction-form';
 import {
   AmountInput, ChoiceSelect, focusFirstError, FORM_GRID, FormActionBar, FormField, personOptions, scopeOptions, SimilarPaymentsNotice, SummaryLine,
 } from './register/form-parts';
@@ -89,6 +92,7 @@ export default function PaymentEditPage({ paymentId }: { paymentId: string }) {
         </CardContent>
       </Card>
     );
+  if (isBillCorrectable(loaded.payment)) return <BillCorrectionForm key={loaded.payment.id} payment={loaded.payment} />;
   return <PaymentEditForm key={loaded.payment.id} payment={loaded.payment} scopes={scopes} organizationId={organizationId} />;
 }
 
@@ -127,7 +131,13 @@ function PaymentEditForm({ payment, scopes, organizationId }: { payment: Payment
   const [saving, setSaving] = useState<'save' | 'submit' | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
-  const moved = !isObligationEditable(payment);
+  /** Why it is locked whatever the person's role: Expenses has it, it has ended, or it was signed off. */
+  const lockReason =
+    expenseLockOf(payment)
+    ?? (isObligationEditable(payment) ? null
+      : isOpenObligation(payment) ? 'This payment is locked: it has been verified or approved on these figures. To correct it, return it from its workflow step, or reopen it once its steps are done.'
+        : `This payment is ${payment.status.toLowerCase()}, so it can no longer be changed.`);
+  const moved = lockReason !== null;
   const locked = moved || !can('Edit', 'Recurring Payments.Payments');
   const isDraft = payment.status === 'Draft' && !payment.currentStepId && !payment.masterId;
   const needsBill = isDraft && settings.controls.requireBillBeforeApproval && !hasBillDocument(payment);
@@ -228,7 +238,7 @@ function PaymentEditForm({ payment, scopes, organizationId }: { payment: Payment
         // edited on the strength of a stale lock check.
         const snapshot = await transaction.get(paymentRef);
         const current = snapshot.exists() ? ({ id: snapshot.id, ...snapshot.data() } as PaymentObligation) : null;
-        if (!current || current.organizationId !== organizationId || !isObligationEditable(current))
+        if (!current || current.organizationId !== organizationId || !isObligationEditable(current) || expenseLockOf(current))
           throw new Error('This payment has moved past the editable stages and can no longer be changed here.');
         if (isDraft && (current.status !== 'Draft' || current.currentStepId))
           throw new Error('This draft has already entered the workflow. Refresh the page to see where it is.');
@@ -323,9 +333,7 @@ function PaymentEditForm({ payment, scopes, organizationId }: { payment: Payment
         <div role="status" className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-900">
           <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <p>
-            {moved
-              ? 'This payment is locked: it has been verified or approved on these figures. To correct it, return it from its workflow step.'
-              : 'Your role allows viewing this payment, not changing it.'}
+            {lockReason ?? 'Your role allows viewing this payment, not changing it.'}
           </p>
         </div>
       )}

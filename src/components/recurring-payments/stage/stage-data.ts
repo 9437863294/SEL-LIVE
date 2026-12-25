@@ -8,8 +8,8 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { db } from '@/lib/firebase';
 import {
-  DEFAULT_RECURRING_WORKFLOW,
   loadWorkingCalendar,
+  savedBillSteps,
   visibleObligations,
   type PaymentObligation,
   type RecurringWorkflowStep,
@@ -67,8 +67,7 @@ export function useStepWorkflow() {
       onSnapshot(
         doc(db, 'workflows', 'recurring-payments-workflow'),
         (snapshot) => {
-          const saved = snapshot.data()?.steps as RecurringWorkflowStep[] | undefined;
-          setWorkflow(saved?.length ? saved : DEFAULT_RECURRING_WORKFLOW);
+          setWorkflow(savedBillSteps(snapshot.data()?.steps as RecurringWorkflowStep[] | undefined));
           setError(false);
         },
         () => setError(true),

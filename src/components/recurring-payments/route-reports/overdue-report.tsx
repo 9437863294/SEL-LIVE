@@ -92,7 +92,7 @@ export default function OverdueReport({ params }: { params: URLSearchParams }) {
   }, [matching, bucket, today]);
   const groups = useMemo(() => [{ key: 'all', label: '', rows: items }], [items]);
 
-  const byStep = useMemo(() => barsOf(items, (item) => who.stepOf(item.payment)), [items, who]);
+  const byStep = useMemo(() => barsOf(items, (item) => who.groupOf(item.payment)), [items, who]);
   const byVendor = useMemo(() => barsOf(items, (item) => item.vendorName), [items]);
 
   const columnSet = useMemo(() => dueItemColumns({ today, who, canOpenMasters: false }), [today, who]);
@@ -108,7 +108,7 @@ export default function OverdueReport({ params }: { params: URLSearchParams }) {
       { ...columnSet.status, optional: true, cell: (item) => <StatusBadge status={item.status} /> },
       { key: 'grace', label: 'Grace ended', optional: true, cell: (item) => formatDay(item.payment?.overdueDate || item.dueDate), excel: (item) => excelDay(item.payment?.overdueDate || item.dueDate), excelFormat: EXCEL_DATE, excelWidth: 14 },
       columnSet.category, columnSet.project, columnSet.department, columnSet.branch, columnSet.owner,
-      columnSet.basis, columnSet.expected, columnSet.bill, columnSet.paid, columnSet.billNumber, columnSet.source, columnSet.reference,
+      columnSet.basis, columnSet.expected, columnSet.bill, columnSet.paid, columnSet.billNumber, columnSet.requestNo, columnSet.source, columnSet.reference,
     ],
     [columnSet, today],
   );
@@ -175,7 +175,7 @@ export default function OverdueReport({ params }: { params: URLSearchParams }) {
 
       {items.length > 0 && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <RpPanel title="Where they are stuck" info="The workflow step each payment stands at now. “Not started” means its workflow has not begun, so nobody is working on it.">
+          <RpPanel title="Where they are stuck" info="The step of its bill each payment stands at now, or how far it has got towards being paid. “Not started” means its workflow has not begun, so nobody is working on it.">
             <RpBarList rows={byStep} total={sumOwed(items)} />
           </RpPanel>
           <RpPanel title="Vendors waiting" info="The vendors owed the most on the payments listed below.">

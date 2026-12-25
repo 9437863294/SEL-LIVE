@@ -11,8 +11,8 @@ export const MISSING_KINDS: Array<{ key: MissingKind; label: string; info: strin
   { key: 'bill-document', label: 'No bill document', info: 'The bill is in, and no file or reference for it is attached.' },
   { key: 'bill-number', label: 'No bill number', info: 'The bill is in, and its number was not entered.' },
   { key: 'bill-date', label: 'No bill date', info: 'Neither the date on the bill nor the day it was received is entered.' },
-  { key: 'reference', label: 'No reference', info: 'Paid other than in cash, with no UTR, reference or cheque number.' },
-  { key: 'proof', label: 'No proof of payment', info: 'Paid, and no receipt is attached.' },
+  { key: 'reference', label: 'No reference', info: 'Paid other than in cash, with no UTR, reference or cheque number. The UTR of a bank voucher is entered in Bank Balance, often a day later.' },
+  { key: 'proof', label: 'No proof of payment', info: 'Paid by hand here, before payments went through Expenses, and no receipt is attached. A bank voucher is its own proof.' },
 ];
 
 /** The bill has not come in yet, or has been sent back to be collected again. */

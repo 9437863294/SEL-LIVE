@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/components/auth/AuthProvider';
-import { BANK_ACCOUNT_REQUIRED_MODES, RP_COLLECTIONS, type PaymentMode } from '@/lib/recurring-payments';
+import { RP_COLLECTIONS } from '@/lib/recurring-payments';
 import { RP_FORM_REGISTRY, type RPFormKey } from '@/lib/recurring-payments-field-registry';
 
 export interface RPFieldSetting {
@@ -26,6 +26,8 @@ function defaultsFor(formKey: RPFormKey): Record<string, RPFieldSetting> {
   return result;
 }
 
+const NO_OVERRIDES: Record<string, Partial<RPFieldSetting>> = {};
+
 /**
  * Reads the live, per-organization Field Control configuration for one form and exposes a
  * `field(key)` accessor merging admin overrides on top of the registry's defaults. Locked fields
@@ -36,21 +38,22 @@ function defaultsFor(formKey: RPFormKey): Record<string, RPFieldSetting> {
 export function useFieldControl(formKey: RPFormKey) {
   const { user } = useAuth();
   const organizationId = user?.organizationId || 'default';
-  const [overrides, setOverrides] = useState<Record<string, Partial<RPFieldSetting>>>({});
-  const [loading, setLoading] = useState(true);
+  // Tagged with the form it is for, so another form's settings are never read as this one's.
+  const key = `${organizationId}::${formKey}`;
+  const [result, setResult] = useState<{ key: string; overrides: Record<string, Partial<RPFieldSetting>> } | null>(null);
 
-  useEffect(() => {
-    setLoading(true);
-    return onSnapshot(
-      doc(db, RP_COLLECTIONS.settings, fieldControlDocId(organizationId)),
-      (snapshot) => {
-        const stored = (snapshot.data()?.[formKey] || {}) as Record<string, Partial<RPFieldSetting>>;
-        setOverrides(stored);
-        setLoading(false);
-      },
-      () => setLoading(false),
-    );
-  }, [organizationId, formKey]);
+  useEffect(
+    () =>
+      onSnapshot(
+        doc(db, RP_COLLECTIONS.settings, fieldControlDocId(organizationId)),
+        (snapshot) => setResult({ key, overrides: (snapshot.data()?.[formKey] || {}) as Record<string, Partial<RPFieldSetting>> }),
+        // The standard form when it cannot be read; settings already read stay.
+        () => setResult((current) => (current?.key === key ? current : { key, overrides: {} })),
+      ),
+    [organizationId, formKey, key],
+  );
+  const loading = result?.key !== key;
+  const overrides = result?.key === key ? result.overrides : NO_OVERRIDES;
 
   const defaults = useMemo(() => defaultsFor(formKey), [formKey]);
   const fieldDefByKey = useMemo(
@@ -90,31 +93,13 @@ function isEmptyValue(value: unknown): boolean {
  * everything configured as required is filled in. Locked fields are skipped here because the
  * form's own hardcoded submit checks already cover them.
  */
-/**
- * Whether one of Record Payment's mode-conditional fields must be filled in for this payment mode.
- * Shared by the workflow step, the transaction edit dialog and the register's legacy dialog so all
- * three agree. A hidden field is never required; "required" in Field Control means "where it applies".
- */
-export function paymentModeFieldRequired(
-  key: 'bankAccount' | 'chequeNumber' | 'transactionReference',
-  mode: PaymentMode,
-  setting: Pick<RPFieldSetting, 'visible' | 'required'>,
-  requireTransactionReference = true,
-): boolean {
-  if (!setting.visible || !setting.required) return false;
-  if (key === 'bankAccount') return BANK_ACCOUNT_REQUIRED_MODES.includes(mode);
-  if (key === 'chequeNumber') return mode === 'Cheque';
-  return mode !== 'Cash' && requireTransactionReference;
-}
-
 export function validateFieldControlRequirements(
   formKey: RPFormKey,
   values: Record<string, unknown>,
   field: (key: string) => RPFieldSetting,
 ): string | null {
   for (const def of RP_FORM_REGISTRY[formKey].fields) {
-    // Conditional fields are checked by the form itself, which knows the payment mode.
-    if (def.locked || def.conditional) continue;
+    if (def.locked) continue;
     const setting = field(def.key);
     if (!setting.visible || !setting.required) continue;
     if (isEmptyValue(values[def.key])) return setting.label;

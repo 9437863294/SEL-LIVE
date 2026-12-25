@@ -1,19 +1,25 @@
 'use client';
 
-/** Settings › Workflow: the steps every payment goes through, who holds each, and what they may do. */
+/**
+ * Settings › Workflow: the steps every bill goes through, who holds each, and what they may do. Paying
+ * it is not one of them: after the last step it goes to Expenses, which the end piece shows.
+ */
 
 import { useEffect, useMemo, useState } from 'react';
 import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import Link from 'next/link';
 import { GitBranch, Plus } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { SettingsNotice } from '@/components/settings/settings-ui';
 import { Button } from '@/components/ui/button';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
 import {
-  DEFAULT_RECURRING_WORKFLOW,
+  canSendToExpenses,
   isOpenObligation,
   RP_COLLECTIONS,
+  savedBillSteps,
   type PaymentObligation,
   type RecurringWorkflowStep,
 } from '@/lib/recurring-payments';
@@ -21,7 +27,8 @@ import { logRecurringActivity } from '@/lib/recurring-payments-activity';
 import { RpFindings, type RpFinding } from './rp-ui';
 import { RpSettingsPage, SaveActions, UnsavedBadge } from './settings/settings-frame';
 import { listInWords, plural } from './settings/settings-summary';
-import { stepProblem } from './settings/workflow-checks';
+import { retiredParts, stepProblem, workflowGaps } from './settings/workflow-checks';
+import { WorkflowEnd } from './settings/workflow-end';
 import { WorkflowStepCard } from './settings/workflow-step-card';
 import { useObligations } from './use-rp-data';
 
@@ -37,6 +44,8 @@ export default function RecurringWorkflowConfiguration() {
   const [steps, setSteps] = useState<RecurringWorkflowStep[]>([]);
   /** What the live workflow holds: compared against to spot edits, and steps removed in this edit. */
   const [savedSteps, setSavedSteps] = useState<RecurringWorkflowStep[]>([]);
+  /** Payment steps and actions still stored from before payments moved to Expenses. Saving drops them. */
+  const [retired, setRetired] = useState<ReturnType<typeof retiredParts>>(null);
   const [loading, setLoading] = useState(true);
   // A failed load leaves `steps` empty; saving that would write `steps: []` over the live workflow,
   // so a failed load holds Save back instead.
@@ -50,7 +59,7 @@ export default function RecurringWorkflowConfiguration() {
       .then((snapshot) => {
         if (!live) return;
         const stored = snapshot.data()?.steps as RecurringWorkflowStep[] | undefined;
-        const loaded = (stored?.length ? stored : DEFAULT_RECURRING_WORKFLOW).map((step) => ({
+        const loaded = savedBillSteps(stored).map((step) => ({
           ...step,
           description: step.description || '',
           tat: Number(step.tat) || 1,
@@ -60,6 +69,7 @@ export default function RecurringWorkflowConfiguration() {
         }));
         setSteps(loaded);
         setSavedSteps(loaded);
+        setRetired(retiredParts((stored ?? []).map((step) => ({ ...step, actions: step.actions || [] }))));
       })
       .catch(() => live && setLoadFailed(true))
       .finally(() => live && setLoading(false));
@@ -79,8 +89,8 @@ export default function RecurringWorkflowConfiguration() {
 
   const dirty = JSON.stringify(steps) !== JSON.stringify(savedSteps);
   const removed = savedSteps.filter((saved) => !steps.some((step) => step.id === saved.id));
-  const known = new Set([...steps, ...savedSteps].map((step) => step.id));
-  const adrift = [...(waitingAt ?? [])].filter(([stepId]) => !known.has(stepId)).reduce((sum, [, count]) => sum + count, 0);
+  // Left at a step that is gone, mostly one that recorded the payment. Expense Requests lists the same ones.
+  const adrift = waitingAt ? payments.filter((payment) => payment.currentStepId && canSendToExpenses(payment, [...steps, ...savedSteps])).length : 0;
 
   const findings: RpFinding[] = [
     ...steps.flatMap((step, index) => {
@@ -89,8 +99,17 @@ export default function RecurringWorkflowConfiguration() {
     }),
     ...removed
       .filter((step) => waitingAt?.get(step.id))
-      .map((step) => ({ key: `removed-${step.id}`, tone: 'danger' as const, title: `“${step.name}” still holds ${plural(waitingAt!.get(step.id)!, 'payment')}`, detail: 'Work or close them before removing the step.' })),
-    ...(adrift ? [{ key: 'adrift', tone: 'danger' as const, title: `${plural(adrift, 'payment')} at a step that no longer exists`, detail: 'They are in nobody’s queue. Cancel each one, then reopen it at a step that exists.' }] : []),
+      .map((step) => ({ key: `removed-${step.id}`, tone: 'danger' as const, title: `“${step.name}” still holds ${plural(waitingAt!.get(step.id)!, 'payment')}`, detail: 'Work or cancel them before removing the step.' })),
+    ...(adrift
+      ? [{
+          key: 'adrift',
+          tone: 'warning' as const,
+          title: `${plural(adrift, 'payment')} at a step that no longer exists`,
+          detail: 'They are under Expense Requests. Send each one, or link the request already raised for it.',
+          action: <Link href="/recurring-payments/expense-requests" className="font-medium text-primary hover:underline">Expense Requests</Link>,
+        }]
+      : []),
+    ...(steps.length ? workflowGaps(steps).map((gap) => ({ ...gap, tone: 'warning' as const })) : []),
   ];
 
   const update = (id: string, patch: Partial<RecurringWorkflowStep>) => setSteps((current) => current.map((step) => (step.id === id ? { ...step, ...patch } : step)));
@@ -136,7 +155,7 @@ export default function RecurringWorkflowConfiguration() {
             .filter((item) => item.count);
           return toast({
             title: 'Open payments are still on a removed step',
-            description: `${listInWords(counts.map((item) => `${item.count} on “${item.name}”`))}. Move or close them before removing the step.`,
+            description: `${listInWords(counts.map((item) => `${item.count} on “${item.name}”`))}. Work or cancel them before removing the step.`,
             variant: 'destructive',
           });
         }
@@ -145,7 +164,7 @@ export default function RecurringWorkflowConfiguration() {
       logRecurringActivity(user, 'Update Workflow', {
         steps: steps.map((step) => step.name),
         added: steps.filter((step) => !savedSteps.some((saved) => saved.id === step.id)).map((step) => step.name),
-        removed: removed.map((step) => step.name),
+        removed: [...removed, ...(retired?.steps ?? [])].map((step) => step.name),
         edited: steps
           .filter((step) => {
             const saved = savedSteps.find((item) => item.id === step.id);
@@ -154,6 +173,7 @@ export default function RecurringWorkflowConfiguration() {
           .map((step) => step.name),
       });
       setSavedSteps(steps);
+      setRetired(null);
       toast({ title: 'Workflow saved' });
     } catch {
       toast({ title: 'The workflow could not be saved', variant: 'destructive' });
@@ -184,10 +204,19 @@ export default function RecurringWorkflowConfiguration() {
     >
       {!loadFailed && (
         <>
+          {retired && (
+            <SettingsNotice
+              title="Payments now go through Expenses"
+              action={canEdit ? <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => void save()}>{dirty ? 'Save workflow' : 'Drop them now'}</Button> : undefined}
+            >
+              {retired.steps.length > 0 && `${listInWords(retired.steps.map((step) => `“${step.name}”`))} ${retired.steps.length === 1 ? 'is' : 'are'} no longer used and ${retired.steps.length === 1 ? 'is' : 'are'} dropped when you save. `}
+              {retired.trimmed.length > 0 && `The payment actions of ${listInWords(retired.trimmed.map((name) => `“${name}”`))} are dropped when you save.`}
+            </SettingsNotice>
+          )}
           <RpFindings
             findings={findings}
             empty="Every step has somebody to hold it and an action that moves the payment on."
-            info="A payment enters the first step as soon as it is raised, and each next step when the one before it is completed."
+            info="A payment enters the first step as soon as it is raised, and each next step when the one before it is completed. After the last one it goes to Expenses."
           />
           <div className="space-y-3">
             {steps.map((step, index) => (
@@ -205,6 +234,7 @@ export default function RecurringWorkflowConfiguration() {
                 onRemove={() => removeStep(step.id)}
               />
             ))}
+            <WorkflowEnd />
           </div>
         </>
       )}

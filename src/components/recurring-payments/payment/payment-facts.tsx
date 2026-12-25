@@ -8,7 +8,6 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import {
   currency,
   effectiveStatus,
-  hasPaymentProof,
   maskAccount,
   obligationAmountOf,
   type PaymentObligation,
@@ -27,7 +26,7 @@ const NOT_RECORDED = <span className="font-normal text-muted-foreground">Not rec
 /** `null` leaves the row out; an empty value reads "Not recorded". */
 type Fact = [label: string, value: ReactNode] | null;
 
-function Facts({ items, columns = 1 }: { items: Fact[]; columns?: 1 | 2 }) {
+export function Facts({ items, columns = 1 }: { items: Fact[]; columns?: 1 | 2 }) {
   return (
     <dl className={cn('grid grid-cols-1 gap-x-8 text-sm', columns === 2 && 'sm:grid-cols-2')}>
       {items.map((item) => item && (
@@ -75,11 +74,12 @@ export function BillPanel({ payment }: { payment: PaymentObligation }) {
           payment.billReceivedDate ? ['Received on', formatDay(payment.billReceivedDate)] : payment.expectedBillDate ? ['Bill expected on', formatDay(payment.expectedBillDate)] : null,
           bill ? ['Bill amount', currency(bill)] : ['Expected amount', currency(payment.expectedAmount)],
           money('Tax in the bill', payment.taxAmount),
-          money('TDS to deduct', payment.tdsAmount),
+          money('TDS', payment.tdsAmount),
           money('Other deductions', payment.deductionAmount),
           money('Adjustment', payment.adjustmentAmount),
           money('Net payable', payment.netPayableAmount),
-          payment.expenseRequestNo ? ['Expense request', payment.expenseRequestNo] : null,
+          // Typed in before requests were raised from here. A linked one has a panel of its own.
+          payment.expenseRequestNo && !payment.expense?.requestNo ? ['Expense request noted', payment.expenseRequestNo] : null,
         ]}
       />
       {payment.description && (
@@ -130,7 +130,6 @@ function missingDocuments(payment: PaymentObligation): string[] {
   const missing: string[] = [];
   const hasBill = documents.some((item) => item.action === 'Submit Bill' || item.action === 'Manual Payment Created' || /bill|invoice/i.test(item.category || ''));
   if (Number(payment.billAmount) > 0 && !hasBill) missing.push('Vendor bill');
-  if (Number(payment.paidAmount) > 0 && !hasPaymentProof(payment)) missing.push('Payment receipt');
   return missing;
 }
 
@@ -191,14 +190,13 @@ export function ChargePanel({ payment }: { payment: PaymentObligation }) {
 export function PeoplePanel({ payment, nameOf }: { payment: PaymentObligation; nameOf: (id?: string) => string }) {
   const approvers = payment.approvalLevels?.length ? payment.approvalLevels : [payment.approverId];
   return (
-    <RpPanel title="People" icon={Users} info="Verifier, approver and accounts are the people named on the master. Where the workflow names its own people for a step, those are used.">
+    <RpPanel title="People" icon={Users} info="Verifier and approver are the people named on the master. Where the workflow names its own people for a step, those are used. Who pays is decided in Daily Requisition.">
       <Facts
         items={[
           ['Owner', nameOf(payment.assignedTo) || 'Not set'],
           ['Backup', nameOf(payment.backupAssignedTo) || 'Not set'],
           ['Verifier', nameOf(payment.verifierId) || 'Set by the workflow'],
           [approvers.length > 1 ? 'Approvers' : 'Approver', approvers.map(nameOf).filter(Boolean).join(payment.approvalMode === 'Parallel' ? ', ' : ', then ') || 'Set by the workflow'],
-          ['Accounts', nameOf(payment.accountsProcessorId) || 'Set by the workflow'],
         ]}
       />
     </RpPanel>

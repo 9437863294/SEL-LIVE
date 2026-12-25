@@ -47,18 +47,15 @@ export function approvalRoute(master: RoutedMaster, rules: ApprovalRule[], steps
   };
   return {
     rule,
-    steps: steps
-      // Without final accounts verification the payment ends when it is paid.
-      .filter((step) => rule?.finalAccountsVerification !== false || !/receipt|closure/i.test(step.name))
-      .map((step, index) => {
-        const byRule = step.name.toLowerCase().includes('approval') && payment.approvalLevels.length > 0;
-        return {
-          id: step.id,
-          name: step.name,
-          people: byRule ? payment.approvalLevels : index === 0 ? resolveEntryAssignees(step, payment) : resolveAssignees(step, payment),
-          order: byRule && payment.approvalLevels.length > 1 ? rule?.mode : undefined,
-        };
-      }),
+    steps: steps.map((step, index) => {
+      const byRule = step.name.toLowerCase().includes('approval') && payment.approvalLevels.length > 0;
+      return {
+        id: step.id,
+        name: step.name,
+        people: byRule ? payment.approvalLevels : index === 0 ? resolveEntryAssignees(step, payment) : resolveAssignees(step, payment),
+        order: byRule && payment.approvalLevels.length > 1 ? rule?.mode : undefined,
+      };
+    }),
   };
 }
 
@@ -93,6 +90,7 @@ export function ApprovalRoute({ master, rules, steps, users }: { master: RoutedM
           </li>
         ))}
       </ol>
+      <p className="text-xs text-muted-foreground">Then it goes to Expenses to be paid.</p>
       {nobody > 0 && (
         <p className="text-xs text-amber-700">
           A payment cannot move into {nobody === 1 ? 'a step' : countOf(nobody, 'step')} with nobody on it. Choose the person on the master, or in Settings › Workflow.
