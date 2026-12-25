@@ -7,13 +7,12 @@ import { Wallet } from 'lucide-react';
 
 import { EmptyState } from '@/components/application-update-status/ui';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
-import { change } from '@/lib/server-monitoring/aggregate';
-import { NO_DATA, ago, count, dayName, moment, percent, versus } from '@/lib/server-monitoring/format';
+import { NO_DATA, ago, count, dayName, moment, percent } from '@/lib/server-monitoring/format';
 import type { CostView } from '@/lib/server-monitoring/ops/views';
 import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 import { DAY_MS, type TimeRange } from '@/lib/server-monitoring/time';
 
-import { Block, Change, LINK } from './app-parts';
+import { Block, LINK, moved } from './app-parts';
 import { useMonitoringRights } from './api';
 import { ShareChart, StackedChart, TrendChart } from './charts';
 import { Figure, FigureStrip, type FigureTone } from './figures';
@@ -51,6 +50,7 @@ function Content({ data }: { data: CostView }) {
     );
   }
   if (data.readAt === null) return <EmptyState title={data.error ? 'The billing export could not be read' : 'The billing export has not been read yet'}>{data.error ?? 'It is read once a day, with the daily collection.'}</EmptyState>;
+  const { sameDays } = data;
   const reached = budget ? [...budget.marks].reverse().find((mark) => budget.share * 100 >= mark) : undefined;
   const tone: FigureTone = !budget || reached === undefined ? 'plain' : reached >= 100 ? 'critical' : 'warning';
   const range = daysRange(data.days, data.now);
@@ -58,7 +58,7 @@ function Content({ data }: { data: CostView }) {
     { header: 'Service', mobile: 'title', cell: (row) => <span className="font-medium">{row.name}</span> },
     { header: 'This month', align: 'right', mobile: 'aside', cell: (row) => write(row.value) },
     { header: 'Last month, same days', align: 'right', cell: (row) => write(row.before) },
-    { header: 'Change', align: 'right', cell: (row) => <Change value={change(row.value, row.before)} /> },
+    { header: 'Change', align: 'right', cell: (row) => (row.before === null ? NO_DATA : moved(row.whole, row.before)) },
   ];
   const projects: Array<ListColumn<CostView['projects'][number] & { id: string }>> = [
     { header: 'Project', mobile: 'title', cell: (row) => <span className="break-all font-medium">{row.name}</span> },
@@ -73,7 +73,7 @@ function Content({ data }: { data: CostView }) {
       {data.error ? <Notice tone="amber">The last reading failed: {data.error}</Notice> : null}
       {data.exportedAt !== null && data.now - data.exportedAt > 2 * DAY_MS ? <Notice tone="amber">Google has added nothing to the export for {ago(data.exportedAt, data.now).replace(' ago', '')}. The newest days are missing.</Notice> : null}
       <FigureStrip label="Cost" columns={4}>
-        <Figure label="This month so far" value={write(data.thisMonth)} detail={versus(change(data.thisMonth, data.lastMonthSoFar)) ? `${versus(change(data.thisMonth, data.lastMonthSoFar))} against the same days of last month` : undefined} info="As Google reported it, with credits taken off. Google adds to a day for up to two days after it." />
+        <Figure label="This month so far" value={write(data.thisMonth)} detail={sameDays ? `${moved(sameDays.now, sameDays.before)} against the same days of last month` : undefined} info="As Google reported it, with credits taken off. Google adds to a day for up to two days after it, so the comparison leaves out today and yesterday." />
         <Figure label="Month end, estimated" value={write(data.estimate?.value ?? null)} detail={data.estimate ? `From the last ${count(data.estimate.from)} whole days` : 'Three whole days are needed'} info="A guess of this module: the other days of the month at the average of the last whole ones. It is not a figure of Google’s." />
         <Figure label="Last month" value={write(data.lastMonth)} />
         <Figure label="Today so far" value={write(data.today)} info="Usually far from complete: Google reports with a delay of hours." />
@@ -93,7 +93,7 @@ function Content({ data }: { data: CostView }) {
           <DataList rows={data.odd.map((row) => ({ ...row, id: String(row.t) }))} columns={[{ header: 'Day', mobile: 'title', cell: (row) => <span className="font-medium">{dayName(row.t)}</span> }, { header: 'Cost', align: 'right', mobile: 'aside', cell: (row) => write(row.value) }, { header: 'Usual', align: 'right', cell: (row) => write(row.usual) }, { header: 'Times the usual', align: 'right', cell: (row) => count(row.value / row.usual, 1) }]} dense />
         </Block>
       ) : null}
-      <Block title="Services" info="Before credits, because Google gives some credits for the whole bill.">
+      <Block title="Services" info="Before credits, because Google gives some credits for the whole bill. The change compares only days Google has reported whole: today and yesterday are left out of both months.">
         <DataList rows={data.services.map((row) => ({ ...row, id: row.name }))} columns={columns} dense empty={<EmptyState title="Nothing was charged this month" />} />
       </Block>
       {data.projects.length > 1 ? (

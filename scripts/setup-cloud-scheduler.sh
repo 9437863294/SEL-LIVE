@@ -168,8 +168,11 @@ for entry in "${JOBS[@]}"; do
   # job does not error on the five that already exist.
   if gcloud scheduler jobs describe "$name" --location "$LOCATION" --project "$PROJECT_ID" >/dev/null 2>&1; then
     action="update"
+    headers="--update-headers"
   else
     action="create"
+    # `create` knows only --headers; --update-headers belongs to `update`.
+    headers="--headers"
   fi
 
   echo "  [$action] $name  ($schedule $TIME_ZONE)  → $path"
@@ -180,7 +183,7 @@ for entry in "${JOBS[@]}"; do
     --time-zone "$TIME_ZONE" \
     --uri "$url" \
     --http-method GET \
-    --update-headers "Authorization=Bearer ${CRON_SECRET}" \
+    "$headers" "Authorization=Bearer ${CRON_SECRET}" \
     --attempt-deadline 600s \
     --max-retry-attempts 3 \
     --min-backoff 30s

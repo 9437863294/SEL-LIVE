@@ -20,7 +20,7 @@ import { runAlerts } from './alert-engine';
 import { removeOldErrors, storeErrors } from './error-store';
 import { asGoogleError, providers } from './google';
 import { alertRunRef, sendReports } from './ops-lists';
-import { collectSecurity, syncCost, syncOperations } from './ops-sync';
+import { collectSecurity, syncCost, syncBuilds, syncOperations } from './ops-sync';
 import { buildReport } from './report-builder';
 import { sessionHour, sessionsOwner } from './sessions';
 import { db, dropLease, loadSettings, projectsOf, readCheckpoint, readResources, removeOld, saveCheckpoint, takeLease, type Checkpoint } from './store';
@@ -307,8 +307,9 @@ async function hourly(run: Run): Promise<JobResult> {
   const sessions = own ? await collectSessions(own, run.now) : null;
   const app: ProjectResult[] = [];
   for (const { id } of projectsOf(settings)) app.push(await collectApp(id, settings, run));
-  // A service seen for the first time has no configuration yet; do not wait for the next sync.
-  const fresh = (await readResources(settings)).filter((resource) => !resource.syncedAt && !resource.configError);
+  // What is live now, and whether the last build failed, must not wait for the next sync of everything.
+  const fresh = (await readResources(settings)).filter((resource) => (!resource.syncedAt && !resource.configError) || (resource.syncedAt !== null && (resource.lastSeenAt ?? 0) > run.now - DAY_MS));
+  for (const { id } of projectsOf(settings)) await syncBuilds(id, settings, run.now);
   const sync = await syncConfigs(fresh, run.now);
   return { failed: !projects.length || [...projects, ...app].some((project) => project.error) || sessions !== null, projects, app, sessions, security: security.filter(Boolean), synced: sync.synced, ...(projects.length ? {} : { error: 'No project to read.' }) };
 }
@@ -358,8 +359,9 @@ async function alerts(run: Run): Promise<JobResult> {
 }
 
 async function reports(run: Run): Promise<JobResult> {
-  const { skipped, ...result } = await sendReports((plan, query, person, rights) => buildReport(plan.type, query, plan.audience, rights, person.name, run.now), run.now);
-  return { failed: result.problems.length > 0, already: skipped, ...result };
+  const { skipped, ...result } = await sendReports((plan, query, person, rights) => buildReport(plan.type, query, plan.audience, rights, person.name, run.now), run.now, run.timeLeft);
+  // A failure makes Cloud Scheduler ask again, and whoever was sent one is not sent another.
+  return { failed: result.cut || result.problems.length > 0, already: skipped, ...result };
 }
 
 async function cleanup(run: Run): Promise<JobResult> {

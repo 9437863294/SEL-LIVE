@@ -150,7 +150,7 @@ export function watchReads(library: Reads): void {
     return [...found];
   };
   wrap('Query', 'get', (self, _args, answer) => [[collectionOf(self), sizeOf(answer)]]);
-  wrap('DocumentReference', 'get', (self) => [[collectionOf(self), 1]]);
+  // One document is asked for through `getAll` as well: counting both would count it twice.
   wrap('Firestore', 'getAll', (_self, args) => each(args));
   wrap('Transaction', 'getAll', (_self, args) => each(args));
   wrap('Transaction', 'get', (_self, [target], answer) => [[collectionOf(target as Reference), sizeOf(answer)]]);

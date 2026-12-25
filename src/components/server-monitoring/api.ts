@@ -115,8 +115,10 @@ export function useMonitoring<T>(path: string | null, everySeconds: number | nul
   const [turn, setTurn] = useState(0);
   const reload = useCallback(() => setTurn((value) => value + 1), []);
 
+  // Its ID, and not the object, which is made anew while the directory loads: some answers are audited.
+  const userId = user?.id;
   useEffect(() => {
-    if (!user || !path) return;
+    if (!userId || !path) return;
     const controller = new AbortController();
     monitoringGet<T>(path, controller.signal)
       .then((data) => !controller.signal.aborted && setState({ path, turn, data, error: null }))
@@ -125,7 +127,7 @@ export function useMonitoring<T>(path: string | null, everySeconds: number | nul
         setState((held) => ({ path, turn, data: held.path === path ? held.data : null, error: error instanceof Error ? error.message : 'The request failed.' }));
       });
     return () => controller.abort();
-  }, [path, user, turn]);
+  }, [path, userId, turn]);
 
   useEffect(() => {
     if (!everySeconds) return;

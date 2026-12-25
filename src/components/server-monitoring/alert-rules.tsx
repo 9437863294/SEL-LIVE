@@ -147,7 +147,7 @@ function Form({ setup, onSaved }: { setup: AlertSetup; onSaved: (setup: AlertSet
       setBusy(false);
     }
   };
-  const rows = ALERT_TYPES.map((type) => ({ id: type, own: service ? draft.services[service]?.[type] : undefined, ...draft.rules[type], ...(service ? draft.services[service]?.[type] : {}) }));
+  const rows = ALERT_TYPES.filter((type) => !service || kindOf(type).perService).map((type) => ({ id: type, own: service ? draft.services[service]?.[type] : undefined, ...draft.rules[type], ...(service ? draft.services[service]?.[type] : {}) }));
   const columns: Array<ListColumn<(typeof rows)[number]>> = [
     { header: 'What is watched', mobile: 'title', cell: (row) => <button type="button" className={`text-left ${LINK}`} onClick={() => setOpen({ rule: row.id })}>{ALERT_KINDS[row.id].label}</button> },
     { header: 'On', mobile: 'aside', cell: (row) => <StatusBadge tone={row.on ? 'success' : 'neutral'}>{row.on ? 'On' : 'Off'}</StatusBadge> },
@@ -160,7 +160,7 @@ function Form({ setup, onSaved }: { setup: AlertSetup; onSaved: (setup: AlertSet
   ];
   return (
     <>
-      <Section title="Rules" info="Press a rule to change it. Rules of one service only hold what differs from the general ones." actions={setup.services.length ? <Pick label="Rules for" all="For all services" value={service} onChange={setService} options={setup.services.map((name) => ({ value: name, label: `Only ${name}` }))} className="sm:w-[14rem]" /> : null}>
+      <Section title="Rules" info="Press a rule to change it. Rules of one service only hold what differs from the general ones, and only what is looked at for each service can differ." actions={setup.services.length ? <Pick label="Rules for" all="For all services" value={service} onChange={setService} options={setup.services.map((name) => ({ value: name, label: `Only ${name}` }))} className="sm:w-[14rem]" /> : null}>
         <DataList rows={rows} columns={columns} dense />
       </Section>
       <Section title="Who is told" info="Each person is told in the app, on their phone if they use the app there, and by email. They need the permission for Alerts.">
@@ -253,16 +253,18 @@ function Form({ setup, onSaved }: { setup: AlertSetup; onSaved: (setup: AlertSet
   );
 }
 
-/** What was saved replaces what was loaded; a channel added does not throw away unsaved rules. */
+/** What was saved replaces what was loaded, until it is loaded again. Unsaved rules stay unless the stored ones changed. */
 function Loaded({ data }: { data: AlertSetup }) {
-  const [setup, setSetup] = useState(data);
-  return <Form key={JSON.stringify(setup.settings)} setup={setup} onSaved={setSetup} />;
+  const [held, setHeld] = useState({ data, saved: null as AlertSetup | null });
+  if (held.data !== data) setHeld({ data, saved: null });
+  const setup = (held.data === data ? held.saved : null) ?? data;
+  return <Form key={JSON.stringify(setup.settings)} setup={setup} onSaved={(saved) => setHeld({ data, saved })} />;
 }
 
 export default function AlertRulesScreen() {
   return (
     <PlainScreen<AlertSetup> path="alert-setup" title="Rules and channels" icon={SlidersHorizontal} crumbs={[{ label: 'Alerts', href: ALERTS }, { label: 'Rules and channels' }]} backFallback={ALERTS}>
-      {(data) => <Loaded key={JSON.stringify(data)} data={data} />}
+      {(data) => <Loaded data={data} />}
     </PlainScreen>
   );
 }

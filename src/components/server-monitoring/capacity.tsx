@@ -58,7 +58,7 @@ function Simulator({ data }: { data: CapacityView }) {
         <p className="text-xs font-medium text-red-700" role="alert">Enter 0 to 10,000 per cent, and at least 1 for the others.</p>
       )}
       <ul className="list-disc pl-5 text-xs text-muted-foreground">
-        <li>An estimate, not a promise. It starts from the busiest minutes of the period, and knows no load higher than that.</li>
+        <li>An estimate, not a promise. It starts from the busiest minutes of the last 14 whole days, and knows no load higher than that.</li>
         <li>An instance counts as full at 70%, to leave room for a rush. Each request is taken to need as much as today.</li>
         <li>The database and outside services are taken to keep up. A load test shows whether they do.</li>
         <li>Between half and one and a third of the growth reaches the bill, because part of it does not depend on traffic.</li>
@@ -109,7 +109,7 @@ function Content({ data }: { data: CapacityView }) {
 
 export default function CapacityScreen() {
   return (
-    <MonitoringScreen<CapacityView> section="capacity" title="Capacity Planning" icon={TrendingUp} crumbs={[{ label: 'Capacity Planning' }]}>
+    <MonitoringScreen<CapacityView> section="capacity" periods={['90d', '30d']} title="Capacity Planning" icon={TrendingUp} crumbs={[{ label: 'Capacity Planning' }]}>
       {(data) => <Content key={`${data.meta.service}~${data.meta.range.preset}`} data={data} />}
     </MonitoringScreen>
   );

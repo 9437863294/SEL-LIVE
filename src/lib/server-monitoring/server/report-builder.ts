@@ -11,14 +11,14 @@ import { EVIDENCE } from '../ops/insights';
 import { PRIORITIES, STEPS } from '../ops/incidents';
 import { PART_RIGHTS, REPORT_TYPES, type Part, type Report, type ReportSection, type ReportType } from '../ops/reports';
 import { REVIEWS, SECURITY_KINDS } from '../ops/security';
-import { JOB_STATES } from '../ops/views';
+import { DEPLOYMENT_STATES, JOB_STATES, unseenJob } from '../ops/views';
 import { ERROR_STATUSES } from '../app/errors';
 import { KIND_LABELS } from '../app/route-match';
 import { SERVICE_STATES, type RouteRow } from '../app/views';
 import { VITAL_NAMES } from '../app/vitals';
 import { bytes, count, dayName, duration, fullDay, hoursName, moment, percent, period, rate, span, versus } from '../format';
 import type { MonitoringRights } from '../permissions';
-import { DAY_MS } from '../time';
+import { DAY_MS, floorDay } from '../time';
 import { integrations, modules, pageSpeed, performance } from './app-views';
 import { errors } from './error-views';
 import { listIncidents } from './ops-lists';
@@ -146,41 +146,44 @@ const BUILD: Record<Part, (ask: Ask) => Promise<ReportSection>> = {
   },
   async cost({ query, now }) {
     const view = await billing(now);
-    if (!view.configured || view.thisMonth === null) return section('cost', 'Cloud cost', { text: [view.configured ? 'The billing export has not been read yet.' : 'Google Cloud’s billing export is not connected.'] });
+    if (!view.configured || view.readAt === null || !view.days.length) return section('cost', 'Cloud cost', { text: [view.configured ? 'The billing export has not been read yet.' : 'Google Cloud’s billing export is not connected.'] });
     // Whole days only, and only when the export has all of them.
     const { meta } = await dashboard(query, now);
     const own = view.days.filter((day) => day.t >= meta.range.from && day.t < meta.range.to);
     const spent = own.length && view.days[0].t <= meta.range.from ? own.reduce((sum, day) => sum + day.value, 0) : null;
+    // Google adds to a day for up to two days after it.
+    const open = meta.range.to > floorDay(now) - DAY_MS;
     return section('cost', 'Cloud cost', {
       text: [`Reported by Google up to ${moment(view.exportedAt)}. The newest days are still being added to. Besides the cost in the period, this part is about the calendar month.`],
-      figures: [figure('In the period', money(spent, view.currency)), figure('This month so far', money(view.thisMonth, view.currency)), figure('Last month', money(view.lastMonth, view.currency)), figure('Estimated for the whole month', money(view.estimate?.value ?? null, view.currency), 'Estimate'), figure('Credits', money(view.credits, view.currency)), ...(view.budget ? [figure('Of the budget', percent(view.budget.share, 0))] : []), figure('For 1,000 requests', money(view.perThousand, view.currency))],
-      tables: [{ title: 'By service, before credits', columns: [left('Service'), right('This month'), right('Last month')], rows: view.services.map((item) => [item.name, Number(item.value.toFixed(2)), item.before === null ? null : Number(item.before.toFixed(2))]) }],
+      figures: [figure('In the period', money(spent, view.currency), spent !== null && open ? SO_FAR : undefined), figure('This month so far', money(view.thisMonth, view.currency)), figure('Last month', money(view.lastMonth, view.currency)), figure('Estimated for the whole month', money(view.estimate?.value ?? null, view.currency), 'Estimate'), figure('Credits', money(view.credits, view.currency)), ...(view.budget ? [figure('Of the budget', percent(view.budget.share, 0))] : []), figure('For 1,000 requests', money(view.perThousand, view.currency))],
+      tables: [{ title: 'By service, before credits', columns: [left('Service'), right('This month'), right('Last month, same days')], rows: view.services.map((item) => [item.name, Number(item.value.toFixed(2)), item.before === null ? null : Number(item.before.toFixed(2))]) }],
       charts: [{ title: 'Cost a day', unit: view.currency, labels: view.days.map((day) => dayName(day.t)), values: view.days.map((day) => day.value) }],
     });
   },
   async deployments({ query, now, technical }) {
     const { rows, meta } = await deployments(query, now, false);
-    const own = rows.filter((row) => row.at !== null && row.at >= meta.range.from && row.at < meta.range.to).slice(0, 8);
+    const all = rows.filter((row) => row.at !== null && row.at >= meta.range.from && row.at < meta.range.to);
+    const own = all.slice(0, 8);
     const opened = await Promise.all(own.filter((row) => row.revision).map(async (row) => {
       const asked = new URLSearchParams(query);
       asked.set('deployment', row.id);
       return { row, comparison: (await deployments(asked, now, false)).opened?.comparison ?? null };
     }));
     return section('deployments', 'Deployments', {
-      text: ['Before and after are compared over the same length of time. That something changed after a deployment does not show that it caused it.'],
+      text: [all.length > own.length ? `${count(all.length)} deployments in the period; the newest ${own.length} are listed.` : `${count(all.length)} in the period.`, 'Before and after are compared over the same length of time. That something changed after a deployment does not show that it caused it.'],
       tables: [
-        { title: 'Deployments of the period', columns: [left('Version'), left('Deployed'), left('Status'), ...(technical ? [left('Commit')] : []), left('Change'), right('Build')], rows: own.map((row) => [row.id, moment(row.at), row.status === 'live' ? 'Live' : row.status === 'failed' ? 'Failed' : 'Ready', ...(technical ? [row.commit?.slice(0, 8) ?? 'Not known'] : []), row.message ?? 'Not known', duration(row.took)]) },
+        { title: 'Deployments of the period', columns: [left('Version'), left('Deployed'), left('Status'), ...(technical ? [left('Commit')] : []), left('Change'), right('Build')], rows: own.map((row) => [row.id, moment(row.at), DEPLOYMENT_STATES[row.status], ...(technical ? [row.commit?.slice(0, 8) ?? 'Not known'] : []), row.message ?? 'Not known', duration(row.took)]) },
         { title: 'Before and after', columns: [left('Version'), left('Compared over'), right('P95 before'), right('P95 after'), right('Errors before'), right('Errors after'), right('CPU before'), right('CPU after')], rows: opened.flatMap(({ row, comparison }) => (comparison ? [[row.id, span((comparison.after.to - comparison.after.from) / 60_000), duration(comparison.before.p95), duration(comparison.after.p95), percent(comparison.before.requests ? comparison.before.errors / comparison.before.requests : null, 2), percent(comparison.after.requests ? comparison.after.errors / comparison.after.requests : null, 2), percent(comparison.before.cpu, 0), percent(comparison.after.cpu, 0)]] : [])) },
       ],
     });
   },
   async security({ query, now }) {
     const view = await security(query, now, false);
-    return section('security', 'Security and audit', { text: ['Who did something is not named here; Security & Audit shows it to those who may see it.'], figures: [figure('Events', count(view.rows.length)), figure('To be reviewed', count(view.rows.filter((event) => event.review === 'open').length)), figure('Failed sign-ins', count(view.failedSignIns)), figure('Job calls turned away', count(view.turnedAway))], tables: [{ title: 'Events, newest first', columns: [left('When'), left('Event'), left('Severity'), left('Action'), left('Source'), left('Review')], rows: view.rows.slice(0, 100).map((event) => [moment(event.at), SECURITY_KINDS[event.kind], event.severity, event.action, event.source, REVIEWS[event.review]]) }] });
+    return section('security', 'Security and audit', { text: ['Who did something is not named here; Security & Audit shows it to those who may see it.', ...(view.more ? [`More than ${count(view.rows.length)} events in the period: the figures count the newest ${count(view.rows.length)} only.`] : []), ...(view.rows.length > 100 ? ['The newest 100 are listed.'] : [])], figures: [figure('Events', view.more ? `More than ${count(view.rows.length)}` : count(view.rows.length)), figure('To be reviewed', count(view.rows.filter((event) => event.review === 'open' && event.severity !== 'info').length)), figure('Failed sign-ins', count(view.failedSignIns)), figure('Job calls turned away', count(view.turnedAway))], tables: [{ title: 'Events, newest first', columns: [left('When'), left('Event'), left('Severity'), left('Action'), left('Source'), left('Review')], rows: view.rows.slice(0, 100).map((event) => [moment(event.at), SECURITY_KINDS[event.kind], event.severity, event.action, event.source, REVIEWS[event.review]]) }] });
   },
   async jobs({ query, now }) {
     const { rows } = await jobs(query, now);
-    return section('jobs', 'Scheduled jobs', { tables: [{ title: 'Jobs', columns: [left('Job'), left('Schedule'), left('Status'), right('Runs'), right('Failed'), right('Missed'), right('Average'), left('Last success')], rows: rows.map((row) => [row.name, row.schedule, JOB_STATES[row.state], row.runs, row.failed, row.missed, duration(row.avg), row.lastOk ? moment(row.lastOk) : 'No data']) }] });
+    return section('jobs', 'Scheduled jobs', { tables: [{ title: 'Jobs', columns: [left('Job'), left('Schedule'), left('Status'), right('Runs'), right('Failed'), right('Missed'), right('Average'), left('Last success')], rows: rows.map((row) => [row.name, row.schedule, JOB_STATES[row.state], ...(unseenJob(row) ? [null, null] : [row.runs, row.failed]), row.missed, duration(row.avg), row.lastOk ? moment(row.lastOk) : 'No data']) }] });
   },
   async capacity({ query, now, rights }) {
     const view = await capacity(query, now, rights.billing);
@@ -191,27 +194,29 @@ const BUILD: Record<Part, (ask: Ask) => Promise<ReportSection>> = {
     });
   },
   async insights({ query, now, rights }) {
-    const { insights: found } = await insights(query, now, rights.billing);
-    return section('insights', 'Recommended actions', { text: found.length ? ['Found by fixed rules in the collected figures.'] : ['The rules found nothing that needs attention.'], tables: found.length ? [{ title: 'Findings, most important first', columns: [left('Finding'), left('What was seen'), left('What to do'), left('Evidence')], rows: found.slice(0, 12).map((item) => [item.issue, item.observations.join(' '), item.action, EVIDENCE[item.evidence]]) }] : [] });
+    const { insights: found, period: over } = await insights(query, now, rights.billing);
+    return section('insights', 'Recommended actions', { text: found.length ? [`Found by fixed rules in the figures of ${over}. A week is looked at even when the report is for less.`] : [`The rules found nothing that needs attention in ${over}.`], tables: found.length ? [{ title: 'Findings, most important first', columns: [left('Finding'), left('What was seen'), left('What to do'), left('Evidence')], rows: found.slice(0, 12).map((item) => [item.issue, item.observations.join(' '), item.action, EVIDENCE[item.evidence]]) }] : [] });
   },
 };
 
+const SO_FAR = 'So far: the last days are not complete';
 /** What a manager reads first: a few sentences, each of them a figure that is in the report. */
 function summaryOf(sections: readonly ReportSection[]): string[] {
   const find = (part: Part, label: string) => sections.find((item) => item.part === part)?.figures.find((item) => item.label === label);
   const out: string[] = [];
   const requests = find('health', 'Requests');
-  if (requests) out.push(`The servers answered ${requests.value} requests${requests.note ? `, ${requests.note}` : ''}.`);
+  if (requests?.value === 'No data') out.push('Nothing was measured on the servers in this period.');
+  else if (requests) out.push(`The servers answered ${requests.value} requests${requests.note ? `, ${requests.note}` : ''}.`);
   const [p95, failed] = [find('health', 'Response time P95'), find('health', 'Server errors')];
-  if (p95 && failed) out.push(`95 of 100 were answered within ${p95.value}${p95.note ? ` (${p95.note})` : ''}, and ${failed.value} failed on the server.`);
+  if (p95 && failed && p95.value !== 'No data') out.push(`95 of 100 were answered within ${p95.value}${p95.note ? ` (${p95.note})` : ''}, and ${failed.value} failed on the server.`);
   const up = sections.find((item) => item.part === 'uptime');
   if (up?.figures.length) out.push(...up.figures.filter((item) => item.note?.includes('promised')).map((item) => `${item.label} was reachable ${item.value} of the time. ${item.note}.`));
   else if (up) out.push('Availability is not measured from outside.');
   const incidents = sections.find((item) => item.part === 'incidents');
   if (incidents) out.push(incidents.tables.length ? `${count(incidents.tables[0].rows.length)} ${incidents.tables[0].rows.length === 1 ? 'incident' : 'incidents'} in the period.` : 'No incident in the period.');
   const [cost, month] = [find('cost', 'In the period'), find('cost', 'This month so far')];
-  if (cost && cost.value !== 'No data') out.push(`Google Cloud cost ${cost.value} in the period.`);
-  else if (month) out.push(`Google Cloud has cost ${month.value} this month so far.`);
+  if (cost && cost.value !== 'No data') out.push(cost.note === SO_FAR ? `Google Cloud cost ${cost.value} in the period so far: Google has not reported its last days completely.` : `Google Cloud cost ${cost.value} in the period.`);
+  else if (month && month.value !== 'No data') out.push(`Google Cloud has cost ${month.value} this month so far.`);
   const actions = sections.find((item) => item.part === 'insights')?.tables[0]?.rows.slice(0, 3) ?? [];
   if (actions.length) out.push(`Most in need of attention: ${actions.map((row) => row[0]).join('; ')}.`);
   return out;

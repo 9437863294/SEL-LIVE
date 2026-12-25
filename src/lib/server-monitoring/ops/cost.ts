@@ -44,9 +44,9 @@ export function monthEnd(month: string, days: readonly DayCost[], today: string)
 
 export const dayValues = (days: readonly DayCost[], at: (day: string) => number): DayValue[] => days.map((day) => ({ t: at(day.day), value: netOf(day) }));
 /** Days half as dear again as usual, and by an amount worth looking at: a twentieth of the month's usual. */
-export const dearDays = (days: readonly DayValue[]) => {
+export const dearDays = (days: readonly DayValue[], factor = 1.5) => {
   const mean = days.length ? sum(days.map((day) => day.value)) / days.length : 0;
-  return oddDays(days, 1.5, mean * 0.25);
+  return oddDays(days, factor, mean * Math.min(0.25, (factor - 1) / 2));
 };
 
 /** What this module costs at most: everything the project spends on the services it asks. */

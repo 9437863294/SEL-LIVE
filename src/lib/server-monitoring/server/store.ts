@@ -218,3 +218,6 @@ export function dropLease(name: string, holder: string): Promise<void> {
   });
 }
 
+/** Two uptime checks of one host have the same name: then their own ID stands beside it. */
+export const namedApart = <T extends { id: string; name: string }>(resources: readonly T[]): T[] =>
+  resources.map((resource) => (resources.some((other) => other.id !== resource.id && other.name === resource.name) ? { ...resource, name: `${resource.name} (${resource.id.split('~').at(-1)})` } : resource));

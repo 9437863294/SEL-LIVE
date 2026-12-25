@@ -13,6 +13,7 @@ import { Pager } from '@/components/shared/pager';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { change } from '@/lib/server-monitoring/aggregate';
 import { ERROR_STATUSES, SEVERITIES, type ErrorStatus, type Severity } from '@/lib/server-monitoring/app/errors';
 import { KIND_LABELS } from '@/lib/server-monitoring/app/route-match';
 import type { Compared, ErrorSummary, RequestPoint, Requests, RouteRow } from '@/lib/server-monitoring/app/views';
@@ -31,9 +32,9 @@ export const SEVERITY_TONE: Record<Severity, StatusTone> = { critical: 'danger',
 export const ERROR_TONE: Record<ErrorStatus, StatusTone> = { open: 'danger', resolved: 'success', ignored: 'neutral' };
 
 /** A choice among names, with "all of them" first. */
-export function Pick({ id, label, value, onChange, options, all, className = 'sm:w-[11rem]' }: { id?: string; label: string; value: string; onChange: (value: string) => void; options: ReadonlyArray<{ value: string; label: string }>; all?: string; className?: string }) {
+export function Pick({ id, label, value, onChange, options, all, disabled = false, className = 'sm:w-[11rem]' }: { id?: string; label: string; value: string; onChange: (value: string) => void; options: ReadonlyArray<{ value: string; label: string }>; all?: string; disabled?: boolean; className?: string }) {
   return (
-    <Select value={value || ALL} onValueChange={(next) => onChange(next === ALL ? '' : next)}>
+    <Select disabled={disabled} value={value || ALL} onValueChange={(next) => onChange(next === ALL ? '' : next)}>
       <SelectTrigger id={id} aria-label={label} className={`h-9 min-w-0 text-left ${className}`}>
         <span className="truncate">
           <SelectValue />
@@ -86,7 +87,7 @@ export function ListView<T extends { id: string }>({ rows, columns, textOf, orde
         {filters}
         {orders ? <Pick label="Order" value={order} onChange={setOrder} options={orders} /> : null}
       </FilterBar>
-      <DataList rows={shown.slice((at - 1) * size, at * size)} columns={columns} dense cardHref={cardHref} empty={<EmptyState title={rows.length ? 'Nothing matches' : empty} />} />
+      <DataList rows={shown.slice((at - 1) * size, at * size)} columns={columns} dense cardHref={cardHref} empty={<EmptyState title={rows.length || activeCount ? 'Nothing matches' : empty} />} />
       {shown.length > 25 ? <Pager page={at} pages={pages} total={shown.length} pageSize={size} onPage={setPage} onPageSize={(next) => { setSize(next); setPage(1); }} /> : null}
     </div>
   );
@@ -178,6 +179,9 @@ export function ErrorList({ rows, empty = 'No error in this period' }: { rows: r
   return <DataList rows={[...rows]} columns={columns} dense cardHref={(row) => href(row.id)} empty={<EmptyState title={empty} />} />;
 }
 
+
+/** A change that also tells of what was not there before: of nothing there is no per cent. */
+export const moved = (now: number | null, before: number | null): string => (before === 0 && now !== null && now > 0 ? 'From 0' : versus(change(now, before)) || 'No data');
 
 /** A title with what stands under it, a gap apart. */
 export const Block = ({ title, info, actions, children }: { title: string; info?: ReactNode; actions?: ReactNode; children: ReactNode }) => (

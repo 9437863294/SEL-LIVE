@@ -74,6 +74,8 @@ export interface JobRow {
   overlaps: number;
   error: string | null;
 }
+/** Cloud Scheduler says it ran, and the log of this service has none of it: not a count of zero. */
+export const unseenJob = (row: Pick<JobRow, 'runs' | 'missed' | 'state'>): boolean => row.runs === 0 && row.missed === null && (row.state === 'fine' || row.state === 'failing');
 export interface JobsView {
   meta: AppMeta;
   rows: JobRow[];
@@ -86,16 +88,18 @@ export interface JobsView {
 export interface JobView {
   meta: AppMeta;
   job: JobRow;
+  secretSet: boolean;
   points: Array<{ t: number; measured: boolean; ok: number; failed: number; p95: number | null }>;
   history: Array<{ at: number; ms: number; status: number }>;
 }
 
+export const DEPLOYMENT_STATES = { live: 'Live', ready: 'Ready', failed: 'Failed', building: 'Being built', unknown: 'Not known' } as const;
 export interface DeploymentRow {
   id: string;
   build: string | null;
   revision: string | null;
   at: number | null;
-  status: 'live' | 'ready' | 'failed' | 'building' | 'unknown';
+  status: keyof typeof DEPLOYMENT_STATES;
   commit: string | null;
   message: string | null;
   /** Who made the change: only with "View Sensitive". */
@@ -128,6 +132,7 @@ export interface UptimeView {
   /** Minutes from the first failed check to the alert, and from the start to the end of an outage. */
   detect: number | null;
   resolve: number | null;
+  /** Null also for a period that is over: it says nothing of now. */
   now: boolean | null;
 }
 
@@ -141,15 +146,16 @@ export interface CostView {
   month: string;
   thisMonth: number | null;
   lastMonth: number | null;
-  /** Last month up to the same day. */
-  lastMonthSoFar: number | null;
+  /** The days of this month Google has reported whole, and the same days of the last. Null on the first two days of a month. */
+  sameDays: { now: number; before: number } | null;
   today: number | null;
   estimate: { value: number; from: number } | null;
   credits: number | null;
   budget: { amount: number; share: number; marks: number[] } | null;
   days: Array<{ day: string; t: number; value: number; requests: number | null }>;
   odd: Array<{ t: number; value: number; usual: number }>;
-  services: Array<{ name: string; value: number; before: number | null }>;
+  /** `whole` and `before` over the same whole days of this month and the last. */
+  services: Array<{ name: string; value: number; whole: number; before: number | null }>;
   projects: Array<{ name: string; environment: string; value: number }>;
   months: Array<{ month: string; value: number }>;
   perThousand: number | null;
@@ -166,7 +172,7 @@ export interface SecurityView {
   at: number | null;
   error: string | null;
   more: boolean;
-  denied: Array<{ route: string; module: string; n: number; share: number }>;
+  denied: Array<{ method: string; route: string; module: string; n: number; share: number }>;
   points: Array<{ t: number; measured: boolean; denied: number }>;
   range: Meta['range'];
   failedSignIns: number | null;
@@ -217,6 +223,7 @@ export interface InsightsView {
   meta: Meta;
   insights: Insight[];
   days: number;
+  period: string;
 }
 
 export interface CapacityLine {
@@ -240,9 +247,10 @@ export interface CapacityView {
 
 /** What the Dashboard adds, each only for who may see it. */
 export interface OverviewView {
-  alerts: { open: number; critical: number } | null;
+  /** Null figures: nobody is looking, which is not the same as nothing being wrong. */
+  alerts: { open: number | null; critical: number | null } | null;
   incidents: { open: number; worst: string | null } | null;
-  cost: { value: number; currency: string; share: number | null; days: Array<{ t: number; value: number }>; exportedAt: number | null } | null;
+  cost: { value: number | null; currency: string; share: number | null; days: Array<{ t: number; value: number }>; exportedAt: number | null } | null;
   deployment: { at: number | null; status: DeploymentRow['status'] } | null;
 }
 export const WIDGETS = {

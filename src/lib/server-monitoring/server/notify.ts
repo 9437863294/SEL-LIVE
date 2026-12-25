@@ -72,7 +72,7 @@ export function messageOf(alert: Alert, event: AlertEvent): Message {
   return {
     title: event === 'opened' ? alertTitle(alert) : `${ALERT_EVENTS[event]}: ${alertTitle(alert)}`,
     lines: [
-      event === 'recovered' ? `It is over after ${lasted} ${lasted === 1 ? 'minute' : 'minutes'}.${figure ? ` At the worst: ${figure}.` : ''}` : figure ? `${figure}, against a limit of ${figureText(alert.type, alert.threshold)}.` : '',
+      event === 'recovered' && alert.closed ? `Closed. ${alert.closed}` : event === 'recovered' ? `It is over after ${lasted} ${lasted === 1 ? 'minute' : 'minutes'}.${figure ? ` At the worst: ${figure}.` : ''}` : figure ? `${figure}, against a limit of ${figureText(alert.type, alert.threshold)}.` : '',
       event === 'recovered' ? '' : alert.detail,
       event === 'escalated' ? 'Nobody has acknowledged it yet.' : '',
       `${ALERT_SEVERITIES[alert.severity]}, since ${moment(alert.openedAt)}.`,
@@ -109,7 +109,9 @@ export async function deliver(channel: string, message: Message, alert: Alert, e
     const to = users.map((user) => user.data()).filter((user) => user && user.status !== 'Inactive' && typeof user.email === 'string' && user.email).map((user) => user!.email as string);
     if (!to.length) throw new Error('None of the recipients has an email address.');
     const text = `${message.lines.join('\n')}\n\n${site()}${message.link}`;
-    await sendEmail({ to, subject: `[SEL Live] ${message.title}`, text, html: `<h2 style="font:600 18px sans-serif">${escape(message.title)}</h2>${message.lines.map((line) => `<p style="font:14px sans-serif">${escape(line)}</p>`).join('')}<p style="font:14px sans-serif"><a href="${escape(site() + message.link)}">Open the alert</a></p>` });
+    const result = await sendEmail({ to, subject: `[SEL Live] ${message.title}`, text, html: `<h2 style="font:600 18px sans-serif">${escape(message.title)}</h2>${message.lines.map((line) => `<p style="font:14px sans-serif">${escape(line)}</p>`).join('')}<p style="font:14px sans-serif"><a href="${escape(site() + message.link)}">Open the alert</a></p>` });
+    // It does not throw, it says so.
+    if ((result as { success?: boolean } | undefined)?.success === false) throw new Error('The email could not be sent. Check the mail account of the app.');
     return;
   }
   const hook = hooks.find((item) => `hook-${item.id}` === channel);

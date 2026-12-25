@@ -58,6 +58,7 @@ function ReviewDialog({ event, onClose, onSaved }: { event: SecurityEvent; onClo
 
 const DENIED: Array<ListColumn<SecurityView['denied'][number] & { id: string }>> = [
   { header: 'Address', mobile: 'title', cell: (row) => <Address>{row.route}</Address> },
+  { header: 'Method', cell: (row) => row.method },
   { header: 'Module', cell: (row) => row.module },
   { header: 'Turned away', align: 'right', mobile: 'aside', cell: (row) => count(row.n) },
   { header: 'Of its requests', align: 'right', cell: (row) => percent(row.share, 1) },
@@ -87,8 +88,8 @@ function Content({ data, reload }: { data: SecurityView; reload: () => void }) {
       {data.more ? <Notice tone="amber">More events than can be shown at once. Choose a shorter period for the older ones.</Notice> : null}
       <FigureStrip label="Security" columns={5}>
         <Figure label="Critical events" value={data.at === null && !data.rows.length ? 'No data' : count(critical)} tone={critical ? 'critical' : 'plain'} says="Look first" />
-        <Figure label="To be reviewed" value={count(waiting)} info="Critical events and warnings nobody has looked into." />
-        <Figure label="Requests turned away" value={data.points.some((point) => point.measured) ? count(data.denied.reduce((sum, row) => sum + row.n, 0)) : 'No data'} info="Answered with 401 or 403 by the app: no sign-in, one that ran out, or a missing permission." />
+        <Figure label="To be reviewed" value={data.at === null && !data.rows.length ? 'No data' : count(waiting)} info="Critical events and warnings nobody has looked into." />
+        <Figure label="Requests turned away" value={data.points.some((point) => point.measured) ? count(data.points.reduce((sum, point) => sum + point.denied, 0)) : 'No data'} info="Answered with 401 or 403 by the app: no sign-in, one that ran out, or a missing permission." />
         <Figure label="Failed sign-ins" value={count(data.failedSignIns)} info="Counted by the sign-in page. A count, without names. Attacks that do not use the page are not in it." />
         <Figure label="Jobs without the secret" value={data.points.some((point) => point.measured) ? count(data.turnedAway) : 'No data'} info="Calls to the addresses of scheduled jobs that were turned away." />
       </FigureStrip>
@@ -112,8 +113,8 @@ function Content({ data, reload }: { data: SecurityView; reload: () => void }) {
           empty="No event in this period"
         />
       </Block>
-      <Block title="Where requests were turned away" info="An address with far more than the others can be a page asking for what its visitors may not see, or somebody trying doors.">
-        <DataList rows={data.denied.map((row) => ({ ...row, id: row.route }))} columns={DENIED} dense empty={<EmptyState title={data.points.some((point) => point.measured) ? 'Nobody was turned away' : 'No data in this period'} />} />
+      <Block title="Where requests were turned away" info="The 50 with the most. An address with far more than the others can be a page asking for what its visitors may not see, or somebody trying doors.">
+        <DataList rows={data.denied.map((row) => ({ ...row, id: `${row.method} ${row.route}` }))} columns={DENIED} dense empty={<EmptyState title={data.points.some((point) => point.measured) ? 'Nobody was turned away' : 'No data in this period'} />} />
       </Block>
       {opened ? <ReviewDialog event={opened} onClose={() => setOpened(null)} onSaved={() => { setOpened(null); reload(); }} /> : null}
     </>

@@ -2,6 +2,7 @@ import 'server-only';
 
 /** Deployments of a service: Cloud Run's revisions, with the App Hosting build each came from, and before and after. */
 
+import type { Point } from '../aggregate';
 import { slips, type Side, type Slip } from '../ops/compare';
 import { DAY_MS, HOUR_MS, floorHour } from '../time';
 import type { BuildInfo } from './google';
@@ -62,6 +63,7 @@ export interface Comparison {
   /** Another deployment cut the time after this one, or the time before it. */
   short: boolean;
 }
+const sideOf = (point: Point, from: number, to: number): Side => ({ from, to, requests: point.requests ?? 0, errors: point.s5 ?? 0, avg: point.avg, p95: point.p95, p99: point.p99, cpu: point.cpu, memory: point.memory, database: point.reads, instances: point.instances });
 /** The same length of time on either side: a day, or as long as it is since, or until the next one. Whole hours only, without the hour of the change. */
 export async function compareAround(f: Frame, list: readonly Deployment[], id: string): Promise<Comparison | null> {
   const live = list.filter((item) => item.revision && item.status !== 'failed' && item.at !== null).sort((a, b) => a.at! - b.at!);
@@ -73,7 +75,7 @@ export async function compareAround(f: Frame, list: readonly Deployment[], id: s
   if (room < HOUR_MS) return null;
   const side = async (from: number): Promise<Side> => {
     const { point } = await loadStretch(f.scope, from, from + room, 'hour', f.recent, f.checkpoint.dataFrom);
-    return { from, to: from + room, requests: point.requests ?? 0, errors: point.s5 ?? 0, avg: point.avg, p95: point.p95, p99: point.p99, cpu: point.cpu, memory: point.memory, database: point.reads, instances: point.instances };
+    return sideOf(point, from, from + room);
   };
   const [before, after] = await Promise.all([side(start - room), side(end)]);
   return { before, after, slips: slips(before, after), short: room < LONGEST };
@@ -81,7 +83,14 @@ export async function compareAround(f: Frame, list: readonly Deployment[], id: s
 
 export async function newestSlips(service: string, now: number): Promise<{ version: string; slips: Slip[] } | null> {
   const { f, list } = await loadDeployments(new URLSearchParams({ range: '24h', service }), now);
-  const newest = list.find((item) => item.revision && item.at !== null);
+  const newest = list.find((item) => item.revision && item.at !== null && item.status !== 'failed');
   const found = newest && (await compareAround(f, list, newest.id));
-  return newest && found ? { version: newest.id, slips: found.slips } : null;
+  if (!newest || !found) return null;
+  if (!found.short || !found.slips.length) return { version: newest.id, slips: found.slips };
+  // Under a day, morning stands against night: only what is worse than the same hours of the day before counts.
+  const { from, to } = found.after;
+  if (to - from < 2 * HOUR_MS) return null;
+  const { point } = await loadStretch(f.scope, from - DAY_MS, to - DAY_MS, 'hour', f.recent, f.checkpoint.dataFrom);
+  const worse = new Set(slips(sideOf(point, from - DAY_MS, to - DAY_MS), found.after).map((slip) => slip.what));
+  return { version: newest.id, slips: found.slips.filter((slip) => worse.has(slip.what)) };
 }

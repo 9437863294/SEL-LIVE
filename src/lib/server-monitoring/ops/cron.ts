@@ -65,12 +65,14 @@ export function runsBetween(text: string, zone: string, from: number, to: number
   return out;
 }
 export const nextRun = (text: string, zone: string, after: number): number | null => runsBetween(text, zone, after + 1, after + 40 * 86_400_000)?.[0] ?? null;
-/** The last run due before `at`. */
-export function lastDue(text: string, zone: string, at: number): number | null {
-  for (const days of [0.1, 1.1, 8, 40]) {
-    const found = runsBetween(text, zone, at - days * 86_400_000, at);
-    if (found === null) return null;
-    if (found.length) return found[found.length - 1];
-  }
-  return null;
+
+/**
+ * The first run a job should have made and did not, or null. Counted from its last start, and not from
+ * the last time it was due: that one is new every few minutes, and a dead job would never be late.
+ */
+export function firstMissed({ schedule, zone, lastAttempt, since }: { schedule: string; zone: string; lastAttempt: number | null; since: number | null }, now: number): number | null {
+  // Never started, and nobody knows when it was made: nothing can be said.
+  if (lastAttempt === null && since === null) return null;
+  const due = nextRun(schedule, zone, Math.max((lastAttempt ?? 0) + MINUTE_MS, since ?? 0));
+  return due !== null && due <= now ? due : null;
 }

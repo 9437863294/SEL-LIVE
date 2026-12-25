@@ -11,18 +11,17 @@ import { Button } from '@/components/ui/button';
 import { errorRate, rateOf } from '@/lib/server-monitoring/aggregate';
 import { NO_DATA, ago, clock, count, dayName, duration, percent, rate } from '@/lib/server-monitoring/format';
 import { HEALTH_LABELS, type HealthState } from '@/lib/server-monitoring/health';
-import type { OverviewView } from '@/lib/server-monitoring/ops/views';
+import { DEPLOYMENT_STATES, type OverviewView } from '@/lib/server-monitoring/ops/views';
 import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 import type { DashboardView } from '@/lib/server-monitoring/types';
 import { cn } from '@/lib/utils';
 
-import { useMonitoring, useViewState } from './api';
+import { useMonitoring, useMonitoringRights, useViewState } from './api';
 import { StackedChart, TrendChart } from './charts';
-import { DEPLOY } from './deployments';
 
 const LOOK: Record<HealthState, { band: string; icon: LucideIcon }> = {
   healthy: { band: 'bg-emerald-700 text-white', icon: CheckCircle2 },
-  warning: { band: 'bg-amber-400 text-slate-950', icon: AlertTriangle },
+  warning: { band: 'keep-light bg-amber-400 text-slate-950', icon: AlertTriangle },
   critical: { band: 'bg-red-700 text-white', icon: OctagonAlert },
   unknown: { band: 'bg-slate-600 text-white', icon: HelpCircle },
 };
@@ -45,6 +44,7 @@ function Tile({ label, value, detail, state = 'plain', says = true }: { label: s
 export default function WallScreen() {
   const view = useViewState();
   const router = useRouter();
+  const { rights } = useMonitoringRights();
   const frame = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState<number | null>(null);
   const [every, setEvery] = useState(60);
@@ -59,7 +59,7 @@ export default function WallScreen() {
   }, []);
   const leave = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
-    router.push(MONITORING_ROOT);
+    router.push(view.param('range') || view.service ? view.href(MONITORING_ROOT) : MONITORING_ROOT);
   };
   const at = Math.max(now ?? 0, data?.meta.now ?? 0);
   // A wall nobody touches must say when it has stopped telling the truth.
@@ -70,7 +70,10 @@ export default function WallScreen() {
   const signal = (key: string) => data?.health.signals.find((item) => item.key === key)?.state ?? 'plain';
   const troubled = data?.health.signals.filter((item) => item.state === 'warning' || item.state === 'critical').map((item) => item.label) ?? [];
   const recent = data?.recent ?? null;
+  // A tile that cannot be filled stays, and says so.
   const extra = more.error ? null : more.data;
+  const waiting = !more.data && !more.error;
+  const unread = more.error ? 'Could not be read' : waiting ? 'Loading' : undefined;
   // Out of the page, whose frame would hold a full-screen layer inside itself.
   if (typeof document === 'undefined') return null;
   return createPortal(
@@ -105,9 +108,9 @@ export default function WallScreen() {
             <Tile label="Instances" state={signal('instances')} value={count(recent?.instances)} detail={data.config?.maxInstances ? `Of ${data.config.maxInstances} allowed` : undefined} />
             <Tile label="Active users" value={count(data.activeUsers)} detail="Last 5 minutes" />
             <Tile label="Uptime today" value={data.hasUptime ? percent(data.today?.uptime, 2) : 'No check'} detail={data.hasUptime ? 'Checks passed' : 'No uptime check is set up'} />
-            {extra?.alerts ? <Tile label="Alerts" says={false} state={extra.alerts.critical ? 'critical' : extra.alerts.open ? 'warning' : 'plain'} value={count(extra.alerts.open)} detail={`${count(extra.alerts.critical)} critical`} /> : null}
-            {extra?.incidents ? <Tile label="Open incidents" says={false} state={extra.incidents.worst === 'P1' ? 'critical' : 'plain'} value={count(extra.incidents.open)} detail={extra.incidents.worst ? `Highest: ${extra.incidents.worst}` : undefined} /> : null}
-            {extra?.deployment ? <Tile label="Last deployment" says={false} state={extra.deployment.status === 'failed' ? 'critical' : 'plain'} value={ago(extra.deployment.at, at)} detail={DEPLOY[extra.deployment.status].label} /> : null}
+            {rights.alerts ? <Tile label="Alerts" says={false} state={extra?.alerts?.critical ? 'critical' : extra?.alerts?.open ? 'warning' : 'plain'} value={count(extra?.alerts?.open)} detail={unread ?? (extra?.alerts?.open === null ? 'Nobody is looking: the job does not run' : `${count(extra?.alerts?.critical)} critical`)} /> : null}
+            {rights.incidents ? <Tile label="Open incidents" says={false} state={extra?.incidents?.worst === 'P1' ? 'critical' : 'plain'} value={count(extra?.incidents?.open)} detail={unread ?? (extra?.incidents?.worst ? `Highest: ${extra.incidents.worst}` : undefined)} /> : null}
+            {rights.deployments ? <Tile label="Last deployment" says={false} state={extra?.deployment?.status === 'failed' ? 'critical' : 'plain'} value={extra?.deployment?.at ? ago(extra.deployment.at, at) : NO_DATA} detail={unread ?? (extra?.deployment ? DEPLOYMENT_STATES[extra.deployment.status] : undefined)} /> : null}
             <Tile label="Requests today" value={count(data.today?.requests)} detail="Since midnight" />
           </div>
           <div className="grid min-h-0 grid-cols-1 gap-4 xl:grid-cols-2">

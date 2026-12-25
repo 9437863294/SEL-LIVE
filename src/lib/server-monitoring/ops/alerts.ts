@@ -15,23 +15,25 @@ interface Kind {
   /** The least and the most a threshold may be; null where there is nothing to set. */
   limits: [number, number] | null;
   sampled?: string;
+  /** Looked at for each service apart, so that a service can have a rule of its own. */
+  perService?: true;
 }
 export const ALERT_KINDS = {
-  latency: { label: 'Slow responses', unit: 'ms', help: 'Response time P95 of the service.', sustained: true, limits: [100, 60_000], sampled: 'requests in five minutes' },
-  errors: { label: 'Server errors', unit: '%', help: 'Requests answered with a 5xx status, of all requests.', sustained: true, limits: [0.1, 100], sampled: 'requests in five minutes' },
-  cpu: { label: 'High CPU', unit: '%', help: 'CPU used of what each instance has, at the 95th percentile.', sustained: true, limits: [10, 100] },
-  memory: { label: 'High memory', unit: '%', help: 'Memory used of what each instance has, at the 95th percentile.', sustained: true, limits: [10, 100] },
-  instances: { label: 'At the instance limit', unit: '% of the limit', help: 'Instances running, of the most the service may start.', sustained: true, limits: [10, 100] },
+  latency: { label: 'Slow responses', unit: 'ms', help: 'Response time P95 of the service.', sustained: true, limits: [100, 60_000], sampled: 'requests in five minutes', perService: true },
+  errors: { label: 'Server errors', unit: '%', help: 'Requests answered with a 5xx status, of all requests.', sustained: true, limits: [0.1, 100], sampled: 'requests in five minutes', perService: true },
+  cpu: { label: 'High CPU', unit: '%', help: 'CPU used of what each instance has, at the 95th percentile.', sustained: true, limits: [10, 100], perService: true },
+  memory: { label: 'High memory', unit: '%', help: 'Memory used of what each instance has, at the 95th percentile.', sustained: true, limits: [10, 100], perService: true },
+  instances: { label: 'At the instance limit', unit: '% of the limit', help: 'Instances running, of the most the service may start.', sustained: true, limits: [10, 100], perService: true },
   availability: { label: 'Site not reachable', unit: '% of checks failing', help: 'Google Cloud uptime checks that fail. Needs an uptime check.', sustained: true, limits: [1, 100] },
   reads: { label: 'Database read spike', unit: 'times the usual', help: 'Document reads of the last whole hour, against the same hour of the fourteen days before.', sustained: false, limits: [1.2, 100] },
   readLimit: { label: 'Database reads near the limit', unit: '% of the daily limit', help: 'Document reads since midnight, of the daily limit set under Cost and service levels.', sustained: false, limits: [1, 500] },
-  network: { label: 'Unusual network traffic', unit: 'times the usual', help: 'Traffic of the last whole hour, against the same hour of the fourteen days before.', sustained: false, limits: [1.2, 100] },
-  integration: { label: 'Outside service failing', unit: '% of calls', help: 'Calls to one outside service that failed, timed out or were refused, in the last hour.', sustained: false, limits: [1, 100], sampled: 'calls in the hour' },
+  network: { label: 'Unusual network traffic', unit: 'times the usual', help: 'Traffic of the last whole hour, against the same hour of the fourteen days before.', sustained: false, limits: [1.2, 100], perService: true },
+  integration: { label: 'Outside service failing', unit: '% of calls', help: 'Calls to one outside service that failed, timed out or were refused, in the last half hour.', sustained: false, limits: [1, 100], sampled: 'calls in half an hour' },
   jobMissed: { label: 'Scheduled job missed', unit: 'minutes late', help: 'A job that should have started and did not.', sustained: false, limits: [5, 1440] },
   jobFailed: { label: 'Scheduled job failing', unit: 'times in a row', help: 'Runs of one job that failed, one after another.', sustained: false, limits: [1, 50] },
   collection: { label: 'Monitoring stopped', unit: 'minutes', help: 'Time since figures were last collected without a gap.', sustained: false, limits: [70, 1440] },
   deployment: { label: 'Deployment failed', unit: '', help: 'The newest build or rollout did not finish.', sustained: false, limits: null },
-  regression: { label: 'Slower after a deployment', unit: '', help: 'Response time, errors, CPU, memory or database reads clearly higher than before the newest deployment. It does not show that the deployment is the cause.', sustained: false, limits: null },
+  regression: { label: 'Slower after a deployment', unit: '', help: 'Response time, errors, CPU, memory or database reads clearly higher than before the newest deployment. It does not show that the deployment is the cause.', sustained: false, limits: null, perService: true },
   cost: { label: 'Unusual cost', unit: 'times the usual', help: 'Cost of the newest whole day, against the fourteen days before.', sustained: false, limits: [1.1, 100] },
   budget: { label: 'Budget reached', unit: '% of the budget', help: 'Cost of the month so far. One alert for each mark set under Cost and service levels.', sustained: false, limits: null },
   security: { label: 'Security event', unit: '', help: 'A critical security event nobody has looked at.', sustained: false, limits: null },
@@ -85,7 +87,13 @@ export interface Observation {
   slots?: ReadonlyArray<{ t: number; value: number | null; samples?: number }>;
   /** Said besides the figure. */
   detail?: string;
+  /** Amounts of money, only for who may see Cloud Billing: never in a message. */
+  amounts?: string;
+  /** What tells it from another of the same name. */
+  id?: string;
 }
+/** One alert for one thing, whatever it is called on the screen. */
+export const alertKey = ({ type, target, id }: Pick<Observation, 'type' | 'target' | 'id'>): string => `${type}~${(id ?? target).replace(/[^\w.-]+/g, '_').slice(0, 120)}`;
 export type Verdict = 'bad' | 'good' | 'unknown';
 
 const RECOVERED_AT = 0.9;
@@ -95,7 +103,8 @@ export function judge(seen: Observation, rule: AlertRule, isOpen: boolean): Verd
   // Something in between keeps an alert as it is, so that it does not open and clear at every turn.
   const limit = isOpen ? rule.threshold * RECOVERED_AT : rule.threshold;
   if (!seen.slots) {
-    if (seen.value === null || !enough(seen.samples)) return 'unknown';
+    // Few calls open nothing, but good ones are enough to see that it is over.
+    if (seen.value === null || (!isOpen && !enough(seen.samples))) return 'unknown';
     return seen.value >= limit ? 'bad' : 'good';
   }
   const wanted = Math.max(1, Math.ceil(((isOpen ? rule.recoverMinutes : rule.minutes) * MINUTE_MS) / SLOT_MS));
@@ -151,9 +160,14 @@ export interface Alert {
   worst: number | null;
   threshold: number;
   detail: string;
+  amounts: string | null;
   openedAt: number;
   updatedAt: number;
+  /** The last time it could be judged. */
+  judgedAt: number;
   clearedAt: number | null;
+  /** Why it was closed without having been seen to be over. */
+  closed: string | null;
   acknowledgedAt: number | null;
   acknowledgedBy: { id: string; name: string } | null;
   owner: { id: string; name: string } | null;

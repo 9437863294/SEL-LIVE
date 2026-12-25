@@ -27,7 +27,8 @@ const Line = ({ label, children }: { label: string; children: React.ReactNode })
   </div>
 );
 
-export function InsightList({ insights }: { insights: readonly Insight[] }) {
+/** `query` carries the period and the service of the findings to the screen that shows more of them. */
+export function InsightList({ insights, query }: { insights: readonly Insight[]; query?: string }) {
   const { rights } = useMonitoringRights();
   const here = usePathname();
   return (
@@ -52,7 +53,7 @@ export function InsightList({ insights }: { insights: readonly Insight[] }) {
               </Line>
             </dl>
             {right && rights[right] && path !== here ? (
-              <Link href={path} className={`mt-3 inline-block text-sm ${LINK}`}>
+              <Link href={query ? `${path}?${query}` : path} className={`mt-3 inline-block text-sm ${LINK}`}>
                 Look at the figures
               </Link>
             ) : null}
@@ -77,7 +78,7 @@ function Content({ data }: { data: InsightsView }) {
         <Figure label="Days looked at" value={count(data.days)} info="Whole days with figures. The more there are, the stronger the evidence." />
       </FigureStrip>
       <Block title="Findings" info="Found by fixed rules in the collected figures, over a week or more. No outside AI is asked, and nothing leaves SEL Live. “Measured” is a fact; “Possible explanation” is what it often means, and has to be looked into. Nothing is changed by itself." actions={<Pick label="Importance" all="All findings" value={weight} onChange={(value) => view.change({ weight: value })} options={(['high', 'medium', 'low'] as const).map((value) => ({ value, label: WEIGHT[value].label }))} />}>
-        {shown.length ? <InsightList insights={shown} /> : <EmptyState title={data.insights.length ? 'No finding of this importance' : data.days ? 'Nothing needs attention' : 'No figures to look at yet'} />}
+        {shown.length ? <InsightList insights={shown} query={new URLSearchParams({ range: data.meta.range.preset, ...(data.meta.service ? { service: data.meta.service } : {}) }).toString()} /> : <EmptyState title={data.insights.length ? 'No finding of this importance' : data.days ? 'Nothing needs attention' : 'No figures to look at yet'} />}
       </Block>
     </>
   );
@@ -85,7 +86,7 @@ function Content({ data }: { data: InsightsView }) {
 
 export default function InsightsScreen() {
   return (
-    <MonitoringScreen<InsightsView> section="insights" title="System Insights" icon={Lightbulb} crumbs={[{ label: 'System Insights' }]}>
+    <MonitoringScreen<InsightsView> section="insights" periods={['7d', '30d', '90d', 'prevMonth']} title="System Insights" icon={Lightbulb} crumbs={[{ label: 'System Insights' }]}>
       {(data) => <Content data={data} />}
     </MonitoringScreen>
   );

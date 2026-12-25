@@ -66,7 +66,7 @@ function CustomRange({ view }: { view: ViewState }) {
 /** A custom range starts as the period on screen, so the dates shown are always those of the figures. */
 const startOfCustom = (meta: Meta | null) => ({ from: toIstInput(meta?.range.from ?? Date.now() - 24 * 3_600_000), to: toIstInput(meta?.range.to ?? Date.now()) });
 
-export function PeriodControls({ view, meta, loading, reload, pickPeriod = true, pickService, refreshes = true, more }: { view: ViewState; meta: Meta | null; loading: boolean; reload: () => void; /** Off where the screen shows everything there is. */ pickPeriod?: boolean; pickService: boolean; /** Off where nothing is asked again by itself. */ refreshes?: boolean; more?: ReactNode }) {
+export function PeriodControls({ view, meta, loading, reload, pickPeriod = true, periods, pickService, refreshes = true, more }: { view: ViewState; meta: Meta | null; loading: boolean; reload: () => void; /** Off where the screen shows everything there is. */ pickPeriod?: boolean; /** Only these, where others would say nothing. */ periods?: readonly RangePreset[]; pickService: boolean; /** Off where nothing is asked again by itself. */ refreshes?: boolean; more?: ReactNode }) {
   const services = meta?.services ?? [];
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
@@ -76,7 +76,7 @@ export function PeriodControls({ view, meta, loading, reload, pickPeriod = true,
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="max-h-[27rem]">
-            {RANGE_OPTIONS.map((option) => (
+            {RANGE_OPTIONS.filter((option) => !periods || periods.includes(option.value)).map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>
@@ -213,6 +213,8 @@ interface ScreenProps<T> {
   /** Extra parameters of the request. */
   extra?: string;
   pickPeriod?: boolean;
+  /** The periods there are here. Any other in the address is taken as the first. */
+  periods?: readonly RangePreset[];
   /** Off where the screen is not about one service. */
   pickService?: boolean;
   /** More controls beside the period. */
@@ -222,8 +224,9 @@ interface ScreenProps<T> {
   children: (data: T) => ReactNode;
 }
 
-function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, backFallback, extra, pickPeriod = true, pickService = true, actions, still = false, children }: ScreenProps<T>) {
-  const view = useViewState();
+function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, backFallback, extra, pickPeriod = true, periods, pickService = true, actions, still = false, children }: ScreenProps<T>) {
+  const asked = useViewState();
+  const view = periods && !periods.includes(asked.range) ? { ...asked, range: periods[0], query: new URLSearchParams({ range: periods[0], ...(asked.service ? { service: asked.service } : {}) }).toString() } : asked;
   const [every, setEvery] = useState(60);
   const { data, error, loading, reload } = useMonitoring<T>(`${section}?${view.query}${extra ? `&${extra}` : ''}`, view.auto && !still ? every : null);
   // A failed answer must not take the pickers away with it.
@@ -234,7 +237,7 @@ function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, ba
   const nothing = data !== null && (data.meta.live.state === 'off' || data.meta.live.state === 'error') && data.meta.dataFrom === null;
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <MonitoringHeader title={title} icon={icon} crumbs={crumbs} backFallback={backFallback} actions={<PeriodControls view={view} meta={data?.meta ?? meta} loading={loading} reload={reload} pickPeriod={pickPeriod} pickService={pickService} more={actions} />} />
+      <MonitoringHeader title={title} icon={icon} crumbs={crumbs} backFallback={backFallback} actions={<PeriodControls view={view} meta={data?.meta ?? meta} loading={loading} reload={reload} pickPeriod={pickPeriod} periods={periods} pickService={pickService} more={actions} />} />
       {error ? <ErrorNotice message={error} onRetry={reload} /> : null}
       {!data ? (
         error ? null : <Waiting />

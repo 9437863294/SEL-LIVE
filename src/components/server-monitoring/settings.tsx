@@ -118,6 +118,8 @@ const same = (a: MonitoringSettings, b: MonitoringSettings) => JSON.stringify(a)
 function Form({ view, onSaved }: { view: SettingsView; onSaved: (view: SettingsView) => void }) {
   const { toast } = useToast();
   const [draft, setDraft] = useState(view.settings);
+  // Fields that hold their own text start again with what is stored.
+  const [undone, setUndone] = useState(0);
   const [saving, setSaving] = useState(false);
   const locked = !view.canManage || saving;
   const problem = settingsProblem(draft);
@@ -265,7 +267,7 @@ function Form({ view, onSaved }: { view: SettingsView; onSaved: (view: SettingsV
         </div>
       </Section>
 
-      <CostAndLevels ops={draft.ops} locked={locked} onChange={(ops) => set('ops', ops)} />
+      <CostAndLevels key={undone} ops={draft.ops} locked={locked} onChange={(ops) => set('ops', ops)} />
       <ScheduledReports ops={draft.ops} locked={locked} canManage={view.canManage} onChange={(ops) => set('ops', ops)} />
 
       {view.canManage ? (
@@ -274,7 +276,7 @@ function Form({ view, onSaved }: { view: SettingsView; onSaved: (view: SettingsV
             {saving ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Save className="mr-1.5 h-4 w-4" />}
             Save
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setDraft(view.settings)} disabled={!dirty || saving}>
+          <Button size="sm" variant="outline" onClick={() => { setDraft(view.settings); setUndone(undone + 1); }} disabled={!dirty || saving}>
             Undo changes
           </Button>
           {dirty && problem ? (

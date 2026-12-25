@@ -43,7 +43,7 @@ const STUBS = {
     export const getFirebaseAdminAuth = () => ({ app: { options: { credential: null } } });
   `,
   '@/lib/mail': `
-    export async function sendEmail(options) { (globalThis.__emails ??= []).push(options); return { messageId: 'test' }; }
+    export async function sendEmail(options) { if (globalThis.__mailFails) return { success: false, error: 'refused' }; (globalThis.__emails ??= []).push(options); return { success: true, messageId: 'test' }; }
   `,
   '@/lib/company-profile-server': `
     export async function getCompanyProfile() { return { legalName: 'SEL Test Ltd', addressLines: [] }; }

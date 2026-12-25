@@ -15,7 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { change, errorRate, rateOf, type Point } from '@/lib/server-monitoring/aggregate';
 import { NO_DATA, ago, bytes, count, duration, moment, percent, rate, versus } from '@/lib/server-monitoring/format';
 import { HEALTH_LABELS, type HealthState } from '@/lib/server-monitoring/health';
-import { WIDGETS, readPreferences, type OverviewView, type Preferences, type Widget } from '@/lib/server-monitoring/ops/views';
+import { DEPLOYMENT_STATES, WIDGETS, readPreferences, type OverviewView, type Preferences, type Widget } from '@/lib/server-monitoring/ops/views';
 import { SUSTAINED_MINUTES } from '@/lib/server-monitoring/peaks';
 import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 import type { DashboardView } from '@/lib/server-monitoring/types';
@@ -23,7 +23,6 @@ import type { DashboardView } from '@/lib/server-monitoring/types';
 import { monitoringPut, useMonitoring, useMonitoringRights, useViewState } from './api';
 import { daysRange, money } from './billing';
 import { LoadHeatmap, StackedChart, TrendChart } from './charts';
-import { DEPLOY } from './deployments';
 import { Figure, FigureStrip, NOT_SET_UP } from './figures';
 import { MonitoringScreen, Waiting } from './screen';
 
@@ -42,7 +41,7 @@ function Content({ data, preferences }: { data: DashboardView; preferences: Pref
   const { rights } = useMonitoringRights();
   const asked = rights.alerts || rights.incidents || rights.billing || rights.deployments;
   // Beside the figures, so that it holds nothing up. Asked again with every refresh.
-  const { data: more, error: moreError } = useMonitoring<OverviewView>(asked ? `overview?${view.query}` : null, view.auto ? data.meta.refreshSeconds : null);
+  const { data: more, error: moreError } = useMonitoring<OverviewView>(asked ? `overview?${view.query}&at=${data.meta.now}` : null);
   const costDays = more?.cost?.days;
   /** Of another screen: what is not allowed is said, and not shown as nothing. */
   const other = (may: boolean, value: () => string | null | undefined, none: string) => (!may ? 'No permission' : more ? (value() ?? none) : moreError ? NO_DATA : '…');
@@ -80,10 +79,10 @@ function Content({ data, preferences }: { data: DashboardView; preferences: Pref
         <Figure label="Today’s peak" value={data.todayPeak ? `${rate(data.todayPeak.value / 5)} a minute` : 'No data'} detail={data.todayPeak ? moment(data.todayPeak.from) : undefined} info={`The highest average held for ${SUSTAINED_MINUTES} minutes in a row. A single busy minute does not count.`} />
         <Figure label="Active users" value={count(data.activeUsers)} detail="Seen in the last 5 minutes" info="Signed-in sessions of SEL Live with a sign of life in the last five minutes. One person on two devices counts twice." />
         <Figure label="Uptime" value={data.hasUptime ? percent(today?.uptime, 2) : NOT_SET_UP} detail={data.hasUptime ? 'Checks passed today' : 'No uptime check exists'} info="The share of Google Cloud uptime checks that passed since midnight." />
-        <Figure label="Active alerts" value={other(rights.alerts, () => more?.alerts && count(more.alerts.open), NO_DATA)} detail={more?.alerts?.open ? `${count(more.alerts.critical)} critical` : undefined} tone={more?.alerts?.critical ? 'critical' : more?.alerts?.open ? 'warning' : 'plain'} says="Going on" />
+        <Figure label="Active alerts" value={other(rights.alerts, () => more?.alerts && count(more.alerts.open), NO_DATA)} info="No data while the rules are not being looked at, because the scheduled job has not run for twenty minutes." detail={more?.alerts?.open ? `${count(more.alerts.critical)} critical` : undefined} tone={more?.alerts?.critical ? 'critical' : more?.alerts?.open ? 'warning' : 'plain'} says="Going on" />
         <Figure label="Open incidents" value={other(rights.incidents, () => more?.incidents && count(more.incidents.open), NO_DATA)} detail={more?.incidents?.worst ? `Highest priority: ${more.incidents.worst}` : undefined} />
         <Figure label="Cloud spend" value={other(rights.billing, () => more?.cost && money(more.cost.value, more.cost.currency), NOT_SET_UP)} detail={more?.cost ? (more.cost.share === null ? 'This month so far' : `${percent(more.cost.share, 0)} of the budget`) : undefined} tone={(more?.cost?.share ?? 0) >= 1 ? 'warning' : 'plain'} says="Over budget" info="This month so far, as Google’s billing export has it. Google reports with a delay." />
-        <Figure label="Last deployment" value={data.lastDeployment ? ago(data.lastDeployment.createdAt, meta.now) : NO_DATA} detail={more?.deployment ? `Newest: ${DEPLOY[more.deployment.status].label.toLowerCase()}` : data.lastDeployment ? moment(data.lastDeployment.createdAt) : undefined} tone={more?.deployment?.status === 'failed' ? 'critical' : 'plain'} says="Failed" info="When the version that answers now was created, and how the newest build ended." />
+        <Figure label="Last deployment" value={data.lastDeployment ? ago(data.lastDeployment.createdAt, meta.now) : NO_DATA} detail={more?.deployment ? `Newest: ${DEPLOYMENT_STATES[more.deployment.status].toLowerCase()}` : data.lastDeployment ? moment(data.lastDeployment.createdAt) : undefined} tone={more?.deployment?.status === 'failed' ? 'critical' : 'plain'} says="Failed" info="When the version that answers now was created, and how the newest build ended." />
       </FigureStrip>
     ),
     period: (

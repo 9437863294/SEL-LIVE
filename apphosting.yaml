@@ -155,4 +155,18 @@ env:
   #   availability:
   #     - RUNTIME
 
-CRON_SECRET=f505b10723ebba5dacce192202f274e17de83639428ef1e788e631d1b8a90d38f505b10723ebba5dacce192202f274e17de83639428ef1e788e631d1b8a90d38
+  # ── Scheduled jobs (scripts/setup-cloud-scheduler.sh) ──
+  #
+  # The secret Cloud Scheduler sends with every job. Never its value here: this file is in git, and a
+  # NAME=value line is not YAML and fails the build. First create the secret:
+  #
+  #   firebase apphosting:secrets:set cron-secret
+  #   firebase apphosting:secrets:grantaccess cron-secret --backend <backend-id>
+  #
+  # Then uncomment these four lines and deploy. A secret that does not exist fails the deployment.
+  # From that deployment on, every caller of a scheduled route must send the same value.
+  #
+  # - variable: CRON_SECRET
+  #   secret: cron-secret
+  #   availability:
+  #     - RUNTIME

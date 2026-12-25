@@ -118,7 +118,7 @@ function Detail({ data, reload }: { data: AlertDetailView; reload: () => void })
       <Card className="min-w-0">
         <CardContent className="flex flex-col gap-4 p-4 sm:p-5">
           <SectionTitle actions={<StatusBadge tone={STATUS_TONE[alert.status]}>{ALERT_STATUSES[alert.status]}</StatusBadge>}>{alert.target}</SectionTitle>
-          {alert.detail ? <p className="break-words text-sm text-foreground">{alert.detail}</p> : null}
+          {alert.detail || alert.amounts ? <p className="break-words text-sm text-foreground">{[alert.detail, alert.amounts].filter(Boolean).join(' ')}</p> : null}
           <FactGrid
             facts={[
               ['Severity', ALERT_SEVERITIES[alert.severity]],
@@ -127,6 +127,7 @@ function Detail({ data, reload }: { data: AlertDetailView; reload: () => void })
               ['Opened', moment(alert.openedAt)],
               [alert.status === 'cleared' ? 'Lasted' : 'Has lasted', lasted(alert, now)],
               ['Cleared', alert.clearedAt === null ? 'Not yet' : moment(alert.clearedAt)],
+              ...(alert.closed ? ([['Closed without being over', alert.closed]] as Array<[string, string]>) : []),
               ['Acknowledged', alert.acknowledgedAt === null ? 'Not yet' : `${moment(alert.acknowledgedAt)}, by ${alert.acknowledgedBy?.name ?? 'somebody'}`],
               ['Owner', alert.owner?.name ?? 'Nobody'],
               ['Escalated', alert.escalatedAt === null ? 'No' : moment(alert.escalatedAt)],

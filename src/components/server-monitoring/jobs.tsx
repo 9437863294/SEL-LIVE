@@ -11,7 +11,7 @@ import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { count, duration, moment } from '@/lib/server-monitoring/format';
 import type { Protection } from '@/lib/server-monitoring/ops/known-jobs';
-import { JOB_STATES, type JobRow, type JobState, type JobView, type JobsView } from '@/lib/server-monitoring/ops/views';
+import { JOB_STATES, unseenJob, type JobRow, type JobState, type JobView, type JobsView } from '@/lib/server-monitoring/ops/views';
 import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 
 import { Block, LINK, ListView, Nowrap, Pick } from './app-parts';
@@ -28,13 +28,16 @@ const State = ({ state }: { state: JobState }) => (
     {JOB_STATES[state]}
   </StatusBadge>
 );
-/** Cloud Scheduler says it ran, and the log of this service has none of it: not a count of zero. */
-const unseen = (row: JobRow) => row.runs === 0 && row.missed === null && (row.state === 'fine' || row.state === 'failing');
-const Guard = ({ of }: { of: Protection | null }) => (of ? <StatusBadge tone={GUARD[of].tone}>{GUARD[of].label}</StatusBadge> : <>Not known</>);
+/** "open" asks for the secret only once there is one. */
+const Guard = ({ of, secretSet }: { of: Protection | null; secretSet: boolean }) => {
+  if (!of) return <>Not known</>;
+  const guard = of === 'open' && secretSet ? { label: 'Protected while the secret is set', tone: 'success' as const } : GUARD[of];
+  return <StatusBadge tone={guard.tone}>{guard.label}</StatusBadge>;
+};
 
-const ROUTES: Array<ListColumn<{ id: string; path: string; protection: Protection }>> = [
+const routes = (secretSet: boolean): Array<ListColumn<{ id: string; path: string; protection: Protection }>> => [
   { header: 'Address', mobile: 'title', cell: (row) => <span className="break-all font-medium">{row.path}</span> },
-  { header: 'Protection', mobile: 'aside', cell: (row) => <Guard of={row.protection} /> },
+  { header: 'Protection', mobile: 'aside', cell: (row) => <Guard of={row.protection} secretSet={secretSet} /> },
 ];
 
 function List({ data }: { data: JobsView }) {
@@ -49,12 +52,12 @@ function List({ data }: { data: JobsView }) {
     { header: 'Schedule', cell: (row) => <Nowrap>{row.schedule}</Nowrap> },
     { header: 'Last run', cell: (row) => <Nowrap>{moment(row.last)}</Nowrap> },
     { header: 'Next run', cell: (row) => <Nowrap>{moment(row.next)}</Nowrap> },
-    { header: 'Runs', align: 'right', cell: (row) => count(unseen(row) ? null : row.runs) },
-    { header: 'Failed', align: 'right', cell: (row) => count(unseen(row) ? null : row.failed) },
+    { header: 'Runs', align: 'right', cell: (row) => count(unseenJob(row) ? null : row.runs) },
+    { header: 'Failed', align: 'right', cell: (row) => count(unseenJob(row) ? null : row.failed) },
     { header: 'Missed', align: 'right', cell: (row) => <Nowrap>{count(row.missed)}</Nowrap> },
     { header: 'Average', align: 'right', cell: (row) => <Nowrap>{duration(row.avg)}</Nowrap> },
     { header: 'Longest', align: 'right', className: 'hidden 2xl:table-cell', mobile: 'omit', cell: (row) => <Nowrap>{duration(row.max)}</Nowrap> },
-    { header: 'Protection', className: 'hidden 2xl:table-cell', cell: (row) => <Guard of={row.protection} /> },
+    { header: 'Protection', className: 'hidden 2xl:table-cell', cell: (row) => <Guard of={row.protection} secretSet={data.secretSet} /> },
   ];
   return (
     <>
@@ -71,8 +74,8 @@ function List({ data }: { data: JobsView }) {
       <Block title="Jobs" info="The jobs of the scheduler script, and any other Cloud Scheduler has in this region. Runs and times come from the log of requests; the schedule, the last and the next run from Cloud Scheduler. Times are India time unless the job says otherwise.">
         <ListView rows={state ? data.rows.filter((row) => row.state === state) : data.rows} columns={columns} textOf={(row) => `${row.name} ${row.path} ${row.module}`} search="Search jobs" activeCount={state ? 1 : 0} onClear={() => view.change({ state: null })} filters={<Pick label="Status" all="Any status" value={state} onChange={(value) => view.change({ state: value })} options={Object.entries(JOB_STATES).map(([value, label]) => ({ value, label }))} />} empty="No job is known" cardHref={(row) => href(row.name)} />
       </Block>
-      <Block title="Addresses that do not ask for the secret" info="Found in the code. “Open without a secret” lets everybody in while CRON_SECRET is not set, and nobody without it once it is. They are listed, and not changed from here.">
-        <DataList rows={data.open.map((route) => ({ ...route, id: route.path }))} columns={ROUTES} dense empty={<EmptyState title="Every address is protected" />} />
+      <Block title="Addresses open without a secret" info="Found in the code: they let everybody in whenever CRON_SECRET is not set. While it is set they ask for it. They are listed, and not changed from here.">
+        <DataList rows={data.open.map((route) => ({ ...route, id: route.path }))} columns={routes(data.secretSet)} dense empty={<EmptyState title="Every address is protected" />} />
       </Block>
     </>
   );
@@ -92,15 +95,15 @@ function Detail({ data }: { data: JobView }) {
     <>
       <FigureStrip label="The job in the period" columns={8}>
         <Figure label="Status" value={<State state={job.state} />} detail={job.error ?? undefined} />
-        <Figure label="Runs" value={count(unseen(job) ? null : job.runs)} detail={job.extra ? `${count(job.extra)} more than scheduled` : undefined} info="More than scheduled are repeats after a failure, or runs started by hand." />
-        <Figure label="Failed" value={count(unseen(job) ? null : job.failed)} />
+        <Figure label="Runs" value={count(unseenJob(job) ? null : job.runs)} detail={job.extra ? `${count(job.extra)} more than scheduled` : undefined} info="More than scheduled are repeats after a failure, or runs started by hand." />
+        <Figure label="Failed" value={count(unseenJob(job) ? null : job.failed)} />
         <Figure label="Missed" value={count(job.missed)} />
         <Figure label="Average" value={duration(job.avg)} detail={`P95 ${duration(job.p95)}`} />
         <Figure label="Longest" value={duration(job.max)} />
         <Figure label="Overlaps" value={count(job.overlaps)} info="Runs that began before the one before had ended, among the runs listed below." />
         <Figure label="Turned away" value={count(job.denied)} info="Calls without the secret, or with a wrong one." />
       </FigureStrip>
-      <FactGrid facts={[['Address', <span key="path" className="break-all">{job.path}</span>], ['Module', job.module], ['Schedule', `${job.schedule} (${job.zone})`], ['Protection', <Guard key="guard" of={job.protection} />], ['Last run', moment(job.last)], ['Next run', moment(job.next)], ['Last success', moment(job.lastOk)], ['Last failure', moment(job.lastFailed)]]} />
+      <FactGrid facts={[['Address', <span key="path" className="break-all">{job.path}</span>], ['Module', job.module], ['Schedule', `${job.schedule} (${job.zone})`], ['Protection', <Guard key="guard" of={job.protection} secretSet={data.secretSet} />], ['Last run', moment(job.last)], ['Next run', moment(job.next)], ['Last success', moment(job.lastOk)], ['Last failure', moment(job.lastFailed)]]} />
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <StackedChart title="Runs" range={meta.range} rows={data.points} format={count} series={[{ label: 'Went well', colour: 's1', value: (p) => (p.measured ? p.ok : null) }, { label: 'Failed', colour: 'red', value: (p) => (p.measured ? p.failed : null) }]} />
         <TrendChart title="How long it took, P95" range={meta.range} rows={data.points} format={duration} series={[{ label: 'P95', colour: 's2', value: (p) => p.p95 }]} />

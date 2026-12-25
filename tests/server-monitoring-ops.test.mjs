@@ -25,7 +25,7 @@ const { settle, sendWaiting } = await import(`${L}server/alert-engine.ts`);
 const { hookProblem, setResolver } = await import(`${L}server/notify.ts`);
 const { securityEvent } = await import(`${L}server/ops-sync.ts`);
 const { watchReads, startInstrumentation, flush } = await import(`${L}server/instrument.ts`);
-const { parseCron, runsBetween, nextRun, lastDue } = await import(`${L}ops/cron.ts`);
+const { parseCron, runsBetween, nextRun, firstMissed } = await import(`${L}ops/cron.ts`);
 const { judge, DEFAULT_RULES } = await import(`${L}ops/alerts.ts`);
 const { readOps, opsProblem, ruleFor, DEFAULT_OPS } = await import(`${L}ops/settings.ts`);
 const { outagesOf, objectiveOf } = await import(`${L}ops/uptime.ts`);
@@ -100,6 +100,7 @@ const alerts = () => [...db._store].filter(([path, data]) => path.startsWith('se
 
 beforeEach(() => {
   db = globalThis.__db = new QueuedFirestore();
+  globalThis.__mailFails = false;
   globalThis.__logs = []; globalThis.__notices = []; globalThis.__emails = [];
   fake = new FakeGoogle();
   google.setProviders(fake);
@@ -118,7 +119,6 @@ test('a schedule is read as cron reads it, in India time', () => {
   assert.deepEqual(runsBetween('30 0 * * *', 'Asia/Kolkata', ...day), [ist('2026-12-25T00:30:00')]);
   assert.deepEqual(runsBetween('30 0 * * *', 'Etc/UTC', ...day), [ist('2026-12-25T06:00:00')]);
   assert.equal(nextRun('0 6 1 * *', 'Asia/Kolkata', NOW), ist('2027-01-01T06:00:00'));
-  assert.equal(lastDue('30 7 * * 1', 'Asia/Kolkata', NOW), ist('2026-12-21T07:30:00'));
   assert.equal(nextRun('0 0 13 * 5', 'Asia/Kolkata', NOW), ist('2027-01-01T00:00:00'), 'a day of the month or a weekday');
   for (const bad of ['', '* * * *', '60 * * * *', 'a * * * *', '5-1 * * * *', '*/0 * * * *']) assert.equal(parseCron(bad), null, bad);
   assert.equal(runsBetween('* * * * *', 'Mars/Base', ...day), null);
@@ -164,8 +164,11 @@ test('more traffic is answered with a range, and never with less than now', () =
   assert.deepEqual(simulate({ ...load, concurrency: null, cpu: null }, { growth: 1, maxInstances: 5, concurrency: 80 }).instances, null);
 });
 test('audit entries are told apart by what they did', () => {
-  const of = (method, code = 0, detail = '') => classify({ method, service: 's', code, detail });
+  const of = (method, code = 0, added = null, policy = '', service = 's') => classify({ method, service, code, added, policy });
   assert.deepEqual(of('SetIamPolicy', 0, '"allUsers"'), { kind: 'iam', severity: 'critical' });
+  assert.equal(of('SetIamPolicy', 0, '"roles/monitoring.viewer"', '"roles/owner"').severity, 'warning', 'who was owner before is no news');
+  assert.equal(of('SetIamPolicy', 0, null, '"allUsers"').severity, 'critical');
+  assert.equal(of('SetIamPolicy', 0, null, '"allUsers"', 'run.googleapis.com').severity, 'warning', 'a website is open to everybody');
   assert.equal(of('google.iam.admin.v1.SetIAMPolicy').severity, 'warning');
   assert.deepEqual(of('google.iam.admin.v1.CreateServiceAccountKey'), { kind: 'account', severity: 'critical' });
   assert.equal(of('google.cloud.run.v2.Services.UpdateService').kind, 'config');
@@ -282,7 +285,121 @@ test('a channel must lead to a public server', () => {
   assert.match(hookProblem('teams', 'a', 'https://evil.example.com/'), /Microsoft Teams/);
 });
 
+test('an alert kept quiet is told once the reason for it is over', async () => {
+  const quiet = settings({ email: false, maintenance: [{ id: 'm', from: NOW, to: NOW + HOUR_MS, reason: 'Moving' }] });
+  await settle(hot(), quiet, [], NOW);
+  await sendWaiting(quiet, [], NOW);
+  assert.equal(globalThis.__notices.length, 0);
+  await settle(hot(), quiet, [], NOW + HOUR_MS + MINUTE_MS);
+  await settle(hot(), quiet, [], NOW + HOUR_MS + 6 * MINUTE_MS);
+  await sendWaiting(quiet, [], NOW + HOUR_MS + 6 * MINUTE_MS);
+  assert.deepEqual(globalThis.__notices.map((notice) => notice.title), ['High CPU: sel-live']);
+  assert.equal(alerts()[0].silent, null);
+});
+test('whoever was told that nobody took it on is told that it is over, with or without other recipients', async () => {
+  const s = settings({ recipients: [], email: false, escalateMinutes: 30, escalateTo: [{ id: 'u2', name: 'B' }] });
+  await settle(hot(), s, [], NOW);
+  await settle(hot(), s, [], NOW + 31 * MINUTE_MS);
+  await sendWaiting(s, [], NOW + 31 * MINUTE_MS);
+  await settle(hot(20), s, [], NOW + 60 * MINUTE_MS);
+  await sendWaiting(s, [], NOW + 60 * MINUTE_MS);
+  assert.deepEqual(globalThis.__notices.map((notice) => [notice.title.split(':')[0], notice.userIds]), [['Escalated', ['u2']], ['Recovered', ['u2']]]);
+});
+test('an email that was refused is not an email that was sent', async () => {
+  const s = settings({ inApp: false });
+  globalThis.__mailFails = true;
+  await settle(hot(), s, [], NOW);
+  assert.deepEqual(await sendWaiting(s, [], NOW), { sent: 0, failed: 1 });
+  assert.equal(alerts()[0].deliveries[0].sentAt, null);
+  globalThis.__mailFails = false;
+  assert.deepEqual(await sendWaiting(s, [], NOW + 2 * MINUTE_MS), { sent: 1, failed: 0 });
+});
+test('whoever may not open Alerts any more is not told of one', async () => {
+  const s = settings({ email: false });
+  await settle(hot(), s, [], NOW);
+  globalThis.__authenticateUser = async (id) => ({ userId: id, userName: id, access: {} });
+  assert.deepEqual(await sendWaiting(s, [], NOW), { sent: 0, failed: 1 });
+  assert.equal(globalThis.__notices.length, 0);
+});
+test('a dead job is late from the first run it missed, however often it is due', () => {
+  const dead = (schedule, from) => { const job = { schedule, zone: 'Asia/Kolkata', lastAttempt: from, since: null }; return [20, 60, 600].map((minutes) => { const due = firstMissed(job, from + minutes * MINUTE_MS); return due && Math.round((from + minutes * MINUTE_MS - due) / MINUTE_MS); }); };
+  const noon = ist('2026-12-25T12:00:00');
+  assert.deepEqual(dead('*/5 * * * *', noon), [15, 55, 595]);
+  assert.deepEqual(dead('0 * * * *', noon), [null, 0, 540]);
+  assert.equal(firstMissed({ schedule: '0 6 1 * *', zone: 'Asia/Kolkata', lastAttempt: null, since: noon }, noon + DAY_MS), null, 'made today, due next month');
+  assert.equal(firstMissed({ schedule: '0 6 1 * *', zone: 'Asia/Kolkata', lastAttempt: null, since: null }, noon), null);
+});
+test('rules of one service may be set in any order', () => {
+  const services = { 'sel-live': { memory: { threshold: 90 }, latency: { threshold: 3000 } } };
+  assert.equal(opsProblem({ ...DEFAULT_OPS, alerts: { ...DEFAULT_OPS.alerts, services } }), null);
+  assert.match(opsProblem({ ...DEFAULT_OPS, alerts: { ...DEFAULT_OPS.alerts, services: { 'sel-live': { memory: { threshold: 900 } } } } }), /single services/);
+});
+
 /* ── the whole run ── */
+test('an alert whose subject is gone is closed, and says why', async () => {
+  set({ levels: { uptime: 99.5, dailyReads: 100 } });
+  const job = { name: 'fleet-idle', schedule: '*/15 * * * *', zone: 'Asia/Kolkata', url: 'https://x/api/fleet/cron/idle', enabled: true, lastAttempt: NOW - 3 * HOUR_MS, next: NOW, code: 0, since: NOW - 9 * DAY_MS };
+  fake.jobs = [job];
+  await run('hourly-summary');
+  const at = NOW - NOW % HOUR_MS + HOUR_MS + 40 * MINUTE_MS;
+  await run('alerts', at);
+  const open = (type) => alerts().find((alert) => alert.type === type && alert.status !== 'cleared');
+  assert.ok(open('jobMissed') && open('readLimit'));
+  await run('alerts', at + 15 * MINUTE_MS);
+  assert.equal(alerts().filter((alert) => alert.type === 'jobMissed').length, 1, 'still the same one after its next due time');
+  fake.jobs = [{ ...job, enabled: false }];
+  set({ levels: { uptime: 99.5, dailyReads: 0 } });
+  await run('alerts', at + 20 * MINUTE_MS);
+  assert.ok(!open('jobMissed') && !open('readLimit'));
+  assert.match(alerts().find((alert) => alert.type === 'jobMissed').closed, /no longer watched/);
+});
+test('a figure Google does not hand out clears nothing', async () => {
+  set({});
+  await run('hourly-summary');
+  await run('resource-sync');
+  fake.latency = () => 9000;
+  const later = NOW + 40 * MINUTE_MS;
+  await run('alerts', later);
+  assert.ok(alerts().some((alert) => alert.type === 'latency' && alert.status === 'open'));
+  const { series } = fake.metrics;
+  fake.metrics.series = async (project, spec, ...rest) => { if (spec.key === 'latency') throw new google.GoogleApiError('server', 'Trouble.'); return series(project, spec, ...rest); };
+  await run('alerts', later + 30 * MINUTE_MS);
+  assert.equal(alerts().find((alert) => alert.type === 'latency').status, 'open');
+});
+test('a job that is turned away every time is failing', async () => {
+  set({});
+  fake.jobs = [{ name: 'fleet-idle', schedule: '*/15 * * * *', zone: 'Asia/Kolkata', url: 'https://x/api/fleet/cron/idle', enabled: true, lastAttempt: NOW - 5 * MINUTE_MS, next: NOW, code: 16, since: null }];
+  fake.log = [65, 50, 35, 20].map((minutes) => request(NOW - minutes * MINUTE_MS, '/api/fleet/cron/idle', 401));
+  await run('hourly-summary');
+  await run('alerts');
+  assert.match(alerts().find((alert) => alert.type === 'jobFailed').detail, /secret/);
+});
+test('Switch User: the one who looked is written down, and not the one looked through', async () => {
+  set({});
+  globalThis.__authenticate = async () => ({ userId: 'u7', userName: 'Other Person', userEmail: 'other@x.co', access: ALL, viewedBy: { userId: 'admin', userName: 'Admin Sample' } });
+  await get('security', 'range=today&reveal=1');
+  const [entry] = globalThis.__logs;
+  assert.deepEqual([entry.userId, entry.userEmail, entry.details.viewedAs], ['admin', undefined, 'Other Person']);
+  const event = [...db._store].find(([path]) => path.startsWith('serverMonitoringSecurity/'))[1];
+  assert.equal(event.actor, 'Admin Sample, viewing as Other Person');
+});
+test('the Dashboard does not say that all is well when nobody is looking', async () => {
+  set({});
+  await run('hourly-summary');
+  assert.deepEqual((await get('overview')).body.alerts, { open: null, critical: null });
+  await run('alerts');
+  assert.deepEqual((await get('overview')).body.alerts, { open: 0, critical: 0 });
+  assert.equal((await get('overview', '', NOW + HOUR_MS)).body.alerts.open, null);
+});
+test('a period that is over says nothing of now', async () => {
+  set({});
+  fake.passed = (t) => (t >= ist('2026-12-24T23:00:00') && t < ist('2026-12-25T00:30:00') ? 0 : 1);
+  await run('hourly-summary');
+  const { body } = await get('uptime', 'range=yesterday');
+  assert.equal(body.now, null);
+  assert.equal(body.checks[0].outages[0].open, false);
+  assert.equal((await get('uptime', 'range=today')).body.now, true);
+});
 test('a run over a hot service opens an alert, tells, and opens an incident where asked', async () => {
   set({ alerts: { rules: { ...DEFAULT_RULES, cpu: { ...DEFAULT_RULES.cpu, incident: true } } } });
   await run('hourly-summary');
@@ -366,13 +483,21 @@ test('the bill is asked with an end to its cost, kept by month, and compared wit
   assert.equal(query.maxBytes, 10e9);
   assert.ok(query.sql.includes(`\`${table}\``) && query.sql.includes('@from') && !query.sql.includes(query.values.from));
   const { body } = await get('billing');
-  assert.deepEqual([body.thisMonth, body.lastMonth, body.lastMonthSoFar, body.currency], [2800, 3000, 2500, 'INR']);
+  assert.deepEqual([body.thisMonth, body.lastMonth, body.currency], [2800, 3000, 'INR']);
+  // Of the 25 days, 23 are whole on either side.
+  assert.deepEqual(body.sameDays, { now: 2700, before: 2300 });
   assert.deepEqual(body.odd.map((day) => day.value), [500]);
   assert.equal(body.budget.share, 1.4);
   assert.ok(body.perThousand > 0);
+  assert.deepEqual([body.services[0].whole, body.services[0].before], [23 * 101 + 400, 23 * 101]);
   await run('alerts');
   assert.deepEqual(alerts().filter((alert) => alert.type === 'budget').map((alert) => alert.target), ['50% of the budget', '80% of the budget', '100% of the budget']);
   assert.equal((await get('dashboard', 'range=today')).status, 200);
+  const spentText = async () => { const list = (await get('alerts')).body.rows.find((row) => row.type === 'budget'); return [list.amounts, (await get('alert', `alert=${encodeURIComponent(list.id)}`)).body.alert.amounts]; };
+  assert.ok((await spentText()).every((text) => text.includes('INR')));
+  signIn({ [R.alerts]: ['View'] });
+  assert.deepEqual(await spentText(), [null, null], 'an alert does not tell what was spent');
+  assert.ok(!JSON.stringify([globalThis.__emails, globalThis.__notices]).includes('INR'), 'and no message does');
   signIn({ [R.dashboard]: ['View'] });
   assert.equal((await get('overview')).body.cost, null, 'cost is only for who may see it');
   signIn({ [R.database]: ['View'] });
@@ -486,6 +611,37 @@ test('a scheduled report is sent once to each person, with what that person may 
   assert.equal(globalThis.__emails[0].to, 'u1@x.co');
   assert.ok(globalThis.__emails[0].attachments[0].content.length > 1000);
 });
+test('a report that could not go out on its Monday goes out on the Tuesday, once', async () => {
+  set({ reports: [{ id: 'r1', type: 'jobs', every: 'weekly', audience: 'management', recipients: [asha] }] });
+  await run('hourly-summary');
+  const monday = ist('2026-12-28T07:00:00');
+  globalThis.__mailFails = true;
+  assert.equal((await run('daily-report', monday)).failed, true);
+  globalThis.__mailFails = false;
+  await run('daily-report', monday + DAY_MS);
+  await run('daily-report', monday + 2 * DAY_MS);
+  assert.equal(globalThis.__emails.length, 1);
+  assert.match(globalThis.__emails[0].subject, /21 Dec 2026 to 27 Dec 2026/);
+});
+test('on the 1st, the report of the month has the cost of the month, and a new month is not a missing bill', async () => {
+  set({ cost: { ...DEFAULT_OPS.cost, table } });
+  fake.rows = bill('2026-11-01', 61, 101);
+  const first = ist('2027-01-01T07:00:00');
+  await run('hourly-summary', first - 6 * HOUR_MS);
+  await run('daily-summary', first - 6 * HOUR_MS);
+  const { body } = await get('report', 'type=billing&range=prevMonth', first);
+  assert.equal(body.sections[0].figures[0].value, '3,100 INR');
+  assert.match(body.summary[0], /3,100 INR in the period/);
+  assert.equal((await get('overview', '', first)).body.cost.value, null);
+});
+test('nobody is set to receive reports they may not have', async () => {
+  set({});
+  globalThis.__authenticateUser = async (id) => ({ userId: id, userName: 'B', access: {} });
+  const settingsNow = readSettings(db._store.get('serverMonitoringSettings/main'));
+  const answer = await call('PUT', 'settings', '', { ...settingsNow, ops: { ...settingsNow.ops, reports: [{ id: 'r1', type: 'jobs', every: 'weekly', audience: 'management', recipients: [{ id: 'u2', name: 'B' }] }] } });
+  assert.equal(answer.status, 400);
+  assert.match(answer.body.error, /Reports/);
+});
 
 /* ── the rest ── */
 test('insights and capacity say nothing of what is not known', async () => {
@@ -517,15 +673,17 @@ test('the tracker counts what the Firestore library reads, and changes none of i
   const lines = [];
   startInstrumentation({ write: (text) => lines.push(JSON.parse(text)) });
   class Query { constructor(name) { this._queryOptions = { collectionId: name }; } get(...args) { return Promise.resolve({ size: 7, args }); } }
-  class DocumentReference { constructor(name) { this.parent = { id: name }; } get() { return Promise.reject(new Error('gone')); } }
+  class DocumentReference { constructor(name) { this.parent = { id: name }; } get() { return this.gone ? Promise.reject(new Error('gone')) : new Firestore().getAll(this).then(([one]) => one); } }
   class Firestore { getAll(...refs) { return Promise.resolve(refs); } }
   watchReads({ Query, DocumentReference, Firestore, Transaction: undefined });
   assert.deepEqual(await new Query('users').get(1, 2), { size: 7, args: [1, 2] });
-  await assert.rejects(new DocumentReference('users').get(), /gone/);
+  await assert.rejects(Object.assign(new DocumentReference('users'), { gone: true }).get(), /gone/);
+  await new DocumentReference('expenses').get();
   const refs = [new DocumentReference('roles'), new DocumentReference('roles'), {}];
   assert.deepEqual(await new Firestore().getAll(...refs), refs);
   await new Promise((done) => setTimeout(done, 5));
   flush(true);
-  const { users, roles } = lines.find((item) => item.selMonitoring === 'calls').collections;
+  const { users, roles, expenses } = lines.find((item) => item.selMonitoring === 'calls').collections;
   assert.deepEqual([users.n, users.docs, roles.docs], [1, 7, 2], 'a read that failed is not counted');
+  assert.deepEqual([expenses.n, expenses.docs], [1, 1], 'the library asks for one document as for several: it is counted once');
 });

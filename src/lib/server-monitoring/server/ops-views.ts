@@ -7,8 +7,9 @@ import { moduleOf } from '../app/modules';
 import { average, quantile, type JobTally, type Parts } from '../app/tally';
 import type { AppMeta } from '../app/views';
 import { MONITORING_COLLECTIONS as C } from '../collections';
+import { alertKey } from '../ops/alerts';
 import { byName, dayValues, dearDays, monthEnd, netOf, totalOf } from '../ops/cost';
-import { nextRun, runsBetween } from '../ops/cron';
+import { firstMissed, nextRun, runsBetween } from '../ops/cron';
 import { JOB_ROUTES, KNOWN_JOBS } from '../ops/known-jobs';
 import { insightsOf, type Facts } from '../ops/insights';
 import type { SecurityEvent } from '../ops/security';
@@ -25,7 +26,7 @@ import { ShortCache } from './cache';
 import { compareAround, loadDeployments } from './deployments';
 import { loadStretch, type Stretch } from './loader';
 import { ownCost, readCopy, readCost, securityRef, type Backups, type Schedules } from './ops-sync';
-import { db, projectsOf, readHours } from './store';
+import { db, namedApart, projectsOf, readHours } from './store';
 import { frame, type Frame } from './views';
 
 const answers = new ShortCache<unknown>(20_000, 60);
@@ -80,7 +81,7 @@ export const databaseUsage = (query: URLSearchParams, now: number, mayCost: bool
       operations: Object.entries(tracked.total.database).map(([name, tally]) => ({ name, n: tally.n, avg: average(tally.time), p95: quantile(tally.time, 0.95), failed: tally.failed + tally.timeouts + tally.auth + tally.quota, refused: tally.refused })).sort((a, b) => b.n - a.n),
       limit: daily ? { daily, today: today.point.reads } : null,
       backups: copy ? { schedules: own?.schedules ?? [], newest: own?.newest ?? null, count: own?.count ?? 0, at: copy.at, error: copy.error } : null,
-      cost: months.length ? { value: months[0].days.reduce((sum, day) => sum + Object.entries(day.services).filter(([name]) => /firestore/i.test(name)).reduce((all, [, value]) => all + value, 0), 0), currency: months[0].currency } : null,
+      cost: months.length && months[0].days.some((day) => Object.keys(day.services).some((name) => /firestore/i.test(name))) ? { value: months[0].days.reduce((sum, day) => sum + Object.entries(day.services).filter(([name]) => /firestore/i.test(name)).reduce((all, [, value]) => all + value, 0), 0), currency: months[0].currency } : null,
       advice: insightsOf({ ...NO_FACTS, service: 'Firestore', period: '', collections: collections.map(({ name, docs, n, repeated }) => ({ name, reads: docs, n, repeated })), readSpikes: peaks.length || null }).filter((item) => item.link === 'database'),
     };
   });
@@ -92,7 +93,7 @@ const pathOfUrl = (url: string) => url.replace(/^https?:\/\/[^/]+/, '').replace(
 const protectionOf = (path: string) => JOB_ROUTES.find((route) => route.path === path || (route.path.endsWith('/[job]') && path.startsWith(route.path.slice(0, -5))))?.protection ?? null;
 const overlapsIn = (runs: JobTally['runs']) => runs.filter((run, i) => i > 0 && run.at < runs[i - 1].at + runs[i - 1].ms).length;
 
-function jobRows(total: Parts, schedules: Schedules | null, from: number, to: number, now: number): JobRow[] {
+function jobRows(total: Parts, schedules: Schedules | null, readAt: number, from: number, to: number, now: number): JobRow[] {
   const listed = new Map((schedules?.jobs ?? []).map((job) => [job.name, job]));
   const rows = [...KNOWN_JOBS.map((job) => ({ ...job, zone: IST })), ...[...listed.values()].filter((job) => !KNOWN_JOBS.some((known) => known.name === job.name)).map((job) => ({ name: job.name, path: pathOfUrl(job.url), schedule: job.schedule, zone: job.zone }))];
   return rows.map(({ name, path, schedule: planned, zone: plannedZone }): JobRow => {
@@ -102,11 +103,15 @@ function jobRows(total: Parts, schedules: Schedules | null, from: number, to: nu
     const runs = tally?.runs ?? [];
     const last = Math.max(job?.lastAttempt ?? 0, runs.at(-1)?.at ?? 0) || null;
     // Whether a run is missing can be said only of the time there are figures for.
-    const due = to - from > 40 * DAY_MS ? null : runsBetween(schedule, zone, from, Math.min(to, now - 10 * MINUTE_MS));
+    // A job is counted from when it was made: before that, nothing was missed.
+    const start = Math.max(from, job?.since ?? 0);
+    const dueUntil = (end: number) => (to - from > 40 * DAY_MS ? null : start >= end ? [] : runsBetween(schedule, zone, start, end));
+    const [due, dueByNow] = [dueUntil(Math.min(to, now - 10 * MINUTE_MS)), dueUntil(Math.min(to, now))];
     const counted = tally ? tally.n + tally.denied : 0;
-    const lateBy = job?.enabled && due?.length ? due[due.length - 1] - (job.lastAttempt ?? 0) : 0;
+    // By when Cloud Scheduler was asked: what it did after that is not known.
+    const late = Boolean(job?.enabled) && firstMissed({ schedule, zone, lastAttempt: job!.lastAttempt, since: job!.since }, Math.min(now, readAt) - 10 * MINUTE_MS) !== null;
     const failing = (runs.at(-1)?.status ?? 0) >= 400 || (job?.code ?? 0) !== 0;
-    const state: JobState = schedules && !job ? 'missing' : job && !job.enabled ? 'paused' : lateBy > 2 * MINUTE_MS ? 'late' : failing ? 'failing' : last ? 'fine' : 'unknown';
+    const state: JobState = schedules && !job ? 'missing' : job && !job.enabled ? 'paused' : late ? 'late' : failing ? 'failing' : last ? 'fine' : 'unknown';
     return {
       id: name,
       name,
@@ -126,9 +131,10 @@ function jobRows(total: Parts, schedules: Schedules | null, from: number, to: nu
       avg: tally ? average(tally.time) : null,
       p95: tally ? quantile(tally.time, 0.95) : null,
       max: tally?.time.n ? tally.time.max : null,
+      // More runs than since it was made: it was changed, and the runs before that cannot be told from those after.
       // Cloud Scheduler says it ran, and the log has none of it: the calls go to another service, and were not missed.
-      missed: due && job?.enabled && !(counted === 0 && (job.lastAttempt ?? 0) >= from && due.length > 0) ? Math.max(0, due.length - counted) : null,
-      extra: due && job?.enabled ? Math.max(0, counted - due.length) : null,
+      missed: due && job?.enabled && !(start > from && counted > due.length) && !(counted === 0 && (job.lastAttempt ?? 0) >= from && due.length > 0) ? Math.max(0, due.length - counted) : null,
+      extra: dueByNow && job?.enabled && start === from ? Math.max(0, counted - dueByNow.length) : null,
       overlaps: overlapsIn(runs),
       error: job?.code ? `Cloud Scheduler: code ${job.code}` : runs.at(-1) && runs.at(-1)!.status >= 400 ? `Answered with ${runs.at(-1)!.status}` : null,
     };
@@ -146,7 +152,7 @@ async function jobsIn(query: URLSearchParams, now: number): Promise<{ meta: AppM
   const f = await appFrame(query, now);
   const [current, copy] = await Promise.all([loadApp(f, ['jobs'], f.range.from, f.range.to), readCopy<Schedules>('schedules', f.project ?? '-')]);
   const from = Math.max(f.range.from, f.checkpoint.dataFrom ?? f.range.to);
-  return { meta: noteCompleteness(f, current), current, rows: jobRows(current.total, copy.data, from, f.range.to, now), copy: { at: copy.at, error: copy.error } };
+  return { meta: noteCompleteness(f, current), current, rows: jobRows(current.total, copy.data, copy.at ?? now, from, f.range.to, now), copy: { at: copy.at, error: copy.error } };
 }
 export const jobs = (query: URLSearchParams, now: number): Promise<JobsView> =>
   once('jobs', query, [], async () => {
@@ -159,7 +165,7 @@ export const jobDetail = (query: URLSearchParams, now: number): Promise<JobView 
     const { meta, current, rows } = await jobsIn(query, now);
     const job = rows.find((row) => row.name === query.get('job'));
     if (!job) return null;
-    return { meta, job, points: jobPoints(current.rows, (parts) => (parts.jobs[job.path] ? [parts.jobs[job.path]] : [])), history: [...(current.total.jobs[job.path]?.runs ?? [])].reverse() };
+    return { meta, job, secretSet: Boolean(process.env.CRON_SECRET), points: jobPoints(current.rows, (parts) => (parts.jobs[job.path] ? [parts.jobs[job.path]] : [])), history: [...(current.total.jobs[job.path]?.runs ?? [])].reverse() };
   });
 
 /* ── deployments ─────────────────────────────────────────────────────────────────────────────── */
@@ -180,7 +186,7 @@ export const uptime = (query: URLSearchParams, now: number): Promise<UptimeView>
   once('uptime', query, [], async () => {
     const f = await frame(query, now);
     const { uptime: target } = f.settings.ops.levels;
-    const found = f.resources.filter((resource) => resource.kind === 'uptime').slice(0, 10);
+    const found = namedApart(f.resources.filter((resource) => resource.kind === 'uptime')).slice(0, 10);
     const all = await Promise.all(
       found.map(async (resource): Promise<{ check: UptimeCheck; rows: Point[] }> => {
         const scope = { run: null, firestore: null, uptime: resource.id };
@@ -205,28 +211,30 @@ export const uptime = (query: URLSearchParams, now: number): Promise<UptimeView>
           list.push({ t: day, passed: hours ? hours.reduce((sum, hour) => sum + hour.uptime!, 0) / hours.length : null });
         }
         const passed = stretch.point.uptime;
-        const minutes = stretch.hours.filter((hour) => hour.uptime !== null).length * 60;
+        const minutes = stretch.hours.reduce((sum, hour) => sum + (hour.uptime === null ? 0 : hour.minutes), 0);
         return { check: { id: resource.id, name: resource.name, passed, objective: objectiveOf(target, passed, minutes), outages: outagesOf(slots).reverse(), days: list }, rows: stretch.rows };
       }),
     );
-    const outages = all.flatMap(({ check }) => check.outages.map((outage) => ({ ...outage, name: check.name })));
+    const outages = all.flatMap(({ check }) => check.outages.map((outage) => ({ ...outage, key: alertKey({ type: 'availability', target: check.name, id: check.id }) })));
     const { docs } = outages.length ? await db().collection(C.alerts).where('type', '==', 'availability').limit(200).get() : { docs: [] };
-    const raised = docs.map((document) => document.data() as { target: string; openedAt: number });
+    const raised = docs.map((document) => document.data() as { key: string; openedAt: number });
     const waits = outages.flatMap((outage) => {
-      const alert = raised.filter((item) => item.target === outage.name && item.openedAt >= outage.from && item.openedAt <= outage.to + HOUR_MS).sort((a, b) => a.openedAt - b.openedAt)[0];
+      const alert = raised.filter((item) => item.key === outage.key && item.openedAt >= outage.from && item.openedAt <= outage.to + HOUR_MS).sort((a, b) => a.openedAt - b.openedAt)[0];
       return alert ? [(alert.openedAt - outage.from) / MINUTE_MS] : [];
     });
     const over = outages.filter((outage) => !outage.open);
     const mean = (list: number[]) => (list.length ? list.reduce((sum, value) => sum + value, 0) / list.length : null);
     const last = all.map(({ rows }) => rows.findLast((row) => row.uptime !== null)?.uptime ?? null);
+    // A period that ended yesterday tells how it ended, and not how it is.
+    const running = f.range.to > now - HOUR_MS / 2;
     return {
       meta: f.meta,
       target,
-      checks: all.map(({ check }) => check),
+      checks: all.map(({ check }) => (running ? check : { ...check, outages: check.outages.map((outage) => ({ ...outage, open: false })) })),
       rows: (all[0]?.rows ?? []).map((row, i) => ({ t: row.t, values: Object.fromEntries(all.map(({ check, rows }) => [check.id, rows[i]?.uptime ?? null])) })),
       detect: mean(waits),
       resolve: mean(over.map((outage) => (outage.to - outage.from) / MINUTE_MS)),
-      now: last.some((value) => value !== null) ? !all.some(({ check }) => check.outages[0]?.open) : null,
+      now: running && last.some((value) => value !== null) ? !all.some(({ check }) => check.outages[0]?.open) : null,
     };
   });
 
@@ -246,9 +254,12 @@ export const billing = (now: number): Promise<CostView> =>
     const traffic = recent.length ? await load(f, first, floorDay(now), 'day') : null;
     const requests = new Map((traffic?.rows ?? []).map((row) => [dayKeyOf(row.t), row.requests]));
     const values = dayValues(days, dayStartMs);
-    // As far as this month has come, or every service would seem to have become cheaper.
-    const sameDays = (last?.days ?? []).filter((day) => day.day.slice(8) <= today.slice(8));
-    const before = new Map(byName(sameDays, 'services').map((item) => [item.name, item.value]));
+    // Only days Google has reported whole, and the same ones of the last month, or this month would always seem cheaper.
+    const isWhole = (day: { day: string }) => day.day < dayKeyOf(now - DAY_MS);
+    const [wholeNow, sameBefore] = [(current?.days ?? []).filter(isWhole), (last?.days ?? []).filter((day) => isWhole({ day: `${month}${day.day.slice(7)}` }))];
+    const comparable = wholeNow.length > 0 && sameBefore.length > 0;
+    const of = (days: typeof wholeNow) => new Map(byName(days, 'services').map((item) => [item.name, item.value]));
+    const [byNow, byBefore] = [of(wholeNow), of(sameBefore)];
     // Cost and requests of the same whole days, or the sum would say nothing.
     const paired = recent.filter((day) => day.day < dayKeyOf(now - DAY_MS) && (requests.get(day.day) ?? 0) > 0).slice(-30);
     const thousand = paired.reduce((sum, day) => sum + requests.get(day.day)!, 0) / 1000;
@@ -264,14 +275,14 @@ export const billing = (now: number): Promise<CostView> =>
       month,
       thisMonth: spent,
       lastMonth: last ? totalOf(last.days) : null,
-      lastMonthSoFar: last ? totalOf(sameDays) : null,
+      sameDays: comparable ? { now: totalOf(wholeNow), before: totalOf(sameBefore) } : null,
       today: current?.days.find((day) => day.day === today) ? netOf(current.days.find((day) => day.day === today)!) : null,
       estimate: monthEnd(month, days, today),
       credits: current ? current.days.reduce((sum, day) => sum + day.credits, 0) : null,
       budget: budget > 0 ? { amount: budget, share: (spent ?? 0) / budget, marks } : null,
       days: recent.map((day) => ({ day: day.day, t: dayStartMs(day.day), value: netOf(day), requests: requests.get(day.day) ?? null })),
       odd: dearDays(values.filter((day) => day.t < floorDay(now) - DAY_MS)).slice(-10).reverse(),
-      services: byName(current?.days ?? [], 'services').map((item) => ({ ...item, before: last ? (before.get(item.name) ?? 0) : null })).slice(0, 30),
+      services: byName(current?.days ?? [], 'services').map((item) => ({ ...item, whole: byNow.get(item.name) ?? 0, before: comparable ? (byBefore.get(item.name) ?? 0) : null })).slice(0, 30),
       projects: byName(current?.days ?? [], 'projects').map((item) => ({ ...item, environment: environments.get(item.name) ?? 'Not mapped' })).slice(0, 20),
       months: months.map((item) => ({ month: item.month, value: totalOf(item.days) })),
       perThousand: thousand > 0 ? totalOf(paired) / thousand : null,
@@ -286,19 +297,19 @@ const EVENTS_MOST = 300;
 export async function security(query: URLSearchParams, now: number, reveal: boolean): Promise<SecurityView> {
   const view = await once('security', query, [], async (): Promise<SecurityView> => {
     const f = await appFrame(query, now);
-    const [current, { docs }, copy] = await Promise.all([loadApp(f, ['requests', 'use', 'jobs'], f.range.from, f.range.to), db().collection(C.security).where('at', '>=', f.range.from).orderBy('at', 'desc').limit(EVENTS_MOST + 100).get(), readCopy<null>('security', f.project ?? '-')]);
-    const rows = docs.map((document) => document.data() as SecurityEvent).filter((event) => event.at < f.range.to);
+    const [current, { docs }, copy] = await Promise.all([loadApp(f, ['requests', 'use', 'jobs'], f.range.from, f.range.to), db().collection(C.security).where('at', '>=', f.range.from).where('at', '<', f.range.to).orderBy('at', 'desc').limit(EVENTS_MOST + 1).get(), readCopy<null>('security', f.project ?? '-')]);
+    const rows = docs.map((document) => document.data() as SecurityEvent);
     const deniedIn = (parts: Parts | null) => Object.values(parts?.requests ?? {}).reduce((sum, tally) => sum + tally.denied, 0);
     return {
       rows: rows.slice(0, EVENTS_MOST),
-      more: rows.length > EVENTS_MOST || docs.length === EVENTS_MOST + 100,
+      more: rows.length > EVENTS_MOST,
       from: f.range.from,
       to: f.range.to,
       range: f.range,
       now,
       at: copy.at,
       error: copy.error,
-      denied: Object.entries(current.total.requests).filter(([, tally]) => tally.denied).map(([key, tally]) => ({ route: readRequestKey(key).route, module: moduleOf(readRequestKey(key).route), n: tally.denied, share: tally.denied / tally.n })).sort((a, b) => b.n - a.n).slice(0, 50),
+      denied: Object.entries(current.total.requests).filter(([, tally]) => tally.denied).map(([key, tally]) => ({ method: readRequestKey(key).method, route: readRequestKey(key).route, module: moduleOf(readRequestKey(key).route), n: tally.denied, share: tally.denied / tally.n })).sort((a, b) => b.n - a.n).slice(0, 50),
       points: current.rows.map(({ t, parts }) => ({ t, measured: parts !== null, denied: deniedIn(parts) })),
       failedSignIns: reportsFrom(f, current.rows) < f.range.to ? current.total.signIns.failed : null,
       turnedAway: Object.values(current.total.jobs).reduce((sum, tally) => sum + tally.denied, 0),
@@ -328,7 +339,8 @@ const WAITED = new Set(['page', 'navigation', 'api']);
 export const insights = (query: URLSearchParams, now: number, mayCost: boolean): Promise<InsightsView> =>
   once('insights', query, [String(mayCost)], async () => {
     const asked = new URLSearchParams(query);
-    if (!['30d', '90d', 'month', 'prevMonth'].includes(asked.get('range') ?? '')) asked.set('range', '7d');
+    const given = (await frame(asked, now)).range;
+    if (given.to - given.from < 6 * DAY_MS) asked.set('range', '7d');
     const [f, app] = await Promise.all([frame(asked, now), appFrame(asked, now)]);
     const month = floorDay(now) - 30 * DAY_MS;
     const [current, previous, long, own, jobsNow, peaks, around, months] = await Promise.all([load(f, f.range.from, f.range.to, 'day'), load(f, f.range.previous.from, f.range.previous.to, 'day'), load(f, month, floorDay(now), 'day'), loadApp(app, ['requests', 'services'], app.range.from, app.range.to), jobsIn(asked, now), readSpikes(f), loadDeployments(asked, now), mayCost ? readCost(projectsOf(f.settings)[0]?.id ?? '-', now, 2) : []]);
@@ -378,7 +390,7 @@ export const insights = (query: URLSearchParams, now: number, mayCost: boolean):
       gaps,
       slowMs,
     };
-    return { meta: metaOf(f, current), insights: insightsOf(facts), days: facts.days };
+    return { meta: metaOf(f, current), insights: insightsOf(facts), days: facts.days, period: facts.period };
   });
 
 /* ── capacity ────────────────────────────────────────────────────────────────────────────────── */
@@ -431,8 +443,11 @@ export const capacity = (query: URLSearchParams, now: number, mayCost: boolean):
 
 /* ── what the Dashboard adds ─────────────────────────────────────────────────────────────────── */
 
+/** The rules are looked at every five minutes; after four times that, nobody is looking. */
+const ALERTS_STALE_MS = 20 * MINUTE_MS;
 export async function overview(query: URLSearchParams, now: number, may: { alerts: boolean; incidents: boolean; billing: boolean; deployments: boolean }): Promise<OverviewView> {
-  const [alerts, incidents, cost, deployed] = await Promise.all([
+  const [ran, alerts, incidents, cost, deployed] = await Promise.all([
+    may.alerts ? db().collection(C.checkpoints).doc('alerts').get() : null,
     may.alerts ? db().collection(C.alerts).where('status', 'in', ['open', 'acknowledged']).limit(200).get() : null,
     may.incidents ? db().collection(C.incidents).where('status', 'in', ['new', 'investigating', 'identified', 'fixing', 'monitoring']).limit(200).get() : null,
     may.billing ? billing(now) : null,
@@ -441,9 +456,9 @@ export async function overview(query: URLSearchParams, now: number, may: { alert
   const priorities = incidents?.docs.map((document) => String(document.data().priority)).sort() ?? [];
   const newest = deployed?.list[0];
   return {
-    alerts: alerts && { open: alerts.docs.length, critical: alerts.docs.filter((document) => document.data().severity === 'critical').length },
+    alerts: alerts && ((ran?.data()?.at ?? 0) < now - ALERTS_STALE_MS ? { open: null, critical: null } : { open: alerts.docs.length, critical: alerts.docs.filter((document) => document.data().severity === 'critical').length }),
     incidents: incidents && { open: incidents.docs.length, worst: priorities[0]?.toUpperCase() ?? null },
-    cost: cost && cost.thisMonth !== null ? { value: cost.thisMonth, currency: cost.currency, share: cost.budget?.share ?? null, days: cost.days.slice(-30).map(({ t, value }) => ({ t, value })), exportedAt: cost.exportedAt } : null,
+    cost: cost?.days.length ? { value: cost.thisMonth, currency: cost.currency, share: cost.budget?.share ?? null, days: cost.days.slice(-30).map(({ t, value }) => ({ t, value })), exportedAt: cost.exportedAt } : null,
     deployment: newest ? { at: newest.at, status: newest.status } : null,
   };
 }

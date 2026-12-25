@@ -13,6 +13,7 @@ import { MONITORING_SERVICES, type CostMonth, type DayCost } from '../ops/cost';
 import { classify, type SecurityEvent, type SecurityKind, type SecuritySeverity } from '../ops/security';
 import type { MonitoringSettings } from '../settings';
 import { DAY_MS, HOUR_MS, dayKeyOf, dayStartMs } from '../time';
+import type { Resource } from '../types';
 import { iso } from './app-collector';
 import { GoogleApiError, asGoogleError, providers, type BackupInfo, type BuildInfo, type LogEntry, type ScheduledJob } from './google';
 import { db, readResources } from './store';
@@ -47,15 +48,20 @@ export interface Schedules {
 /** By database resource. */
 export type Backups = Record<string, BackupInfo>;
 
+const runRegions = (resources: readonly Resource[]) => [...new Set(resources.filter((resource) => resource.kind === 'run').map((resource) => resource.region))];
+export async function syncBuilds(project: string, settings: MonitoringSettings, now: number): Promise<string | null> {
+  const regions = runRegions((await readResources(settings)).filter((resource) => resource.project === project));
+  if (!regions.length) return null;
+  return refresh<BuildInfo[]>('deployments', project, now, async () => (await Promise.all(regions.map((item) => providers().operations.builds(project, item)))).flat().sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, 100));
+}
 export async function syncOperations(project: string, settings: MonitoringSettings, now: number): Promise<Record<string, string | null>> {
   const resources = (await readResources(settings)).filter((resource) => resource.project === project);
-  const regions = [...new Set(resources.filter((resource) => resource.kind === 'run').map((resource) => resource.region))];
   const databases = resources.filter((resource) => resource.kind === 'firestore');
   const { operations } = providers();
   const region = settings.ops.schedulerRegion;
   const [schedules, deployments, backups] = await Promise.all([
     refresh<Schedules>('schedules', project, now, async () => ({ region, jobs: await operations.jobs(project, region) })),
-    regions.length ? refresh<BuildInfo[]>('deployments', project, now, async () => (await Promise.all(regions.map((item) => operations.builds(project, item)))).flat().sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, 100)) : null,
+    syncBuilds(project, settings, now),
     databases.length ? refresh<Backups>('backups', project, now, async () => Object.fromEntries(await Promise.all(databases.map(async (database) => [database.id, await operations.backups(project, database.name, database.region)])))) : null,
   ]);
   return { schedules, deployments, backups };
@@ -68,7 +74,7 @@ const costSql = (table: string, partitioned: boolean) => `SELECT FORMAT_DATE('%F
   SUM(cost) AS cost, SUM(IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS credits, ANY_VALUE(currency) AS currency, FORMAT_TIMESTAMP('%FT%TZ', MAX(export_time)) AS exported
 FROM \`${table}\`
 WHERE usage_start_time >= TIMESTAMP(@from) AND usage_start_time < TIMESTAMP(@to) ${partitioned ? 'AND _PARTITIONTIME >= TIMESTAMP_SUB(TIMESTAMP(@from), INTERVAL 1 DAY)' : ''}
-GROUP BY day, project, service`;
+GROUP BY 1, 2, 3`;
 
 const monthsBack = (now: number, count: number): string[] => {
   const out: string[] = [];
@@ -140,7 +146,8 @@ export function securityEvent(entry: LogEntry): SecurityEvent | null {
   const method = text(payload?.methodName);
   if (!payload || !method || !entry.insertId || !Number.isFinite(at)) return null;
   const service = text(payload.serviceName);
-  const found = classify({ method, service, code: payload.status?.code ?? 0, detail: JSON.stringify([payload.request ?? null, payload.serviceData ?? null]).slice(0, 20_000) });
+  const deltas = (payload.serviceData as { policyDelta?: { bindingDeltas?: Array<{ action?: string }> } } | undefined)?.policyDelta?.bindingDeltas;
+  const found = classify({ method, service, code: payload.status?.code ?? 0, added: Array.isArray(deltas) ? JSON.stringify(deltas.filter((delta) => delta?.action !== 'REMOVE')) : null, policy: JSON.stringify(payload.request ?? null) });
   if (!found) return null;
   return { id: `g~${at}~${entry.insertId.replace(/[^\w-]/g, '')}`, at, ...found, source: 'Google Cloud', action: method.slice(0, 160), service, resource: redactText(text(payload.resourceName), { max: 300 }), actor: text(payload.authenticationInfo?.principalEmail).slice(0, 200), review: 'open', note: '', reviewedBy: null, reviewedAt: null };
 }

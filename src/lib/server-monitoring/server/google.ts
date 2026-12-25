@@ -180,6 +180,8 @@ export interface ScheduledJob {
   next: number | null;
   /** A code of gRPC; 0 is success, null when it never ran. */
   code: number | null;
+  /** When it was made. */
+  since: number | null;
 }
 export interface BuildInfo {
   id: string;
@@ -380,9 +382,9 @@ interface RawBuild {
 }
 const operations: OperationsProvider = {
   async jobs(project, region) {
-    const fields = 'nextPageToken,jobs(name,schedule,timeZone,state,lastAttemptTime,scheduleTime,status,httpTarget/uri)';
-    const found = await pagesOf<{ name?: string; schedule?: string; timeZone?: string; state?: string; lastAttemptTime?: string; scheduleTime?: string; status?: { code?: number }; httpTarget?: { uri?: string } }>(`https://cloudscheduler.googleapis.com/v1/projects/${enc(project)}/locations/${enc(region)}/jobs?pageSize=200&fields=${enc(fields)}`, 'jobs');
-    return found.map((job) => ({ name: lastPart(job.name) ?? '', schedule: job.schedule ?? '', zone: job.timeZone ?? 'Etc/UTC', url: job.httpTarget?.uri ?? '', enabled: job.state === 'ENABLED', lastAttempt: time(job.lastAttemptTime), next: time(job.scheduleTime), code: job.lastAttemptTime ? (job.status?.code ?? 0) : null }));
+    const fields = 'nextPageToken,jobs(name,schedule,timeZone,state,userUpdateTime,lastAttemptTime,scheduleTime,status,httpTarget/uri)';
+    const found = await pagesOf<{ name?: string; schedule?: string; timeZone?: string; state?: string; userUpdateTime?: string; lastAttemptTime?: string; scheduleTime?: string; status?: { code?: number }; httpTarget?: { uri?: string } }>(`https://cloudscheduler.googleapis.com/v1/projects/${enc(project)}/locations/${enc(region)}/jobs?pageSize=200&fields=${enc(fields)}`, 'jobs');
+    return found.map((job) => ({ name: lastPart(job.name) ?? '', schedule: job.schedule ?? '', zone: job.timeZone ?? 'Etc/UTC', url: job.httpTarget?.uri ?? '', enabled: job.state === 'ENABLED', lastAttempt: time(job.lastAttemptTime), next: time(job.scheduleTime), code: job.lastAttemptTime ? (job.status?.code ?? 0) : null, since: time(job.userUpdateTime) }));
   },
   async builds(project, region) {
     const base = `https://firebaseapphosting.googleapis.com/v1/projects/${enc(project)}/locations/${enc(region)}/backends`;

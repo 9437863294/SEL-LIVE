@@ -129,6 +129,10 @@ export function readOps(stored: unknown): OpsSettings {
   };
 }
 
+/** As text, whatever order the keys were set in. */
+const inOrder = (value: unknown): string =>
+  JSON.stringify(value, (_, item: unknown) => (typeof item === 'object' && item !== null && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item));
+
 /** What is wrong with what somebody typed, or null. Anything that would be saved differently is said. */
 export function opsProblem(input: unknown): string | null {
   const raw = record(input);
@@ -145,7 +149,7 @@ export function opsProblem(input: unknown): string | null {
   const [alerts, cost, levels] = [record(raw.alerts), record(raw.cost), record(raw.levels)];
   if (alerts.cooldownMinutes !== read.alerts.cooldownMinutes || alerts.escalateMinutes !== read.alerts.escalateMinutes) return 'Pauses and escalation must be 0 to 1,440 whole minutes.';
   if (list(alerts.maintenance).length !== read.alerts.maintenance.length) return 'Maintenance must end after it starts, and last a week at most.';
-  if (JSON.stringify(record(alerts.services)) !== JSON.stringify(read.alerts.services)) return 'Check the rules of single services.';
+  if (inOrder(record(alerts.services)) !== inOrder(read.alerts.services)) return 'Check the rules of single services.';
   if ((cost.table ?? '') !== read.cost.table) return 'The billing table must read project.dataset.gcp_billing_export_v1_XXXXXX_XXXXXX_XXXXXX.';
   if (cost.budget !== read.cost.budget) return 'Check the monthly budget.';
   if (JSON.stringify(cost.marks) !== JSON.stringify(read.cost.marks)) return 'Budget marks must be whole per cents from 1 to 500, smallest first.';

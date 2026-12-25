@@ -13,11 +13,11 @@ import { inMaintenance, type Alert, type AlertStatus } from '../ops/alerts';
 import type { Incident } from '../ops/incidents';
 import { KNOWN_JOBS } from '../ops/known-jobs';
 import { REPORT_TYPES, duePeriod, type Report } from '../ops/reports';
-import { ruleFor, type Person } from '../ops/settings';
+import { ruleFor, type Every, type Person } from '../ops/settings';
 import { readPreferences, type AlertDetailView, type AlertRow, type AlertSetup, type AlertsView, type IncidentRow, type IncidentsView, type Preferences, type SetupStep } from '../ops/views';
 import { monitoringRightsFrom, type MonitoringRights } from '../permissions';
 import type { MonitoringSettings } from '../settings';
-import { DAY_MS, toIstInput } from '../time';
+import { DAY_MS, dayKeyOf, toIstInput } from '../time';
 import type { ConnectionCheck } from '../types';
 import { HOOK_KINDS, readHooks, viewHook } from './notify';
 import { alertRef } from './alert-engine';
@@ -84,13 +84,6 @@ export async function listIncidents(now: number): Promise<IncidentsView> {
   return { rows: all.map(({ id, number, title, status, priority, service, module: owner, team, startedAt, updatedAt, resolvedAt, reopened, owner: person }): IncidentRow => ({ id, number, title, status, priority, service, module: owner, team, startedAt, updatedAt, resolvedAt, reopened, owner: person?.name ?? null })), now, resolve: done.length ? done.reduce((sum, incident) => sum + incident.resolvedAt! - incident.startedAt, 0) / done.length / 60_000 : null };
 }
 export const incidentDetail = async (id: string): Promise<Incident | null> => (/^[\w.~-]{3,320}$/.test(id) ? (((await incidentRef(id).get()).data() as Incident | undefined) ?? null) : null);
-
-/** Somebody who may do the work asked of them; a string says why not. */
-export async function personFor(id: string, right: keyof MonitoringRights, screen: string): Promise<Person | string> {
-  const context = await authenticateUserById(id).catch(() => null);
-  if (!context) return 'This person cannot be chosen: their account is not active.';
-  return monitoringRightsFrom((action, resource) => hasPermission(context.access, resource, action))[right] ? { id: context.userId, name: context.userName } : `${context.userName} may not open ${screen}. Give them the permission first.`;
-}
 
 /* ── the Dashboard, as each person wants it ──────────────────────────────────────────────────── */
 
@@ -160,19 +153,43 @@ const site = () => (process.env.APP_BASE_URL || 'https://seltech.store').replace
 const escape = (value: string) => value.replace(/[&<>"']/g, (sign) => `&#${sign.charCodeAt(0)};`);
 export const reportLink = (report: Pick<Report, 'type' | 'audience'>, from: number, to: number): string => `/server-monitoring/reports?${new URLSearchParams({ type: report.type, audience: report.audience, range: 'custom', from: toIstInput(from), to: toIstInput(to) })}`;
 
-export async function sendReports(build: (plan: MonitoringSettings['ops']['reports'][number], query: URLSearchParams, person: Person, rights: MonitoringRights) => Promise<Report>, now: number): Promise<{ sent: number; skipped: number; problems: string[] }> {
+const SEND_FOR_MS = 200_000;
+const reportsRef = () => db().collection(C.checkpoints).doc('reports');
+/**
+ * The reports due today, and those of a Monday or a 1st on which not all of them went out. `cut` when
+ * the time was up: the job is then run again, and goes on where this one stopped.
+ */
+export async function sendReports(build: (plan: MonitoringSettings['ops']['reports'][number], query: URLSearchParams, person: Person, rights: MonitoringRights) => Promise<Report>, now: number, timeLeft: (budget: number) => boolean = () => true): Promise<{ sent: number; skipped: number; cut: boolean; problems: string[] }> {
   const { ops } = await loadSettings();
-  const result = { sent: 0, skipped: 0, problems: [] as string[] };
+  const done = ((await reportsRef().get()).data() ?? {}) as Partial<Record<Every, string>>;
+  const result = { sent: 0, skipped: 0, cut: false, problems: [] as string[] };
+  const troubled = new Set<Every>();
+  // The very first time there is no mark yet to miss.
+  const begun = Object.fromEntries((['weekly', 'monthly'] as const).filter((every) => !done[every] && duePeriod(every, now)).map((every) => [every, 'begun']));
+  if (Object.keys(begun).length) await reportsRef().set(begun, { merge: true });
+  const dueOf = (every: Every) => {
+    const today = duePeriod(every, now);
+    if (today || every === 'daily') return today;
+    const late = duePeriod(every, now - DAY_MS) ?? duePeriod(every, now - 2 * DAY_MS);
+    // Without a mark nothing was ever sent: a plan made on a Tuesday waits for its Monday.
+    return late && done[every] && done[every] !== late.key ? late : null;
+  };
   for (const plan of ops.reports) {
-    const due = duePeriod(plan.every, now);
+    const due = dueOf(plan.every);
     if (!due) continue;
     for (const person of plan.recipients) {
+      if (!timeLeft(SEND_FOR_MS)) {
+        result.cut = true;
+        return result;
+      }
       const ref = db().collection(C.copies).doc(`report~${plan.id}~${due.key}~${person.id.replace(/\//g, '_')}`);
       // Written before it is sent: a second run on the same day must not send it again.
       const mine = await db().runTransaction(async (transaction) => {
         const held = (await transaction.get(ref)).data();
-        if (held?.sentAt || (held?.tries ?? 0) >= 3 || (held?.claimedAt ?? 0) > now - 10 * 60_000) return false;
-        transaction.set(ref, { plan: plan.id, type: plan.type, person: person.id, claimedAt: now, sentAt: null, tries: (held?.tries ?? 0) + 1 });
+        const today = dayKeyOf(now);
+        const tries = held?.day === today ? held.tries : 0;
+        if (held?.sentAt || tries >= 3 || (held?.claimedAt ?? 0) > now - 10 * 60_000) return false;
+        transaction.set(ref, { plan: plan.id, type: plan.type, person: person.id, claimedAt: now, sentAt: null, day: today, tries: tries + 1 });
         return true;
       });
       if (!mine) {
@@ -189,15 +206,21 @@ export async function sendReports(build: (plan: MonitoringSettings['ops']['repor
         const query = new URLSearchParams({ range: 'custom', from: toIstInput(due.from), to: toIstInput(due.to) });
         const report = await build(plan, query, person, rights);
         const link = site() + reportLink(report, due.from, due.to);
-        await sendEmail({ to: email, subject: `[SEL Live] ${REPORT_TYPES[plan.type].title}, ${report.period}`, text: `${report.summary.join('\n')}\n\n${link}`, html: `<h2 style="font:600 18px sans-serif">${escape(REPORT_TYPES[plan.type].title)}</h2><p style="font:14px sans-serif;color:#555">${escape(report.period)}</p><ul style="font:14px sans-serif">${report.summary.map((line) => `<li>${escape(line)}</li>`).join('')}</ul><p style="font:14px sans-serif"><a href="${escape(link)}">Open the report</a> to print it. The figures are in the attached workbook.</p>`, attachments: [{ filename: `${plan.type}-${due.key}.xlsx`, content: await workbookOf(report) }] });
+        const answer = await sendEmail({ to: email, subject: `[SEL Live] ${REPORT_TYPES[plan.type].title}, ${report.period}`, text: `${report.summary.join('\n')}\n\n${link}`, html: `<h2 style="font:600 18px sans-serif">${escape(REPORT_TYPES[plan.type].title)}</h2><p style="font:14px sans-serif;color:#555">${escape(report.period)}</p><ul style="font:14px sans-serif">${report.summary.map((line) => `<li>${escape(line)}</li>`).join('')}</ul><p style="font:14px sans-serif"><a href="${escape(link)}">Open the report</a> to print it. The figures are in the attached workbook.</p>`, attachments: [{ filename: `${plan.type}-${due.key}.xlsx`, content: await workbookOf(report) }] });
+        // It does not throw, it says so.
+        if ((answer as { success?: boolean } | undefined)?.success === false) throw new Error('could not be sent an email: check the mail account of the app');
         await ref.set({ sentAt: now }, { merge: true });
         result.sent += 1;
       } catch (error) {
         const why = error instanceof Error ? error.message.slice(0, 160) : 'could not be sent';
         await ref.set({ error: why, claimedAt: 0 }, { merge: true });
         result.problems.push(`${plan.type}: ${why}`);
+        troubled.add(plan.every);
       }
     }
   }
+  // Marked when all went out, so that the next days know whether something is left.
+  const marks = Object.fromEntries((['weekly', 'monthly'] as const).flatMap((every) => { const due = dueOf(every); return due && !troubled.has(every) ? [[every, due.key]] : []; }));
+  if (Object.keys(marks).length) await reportsRef().set(marks, { merge: true });
   return result;
 }

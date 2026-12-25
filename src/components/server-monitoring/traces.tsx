@@ -243,15 +243,15 @@ function Detail({ trace }: { trace: string }) {
               <SectionTitle
                 actions={
                   <>
-                  <OpenIncident title={data.request ? `${data.request.method} ${data.request.route}` : 'A request'} link={{ kind: 'traces', value: data.trace }} startedAt={data.request?.at} module={data.request?.module ?? undefined} />
-                  {data.link ? (
-                    <Button asChild size="sm" variant="outline">
-                      <a href={data.link} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink className="mr-1.5 h-4 w-4" />
-                        Google Cloud Trace
-                      </a>
-                    </Button>
-                  ) : null}
+                    <OpenIncident title={data.request ? `${data.request.method} ${data.request.route}` : 'A request'} link={{ kind: 'traces', value: data.trace }} startedAt={data.request?.at} module={data.request?.module ?? undefined} />
+                    {data.link ? (
+                      <Button asChild size="sm" variant="outline">
+                        <a href={data.link} target="_blank" rel="noopener noreferrer">
+                          <ExternalLink className="mr-1.5 h-4 w-4" />
+                          Google Cloud Trace
+                        </a>
+                      </Button>
+                    ) : null}
                   </>
                 }
               >

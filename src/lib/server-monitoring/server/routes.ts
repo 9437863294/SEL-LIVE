@@ -19,11 +19,12 @@ import { forgetAppLive } from './app-loader';
 import { forgetAppViews, integrationDetail, integrations, moduleDetail, modules, pageSpeed, performance, routeDetail, sessions } from './app-views';
 import { assignable, changeError, errorDetail, errors, readChange } from './error-views';
 import { GoogleApiError } from './google';
-import { changeAlert, alertDetail, alertSetup, incidentDetail, listAlerts, listIncidents, loadPreferences, personFor, savePreferences, setupSteps, workbookOf } from './ops-lists';
+import { changeAlert, alertDetail, alertSetup, incidentDetail, listAlerts, listIncidents, loadPreferences, savePreferences, setupSteps, workbookOf } from './ops-lists';
 import { changeIncident, createIncident } from './incident-store';
 import { HOOK_KINDS, hookProblem, saveHooks, viewHook, type HookKind } from './notify';
 import { billing, capacity, databaseUsage, deployments, forgetOps, insights, jobDetail, jobs, overview, reviewEvent, security, uptime } from './ops-views';
 import { noteSecurity } from './ops-sync';
+import { personFor } from './people';
 import { buildReport } from './report-builder';
 import { readIncident } from '../ops/incidents';
 import { REPORT_TYPES, isReportType, type Report } from '../ops/reports';
@@ -46,7 +47,7 @@ class RequestError extends Error {
 
 interface Call {
   request: Request;
-  context: AccessRequestContext;
+  context: AccessRequestContext & { viewedBy?: { userId: string; userName: string } };
   rights: MonitoringRights;
   query: URLSearchParams;
   now: number;
@@ -56,19 +57,23 @@ interface Route {
   work: (call: Call) => Promise<unknown>;
 }
 
+/** Who really did it. With Switch User the context is the other person's, and only what may be seen is theirs. */
+const doer = ({ context }: Call): string => (context.viewedBy ? `${context.viewedBy.userName}, viewing as ${context.userName}` : context.userName);
 /** Every look at who somebody is, and every export, leaves a line in the audit trail. */
 const audit = ({ context, request }: Call, action: string, details: Record<string, unknown>) =>
-  logServerActivity({ userId: context.userId, userName: context.userName, userEmail: context.userEmail ?? undefined, module: MONITORING_MODULE, action, details, source: 'api', ...requestProvenance(request) });
+  logServerActivity({ userId: context.viewedBy?.userId ?? context.userId, userName: context.viewedBy?.userName ?? context.userName, userEmail: context.viewedBy ? undefined : (context.userEmail ?? undefined), module: MONITORING_MODULE, action, details: context.viewedBy ? { ...details, viewedAs: context.userName } : details, source: 'api', ...requestProvenance(request) });
 /** Whether addresses and names are shown: asked for, and allowed. Asking without the right is refused, not ignored. */
 async function reveals(call: Call, what: string): Promise<boolean> {
   if (call.query.get('reveal') !== '1') return false;
   if (!call.rights.sensitive) throw new AccessDeniedError(`This needs ${MONITORING_MODULE} › ${RIGHT_NAMES.sensitive}.`);
-  await noteSecurity('sensitive', 'warning', 'View Sensitive Monitoring Data', what, call.context.userName, call.now);
+  await noteSecurity('sensitive', 'warning', 'View Sensitive Monitoring Data', what, doer(call), call.now);
   await audit(call, 'View Sensitive Monitoring Data', { screen: what, search: call.query.toString().slice(0, 500) });
   return true;
 }
 /** Errors and log lines shown beside something else still need their own permission. */
 const within = <T extends { errors: unknown[]; logs?: unknown[] }>(view: T, rights: MonitoringRights): T => ({ ...view, ...(rights.errors ? {} : { errors: [] }), ...(view.logs && !rights.logs ? { logs: [] } : {}) });
+/** That a budget was passed is an alert like any other; how much was spent is for who may see Cloud Billing. */
+const withoutCost = <T extends { amounts: string | null }>(alert: T, rights: MonitoringRights): T => (rights.billing ? alert : { ...alert, amounts: null });
 const found = <T>(view: T | null, message: string): T => {
   if (view === null) throw new RequestError(message, 404);
   return view;
@@ -90,7 +95,7 @@ async function saveError(call: Call) {
 async function takeLogs(call: Call) {
   const reveal = await reveals(call, 'Logs export');
   const result = await exportLogs(call.query, call.now, reveal);
-  await noteSecurity('export', 'warning', 'Export Logs', result.search || 'All logs of the last hour', call.context.userName, call.now);
+  await noteSecurity('export', 'warning', 'Export Logs', result.search || 'All logs of the last hour', doer(call), call.now);
   await audit(call, 'Export Logs', { search: result.search, rows: result.rows.length, format: call.query.get('format') === 'json' ? 'JSON' : 'CSV', identitiesShown: reveal });
   return result;
 }
@@ -110,6 +115,9 @@ async function saveSettings({ request, context, now }: Call) {
   // Alerts are set on their own screen, by whoever may: this form leaves them as they are.
   const wanted = readSettings(input);
   const settings: MonitoringSettings = { ...wanted, ops: { ...wanted.ops, alerts: before.ops.alerts } };
+  // Whoever may not open and take reports would silently get none.
+  const known = new Set(before.ops.reports.flatMap((plan) => plan.recipients.map((person) => person.id)));
+  for (const id of new Set(settings.ops.reports.flatMap((plan) => plan.recipients.map((person) => person.id)))) if (!known.has(id)) await chosen(id, 'reportsExport', 'Reports, or export them');
   const changes = changesBetween(before, settings);
   if (Object.keys(changes).length) {
     await storeSettings(settings, { id: context.userId, name: context.userName }, now);
@@ -147,9 +155,9 @@ function done<T extends object>(result: T | string | null, gone: string): T {
 const me = ({ context }: Call) => ({ id: context.userId, name: context.userName });
 const tracked = async (call: Call, action: string, details: Record<string, unknown>, kind: SecurityKind, resource: string) => {
   await audit(call, action, details);
-  await noteSecurity(kind, 'info', action, resource, call.context.userName, call.now);
+  await noteSecurity(kind, 'info', action, resource, doer(call), call.now);
 };
-async function chosen(value: unknown, right: 'alerts' | 'incidents', screen: string) {
+async function chosen(value: unknown, right: 'alerts' | 'incidents' | 'reportsExport', screen: string) {
   if (value === undefined || value === null) return value;
   if (typeof value !== 'string' || !/^[^/]{1,200}$/.test(value)) throw new RequestError('Choose a person.');
   const person = await personFor(value, right, screen);
@@ -216,7 +224,7 @@ async function tellOwner(call: Call, id: string, title: string, userId: string) 
 async function takeReport(call: Call): Promise<Report> {
   const type = call.query.get('type');
   if (!isReportType(type)) throw new RequestError('Choose a report.');
-  return buildReport(type, call.query, call.query.get('audience') === 'technical' ? 'technical' : 'management', call.rights, call.context.userName, call.now);
+  return buildReport(type, call.query, call.query.get('audience') === 'technical' ? 'technical' : 'management', call.rights, doer(call), call.now);
 }
 async function exportReport(call: Call) {
   const report = await takeReport(call);
@@ -273,8 +281,8 @@ export const MONITORING_ROUTES: Record<string, Route> = {
       return { saved: true };
     },
   },
-  'GET alerts': { right: 'alerts', work: ({ now }) => listAlerts(now) },
-  'GET alert': { right: 'alerts', work: async ({ query, now, rights }) => { const view = found(await alertDetail(query.get('alert') ?? '', now), 'This alert is not kept any more.'); return rights.incidents ? view : { ...view, incidents: [] }; } },
+  'GET alerts': { right: 'alerts', work: async ({ now, rights }) => { const view = await listAlerts(now); return { ...view, rows: view.rows.map((row) => withoutCost(row, rights)) }; } },
+  'GET alert': { right: 'alerts', work: async ({ query, now, rights }) => { const view = found(await alertDetail(query.get('alert') ?? '', now), 'This alert is not kept any more.'); return { ...view, alert: withoutCost(view.alert, rights), incidents: rights.incidents ? view.incidents : [] }; } },
   'PUT alert': { right: 'alertsAcknowledge', work: saveAlert },
   'GET alert-setup': { right: 'alertsManage', work: () => alertSetup() },
   'PUT alert-setup': { right: 'alertsManage', work: saveAlertSetup },

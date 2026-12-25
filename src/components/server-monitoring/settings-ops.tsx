@@ -141,9 +141,9 @@ export function ScheduledReports({ ops, locked, canManage, onChange }: PartProps
           {ops.reports.map((plan, index) => (
             <li key={plan.id} className="flex min-w-0 flex-col gap-3 p-3">
               <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                <Pick label={`Report ${index + 1}`} className="sm:w-full" value={plan.type} onChange={(type) => edit(plan.id, { type: type as ReportType })} options={Object.entries(REPORT_TYPES).map(([value, { title }]) => ({ value, label: title }))} />
-                <Pick label={`How often, report ${index + 1}`} className="sm:w-full" value={plan.every} onChange={(every) => edit(plan.id, { every: every as Every })} options={Object.entries(EVERY).map(([value, label]) => ({ value, label }))} />
-                <Pick label={`Written for, report ${index + 1}`} className="sm:w-full" value={plan.audience} onChange={(audience) => edit(plan.id, { audience: audience as ReportPlan['audience'] })} options={[{ value: 'management', label: 'For management' }, { value: 'technical', label: 'Technical' }]} />
+                <Pick label={`Report ${index + 1}`} disabled={locked} className="sm:w-full" value={plan.type} onChange={(type) => edit(plan.id, { type: type as ReportType })} options={Object.entries(REPORT_TYPES).map(([value, { title }]) => ({ value, label: title }))} />
+                <Pick label={`How often, report ${index + 1}`} disabled={locked} className="sm:w-full" value={plan.every} onChange={(every) => edit(plan.id, { every: every as Every })} options={Object.entries(EVERY).map(([value, label]) => ({ value, label }))} />
+                <Pick label={`Written for, report ${index + 1}`} disabled={locked} className="sm:w-full" value={plan.audience} onChange={(audience) => edit(plan.id, { audience: audience as ReportPlan['audience'] })} options={[{ value: 'management', label: 'For management' }, { value: 'technical', label: 'Technical' }]} />
                 <Button size="icon" variant="ghost" className="h-9 w-9" aria-label={`Remove report ${index + 1}`} disabled={locked} onClick={() => onChange({ ...ops, reports: ops.reports.filter((item) => item.id !== plan.id) })}>
                   <Trash2 className="h-4 w-4" />
                 </Button>

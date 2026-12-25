@@ -18,7 +18,7 @@ import { useToast } from '@/hooks/use-toast';
 import { count, moment, span } from '@/lib/server-monitoring/format';
 import { LINKS, PRIORITIES, STEPS, type Incident, type IncidentStatus, type LinkKind, type Priority } from '@/lib/server-monitoring/ops/incidents';
 import type { IncidentRow, IncidentView, IncidentsView } from '@/lib/server-monitoring/ops/views';
-import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
+import { MONITORING_ROOT, rightForPath } from '@/lib/server-monitoring/permissions';
 import { parseIst, toIstInput } from '@/lib/server-monitoring/time';
 import { cn } from '@/lib/utils';
 
@@ -88,7 +88,7 @@ function List({ data }: { data: IncidentsView }) {
   const view = useViewState();
   const status = view.param('status') || 'active';
   const priority = view.param('priority');
-  const href = (id: string) => `${ROOT}?incident=${encodeURIComponent(id)}`;
+  const href = (id: string) => view.href(ROOT, { incident: id });
   const active = data.rows.filter((row) => row.status !== 'resolved');
   const urgent = active.filter((row) => row.priority === 'p1').length;
   const rows = data.rows.filter((row) => (status === 'all' || (status === 'active' ? row.status !== 'resolved' : row.status === status)) && (!priority || row.priority === priority));
@@ -133,7 +133,7 @@ function List({ data }: { data: IncidentsView }) {
   );
 }
 
-const TO_LINK: Record<LinkKind, (value: string) => string | null> = {
+const TO_LINK: Record<LinkKind, (value: string) => string> = {
   alerts: (value) => `${MONITORING_ROOT}/alerts?alert=${encodeURIComponent(value)}`,
   errors: (value) => `${MONITORING_ROOT}/errors?error=${encodeURIComponent(value)}`,
   traces: (value) => `${MONITORING_ROOT}/traces?trace=${encodeURIComponent(value)}`,
@@ -282,7 +282,7 @@ function Detail({ data, reload }: { data: IncidentView; reload: () => void }) {
           rows={links}
           columns={[
             { header: 'Kind', cell: (row) => LINKS[row.kind] },
-            { header: 'ID', mobile: 'title', cell: (row) => <Link className={LINK} href={TO_LINK[row.kind](row.value) ?? '#'}><Address>{row.value}</Address></Link> },
+            { header: 'ID', mobile: 'title', cell: (row) => { const to = TO_LINK[row.kind](row.value); const right = rightForPath(to.split('?')[0]); return right && rights[right] ? <Link className={LINK} href={to}><Address>{row.value}</Address></Link> : <Address>{row.value}</Address>; } },
             ...(canManage ? [{ header: 'Remove', align: 'right' as const, mobile: 'aside' as const, cell: (row: (typeof links)[number]) => <Button size="icon" variant="ghost" className="h-8 w-8" disabled={busy} aria-label={`Remove the link to ${row.value}`} onClick={() => void save({ unlink: { kind: row.kind, value: row.value } }, 'Link removed')}><Unlink className="h-4 w-4" /></Button> }] : []),
           ]}
           dense

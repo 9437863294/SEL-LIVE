@@ -69,13 +69,20 @@ function Content({ data }: { data: UptimeView }) {
   const { checks, target, meta } = data;
   if (!checks.length) return <EmptyState title="No uptime check is set up">Google Cloud must ask for the site from outside, or nobody can say whether it was there. That requests were answered does not show it. How to make a check, with an email that does not depend on SEL Live, is in docs/server-monitoring.md.</EmptyState>;
   const outages = checks.flatMap((check) => check.outages.map((outage, i): OutageRow => ({ ...outage, id: `${check.id}-${i}`, name: check.name }))).sort((a, b) => b.from - a.from);
+  // Two checks that see the same outage make it one.
+  const apart = [...outages].reverse().reduce<Array<{ from: number; to: number }>>((list, { from, to }) => {
+    const before = list.at(-1);
+    if (before && from <= before.to) before.to = Math.max(before.to, to);
+    else list.push({ from, to });
+    return list;
+  }, []);
   const known = checks.flatMap((check) => (check.passed === null ? [] : [check.passed]));
   return (
     <>
       <FigureStrip label="Availability" columns={5}>
-        <Figure label="Now" value={data.now === null ? NO_DATA : <StatusBadge tone={data.now ? 'success' : 'danger'} dot>{data.now ? 'Reachable' : 'Not reachable'}</StatusBadge>} info="By the newest checks." />
+        <Figure label="Now" value={data.now === null ? NO_DATA : <StatusBadge tone={data.now ? 'success' : 'danger'} dot>{data.now ? 'Reachable' : 'Not reachable'}</StatusBadge>} info="By the newest checks. Not said for a period that is over." />
         <Figure label="Reachable" value={known.length ? percent(Math.min(...known), 3) : NO_DATA} detail={known.length > 1 ? 'The lowest of all checks' : undefined} info="The share of checks from outside that passed." />
-        <Figure label="Not reachable for" value={known.length ? span(outages.reduce((sum, outage) => sum + (outage.to - outage.from) / 60_000, 0)) : NO_DATA} detail={known.length ? `${count(outages.length)} ${outages.length === 1 ? 'outage' : 'outages'}` : undefined} info="While more than half of the checks failed. Fewer than that is trouble on the way, and not of the site." />
+        <Figure label="Not reachable for" value={known.length ? span(apart.reduce((sum, outage) => sum + (outage.to - outage.from) / 60_000, 0)) : NO_DATA} detail={known.length ? `${count(apart.length)} ${apart.length === 1 ? 'outage' : 'outages'}` : undefined} info="While more than half of the checks failed. Fewer than that is trouble on the way, and not of the site." />
         <Figure label="Mean time to detect" value={span(data.detect)} info="From the first failed check to the alert here. Only outages with an alert count." />
         <Figure label="Mean time to recover" value={span(data.resolve)} info="From the first failed check to the first that passed again." />
       </FigureStrip>

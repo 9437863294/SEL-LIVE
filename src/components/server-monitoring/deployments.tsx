@@ -8,13 +8,12 @@ import { Rocket } from 'lucide-react';
 import { EmptyState, FactGrid } from '@/components/application-update-status/ui';
 import { CellLink, DataList, type ListColumn } from '@/components/shared/data-list';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
-import { change } from '@/lib/server-monitoring/aggregate';
-import { NO_DATA, ago, count, duration, moment, percent, period, span, versus } from '@/lib/server-monitoring/format';
+import { NO_DATA, ago, count, duration, moment, percent, period, span } from '@/lib/server-monitoring/format';
 import type { Side } from '@/lib/server-monitoring/ops/compare';
-import type { DeploymentRow, DeploymentsView } from '@/lib/server-monitoring/ops/views';
+import { DEPLOYMENT_STATES, type DeploymentRow, type DeploymentsView } from '@/lib/server-monitoring/ops/views';
 import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 
-import { Block, Identities, LINK, ListView, Nowrap } from './app-parts';
+import { Block, Identities, moved, LINK, ListView, Nowrap } from './app-parts';
 import { useMonitoringRights, useViewState } from './api';
 import { Figure, FigureStrip } from './figures';
 import { OpenIncident } from './incident-link';
@@ -22,10 +21,10 @@ import { MonitoringScreen, Notice } from './screen';
 
 const ROOT = `${MONITORING_ROOT}/deployments`;
 type Status = DeploymentRow['status'];
-export const DEPLOY: Record<Status, { label: string; tone: StatusTone }> = { live: { label: 'Live', tone: 'success' }, ready: { label: 'Ready', tone: 'info' }, failed: { label: 'Failed', tone: 'danger' }, building: { label: 'Being built', tone: 'warning' }, unknown: { label: 'Not known', tone: 'neutral' } };
+const TONE: Record<Status, StatusTone> = { live: 'success', ready: 'info', failed: 'danger', building: 'warning', unknown: 'neutral' };
 const State = ({ of }: { of: Status }) => (
-  <StatusBadge tone={DEPLOY[of].tone} dot>
-    {DEPLOY[of].label}
+  <StatusBadge tone={TONE[of]} dot>
+    {DEPLOYMENT_STATES[of]}
   </StatusBadge>
 );
 
@@ -48,8 +47,9 @@ function List({ data }: { data: DeploymentsView }) {
   return (
     <>
       {data.copy.error ? <Notice tone="amber">Builds could not be read{data.copy.at ? ` since ${moment(data.copy.at)}` : ''}: {data.copy.error} Versions are shown without their commits.</Notice> : null}
+      {data.copy.at && !data.copy.error ? <p className="text-xs text-muted-foreground">Versions and builds as of {moment(data.copy.at)}. They are read once an hour.</p> : null}
       <FigureStrip label="Deployments" columns={4}>
-        <Figure label="Newest" value={newest ? ago(newest.at, data.meta.now) : NO_DATA} detail={newest ? DEPLOY[newest.status].label : undefined} tone={newest?.status === 'failed' ? 'critical' : 'plain'} />
+        <Figure label="Newest" value={newest ? ago(newest.at, data.meta.now) : NO_DATA} detail={newest ? DEPLOYMENT_STATES[newest.status] : undefined} tone={newest?.status === 'failed' ? 'critical' : 'plain'} />
         <Figure label="Kept in view" value={count(data.rows.length)} info="Google keeps the revisions of a service; the newest are listed." />
         <Figure label="Failed" value={count(failed)} />
         <Figure label="A build takes" value={took.length ? duration(took.reduce((sum, value) => sum + value, 0) / took.length) : NO_DATA} detail={took.length ? `Average of ${count(took.length)}` : undefined} />
@@ -74,7 +74,7 @@ const LINES: Array<ListColumn<Line>> = [
   { header: 'After', align: 'right', cell: (row) => row.after },
   { header: 'Change', align: 'right', mobile: 'aside', cell: (row) => row.change },
 ];
-const line = (what: string, before: number | null, after: number | null, write: (value: number | null) => string): Line => ({ id: what, what, before: write(before), after: write(after), change: versus(change(after, before)) || NO_DATA });
+const line = (what: string, before: number | null, after: number | null, write: (value: number | null) => string): Line => ({ id: what, what, before: write(before), after: write(after), change: moved(after, before) });
 const rate = (side: Side) => (side.requests ? side.errors / side.requests : null);
 
 function Detail({ opened }: { opened: NonNullable<DeploymentsView['opened']> }) {
