@@ -16,6 +16,7 @@ import { ModuleProvider } from '@/context/ModuleContext';
 import { Suspense } from 'react';
 import { ClientSessionHandler } from '@/components/auth/ClientSessionHandler';
 import ProgressBar from '@/components/app/ProgressBar';
+import { BrowserTelemetry } from '@/components/telemetry/BrowserTelemetry';
 import { PushNotificationsLoader } from '@/components/notifications/PushNotificationsLoader';
 import { InlineScript } from '@/components/theme/InlineScript';
 import { ThemeProvider } from '@/components/theme/ThemeProvider';
@@ -63,6 +64,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <ClientSessionHandler />
           </Suspense>
           <PushNotificationsLoader />
+          <BrowserTelemetry />
           <ThemeProvider>
             <ModuleProvider>
               {children}

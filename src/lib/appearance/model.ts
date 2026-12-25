@@ -239,7 +239,7 @@ export const DEFAULT_MODULE_GROUPS: ModuleGroup[] = [
   { id: 'people', label: 'People & HR', color: 'violet', modules: ['Employee', 'HR & Recruitment', 'Tour, Travel & Expense'] },
   { id: 'fleet', label: 'Fleet & Logistics', color: 'sky', modules: ['Vehicle Management', 'Driver Management'] },
   { id: 'workspace', label: 'Workspace & Communication', color: 'slate', modules: ['Chat System', 'Mail Hub', 'Office Hub', 'E-Approval'] },
-  { id: 'administration', label: 'Administration', color: 'zinc', modules: ['Settings', 'Module Hub', 'Windows Agent'] },
+  { id: 'administration', label: 'Administration', color: 'zinc', modules: ['Settings', 'Module Hub', 'Windows Agent', 'Server Monitoring'] },
 ];
 
 // ── Stored shapes ────────────────────────────────────────────────────────────────────────────────

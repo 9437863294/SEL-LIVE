@@ -46,6 +46,7 @@ export const moduleIcons: Record<string, string> = {
   "Mail Hub": "MailOpen",
   "Hotel Management": "Hotel",
   "Application Update Status": "Workflow",
+  "Server Monitoring": "ServerRack",
 };
 
 /**
@@ -67,6 +68,8 @@ export const HIDDEN_FROM_DASHBOARD = new Set<string>([
 export const moduleDescriptions: Record<string, string> = {
   "Application Update Status":
     "Who added, changed and deleted what, in every module: activity by module, page, person and record.",
+  "Server Monitoring":
+    "How the servers behind SEL Live are doing: load, response times, instances, database operations and traffic.",
   "Mail Hub":
     "Your mailboxes and shared team inboxes, linked to projects, vendors, POs and approvals.",
   "Office Hub":

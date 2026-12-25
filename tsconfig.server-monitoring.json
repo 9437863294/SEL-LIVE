@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "node_modules/next/types/global.d.ts",
+    "node_modules/next/image-types/global.d.ts",
+    "src/env.d.ts",
+    "src/instrumentation.ts",
+    "src/lib/server-monitoring/**/*.ts",
+    "src/components/telemetry/**/*.ts",
+    "src/components/telemetry/**/*.tsx",
+    "src/app/api/server-monitoring/**/*.ts",
+    "src/app/api/test-mail/**/*.ts",
+    "src/app/api/sas/test-email/**/*.ts",
+    "src/app/(protected)/server-monitoring/**/*.tsx",
+    "src/components/server-monitoring/**/*.ts",
+    "src/components/server-monitoring/**/*.tsx"
+  ],
+  "exclude": []
+}

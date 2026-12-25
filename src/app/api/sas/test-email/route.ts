@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server';
+import { accessErrorResponse, authenticateAccess, requireAccessAdministrator } from '@/lib/access-control-server';
 import { sendEmail } from '@/lib/mail';
 import { getCompanyProfile } from '@/lib/company-profile-server';
 
 // TEMPORARY — test route to verify budget alert email pipeline.
-// Delete this file after confirming emails work.
+// Delete this file after confirming emails work. Administrators only until then.
 
-export async function GET() {
+export async function GET(request: Request) {
+  try {
+    requireAccessAdministrator(await authenticateAccess(request), 'view');
+  } catch (error) {
+    const { message, status } = accessErrorResponse(error);
+    return NextResponse.json({ success: false, error: message }, { status });
+  }
+
   try {
     const to      = 'bapidev.bd@gmail.com';
     const project = 'Test Project — SEL Live';

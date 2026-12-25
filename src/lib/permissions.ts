@@ -1151,6 +1151,30 @@ export const permissionModules = {
     // without this, and cannot be searched for. Secrets (passwords, tokens) are never stored.
     "Change Details": ["View Sensitive"],
   },
+  // /server-monitoring: load, latency, instances, database operations and traffic of the servers the
+  // app runs on, read from Google Cloud (docs/server-monitoring.md). Every screen answers only to its
+  // own View (`monitoringRightsFrom` in src/lib/server-monitoring/permissions.ts), and nobody holds
+  // any of these until they are ticked. Nothing here can change a server.
+  "Server Monitoring": {
+    "View Module": [],
+    Dashboard: ["View"],
+    Infrastructure: ["View"],
+    "Load & Peak Times": ["View"],
+    Network: ["View"],
+    "Pages & APIs": ["View"],
+    "Page Speed": ["View"],
+    "Module Analytics": ["View"],
+    "User Sessions": ["View"],
+    "External Integrations": ["View"],
+    // "Manage" sets status, assignee and notes.
+    Errors: ["View", "Manage"],
+    Logs: ["View", "Export"],
+    Traces: ["View"],
+    // IP addresses and names of employees, where a screen can show them. Each look is audited.
+    "View Sensitive": [],
+    // "Manage" changes levels, business hours, projects and how long history is kept.
+    Settings: ["View", "Manage"],
+  },
   Settings: {
     "View Module": [],
     "Manage Department": ["View", "Add", "Edit", "Delete"],

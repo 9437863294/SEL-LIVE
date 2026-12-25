@@ -51,6 +51,7 @@ export const MODULE_LABELS: Record<string, string> = {
   'store-stock-management': 'Store & Stock Management',
   'subcontractors-management': 'Subcontractors Management',
   'tour-travel': 'Tour, Travel & Expense',
+  'server-monitoring': 'Server Monitoring',
   'vehicle-management': 'Vehicle Management',
   'vendor-management': 'Vendor Management',
   'windows-agent': 'Windows Agent',

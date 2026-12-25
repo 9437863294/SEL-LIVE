@@ -54,12 +54,15 @@ const STUBS = {
   `,
   '@/lib/activity-logger-server': `
     export async function logServerActivity(entry) { (globalThis.__logs ??= []).push(entry); }
+    export const requestProvenance = () => ({});
   `,
   '@/lib/access-control-server': `
     export class AccessDeniedError extends Error { constructor(message, status = 403) { super(message); this.status = status; this.name = 'AccessDeniedError'; } }
     export function accessErrorResponse(error) { return { message: error?.message ?? 'error', status: error?.status ?? 500 }; }
-    export async function authenticateAccess() { throw new Error('not used in tests'); }
-    export async function authenticateAccessViewingAs() { throw new Error('not used in tests'); }
+    // A test of a whole request says who is calling: globalThis.__authenticate(request) → context.
+    export async function authenticateAccess(request) { if (globalThis.__authenticate) return globalThis.__authenticate(request); throw new Error('not used in tests'); }
+    export const authenticateAccessViewingAs = authenticateAccess;
+    export async function authenticateUserById(userId) { if (globalThis.__authenticateUser) return globalThis.__authenticateUser(userId); throw new AccessDeniedError("not registered"); }
   `,
 };
 

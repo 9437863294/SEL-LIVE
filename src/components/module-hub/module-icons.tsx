@@ -370,3 +370,16 @@ export function CalendarBoardIcon(props: ModuleIconProps) {
     </Base>
   );
 }
+
+/** Server Monitoring — two rack units, the upper one showing a pulse. */
+export function ServerRackIcon(props: ModuleIconProps) {
+  return (
+    <Base {...props}>
+      <rect x="3" y="3.5" width="18" height="9" rx="2" />
+      <rect x="3" y="15.5" width="18" height="5" rx="1.5" />
+      <path d="M6 8h3l1.5-2.5L13 10.5 14.5 8H18" />
+      <circle cx="6.6" cy="18" r="0.7" fill="currentColor" stroke="none" />
+      <line x1="10" y1="18" x2="18" y2="18" />
+    </Base>
+  );
+}

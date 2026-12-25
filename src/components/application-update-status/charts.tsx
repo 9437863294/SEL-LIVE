@@ -27,12 +27,12 @@ const PALETTE = {
   dark: { s1: '#338ced', s2: '#e76624', s3: '#00a888', s4: '#d28e05' },
 } as const;
 
-function useSeries() {
+export function useSeries() {
   const { resolvedMode } = useTheme();
   return PALETTE[resolvedMode === 'dark' ? 'dark' : 'light'];
 }
 
-const AXIS_TICK = { fontSize: 11, fill: chartChrome.axis };
+export const AXIS_TICK = { fontSize: 11, fill: chartChrome.axis };
 const CATEGORY_WIDTH = 132;
 const CATEGORY_CHARS = 20;
 const n = (value: number) => value.toLocaleString('en-IN');
@@ -59,7 +59,7 @@ export function ChartCard({ title, info, legend, children }: { title: string; in
   );
 }
 
-function LegendItem({ color, label }: { color: string; label: string }) {
+export function LegendItem({ color, label }: { color: string; label: string }) {
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: color }} />
@@ -68,7 +68,7 @@ function LegendItem({ color, label }: { color: string; label: string }) {
   );
 }
 
-function EmptyChart({ note, height }: { note: string; height: number }) {
+export function EmptyChart({ note, height }: { note: string; height: number }) {
   return (
     <div className="grid place-items-center px-4 text-center text-sm font-semibold text-muted-foreground" style={{ height }}>
       {note}
@@ -76,13 +76,13 @@ function EmptyChart({ note, height }: { note: string; height: number }) {
   );
 }
 
-interface TooltipRow {
+export interface TooltipRow {
   label: string;
   value: string;
   color?: string;
 }
 
-function TooltipBox({ title, rows }: { title: string; rows: TooltipRow[] }) {
+export function TooltipBox({ title, rows }: { title: string; rows: TooltipRow[] }) {
   return (
     <div className="max-w-[18rem] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
       <p className="mb-1 font-semibold leading-snug">{title}</p>
@@ -101,10 +101,10 @@ function TooltipBox({ title, rows }: { title: string; rows: TooltipRow[] }) {
   );
 }
 
-const hovered = <T,>(active: boolean | undefined, payload: unknown): T | undefined =>
+export const hovered = <T,>(active: boolean | undefined, payload: unknown): T | undefined =>
   active && Array.isArray(payload) ? ((payload[0] as { payload?: T } | undefined)?.payload ?? undefined) : undefined;
 
-function SrTable({ caption, headers, rows }: { caption: string; headers: string[]; rows: Array<Array<string | number>> }) {
+export function SrTable({ caption, headers, rows }: { caption: string; headers: string[]; rows: Array<Array<string | number>> }) {
   // `sr-only` goes on a wrapper, not the table: a table ignores the 1px height and grows to its
   // rows, so a financial year's 260 hidden rows stretched the page far below its content.
   return (

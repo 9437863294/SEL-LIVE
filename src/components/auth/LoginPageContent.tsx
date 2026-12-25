@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { auth } from "@/lib/firebase";
+import { noteFailedSignIn } from "@/components/telemetry/browser-queue";
 import {
   signInWithEmailAndPassword,
   signOut,
@@ -271,6 +272,7 @@ export function LoginPageContent() {
         setIsGoogleLoading(false);
         return;
       }
+      noteFailedSignIn();
       console.error("[Google Sign-In] error:", err);
       // Ensure Firebase auth is fully cleared so the next attempt starts fresh.
       await signOut(auth).catch(() => {});
@@ -307,6 +309,7 @@ export function LoginPageContent() {
         if (livePath === "/login" || livePath === "/login/") window.location.replace(nextPath);
       }, 350);
     } catch (err: any) {
+      noteFailedSignIn();
       const errCode: string = err?.code ?? "";
       if (errCode === "auth/invalid-verification-code") {
         setMfaCodeError("Incorrect code. Check your authenticator app and try again.");
@@ -376,6 +379,7 @@ export function LoginPageContent() {
         return;
       }
       setShouldRemember(false);
+      noteFailedSignIn();
       const msg = mapFirebaseError(err?.code);
       setPasswordError(msg);
       // Reset reCAPTCHA so user can retry (tokens are single-use)

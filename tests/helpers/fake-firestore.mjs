@@ -97,7 +97,8 @@ const MATCHERS = {
 const valueAt = (data, field) => field.split('.').reduce((value, part) => value?.[part], data);
 
 class Query {
-  constructor(db, collection, filters = [], max = Infinity) {
+  constructor(db, collection, filters = [], max = Infinity, order = null) {
+    this._order = order;
     this._db = db;
     this._collection = collection;
     this._filters = filters;
@@ -105,10 +106,14 @@ class Query {
   }
   where(field, op, value) {
     if (!MATCHERS[op]) throw new Error(`fake-firestore: operator ${op} is not supported`);
-    return new Query(this._db, this._collection, [...this._filters, { field, op, value }], this._max);
+    return new Query(this._db, this._collection, [...this._filters, { field, op, value }], this._max, this._order);
+  }
+  /** One field, which every document found is expected to hold. */
+  orderBy(field, direction = 'asc') {
+    return new Query(this._db, this._collection, this._filters, this._max, { field, sign: direction === 'desc' ? -1 : 1 });
   }
   limit(count) {
-    return new Query(this._db, this._collection, this._filters, count);
+    return new Query(this._db, this._collection, this._filters, count, this._order);
   }
   /** A field mask in the real SDK; the fake returns whole documents, which is a superset. */
   select() {
@@ -119,10 +124,14 @@ class Query {
     const docs = [];
     for (const [path, data] of this._db._store) {
       if (!path.startsWith(prefix) || path.slice(prefix.length).includes('/')) continue;
-      if (docs.length >= this._max) break;
+      if (!this._order && docs.length >= this._max) break;
       if (this._filters.every(({ field, op, value }) => MATCHERS[op](valueAt(data, field), value))) {
         docs.push(new Snapshot(new DocRef(this._db, this._collection, path.slice(prefix.length)), clone(data)));
       }
+    }
+    if (this._order) {
+      const { field, sign } = this._order;
+      docs.sort((a, b) => sign * (valueAt(a._data, field) < valueAt(b._data, field) ? -1 : 1)).splice(this._max);
     }
     return Promise.resolve({ docs, empty: docs.length === 0, size: docs.length });
   }

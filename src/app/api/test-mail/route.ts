@@ -1,11 +1,19 @@
 
 import { NextResponse } from 'next/server';
+import { accessErrorResponse, authenticateAccess, requireAccessAdministrator } from '@/lib/access-control-server';
 import { sendEmail } from '@/lib/mail';
 
 /**
- * API route to test SMTP connectivity and email delivery.
+ * API route to test SMTP connectivity and email delivery. Administrators only: it writes to any address.
  */
 export async function POST(request: Request) {
+  try {
+    requireAccessAdministrator(await authenticateAccess(request), 'view');
+  } catch (error) {
+    const { message, status } = accessErrorResponse(error);
+    return NextResponse.json({ success: false, error: message }, { status });
+  }
+
   try {
     const { to } = await request.json();
 

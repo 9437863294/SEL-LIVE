@@ -39,6 +39,7 @@ export const ACTIVITY_MODULES = {
   RECURRING_PAYMENTS: 'Recurring Payments',
   BILL_TRACKING: 'Bill Tracking',
   SETTINGS: 'Settings',
+  SERVER_MONITORING: 'Server Monitoring',
   SITE_ACCOUNT_STATEMENT: 'Site Account Statement',
   SITE_FUND_REQUISITION: 'Site Fund Requisition',
   STORE_STOCK: 'Store & Stock Management',
@@ -107,6 +108,7 @@ const MODULE_BADGE_CLASSES: Record<string, string> = {
   [ACTIVITY_MODULES.VEHICLE_MANAGEMENT]: 'bg-cyan-50 text-cyan-700 border-cyan-200',
   [ACTIVITY_MODULES.VENDOR_MANAGEMENT]: 'bg-red-50 text-red-700 border-red-200',
   [ACTIVITY_MODULES.WINDOWS_AGENT]: 'bg-blue-50 text-blue-700 border-blue-200',
+  [ACTIVITY_MODULES.SERVER_MONITORING]: 'bg-cyan-50 text-cyan-700 border-cyan-200',
 };
 
 export const moduleBadgeClass = (module: string | null | undefined): string =>
@@ -145,6 +147,7 @@ const MODULE_ROUTES: Record<string, string> = {
   [ACTIVITY_MODULES.VEHICLE_MANAGEMENT]: '/vehicle-management',
   [ACTIVITY_MODULES.VENDOR_MANAGEMENT]: '/vendor-management',
   [ACTIVITY_MODULES.WINDOWS_AGENT]: '/windows-agent',
+  [ACTIVITY_MODULES.SERVER_MONITORING]: '/server-monitoring',
 };
 
 export const moduleRoute = (module: string | null | undefined): string | null =>

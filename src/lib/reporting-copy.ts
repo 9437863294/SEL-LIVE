@@ -13,13 +13,23 @@
 import { parseRunTime } from './recurring-payments-schedule.ts';
 
 /**
- * What the copy leaves out. Empty: by decision on 2026-10-14, newdatabase is a full copy, including
- * personal data (employeeSensitive), Mail Hub and credentials. Firebase security rules do not apply
+ * What the copy leaves out: Server Monitoring's own figures (2026-12-25), which are about the servers
+ * and not the company's data. By decision on 2026-10-14 everything else is copied, including personal data (employeeSensitive), Mail Hub and credentials. Firebase security rules do not apply
  * to it; only its database users and IAM do. Every login to it can read everything copied, so give
  * reporting users read-only logins and keep the list of logins short. Add collection names here to
  * stop copying them; that does not remove what is already in newdatabase — drop those by hand.
  */
-export const EXCLUDED_COLLECTIONS: string[] = [];
+export const EXCLUDED_COLLECTIONS: string[] = [
+  'serverMonitoringAppDaily',
+  'serverMonitoringAppHourly',
+  'serverMonitoringCheckpoints',
+  'serverMonitoringDaily',
+  'serverMonitoringErrors',
+  'serverMonitoringHourly',
+  'serverMonitoringResources',
+  'serverMonitoringSearches',
+  'serverMonitoringSettings',
+];
 
 /** Fields removed from every copied document, wherever they appear. Empty: copied as they are. */
 export const EXCLUDED_FIELDS: string[] = [];

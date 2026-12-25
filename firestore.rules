@@ -99,7 +99,12 @@ service cloud.firestore {
         'workCalls', 'workContacts',
         // Application Update Status (src/lib/audit): the daily activity counts, log writes that failed,
         // and the module's settings. Read and written only through /api/application-update-status.
-        'auditDailySummaries', 'applicationAuditFailures', 'applicationAuditSettings'
+        'auditDailySummaries', 'applicationAuditFailures', 'applicationAuditSettings',
+        // Server Monitoring (src/lib/server-monitoring): hourly and daily summaries, where collection
+        // has got to, the resources found and the settings. Only /api/server-monitoring uses them.
+        'serverMonitoringAppDaily', 'serverMonitoringAppHourly', 'serverMonitoringCheckpoints',
+        'serverMonitoringDaily', 'serverMonitoringErrors', 'serverMonitoringHourly',
+        'serverMonitoringResources', 'serverMonitoringSearches', 'serverMonitoringSettings'
       ];
     }
 

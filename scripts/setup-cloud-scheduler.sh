@@ -145,6 +145,17 @@ JOBS=(
   "hotel-daily-summary|/api/hotel/cron/daily-summary|0 20 * * *"
   "hotel-weekly-report|/api/hotel/cron/weekly-report|30 7 * * 1"
   "hotel-monthly-report|/api/hotel/cron/monthly-report|0 6 1 * *"
+  # Server Monitoring (docs/server-monitoring.md): one route, /api/server-monitoring/cron/<job>; safe
+  # to re-run, and a missed hour is fetched by the next run.
+  "server-monitoring-hourly|/api/server-monitoring/cron/hourly-summary|10 * * * *"
+  # Yesterday once more, for figures Google received late.
+  "server-monitoring-daily|/api/server-monitoring/cron/daily-summary|40 0 * * *"
+  "server-monitoring-resources|/api/server-monitoring/cron/resource-sync|25 */6 * * *"
+  "server-monitoring-cleanup|/api/server-monitoring/cron/cleanup|30 2 * * *"
+  # Looks at the alert rules, and sends what is waiting to be sent.
+  "server-monitoring-alerts|/api/server-monitoring/cron/alerts|*/5 * * * *"
+  # The scheduled reports: daily ones each morning, weekly on Mondays, monthly on the 1st.
+  "server-monitoring-reports|/api/server-monitoring/cron/daily-report|0 7 * * *"
 )
 
 echo

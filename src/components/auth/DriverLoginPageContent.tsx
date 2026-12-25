@@ -6,6 +6,7 @@ import { signInWithEmailAndPassword, setPersistence, browserLocalPersistence, br
 import { CarFront, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import { auth } from '@/lib/firebase';
+import { noteFailedSignIn } from '@/components/telemetry/browser-queue';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -98,6 +99,7 @@ export default function DriverLoginPageContent() {
         description: 'Signed in successfully.',
       });
     } catch (error: any) {
+      noteFailedSignIn();
       setShouldRemember(false);
       toast({
         title: 'Sign In Failed',

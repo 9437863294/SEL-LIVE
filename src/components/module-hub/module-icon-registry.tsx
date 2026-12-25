@@ -21,6 +21,7 @@ import {
   ReceiptIcon,
   ReconDocsIcon,
   RefreshCardIcon,
+  ServerRackIcon,
   ShieldCheckIcon,
   ShieldUmbrellaIcon,
   StackedBoxesIcon,
@@ -47,6 +48,7 @@ export interface ModuleIconEntry {
  * from lucide-react to bespoke SVGs.
  */
 export const moduleIconRegistry: Record<string, ModuleIconEntry> = {
+  ServerRack: { Icon: ServerRackIcon, gradient: "from-cyan-600 to-sky-700" },
   Vault: { Icon: VaultIcon, gradient: "from-violet-600 to-purple-700" },
   MessageSquare: { Icon: ChatBubbleIcon, gradient: "from-sky-500 to-blue-600" },
   Landmark: { Icon: BankColumnsIcon, gradient: "from-emerald-500 to-teal-600" },
