@@ -5,7 +5,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 
-import { EmptyState } from '@/components/application-update-status/ui';
+import { EmptyState, SectionTitle } from '@/components/application-update-status/ui';
 import { ClampedText } from '@/components/shared/clamped-text';
 import { CellLink, DataList, type ListColumn } from '@/components/shared/data-list';
 import { FilterBar } from '@/components/shared/filter-bar';
@@ -178,3 +178,22 @@ export function ErrorList({ rows, empty = 'No error in this period' }: { rows: r
   return <DataList rows={[...rows]} columns={columns} dense cardHref={(row) => href(row.id)} empty={<EmptyState title={empty} />} />;
 }
 
+
+/** A title with what stands under it, a gap apart. */
+export const Block = ({ title, info, actions, children }: { title: string; info?: ReactNode; actions?: ReactNode; children: ReactNode }) => (
+  <section className="flex min-w-0 flex-col gap-2">
+    <SectionTitle info={info} actions={actions}>
+      {title}
+    </SectionTitle>
+    {children}
+  </section>
+);
+export const Field = ({ label, id, children }: { label: string; id: string; children: ReactNode }) => (
+  <div className="flex min-w-0 flex-col gap-1">
+    <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+      {label}
+    </label>
+    {children}
+  </div>
+);
+export const Nowrap = ({ children }: { children: ReactNode }) => <span className="whitespace-nowrap">{children}</span>;

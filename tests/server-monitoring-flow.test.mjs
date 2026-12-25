@@ -332,7 +332,7 @@ test('every section refuses somebody without its own right', async () => {
     assert.equal((await request(method, section, method === 'PUT' ? {} : undefined)).status, 403, name);
   }
   assert.equal(fake.calls.length, 0, 'Google is not asked for somebody who may not see the answer');
-  assert.equal((await request('GET', 'billing')).status, 404);
+  assert.equal((await request('GET', 'nothing')).status, 404);
 });
 
 test('a right opens its own section and no other', async () => {
@@ -380,8 +380,8 @@ test('somebody not signed in is refused before anything else', async () => {
 });
 
 test('only the listed jobs exist', () => {
-  assert.deepEqual(Object.keys(MONITORING_JOBS), ['hourly-summary', 'daily-summary', 'cleanup', 'resource-sync']);
-  for (const name of ['alerts', 'constructor', '__proto__', '', 'hourly']) assert.equal(isMonitoringJob(name), false, name);
+  assert.deepEqual(Object.keys(MONITORING_JOBS), ['hourly-summary', 'daily-summary', 'cleanup', 'alerts', 'daily-report', 'resource-sync']);
+  for (const name of ['reports', 'constructor', '__proto__', '', 'hourly']) assert.equal(isMonitoringJob(name), false, name);
 });
 
 test('the scheduler route is closed without the secret', async () => {

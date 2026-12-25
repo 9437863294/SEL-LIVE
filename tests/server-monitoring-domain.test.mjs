@@ -348,7 +348,7 @@ test('nobody has a right until it is given, and each screen has its own', () => 
   assert.deepEqual([manager.settingsView, manager.settingsManage, manager.dashboard], [true, true, false]);
   assert.equal(rightForPath('/server-monitoring'), 'dashboard');
   assert.equal(rightForPath('/server-monitoring/peak-load'), 'peakLoad');
-  assert.equal(rightForPath('/server-monitoring/billing'), null, 'not built yet');
+  assert.equal(rightForPath('/server-monitoring/nothing'), null, 'no such screen');
 });
 
 /* ── words ── */

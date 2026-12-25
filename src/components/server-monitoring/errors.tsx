@@ -3,17 +3,15 @@
 /** Server Monitoring › Errors: what went wrong, the same fault as one line, and who looks after it. */
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
-import { Bug, Loader2, Search, UserPlus } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Bug, UserPlus } from 'lucide-react';
 
-import { EmptyState, ErrorNotice, FactGrid, SectionTitle } from '@/components/application-update-status/ui';
+import { EmptyState, FactGrid, SectionTitle } from '@/components/application-update-status/ui';
 import { ClampedText } from '@/components/shared/clamped-text';
 import { CellLink, DataList, type ListColumn } from '@/components/shared/data-list';
-import { FormDialog } from '@/components/shared/form-dialog';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { ERROR_SOURCES, ERROR_STATUSES, SEVERITIES, type ErrorStatus } from '@/lib/server-monitoring/app/errors';
@@ -23,9 +21,10 @@ import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 import type { RevisionInfo } from '@/lib/server-monitoring/types';
 
 import { Address, ERROR_TONE, LINK, ListView, Pick, SEVERITY_TONE, named, useErrorHref } from './app-parts';
-import { around, monitoringGet, monitoringPut, useMonitoringRights, useViewState } from './api';
+import { around, monitoringPut, useMonitoringRights, useViewState } from './api';
 import { StackedChart } from './charts';
 import { Figure, FigureStrip } from './figures';
+import { PersonDialog } from './people';
 import { MonitoringScreen, Notice } from './screen';
 
 const NOTE_MAX = 1000;
@@ -83,61 +82,6 @@ function List({ data }: { data: ErrorsView }) {
         />
       </section>
     </>
-  );
-}
-
-interface Person {
-  id: string;
-  code: string;
-  name: string;
-  designation: string;
-}
-function AssignDialog({ open, onOpenChange, onPick, busy }: { open: boolean; onOpenChange: (open: boolean) => void; onPick: (person: Person) => void; busy: boolean }) {
-  const [words, setWords] = useState('');
-  const [found, setFound] = useState<{ words: string; people: Person[]; error: string | null }>({ words: '', people: [], error: null });
-  const [turn, setTurn] = useState(0);
-  const asked = words.trim();
-  useEffect(() => {
-    if (asked.length < 2) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      monitoringGet<{ people: Person[] }>(`people?q=${encodeURIComponent(asked)}`, controller.signal)
-        .then(({ people }) => setFound({ words: asked, people, error: null }))
-        .catch((error: unknown) => !controller.signal.aborted && setFound({ words: asked, people: [], error: error instanceof Error ? error.message : 'The search failed.' }));
-    }, 300);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [asked, turn]);
-  const waiting = asked.length >= 2 && found.words !== asked;
-  return (
-    <FormDialog open={open} onOpenChange={onOpenChange} title="Assign the error" size="sm" footer={<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>}>
-      <div className="flex flex-col gap-3">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input autoFocus aria-label="Name or employee number" placeholder="Name or employee number" className="pl-8" value={words} onChange={(event) => setWords(event.target.value)} />
-        </div>
-        {found.error && !waiting ? <ErrorNotice message={found.error} onRetry={() => setTurn((value) => value + 1)} /> : null}
-        {asked.length < 2 ? (
-          <p className="text-sm text-muted-foreground">Type at least two letters.</p>
-        ) : waiting ? (
-          <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Searching</p>
-        ) : found.people.length ? (
-          <ul className="max-h-72 divide-y overflow-y-auto rounded-lg border">
-            {found.people.map((person) => (
-              <li key={person.id}>
-                <button type="button" disabled={busy} onClick={() => onPick(person)} className="w-full px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:opacity-60">
-                  {[person.code, person.name, person.designation].filter(Boolean).join(' · ')}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : found.error ? null : (
-          <p className="text-sm text-muted-foreground">Nobody found.</p>
-        )}
-      </div>
-    </FormDialog>
   );
 }
 
@@ -266,7 +210,7 @@ function Detail({ data, reload }: { data: ErrorDetail; reload: () => void }) {
           </form>
         ) : null}
       </section>
-      {assigning ? <AssignDialog open onOpenChange={setAssigning} busy={busy} onPick={(person) => void save({ assignee: person.id }, `Assigned to ${person.name}`)} /> : null}
+      {assigning ? <PersonDialog title="Assign the error" open onOpenChange={setAssigning} busy={busy} onPick={(person) => void save({ assignee: person.id }, `Assigned to ${person.name}`)} /> : null}
     </>
   );
 }
