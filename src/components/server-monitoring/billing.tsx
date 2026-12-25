@@ -20,7 +20,7 @@ import { Figure, FigureStrip, type FigureTone } from './figures';
 import { PlainScreen } from './plain';
 import { Notice } from './screen';
 
-export const money = (value: number | null | undefined, currency: string): string => (value === null || value === undefined ? NO_DATA : `${count(value, Math.abs(value) < 1000 ? 2 : 0)} ${currency}`);
+export const money = (value: number | null | undefined, currency: string): string => (value === null || value === undefined ? NO_DATA : `${count(value, Math.abs(value) < 100 ? 2 : 0)} ${currency}`);
 /** A range for charts that show whole days. */
 export const daysRange = (days: ReadonlyArray<{ t: number }>, now: number): TimeRange => {
   const from = days[0]?.t ?? now - DAY_MS;

@@ -41,7 +41,7 @@ function List({ data }: { data: AlertsView }) {
     { header: 'Alert', mobile: 'title', cell: (row) => <CellLink href={href(row.id)} className={LINK}>{ALERT_KINDS[row.type].label}</CellLink> },
     { header: 'Severity', mobile: 'aside', cell: (row) => <StatusBadge tone={ALERT_TONE[row.severity]}>{ALERT_SEVERITIES[row.severity]}</StatusBadge> },
     { header: 'About', cell: (row) => <span className="break-all">{row.target}</span> },
-    { header: 'Now', align: 'right', cell: (row) => <Nowrap>{figureText(row.type, row.value) || 'Not a figure'}</Nowrap> },
+    { header: 'Now', align: 'right', cell: (row) => <Nowrap>{figureText(row.type, row.value) || 'No figure'}</Nowrap> },
     { header: 'Status', cell: (row) => <StatusBadge tone={STATUS_TONE[row.status]}>{ALERT_STATUSES[row.status]}</StatusBadge> },
     { header: 'Opened', cell: (row) => <Nowrap>{moment(row.openedAt)}</Nowrap> },
     { header: 'Lasts', align: 'right', cell: (row) => <Nowrap>{lasted(row, data.now)}</Nowrap> },

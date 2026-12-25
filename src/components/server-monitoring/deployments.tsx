@@ -86,7 +86,7 @@ function Detail({ opened }: { opened: NonNullable<DeploymentsView['opened']> }) 
         <OpenIncident title={`After deployment ${row.id}`} link={{ kind: 'deployments', value: row.id }} startedAt={row.at} />
       </div>
       {!comparison ? (
-        <EmptyState title="There is nothing to compare yet">{row.revision ? 'A whole hour of figures is needed on either side, without another deployment in it.' : 'It never went live.'}</EmptyState>
+        <EmptyState title="There is nothing to compare yet">{row.status === 'failed' || !row.revision ? 'It never went live.' : 'A whole hour of figures is needed on either side, without another deployment in it.'}</EmptyState>
       ) : (
         <>
           {comparison.slips.length ? <Notice tone="amber">Clearly higher after it: {comparison.slips.map((slip) => slip.what).join(', ')}. Other things happened at the same time, so this does not show that the deployment is the cause.</Notice> : comparison.before.requests < 200 || comparison.after.requests < 200 ? <Notice tone="blue">Fewer than 200 requests on one side: too few to judge by.</Notice> : null}
@@ -126,6 +126,7 @@ export default function DeploymentsScreen() {
       key={id || 'list'}
       section="deployments"
       extra={`${id ? `deployment=${encodeURIComponent(id)}` : ''}${reveal ? '&reveal=1' : ''}`}
+      pickPeriod={false}
       title={id || 'Deployments'}
       icon={Rocket}
       crumbs={id ? [{ label: 'Deployments', href: view.without('deployment') }] : [{ label: 'Deployments' }]}

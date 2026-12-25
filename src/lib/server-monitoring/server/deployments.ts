@@ -64,7 +64,7 @@ export interface Comparison {
 }
 /** The same length of time on either side: a day, or as long as it is since, or until the next one. Whole hours only, without the hour of the change. */
 export async function compareAround(f: Frame, list: readonly Deployment[], id: string): Promise<Comparison | null> {
-  const live = list.filter((item) => item.revision && item.at !== null).sort((a, b) => a.at! - b.at!);
+  const live = list.filter((item) => item.revision && item.status !== 'failed' && item.at !== null).sort((a, b) => a.at! - b.at!);
   const i = live.findIndex((item) => item.id === id);
   if (i < 0) return null;
   const [start, end] = [floorHour(live[i].at!), floorHour(live[i].at!) + HOUR_MS];

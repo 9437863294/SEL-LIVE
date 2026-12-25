@@ -9,6 +9,7 @@ import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { NO_DATA, count, dayName, percent, period, span } from '@/lib/server-monitoring/format';
 import type { UptimeCheck, UptimeView } from '@/lib/server-monitoring/ops/views';
+import { DAY_MS } from '@/lib/server-monitoring/time';
 
 import { Block, Nowrap } from './app-parts';
 import { TrendChart } from './charts';
@@ -44,16 +45,17 @@ const OUTAGES: Array<ListColumn<OutageRow>> = [
 ];
 
 /** A square a day: how much of it the site could be reached. */
-function Calendar({ check }: { check: UptimeCheck }) {
-  const look = (passed: number | null) => (passed === null ? 'border border-dashed border-border bg-transparent' : passed >= 0.999 ? 'bg-emerald-500' : passed >= 0.99 ? 'bg-amber-500' : 'bg-rose-500');
+function Calendar({ check, target }: { check: UptimeCheck; target: number }) {
+  const out = (day: number) => check.outages.some((outage) => outage.from < day + DAY_MS && outage.to > day);
+  const look = ({ t, passed }: UptimeCheck['days'][number]) => (passed === null ? { colour: 'border border-dashed border-border bg-transparent', word: '' } : out(t) ? { colour: 'bg-rose-500', word: ', with an outage' } : passed * 100 >= target ? { colour: 'bg-emerald-500', word: ', as promised' } : { colour: 'bg-amber-500', word: ', less than promised' });
   return (
     <div className="rounded-xl border bg-card p-4">
       <p className="mb-2 break-all text-sm font-medium text-foreground">{check.name}</p>
       <ul className="flex flex-wrap gap-1">
         {check.days.map((day) => {
-          const text = `${dayName(day.t)}: ${percent(day.passed, 2)}`;
+          const text = `${dayName(day.t)}: ${percent(day.passed, 2)}${look(day).word}`;
           return (
-            <li key={day.t} title={text} className={`h-6 w-6 rounded-sm ${look(day.passed)}`}>
+            <li key={day.t} title={text} className={`h-6 w-6 rounded-sm ${look(day).colour}`}>
               <span className="sr-only">{text}</span>
             </li>
           );
@@ -81,10 +83,10 @@ function Content({ data }: { data: UptimeView }) {
         <DataList rows={checks.map((check) => ({ ...check, target }))} columns={CHECKS} dense />
       </Block>
       <TrendChart<UptimeView['rows'][number]> title="Availability" info="The share of checks that passed in each stretch." range={meta.range} rows={data.rows} max={1} format={(value) => percent(value, 2)} series={checks.slice(0, 4).map((check, i) => ({ label: check.name, colour: COLOURS[i], value: (row) => row.values[check.id] ?? null }))} />
-      <Block title="Day by day" info="Green: 99.9% of the day or more. Amber: 99% or more. Red: less. Dashed: not measured.">
+      <Block title="Day by day" info="Green: as much as promised, or more. Amber: less. Red: a day with an outage. Dashed: not measured.">
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {checks.map((check) => (
-            <Calendar key={check.id} check={check} />
+            <Calendar key={check.id} check={check} target={target} />
           ))}
         </div>
       </Block>

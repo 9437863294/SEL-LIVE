@@ -22,7 +22,7 @@ import { Figure, FigureStrip } from './figures';
 import { MonitoringScreen, Notice } from './screen';
 
 const ENOUGH: Record<NonNullable<Outcome['enough']>, { label: string; tone: StatusTone }> = { yes: { label: 'Enough', tone: 'success' }, maybe: { label: 'Perhaps not', tone: 'warning' }, no: { label: 'Not enough', tone: 'danger' } };
-const FITS = (fit: number) => (fit >= 0.7 ? 'Steady' : fit >= 0.3 ? 'Loose' : 'None to rely on');
+const FITS = (fit: number) => (fit >= 0.7 ? 'Steady' : fit >= 0.3 ? 'Loose' : 'None that is clear');
 
 function Simulator({ data }: { data: CapacityView }) {
   const [plan, setPlan] = useState<Plan>(data.plan);
@@ -52,7 +52,7 @@ function Simulator({ data }: { data: CapacityView }) {
           <Figure label="Instances needed" value={span(outcome.instances, count)} detail={`Now ${count(load.instances)} at the peak`} info="Low: work grows with the requests. High: the waiting that comes with it is added." />
           <Figure label="Most instances set" value={outcome.enough ? <StatusBadge tone={ENOUGH[outcome.enough].tone}>{ENOUGH[outcome.enough].label}</StatusBadge> : NO_DATA} />
           <Figure label="Runs out first" value={outcome.limitedBy === 'cpu' ? 'CPU' : outcome.limitedBy ? 'Requests at once' : NO_DATA} info="More requests at once in one instance do not help when its CPU runs out first." />
-          <Figure label="Cloud Run a month" value={span(outcome.cost, (value) => money(value, currency))} detail={load.cost === null ? undefined : `Now ${money(load.cost, currency)}`} info="Only the cost of Cloud Run, from the billing export." />
+          <Figure label="Cloud Run a month" value={outcome.cost ? `${span(outcome.cost, (value) => count(value))} ${currency}` : NO_DATA} detail={load.cost === null ? undefined : `Now ${money(load.cost, currency)}`} info="Only the cost of Cloud Run, from the billing export." />
         </FigureStrip>
       ) : (
         <p className="text-xs font-medium text-red-700" role="alert">Enter 0 to 10,000 per cent, and at least 1 for the others.</p>

@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, HelpCircle, Maximize, OctagonAlert, X, type LucideIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -69,7 +70,9 @@ export default function WallScreen() {
   const troubled = data?.health.signals.filter((item) => item.state === 'warning' || item.state === 'critical').map((item) => item.label) ?? [];
   const recent = data?.recent ?? null;
   const extra = more.error ? null : more.data;
-  return (
+  // Out of the page, whose frame would hold a full-screen layer inside itself.
+  if (typeof document === 'undefined') return null;
+  return createPortal(
     <div ref={frame} className="fixed inset-0 z-50 flex flex-col gap-4 overflow-y-auto bg-background p-3 text-foreground sm:p-5">
       <header className={cn('flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 rounded-lg px-4 py-3', band)} role="status">
         <Icon className="h-10 w-10 shrink-0" aria-hidden="true" />
@@ -114,6 +117,7 @@ export default function WallScreen() {
           </div>
         </>
       ) : null}
-    </div>
+    </div>,
+    document.body,
   );
 }

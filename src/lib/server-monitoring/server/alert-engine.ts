@@ -138,7 +138,7 @@ async function watchCopies(project: string, settings: MonitoringSettings, now: n
   const month = months.find((item) => item.month === today.slice(0, 7));
   if (budget > 0 && months.length) {
     const spent = month ? totalOf(month.days) : 0;
-    for (const mark of marks) out.push({ type: 'budget', target: `${mark}% of the budget`, value: spent >= (budget * mark) / 100 ? 1 : 0, detail: `${spent.toFixed(2)} ${months[0].currency} of ${budget.toLocaleString('en-IN')} this month so far.` });
+    for (const mark of marks) out.push({ type: 'budget', target: `${mark}% of the budget`, value: spent >= (budget * mark) / 100 ? 1 : 0, detail: `${Math.round(spent).toLocaleString('en-IN')} ${months[0].currency} of ${budget.toLocaleString('en-IN')} this month so far.` });
   }
   out.push({ type: 'security', target: 'Security & Audit', value: open.docs.length ? 1 : 0, detail: open.docs.length ? `${open.docs.length === 20 ? '20 or more' : open.docs.length} to be reviewed.` : '' });
   return out;

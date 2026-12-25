@@ -16,7 +16,7 @@ import { ahead, trendOf, type DayValue } from '../ops/series';
 import { objectiveOf, outagesOf, type UptimeSlot } from '../ops/uptime';
 import type { CapacityLine, CapacityView, CollectionRow, CostView, DatabaseView, DeploymentRow, DeploymentsView, InsightsView, JobRow, JobState, JobView, JobsView, OverviewView, SecurityView, UptimeCheck, UptimeView } from '../ops/views';
 import { atCeiling, quietWindow, recurringPeaks, spikes, weekProfile } from '../peaks';
-import { hoursName } from '../format';
+import { fullDay, hoursName } from '../format';
 import { DAY_MS, HOUR_MS, MINUTE_MS, SLOT_MS, dayKeyOf, dayStartMs, floorDay, floorHour } from '../time';
 import type { Meta } from '../types';
 import { readRequestKey } from './app-collector';
@@ -246,7 +246,9 @@ export const billing = (now: number): Promise<CostView> =>
     const traffic = recent.length ? await load(f, first, floorDay(now), 'day') : null;
     const requests = new Map((traffic?.rows ?? []).map((row) => [dayKeyOf(row.t), row.requests]));
     const values = dayValues(days, dayStartMs);
-    const before = new Map(byName(last?.days ?? [], 'services').map((item) => [item.name, item.value]));
+    // As far as this month has come, or every service would seem to have become cheaper.
+    const sameDays = (last?.days ?? []).filter((day) => day.day.slice(8) <= today.slice(8));
+    const before = new Map(byName(sameDays, 'services').map((item) => [item.name, item.value]));
     // Cost and requests of the same whole days, or the sum would say nothing.
     const paired = recent.filter((day) => day.day < dayKeyOf(now - DAY_MS) && (requests.get(day.day) ?? 0) > 0).slice(-30);
     const thousand = paired.reduce((sum, day) => sum + requests.get(day.day)!, 0) / 1000;
@@ -262,7 +264,7 @@ export const billing = (now: number): Promise<CostView> =>
       month,
       thisMonth: spent,
       lastMonth: last ? totalOf(last.days) : null,
-      lastMonthSoFar: last ? totalOf(last.days.filter((day) => day.day.slice(8) <= today.slice(8))) : null,
+      lastMonthSoFar: last ? totalOf(sameDays) : null,
       today: current?.days.find((day) => day.day === today) ? netOf(current.days.find((day) => day.day === today)!) : null,
       estimate: monthEnd(month, days, today),
       credits: current ? current.days.reduce((sum, day) => sum + day.credits, 0) : null,
@@ -337,7 +339,7 @@ export const insights = (query: URLSearchParams, now: number, mayCost: boolean):
     const [is, was] = [each(current.point), each(before)];
     const routes = Object.entries(own.total.requests).map(([key, tally]) => ({ ...readRequestKey(key), tally })).filter(({ kind, route }) => WAITED.has(kind) && route.startsWith('/'));
     const { slowMs } = f.settings.telemetry;
-    const recentDeployments = around.list.filter((item) => item.revision && item.at !== null && item.at >= f.range.from).slice(0, 5);
+    const recentDeployments = around.list.filter((item) => item.revision && item.status !== 'failed' && item.at !== null && item.at >= f.range.from).slice(0, 5);
     const compared = await Promise.all(recentDeployments.map(async (item) => ({ version: item.id, found: await compareAround(around.f, around.list, item.id) })));
     const quiet = quietWindow(weekProfile(long.hours));
     const whole = months.flatMap((item) => item.days).filter((day) => dayStartMs(day.day) < floorDay(now) - DAY_MS);
@@ -350,7 +352,7 @@ export const insights = (query: URLSearchParams, now: number, mayCost: boolean):
     ].filter(Boolean);
     const facts: Facts = {
       service: f.service?.name ?? 'No service',
-      period: `${dayKeyOf(f.range.from)} to ${dayKeyOf(f.range.to - 1)}`,
+      period: `${fullDay(f.range.from)} to ${fullDay(f.range.to - 1)}`,
       days: current.rows.filter((row) => row.minutes >= 20 * 60).length,
       slotsAtLimit: ceiling && ceiling.minutes / 5,
       slots: ceiling ? ceiling.measured / 5 : 0,

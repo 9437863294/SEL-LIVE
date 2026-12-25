@@ -28,6 +28,8 @@ const State = ({ state }: { state: JobState }) => (
     {JOB_STATES[state]}
   </StatusBadge>
 );
+/** Cloud Scheduler says it ran, and the log of this service has none of it: not a count of zero. */
+const unseen = (row: JobRow) => row.runs === 0 && row.missed === null && (row.state === 'fine' || row.state === 'failing');
 const Guard = ({ of }: { of: Protection | null }) => (of ? <StatusBadge tone={GUARD[of].tone}>{GUARD[of].label}</StatusBadge> : <>Not known</>);
 
 const ROUTES: Array<ListColumn<{ id: string; path: string; protection: Protection }>> = [
@@ -47,8 +49,8 @@ function List({ data }: { data: JobsView }) {
     { header: 'Schedule', cell: (row) => <Nowrap>{row.schedule}</Nowrap> },
     { header: 'Last run', cell: (row) => <Nowrap>{moment(row.last)}</Nowrap> },
     { header: 'Next run', cell: (row) => <Nowrap>{moment(row.next)}</Nowrap> },
-    { header: 'Runs', align: 'right', cell: (row) => count(row.runs) },
-    { header: 'Failed', align: 'right', cell: (row) => count(row.failed) },
+    { header: 'Runs', align: 'right', cell: (row) => count(unseen(row) ? null : row.runs) },
+    { header: 'Failed', align: 'right', cell: (row) => count(unseen(row) ? null : row.failed) },
     { header: 'Missed', align: 'right', cell: (row) => <Nowrap>{count(row.missed)}</Nowrap> },
     { header: 'Average', align: 'right', cell: (row) => <Nowrap>{duration(row.avg)}</Nowrap> },
     { header: 'Longest', align: 'right', className: 'hidden 2xl:table-cell', mobile: 'omit', cell: (row) => <Nowrap>{duration(row.max)}</Nowrap> },
@@ -90,8 +92,8 @@ function Detail({ data }: { data: JobView }) {
     <>
       <FigureStrip label="The job in the period" columns={8}>
         <Figure label="Status" value={<State state={job.state} />} detail={job.error ?? undefined} />
-        <Figure label="Runs" value={count(job.runs)} detail={job.extra ? `${count(job.extra)} more than scheduled` : undefined} info="More than scheduled are repeats after a failure, or runs started by hand." />
-        <Figure label="Failed" value={count(job.failed)} />
+        <Figure label="Runs" value={count(unseen(job) ? null : job.runs)} detail={job.extra ? `${count(job.extra)} more than scheduled` : undefined} info="More than scheduled are repeats after a failure, or runs started by hand." />
+        <Figure label="Failed" value={count(unseen(job) ? null : job.failed)} />
         <Figure label="Missed" value={count(job.missed)} />
         <Figure label="Average" value={duration(job.avg)} detail={`P95 ${duration(job.p95)}`} />
         <Figure label="Longest" value={duration(job.max)} />

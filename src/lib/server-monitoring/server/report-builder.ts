@@ -32,11 +32,14 @@ interface Ask {
   technical: boolean;
 }
 const section = (part: Part, title: string, more: Partial<ReportSection> = {}): ReportSection => ({ part, title, text: [], figures: [], tables: [], charts: [], ...more });
-const against = (now: number | null, before: number | null) => (change(now, before) === null ? undefined : `${versus(change(now, before))} against the period before`);
+const against = (now: number | null, before: number | null) => {
+  const text = versus(change(now, before));
+  return change(now, before) === null ? undefined : text === '0%' ? 'about the same as in the period before' : `${text} against the period before`;
+};
 const figure = (label: string, value: string, note?: string) => ({ label, value, ...(note ? { note } : {}) });
 const left = (label: string) => ({ label });
 const right = (label: string) => ({ label, right: true });
-const money = (value: number | null, currency: string) => (value === null ? 'No data' : `${value.toLocaleString('en-IN', { maximumFractionDigits: 2 })} ${currency}`);
+const money = (value: number | null, currency: string) => (value === null ? 'No data' : `${value.toLocaleString('en-IN', { maximumFractionDigits: Math.abs(value) < 100 ? 2 : 0 })} ${currency}`);
 const labelOf = (t: number, grain: string) => (grain === 'day' ? dayName(t) : moment(t));
 
 const routeTable = (title: string, rows: readonly RouteRow[], technical: boolean) => ({

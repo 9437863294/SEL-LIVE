@@ -15,7 +15,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { count, moment, period, span } from '@/lib/server-monitoring/format';
-import { ALERT_KINDS, ALERT_SEVERITIES, ALERT_TYPES, kindOf, type AlertRule, type AlertSeverity, type AlertType } from '@/lib/server-monitoring/ops/alerts';
+import { ALERT_KINDS, ALERT_SEVERITIES, ALERT_TYPES, figureText, kindOf, type AlertRule, type AlertSeverity, type AlertType } from '@/lib/server-monitoring/ops/alerts';
 import { DEFAULT_OPS, opsProblem, type OpsSettings } from '@/lib/server-monitoring/ops/settings';
 import type { AlertSetup } from '@/lib/server-monitoring/ops/views';
 import { parseIst, toIstInput } from '@/lib/server-monitoring/time';
@@ -30,7 +30,7 @@ import { Notice } from './screen';
 
 type Alerts = OpsSettings['alerts'];
 const KINDS_OF_HOOK = { teams: 'Microsoft Teams', slack: 'Slack', custom: 'Another service' } as const;
-const limitText = (type: AlertType, rule: Pick<AlertRule, 'threshold'>) => (kindOf(type).limits ? `${rule.threshold.toLocaleString('en-IN')} ${kindOf(type).unit}` : 'When it happens');
+const limitText = (type: AlertType, rule: Pick<AlertRule, 'threshold'>) => (kindOf(type).limits ? figureText(type, rule.threshold) : 'When it happens');
 const Flag = ({ checked, onChange, disabled, children }: { checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; children: string }) => (
   <label className="flex items-center gap-2 text-sm">
     <Checkbox checked={checked} disabled={disabled} onCheckedChange={(on) => onChange(on === true)} />

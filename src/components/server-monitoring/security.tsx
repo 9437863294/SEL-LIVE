@@ -44,7 +44,7 @@ function ReviewDialog({ event, onClose, onSaved }: { event: SecurityEvent; onClo
   return (
     <FormDialog open onOpenChange={(open) => !open && onClose()} title={event.action} submitting={busy} submitDisabled={review === event.review && note === event.note} onSubmit={(submitted) => { submitted.preventDefault(); void save(); }}>
       <div className="flex flex-col gap-4">
-        <FactGrid facts={[['What', SECURITY_KINDS[event.kind]], ['When', moment(event.at)], ['Where', event.source], ['Service', event.service || 'Not known'], ['On', <Address key="on">{event.resource || 'Not known'}</Address>], ...(event.actor ? [['Who', <Address key="who">{event.actor}</Address>] as [string, React.ReactNode]] : []), ...(event.reviewedBy ? [['Looked into by', event.reviewedBy] as [string, string], ['Looked into on', moment(event.reviewedAt)] as [string, string]] : [])]} />
+        <FactGrid facts={[['What', SECURITY_KINDS[event.kind]], ['When', moment(event.at)], ['Where', event.source], ['Service', event.service || 'Not known'], ['On', <Address key="on">{event.resource || 'Not known'}</Address>], ...(event.source === 'Google Cloud' ? [['Name in Google Cloud', <Address key="name">{event.action}</Address>] as [string, React.ReactNode]] : []), ...(event.actor ? [['Who', <Address key="who">{event.actor}</Address>] as [string, React.ReactNode]] : []), ...(event.reviewedBy ? [['Looked into by', event.reviewedBy] as [string, string], ['Looked into on', moment(event.reviewedAt)] as [string, string]] : [])]} />
         <Field label="Status" id="sm-review">
           <Pick id="sm-review" label="Status" value={review} onChange={(value) => setReview(value as Review)} options={options(REVIEWS)} className="sm:w-full" />
         </Field>
@@ -71,13 +71,13 @@ function Content({ data, reload }: { data: SecurityView; reload: () => void }) {
   const waiting = data.rows.filter((row) => row.review === 'open' && row.severity !== 'info').length;
   const critical = data.rows.filter((row) => row.severity === 'critical').length;
   const columns: Array<ListColumn<SecurityEvent>> = [
-    { header: 'Event', mobile: 'title', cell: (row) => <button type="button" className={`text-left ${LINK}`} onClick={() => setOpened(row)}>{row.action}</button> },
+    { header: 'Event', mobile: 'title', cell: (row) => <button type="button" className={`text-left ${LINK}`} title={row.action} onClick={() => setOpened(row)}>{row.source === 'Google Cloud' ? row.action.split('.').at(-1) : row.action}</button> },
     { header: 'Severity', mobile: 'aside', cell: (row) => <StatusBadge tone={SEVERITY[row.severity].tone}>{SEVERITY[row.severity].label}</StatusBadge> },
     { header: 'Kind', cell: (row) => SECURITY_KINDS[row.kind] },
     { header: 'When', cell: (row) => <Nowrap>{moment(row.at)}</Nowrap> },
     { header: 'Source', cell: (row) => <Nowrap>{row.source}</Nowrap> },
     { header: 'Service', className: 'hidden 2xl:table-cell', cell: (row) => row.service || 'Not known' },
-    { header: 'On', cell: (row) => <Address>{row.resource || 'Not known'}</Address> },
+    { header: 'On', cell: (row) => <span className="line-clamp-2 min-w-[11rem] whitespace-normal break-words" title={row.resource}>{row.resource.split('/').slice(-2).join('/') || 'Not known'}</span> },
     ...(data.sensitive ? [{ header: 'Who', cell: (row: SecurityEvent) => <Address>{row.actor || 'Not known'}</Address> }] : []),
     { header: 'Status', cell: (row) => <StatusBadge tone={REVIEW[row.review]}>{REVIEWS[row.review]}</StatusBadge> },
   ];

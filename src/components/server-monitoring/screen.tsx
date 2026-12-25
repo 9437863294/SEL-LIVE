@@ -66,22 +66,24 @@ function CustomRange({ view }: { view: ViewState }) {
 /** A custom range starts as the period on screen, so the dates shown are always those of the figures. */
 const startOfCustom = (meta: Meta | null) => ({ from: toIstInput(meta?.range.from ?? Date.now() - 24 * 3_600_000), to: toIstInput(meta?.range.to ?? Date.now()) });
 
-export function PeriodControls({ view, meta, loading, reload, pickService, refreshes = true, more }: { view: ViewState; meta: Meta | null; loading: boolean; reload: () => void; pickService: boolean; /** Off where nothing is asked again by itself. */ refreshes?: boolean; more?: ReactNode }) {
+export function PeriodControls({ view, meta, loading, reload, pickPeriod = true, pickService, refreshes = true, more }: { view: ViewState; meta: Meta | null; loading: boolean; reload: () => void; /** Off where the screen shows everything there is. */ pickPeriod?: boolean; pickService: boolean; /** Off where nothing is asked again by itself. */ refreshes?: boolean; more?: ReactNode }) {
   const services = meta?.services ?? [];
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
-      <Select value={view.range} onValueChange={(value) => view.change({ range: value as RangePreset, ...(value === 'custom' ? startOfCustom(meta) : { from: null, to: null }) })}>
-        <SelectTrigger aria-label="Period" className="h-9 min-w-0 text-left max-sm:flex-1 sm:w-[10.5rem]">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent className="max-h-[27rem]">
-          {RANGE_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      {pickPeriod ? (
+        <Select value={view.range} onValueChange={(value) => view.change({ range: value as RangePreset, ...(value === 'custom' ? startOfCustom(meta) : { from: null, to: null }) })}>
+          <SelectTrigger aria-label="Period" className="h-9 min-w-0 text-left max-sm:flex-1 sm:w-[10.5rem]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="max-h-[27rem]">
+            {RANGE_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
       {pickService && services.length > 1 ? (
         <Select value={view.service || meta?.service || undefined} onValueChange={(value) => view.change({ service: value })}>
           <SelectTrigger aria-label="Service" className="h-9 min-w-0 text-left max-sm:flex-1 sm:w-[14rem]">
@@ -108,7 +110,7 @@ export function PeriodControls({ view, meta, loading, reload, pickService, refre
       <Button type="button" variant="outline" size="sm" className="h-9 w-9 px-0" aria-label="Refresh now" title="Refresh now" onClick={reload} disabled={loading}>
         <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} aria-hidden="true" />
       </Button>
-      {view.range === 'custom' ? <CustomRange key={`${view.from}|${view.to}`} view={view} /> : null}
+      {pickPeriod && view.range === 'custom' ? <CustomRange key={`${view.from}|${view.to}`} view={view} /> : null}
     </div>
   );
 }
@@ -210,6 +212,7 @@ interface ScreenProps<T> {
   backFallback?: string;
   /** Extra parameters of the request. */
   extra?: string;
+  pickPeriod?: boolean;
   /** Off where the screen is not about one service. */
   pickService?: boolean;
   /** More controls beside the period. */
@@ -219,7 +222,7 @@ interface ScreenProps<T> {
   children: (data: T) => ReactNode;
 }
 
-function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, backFallback, extra, pickService = true, actions, still = false, children }: ScreenProps<T>) {
+function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, backFallback, extra, pickPeriod = true, pickService = true, actions, still = false, children }: ScreenProps<T>) {
   const view = useViewState();
   const [every, setEvery] = useState(60);
   const { data, error, loading, reload } = useMonitoring<T>(`${section}?${view.query}${extra ? `&${extra}` : ''}`, view.auto && !still ? every : null);
@@ -231,7 +234,7 @@ function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, ba
   const nothing = data !== null && (data.meta.live.state === 'off' || data.meta.live.state === 'error') && data.meta.dataFrom === null;
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <MonitoringHeader title={title} icon={icon} crumbs={crumbs} backFallback={backFallback} actions={<PeriodControls view={view} meta={data?.meta ?? meta} loading={loading} reload={reload} pickService={pickService} more={actions} />} />
+      <MonitoringHeader title={title} icon={icon} crumbs={crumbs} backFallback={backFallback} actions={<PeriodControls view={view} meta={data?.meta ?? meta} loading={loading} reload={reload} pickPeriod={pickPeriod} pickService={pickService} more={actions} />} />
       {error ? <ErrorNotice message={error} onRetry={reload} /> : null}
       {!data ? (
         error ? null : <Waiting />
