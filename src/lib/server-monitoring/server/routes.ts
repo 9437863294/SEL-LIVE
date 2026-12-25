@@ -280,6 +280,14 @@ export const MONITORING_ROUTES: Record<string, Route> = {
   'PUT alert-setup': { right: 'alertsManage', work: saveAlertSetup },
   'GET incidents': { right: 'incidents', work: ({ now }) => listIncidents(now) },
   'GET incident': { right: 'incidents', work: async ({ query, now }) => ({ incident: found(await incidentDetail(query.get('incident') ?? ''), 'This incident does not exist.'), now }) },
+  'GET incident-export': {
+    right: 'incidents',
+    work: async (call) => {
+      const incident = found(await incidentDetail(call.query.get('incident') ?? ''), 'This incident does not exist.');
+      await tracked(call, 'Export Incident', { incidentId: incident.id, title: incident.title, format: 'Print' }, 'export', `INC-${incident.number}`);
+      return { incident, now: call.now };
+    },
+  },
   'PUT incident': { right: 'incidentsManage', work: saveIncident },
   'GET insights': { right: 'insights', work: ({ query, now, rights }) => insights(query, now, rights.billing) },
   'GET capacity': { right: 'capacity', work: ({ query, now, rights }) => capacity(query, now, rights.billing) },

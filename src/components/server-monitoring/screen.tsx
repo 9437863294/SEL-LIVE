@@ -66,7 +66,7 @@ function CustomRange({ view }: { view: ViewState }) {
 /** A custom range starts as the period on screen, so the dates shown are always those of the figures. */
 const startOfCustom = (meta: Meta | null) => ({ from: toIstInput(meta?.range.from ?? Date.now() - 24 * 3_600_000), to: toIstInput(meta?.range.to ?? Date.now()) });
 
-function Controls({ view, meta, loading, reload, pickService, more }: { view: ViewState; meta: Meta | null; loading: boolean; reload: () => void; pickService: boolean; more?: ReactNode }) {
+export function PeriodControls({ view, meta, loading, reload, pickService, refreshes = true, more }: { view: ViewState; meta: Meta | null; loading: boolean; reload: () => void; pickService: boolean; /** Off where nothing is asked again by itself. */ refreshes?: boolean; more?: ReactNode }) {
   const services = meta?.services ?? [];
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
@@ -99,10 +99,12 @@ function Controls({ view, meta, loading, reload, pickService, more }: { view: Vi
         </Select>
       ) : null}
       {more}
-      <Button type="button" variant={view.auto ? 'default' : 'outline'} size="sm" className="h-9 max-sm:w-9 max-sm:px-0" aria-pressed={view.auto} aria-label="Auto refresh" title={meta ? `Auto refresh, every ${meta.refreshSeconds} seconds` : 'Auto refresh'} onClick={() => view.change({ auto: view.auto ? null : '1' })}>
-        <TimerReset className="h-4 w-4 sm:mr-1.5" aria-hidden="true" />
-        <span className="max-sm:sr-only">Auto</span>
-      </Button>
+      {refreshes ? (
+        <Button type="button" variant={view.auto ? 'default' : 'outline'} size="sm" className="h-9 max-sm:w-9 max-sm:px-0" aria-pressed={view.auto} aria-label="Auto refresh" title={meta ? `Auto refresh, every ${meta.refreshSeconds} seconds` : 'Auto refresh'} onClick={() => view.change({ auto: view.auto ? null : '1' })}>
+          <TimerReset className="h-4 w-4 sm:mr-1.5" aria-hidden="true" />
+          <span className="max-sm:sr-only">Auto</span>
+        </Button>
+      ) : null}
       <Button type="button" variant="outline" size="sm" className="h-9 w-9 px-0" aria-label="Refresh now" title="Refresh now" onClick={reload} disabled={loading}>
         <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} aria-hidden="true" />
       </Button>
@@ -229,7 +231,7 @@ function ScreenBody<T extends { meta: Meta }>({ section, title, icon, crumbs, ba
   const nothing = data !== null && (data.meta.live.state === 'off' || data.meta.live.state === 'error') && data.meta.dataFrom === null;
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <MonitoringHeader title={title} icon={icon} crumbs={crumbs} backFallback={backFallback} actions={<Controls view={view} meta={data?.meta ?? meta} loading={loading} reload={reload} pickService={pickService} more={actions} />} />
+      <MonitoringHeader title={title} icon={icon} crumbs={crumbs} backFallback={backFallback} actions={<PeriodControls view={view} meta={data?.meta ?? meta} loading={loading} reload={reload} pickService={pickService} more={actions} />} />
       {error ? <ErrorNotice message={error} onRetry={reload} /> : null}
       {!data ? (
         error ? null : <Waiting />

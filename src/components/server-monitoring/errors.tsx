@@ -24,6 +24,7 @@ import { Address, ERROR_TONE, LINK, ListView, Pick, SEVERITY_TONE, named, useErr
 import { around, monitoringPut, useMonitoringRights, useViewState } from './api';
 import { StackedChart } from './charts';
 import { Figure, FigureStrip } from './figures';
+import { OpenIncident } from './incident-link';
 import { PersonDialog } from './people';
 import { MonitoringScreen, Notice } from './screen';
 
@@ -155,6 +156,7 @@ function Detail({ data, reload }: { data: ErrorDetail; reload: () => void }) {
                 Remove assignment
               </Button>
             ) : null}
+            <OpenIncident title={`${group.type}: ${group.text}`} link={{ kind: 'errors', value: group.id }} startedAt={group.lastSeen} module={group.module} />
             {group.trace && rights.traces ? (
               <Button asChild size="sm" variant="outline">
                 <Link href={`${MONITORING_ROOT}/traces?trace=${group.trace}`}>Trace of the last one</Link>

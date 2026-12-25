@@ -80,7 +80,7 @@ function Content({ data }: { data: UptimeView }) {
       <Block title="Service level" info="What is promised is set in Settings › Cost and service levels. May be missed is the time the promise leaves; missed is the time already used of it, partly failed checks included.">
         <DataList rows={checks.map((check) => ({ ...check, target }))} columns={CHECKS} dense />
       </Block>
-      <TrendChart title="Availability" info="The share of checks that passed in each stretch." range={meta.range} rows={data.rows} max={1} format={(value) => percent(value, 2)} series={checks.slice(0, 4).map((check, i) => ({ label: check.name, colour: COLOURS[i], value: (row) => row.values[check.id] ?? null }))} />
+      <TrendChart<UptimeView['rows'][number]> title="Availability" info="The share of checks that passed in each stretch." range={meta.range} rows={data.rows} max={1} format={(value) => percent(value, 2)} series={checks.slice(0, 4).map((check, i) => ({ label: check.name, colour: COLOURS[i], value: (row) => row.values[check.id] ?? null }))} />
       <Block title="Day by day" info="Green: 99.9% of the day or more. Amber: 99% or more. Red: less. Dashed: not measured.">
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {checks.map((check) => (

@@ -31,7 +31,7 @@ const OPERATIONS: Array<ListColumn<Operation>> = [
   { header: 'Average', align: 'right', cell: (row) => <Nowrap>{duration(row.avg)}</Nowrap> },
   { header: 'P95', align: 'right', cell: (row) => <Nowrap>{duration(row.p95)}</Nowrap> },
   { header: 'Failed', align: 'right', cell: (row) => count(row.failed) },
-  { header: 'Refused by a rule of the data', align: 'right', cell: (row) => count(row.refused) },
+  { header: 'Declined', align: 'right', cell: (row) => count(row.refused) },
 ];
 type Spike = DatabaseView['spikes'][number] & { id: string };
 const SPIKES: Array<ListColumn<Spike>> = [
@@ -78,7 +78,7 @@ function Content({ data }: { data: DatabaseView }) {
           <EmptyState title="The tracker has not reported in this period">It counts from the first deployment that holds this screen.</EmptyState>
         )}
       </Block>
-      <Block title="Calls of the server" info="As the server sees them, the way there and back included.">
+      <Block title="Calls of the server" info="As the server sees them, the way there and back included. Declined: the database worked, and the answer was no, such as a document that exists already or does not.">
         <DataList rows={data.operations.map((row) => ({ ...row, id: row.name }))} columns={OPERATIONS} dense empty={<EmptyState title="No call was counted in this period" />} />
       </Block>
       {data.advice.length ? (

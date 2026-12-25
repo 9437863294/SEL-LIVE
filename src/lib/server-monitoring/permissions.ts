@@ -203,7 +203,7 @@ export function rightForPath(path: string): MonitoringRight | null {
     case 'security':
       return 'security';
     case 'alerts':
-      return 'alerts';
+      return rest.split('/')[2] === 'rules' ? 'alertsManage' : 'alerts';
     case 'incidents':
       return 'incidents';
     case 'insights':
@@ -211,7 +211,7 @@ export function rightForPath(path: string): MonitoringRight | null {
     case 'capacity':
       return 'capacity';
     case 'reports':
-      return 'reports';
+      return rest.split('/')[2] === 'print' ? 'reportsExport' : 'reports';
     case 'noc':
       return 'dashboard';
     case 'settings':

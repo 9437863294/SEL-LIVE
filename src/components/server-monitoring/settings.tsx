@@ -2,14 +2,13 @@
 
 /** Server Monitoring › Settings: the connection, the levels, and how collection is doing. */
 
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Loader2, PlugZap, Plus, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 
-import { EmptyState, ErrorNotice, SectionTitle } from '@/components/application-update-status/ui';
+import { EmptyState, ErrorNotice } from '@/components/application-update-status/ui';
 import { DataList, type ListColumn } from '@/components/shared/data-list';
 import { StatusBadge, type StatusTone } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -21,7 +20,9 @@ import { WEEKDAYS } from '@/lib/server-monitoring/time';
 import type { CheckState, CollectionRun, ConnectionCheck, SettingsView } from '@/lib/server-monitoring/types';
 
 import { monitoringGet, monitoringPut, useMonitoring } from './api';
+import { NumberField, Section } from './form-parts';
 import { MonitoringHeader } from './screen';
+import { CostAndLevels, ScheduledReports, SetupGuide } from './settings-ops';
 
 const CHECK: Record<CheckState, { tone: StatusTone; label: string }> = { ok: { tone: 'success', label: 'Ready' }, warning: { tone: 'warning', label: 'Check' }, failed: { tone: 'danger', label: 'Not ready' } };
 const LEVELS: Record<ThresholdKey, { label: string; unit: string }> = {
@@ -32,19 +33,6 @@ const LEVELS: Record<ThresholdKey, { label: string; unit: string }> = {
   instances: { label: 'Instances running', unit: '% of the limit' },
 };
 const JOBS: Record<string, string> = { 'app-hourly': 'Application', 'hourly-summary': 'Hourly', 'daily-summary': 'Daily' };
-
-function Section({ title, info, actions, children }: { title: string; info?: ReactNode; actions?: ReactNode; children: ReactNode }) {
-  return (
-    <Card className="min-w-0">
-      <CardContent className="flex flex-col gap-3 p-4 sm:p-5">
-        <SectionTitle info={info} actions={actions}>
-          {title}
-        </SectionTitle>
-        {children}
-      </CardContent>
-    </Card>
-  );
-}
 
 function Connection() {
   const [state, setState] = useState<{ checks: ConnectionCheck[] | null; error: string | null; busy: boolean }>({ checks: null, error: null, busy: false });
@@ -88,17 +76,6 @@ function Connection() {
         <p className="text-sm text-muted-foreground">Not checked since this page was opened.</p>
       )}
     </Section>
-  );
-}
-
-function NumberField({ id, label, value, onChange, disabled, step }: { id: string; label: string; value: number; onChange: (value: number) => void; disabled: boolean; step?: string }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
-        {label}
-      </label>
-      <Input id={id} type="number" inputMode="decimal" step={step ?? 'any'} className="h-9" value={Number.isFinite(value) ? value : ''} disabled={disabled} onChange={(event) => onChange(event.target.value === '' ? Number.NaN : Number(event.target.value))} />
-    </div>
   );
 }
 
@@ -288,6 +265,9 @@ function Form({ view, onSaved }: { view: SettingsView; onSaved: (view: SettingsV
         </div>
       </Section>
 
+      <CostAndLevels ops={draft.ops} locked={locked} onChange={(ops) => set('ops', ops)} />
+      <ScheduledReports ops={draft.ops} locked={locked} canManage={view.canManage} onChange={(ops) => set('ops', ops)} />
+
       {view.canManage ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => void save()} disabled={!dirty || problem !== null || saving}>
@@ -318,6 +298,7 @@ export default function SettingsScreen() {
     <div className="flex min-w-0 flex-col gap-4">
       <MonitoringHeader title="Settings" icon={SlidersHorizontal} crumbs={[{ label: 'Settings' }]} />
       {loaded.error ? <ErrorNotice message={loaded.error} onRetry={loaded.reload} /> : null}
+      <SetupGuide />
       <Connection />
       {view ? (
         <>

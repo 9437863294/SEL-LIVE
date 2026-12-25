@@ -126,7 +126,8 @@ function jobRows(total: Parts, schedules: Schedules | null, from: number, to: nu
       avg: tally ? average(tally.time) : null,
       p95: tally ? quantile(tally.time, 0.95) : null,
       max: tally?.time.n ? tally.time.max : null,
-      missed: due && job?.enabled ? Math.max(0, due.length - counted) : null,
+      // Cloud Scheduler says it ran, and the log has none of it: the calls go to another service, and were not missed.
+      missed: due && job?.enabled && !(counted === 0 && (job.lastAttempt ?? 0) >= from && due.length > 0) ? Math.max(0, due.length - counted) : null,
       extra: due && job?.enabled ? Math.max(0, counted - due.length) : null,
       overlaps: overlapsIn(runs),
       error: job?.code ? `Cloud Scheduler: code ${job.code}` : runs.at(-1) && runs.at(-1)!.status >= 400 ? `Answered with ${runs.at(-1)!.status}` : null,

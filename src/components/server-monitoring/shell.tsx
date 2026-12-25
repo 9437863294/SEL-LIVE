@@ -8,7 +8,7 @@
 
 import { useMemo, type ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
-import { Blocks, Bug, Gauge, LayoutDashboard, Network, Plug, Route, ScrollText, Server, SlidersHorizontal, Timer, Users, Waypoints } from 'lucide-react';
+import { Activity, BellRing, Blocks, Bug, CalendarClock, Database, FileText, Gauge, LayoutDashboard, Lightbulb, Network, Plug, Rocket, Route, ScrollText, Server, ShieldCheck, Siren, SlidersHorizontal, Timer, TrendingUp, Users, Wallet, Waypoints } from 'lucide-react';
 
 import { ModuleShell, type ModuleNavGroup, type ModuleNavTab } from '@/components/shared/module-shell';
 import { MONITORING_MODULE, MONITORING_ROOT, RIGHT_NAMES, rightForPath } from '@/lib/server-monitoring/permissions';
@@ -29,6 +29,8 @@ export default function ServerMonitoringShell({ children }: { children: ReactNod
           { id: 'infrastructure', href: `${MONITORING_ROOT}/infrastructure`, label: 'Infrastructure', icon: Server, tone: 'blue', visible: rights.infrastructure },
           { id: 'peak-load', href: `${MONITORING_ROOT}/peak-load`, label: 'Load & Peak Times', icon: Gauge, tone: 'orange', visible: rights.peakLoad },
           { id: 'network', href: `${MONITORING_ROOT}/network`, label: 'Network', icon: Network, tone: 'teal', visible: rights.network },
+          { id: 'database', href: `${MONITORING_ROOT}/database`, label: 'Database Usage', icon: Database, tone: 'violet', visible: rights.database },
+          { id: 'uptime', href: `${MONITORING_ROOT}/uptime`, label: 'Uptime & SLA', icon: Activity, tone: 'green', visible: rights.uptime },
         ],
       },
       {
@@ -51,15 +53,36 @@ export default function ServerMonitoringShell({ children }: { children: ReactNod
           { id: 'traces', href: `${MONITORING_ROOT}/traces`, label: 'Traces', icon: Waypoints, tone: 'violet', visible: rights.traces },
         ],
       },
+      {
+        id: 'operations',
+        label: 'Operations',
+        items: [
+          { id: 'alerts', href: `${MONITORING_ROOT}/alerts`, label: 'Alerts', icon: BellRing, tone: 'rose', visible: rights.alerts },
+          { id: 'incidents', href: `${MONITORING_ROOT}/incidents`, label: 'Incidents', icon: Siren, tone: 'orange', visible: rights.incidents },
+          { id: 'jobs', href: `${MONITORING_ROOT}/jobs`, label: 'Scheduled Jobs', icon: CalendarClock, tone: 'blue', visible: rights.jobs },
+          { id: 'deployments', href: `${MONITORING_ROOT}/deployments`, label: 'Deployments', icon: Rocket, tone: 'violet', visible: rights.deployments },
+          { id: 'security', href: `${MONITORING_ROOT}/security`, label: 'Security & Audit', icon: ShieldCheck, tone: 'teal', visible: rights.security },
+        ],
+      },
+      {
+        id: 'planning',
+        label: 'Cost & Planning',
+        items: [
+          { id: 'billing', href: `${MONITORING_ROOT}/billing`, label: 'Cloud Billing', icon: Wallet, tone: 'green', visible: rights.billing },
+          { id: 'insights', href: `${MONITORING_ROOT}/insights`, label: 'System Insights', icon: Lightbulb, tone: 'orange', visible: rights.insights },
+          { id: 'capacity', href: `${MONITORING_ROOT}/capacity`, label: 'Capacity Planning', icon: TrendingUp, tone: 'blue', visible: rights.capacity },
+          { id: 'reports', href: `${MONITORING_ROOT}/reports`, label: 'Reports', icon: FileText, tone: 'slate', visible: rights.reports },
+        ],
+      },
       { id: 'admin', label: 'Administration', items: [{ id: 'settings', href: `${MONITORING_ROOT}/settings`, label: 'Settings', icon: SlidersHorizontal, tone: 'slate', visible: rights.settingsView }] },
     ],
     [rights],
   );
   const mobileTabs: ModuleNavTab[] = [
     ...(rights.dashboard ? [{ href: MONITORING_ROOT, label: 'Home', icon: LayoutDashboard, match: (path: string) => path === MONITORING_ROOT }] : []),
+    ...(rights.alerts ? [{ href: `${MONITORING_ROOT}/alerts`, label: 'Alerts', icon: BellRing }] : []),
     ...(rights.infrastructure ? [{ href: `${MONITORING_ROOT}/infrastructure`, label: 'Servers', icon: Server }] : []),
     ...(rights.peakLoad ? [{ href: `${MONITORING_ROOT}/peak-load`, label: 'Load', icon: Gauge }] : []),
-    ...(rights.network ? [{ href: `${MONITORING_ROOT}/network`, label: 'Network', icon: Network }] : []),
     ...(rights.errors ? [{ href: `${MONITORING_ROOT}/errors`, label: 'Errors', icon: Bug }] : []),
   ];
 

@@ -24,6 +24,7 @@ import { Address, Identities, LINK, Pick, named } from './app-parts';
 import { monitoringGet, useMonitoring, useMonitoringRights, useViewState } from './api';
 import { Figure, FigureStrip } from './figures';
 import { LogList } from './log-list';
+import { OpenIncident } from './incident-link';
 import { MonitoringHeader, Notice, Waiting } from './screen';
 
 const ROOT = `${MONITORING_ROOT}/traces`;
@@ -241,14 +242,17 @@ function Detail({ trace }: { trace: string }) {
             <CardContent className="flex flex-col gap-4 p-4 sm:p-5">
               <SectionTitle
                 actions={
-                  data.link ? (
+                  <>
+                  <OpenIncident title={data.request ? `${data.request.method} ${data.request.route}` : 'A request'} link={{ kind: 'traces', value: data.trace }} startedAt={data.request?.at} module={data.request?.module ?? undefined} />
+                  {data.link ? (
                     <Button asChild size="sm" variant="outline">
                       <a href={data.link} target="_blank" rel="noopener noreferrer">
                         <ExternalLink className="mr-1.5 h-4 w-4" />
                         Google Cloud Trace
                       </a>
                     </Button>
-                  ) : null
+                  ) : null}
+                  </>
                 }
               >
                 Request

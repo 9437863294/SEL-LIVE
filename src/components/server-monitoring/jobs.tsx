@@ -49,7 +49,7 @@ function List({ data }: { data: JobsView }) {
     { header: 'Next run', cell: (row) => <Nowrap>{moment(row.next)}</Nowrap> },
     { header: 'Runs', align: 'right', cell: (row) => count(row.runs) },
     { header: 'Failed', align: 'right', cell: (row) => count(row.failed) },
-    { header: 'Missed', align: 'right', cell: (row) => count(row.missed) },
+    { header: 'Missed', align: 'right', cell: (row) => <Nowrap>{count(row.missed)}</Nowrap> },
     { header: 'Average', align: 'right', cell: (row) => <Nowrap>{duration(row.avg)}</Nowrap> },
     { header: 'Longest', align: 'right', className: 'hidden 2xl:table-cell', mobile: 'omit', cell: (row) => <Nowrap>{duration(row.max)}</Nowrap> },
     { header: 'Protection', className: 'hidden 2xl:table-cell', cell: (row) => <Guard of={row.protection} /> },

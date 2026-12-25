@@ -23,6 +23,7 @@ import { IST_OFFSET_MS, toIstInput } from '@/lib/server-monitoring/time';
 import { Identities, Pick, named } from './app-parts';
 import { monitoringGet, monitoringPut, useMonitoring, useMonitoringRights } from './api';
 import { LogList, severityName } from './log-list';
+import { csvLine, download } from './download';
 import { MonitoringHeader, Notice, Waiting } from './screen';
 
 const ROOT = `${MONITORING_ROOT}/logs`;
@@ -36,19 +37,8 @@ const MORE: Array<{ key: keyof LogSearch; label: string; placeholder: string }> 
   { key: 'request', label: 'Request ID', placeholder: 'insertId of the entry' },
 ];
 
-/** A spreadsheet runs a cell that begins like a formula; a quote in front keeps it text. */
-const cell = (value: unknown) => {
-  const text = value === null || value === undefined ? '' : String(value);
-  return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
-};
-function download(name: string, type: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = Object.assign(document.createElement('a'), { href: url, download: name });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
 const csvOf = (rows: readonly LogRow[]) =>
-  `\uFEFF${[['Time (India)', 'Severity', 'Kind', 'Entry', 'Service', 'Version', 'Method', 'Route', 'Module', 'Answer', 'Took (ms)', 'Trace ID'], ...rows.map((row) => [new Date(row.at + IST_OFFSET_MS).toISOString().slice(0, 23).replace('T', ' '), severityName(row.severity), row.kind, row.text, row.service, row.version, row.method, row.route, row.module, row.status, row.ms, row.trace])].map((line) => line.map(cell).join(',')).join('\r\n')}`;
+  `\uFEFF${[['Time (India)', 'Severity', 'Kind', 'Entry', 'Service', 'Version', 'Method', 'Route', 'Module', 'Answer', 'Took (ms)', 'Trace ID'], ...rows.map((row) => [new Date(row.at + IST_OFFSET_MS).toISOString().slice(0, 23).replace('T', ' '), severityName(row.severity), row.kind, row.text, row.service, row.version, row.method, row.route, row.module, row.status, row.ms, row.trace])].map(csvLine).join('\r\n')}`;
 
 function Field({ label, id, children }: { label: string; id: string; children: ReactNode }) {
   return (

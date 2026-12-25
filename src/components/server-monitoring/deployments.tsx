@@ -17,6 +17,7 @@ import { MONITORING_ROOT } from '@/lib/server-monitoring/permissions';
 import { Block, Identities, LINK, ListView, Nowrap } from './app-parts';
 import { useMonitoringRights, useViewState } from './api';
 import { Figure, FigureStrip } from './figures';
+import { OpenIncident } from './incident-link';
 import { MonitoringScreen, Notice } from './screen';
 
 const ROOT = `${MONITORING_ROOT}/deployments`;
@@ -81,6 +82,9 @@ function Detail({ opened }: { opened: NonNullable<DeploymentsView['opened']> }) 
   return (
     <>
       <FactGrid facts={[['Status', <State key="state" of={row.status} />], ['Deployed', moment(row.at)], ['Requests it gets', row.revision ? percent(row.traffic / 100, 0) : 'None'], ['Commit', row.commit ? <code key="commit" className="break-all text-xs">{row.commit}</code> : 'Not known'], ['Change', row.message ?? 'Not known'], ...(row.author ? [['By', row.author] as [string, string]] : []), ['Build', row.build ?? 'Not known'], ['Build took', duration(row.took)], ...(row.error ? [['Error', row.error] as [string, string]] : [])]} />
+      <div className="flex">
+        <OpenIncident title={`After deployment ${row.id}`} link={{ kind: 'deployments', value: row.id }} startedAt={row.at} />
+      </div>
       {!comparison ? (
         <EmptyState title="There is nothing to compare yet">{row.revision ? 'A whole hour of figures is needed on either side, without another deployment in it.' : 'It never went live.'}</EmptyState>
       ) : (

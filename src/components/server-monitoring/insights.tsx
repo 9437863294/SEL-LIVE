@@ -3,6 +3,7 @@
 /** Server Monitoring › System Insights: what the collected figures say needs looking at. */
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { Lightbulb } from 'lucide-react';
 
 import { EmptyState } from '@/components/application-update-status/ui';
@@ -28,6 +29,7 @@ const Line = ({ label, children }: { label: string; children: React.ReactNode })
 
 export function InsightList({ insights }: { insights: readonly Insight[] }) {
   const { rights } = useMonitoringRights();
+  const here = usePathname();
   return (
     <ul className="flex flex-col gap-3">
       {insights.map((item) => {
@@ -49,7 +51,7 @@ export function InsightList({ insights }: { insights: readonly Insight[] }) {
                 {EVIDENCE[item.evidence]}. {BASES[item.basis]}.
               </Line>
             </dl>
-            {right && rights[right] ? (
+            {right && rights[right] && path !== here ? (
               <Link href={path} className={`mt-3 inline-block text-sm ${LINK}`}>
                 Look at the figures
               </Link>
