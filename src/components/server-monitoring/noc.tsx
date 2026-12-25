@@ -28,13 +28,14 @@ const LOOK: Record<HealthState, { band: string; icon: LucideIcon }> = {
 };
 const EDGE: Record<HealthState | 'plain', string> = { plain: 'border-l-slate-400', healthy: 'border-l-emerald-600', unknown: 'border-l-slate-400', warning: 'border-l-amber-500', critical: 'border-l-red-600' };
 
-function Tile({ label, value, detail, state = 'plain' }: { label: string; value: ReactNode; detail?: string; state?: HealthState | 'plain' }) {
+/** `detail` says the state itself where `says` is off. */
+function Tile({ label, value, detail, state = 'plain', says = true }: { label: string; value: ReactNode; detail?: string; state?: HealthState | 'plain'; says?: boolean }) {
   return (
     <div className={cn('min-w-0 rounded-lg border border-l-8 bg-card px-4 py-3', EDGE[state])}>
       <p className="text-sm font-semibold text-muted-foreground">{label}</p>
       <p className={cn('break-words font-bold leading-tight tabular-nums text-foreground', value === NO_DATA ? 'text-xl text-muted-foreground' : 'text-3xl 2xl:text-4xl')}>{value}</p>
       <p className="min-h-5 text-sm text-muted-foreground">
-        {state === 'warning' ? 'Warning. ' : state === 'critical' ? 'Critical. ' : ''}
+        {!says ? '' : state === 'warning' ? 'Warning. ' : state === 'critical' ? 'Critical. ' : ''}
         {detail}
       </p>
     </div>
@@ -104,9 +105,9 @@ export default function WallScreen() {
             <Tile label="Instances" state={signal('instances')} value={count(recent?.instances)} detail={data.config?.maxInstances ? `Of ${data.config.maxInstances} allowed` : undefined} />
             <Tile label="Active users" value={count(data.activeUsers)} detail="Last 5 minutes" />
             <Tile label="Uptime today" value={data.hasUptime ? percent(data.today?.uptime, 2) : 'No check'} detail={data.hasUptime ? 'Checks passed' : 'No uptime check is set up'} />
-            {extra?.alerts ? <Tile label="Alerts" state={extra.alerts.critical ? 'critical' : extra.alerts.open ? 'warning' : 'plain'} value={count(extra.alerts.open)} detail={`${count(extra.alerts.critical)} critical`} /> : null}
-            {extra?.incidents ? <Tile label="Open incidents" state={extra.incidents.worst === 'P1' ? 'critical' : 'plain'} value={count(extra.incidents.open)} detail={extra.incidents.worst ? `Highest: ${extra.incidents.worst}` : undefined} /> : null}
-            {extra?.deployment ? <Tile label="Last deployment" state={extra.deployment.status === 'failed' ? 'critical' : 'plain'} value={ago(extra.deployment.at, at)} detail={DEPLOY[extra.deployment.status].label} /> : null}
+            {extra?.alerts ? <Tile label="Alerts" says={false} state={extra.alerts.critical ? 'critical' : extra.alerts.open ? 'warning' : 'plain'} value={count(extra.alerts.open)} detail={`${count(extra.alerts.critical)} critical`} /> : null}
+            {extra?.incidents ? <Tile label="Open incidents" says={false} state={extra.incidents.worst === 'P1' ? 'critical' : 'plain'} value={count(extra.incidents.open)} detail={extra.incidents.worst ? `Highest: ${extra.incidents.worst}` : undefined} /> : null}
+            {extra?.deployment ? <Tile label="Last deployment" says={false} state={extra.deployment.status === 'failed' ? 'critical' : 'plain'} value={ago(extra.deployment.at, at)} detail={DEPLOY[extra.deployment.status].label} /> : null}
             <Tile label="Requests today" value={count(data.today?.requests)} detail="Since midnight" />
           </div>
           <div className="grid min-h-0 grid-cols-1 gap-4 xl:grid-cols-2">

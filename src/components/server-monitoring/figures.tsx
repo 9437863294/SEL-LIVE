@@ -21,7 +21,7 @@ export function FigureStrip({ label, columns, titled = false, children }: { labe
     <section
       aria-label={label}
       className={cn(
-        'grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border/60 bg-border/60 shadow-sm',
+        'grid grid-cols-2 gap-px max-sm:[&>:last-child:nth-child(odd)]:col-span-2 overflow-hidden rounded-xl border border-border/60 bg-border/60 shadow-sm',
         columns === 3 ? 'sm:grid-cols-3' : columns === 5 ? 'sm:grid-cols-5' : columns === 6 ? 'sm:grid-cols-3 2xl:grid-cols-6' : 'sm:grid-cols-4',
         columns === 8 && '2xl:grid-cols-8',
       )}

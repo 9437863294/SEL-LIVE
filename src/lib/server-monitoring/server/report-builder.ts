@@ -144,12 +144,16 @@ const BUILD: Record<Part, (ask: Ask) => Promise<ReportSection>> = {
       tables: [{ title: 'Outages', columns: [left('Check'), left('When'), right('Lasted')], rows: checks.flatMap((check) => check.outages.map((outage) => [check.name, period(outage.from, outage.to), span((outage.to - outage.from) / 60_000)])) }],
     });
   },
-  async cost({ now }) {
+  async cost({ query, now }) {
     const view = await billing(now);
     if (!view.configured || view.thisMonth === null) return section('cost', 'Cloud cost', { text: [view.configured ? 'The billing export has not been read yet.' : 'Google Cloud’s billing export is not connected.'] });
+    // Whole days only, and only when the export has all of them.
+    const { meta } = await dashboard(query, now);
+    const own = view.days.filter((day) => day.t >= meta.range.from && day.t < meta.range.to);
+    const spent = own.length && view.days[0].t <= meta.range.from ? own.reduce((sum, day) => sum + day.value, 0) : null;
     return section('cost', 'Cloud cost', {
-      text: [`Reported by Google up to ${moment(view.exportedAt)}. The newest days are still being added to. This part is about the calendar month, whatever period the report is for.`],
-      figures: [figure('This month so far', money(view.thisMonth, view.currency)), figure('Last month', money(view.lastMonth, view.currency)), figure('Estimated for the whole month', money(view.estimate?.value ?? null, view.currency), 'Estimate'), figure('Credits', money(view.credits, view.currency)), ...(view.budget ? [figure('Of the budget', percent(view.budget.share, 0))] : []), figure('For 1,000 requests', money(view.perThousand, view.currency))],
+      text: [`Reported by Google up to ${moment(view.exportedAt)}. The newest days are still being added to. Besides the cost in the period, this part is about the calendar month.`],
+      figures: [figure('In the period', money(spent, view.currency)), figure('This month so far', money(view.thisMonth, view.currency)), figure('Last month', money(view.lastMonth, view.currency)), figure('Estimated for the whole month', money(view.estimate?.value ?? null, view.currency), 'Estimate'), figure('Credits', money(view.credits, view.currency)), ...(view.budget ? [figure('Of the budget', percent(view.budget.share, 0))] : []), figure('For 1,000 requests', money(view.perThousand, view.currency))],
       tables: [{ title: 'By service, before credits', columns: [left('Service'), right('This month'), right('Last month')], rows: view.services.map((item) => [item.name, Number(item.value.toFixed(2)), item.before === null ? null : Number(item.before.toFixed(2))]) }],
       charts: [{ title: 'Cost a day', unit: view.currency, labels: view.days.map((day) => dayName(day.t)), values: view.days.map((day) => day.value) }],
     });
@@ -205,8 +209,9 @@ function summaryOf(sections: readonly ReportSection[]): string[] {
   else if (up) out.push('Availability is not measured from outside.');
   const incidents = sections.find((item) => item.part === 'incidents');
   if (incidents) out.push(incidents.tables.length ? `${count(incidents.tables[0].rows.length)} ${incidents.tables[0].rows.length === 1 ? 'incident' : 'incidents'} in the period.` : 'No incident in the period.');
-  const cost = find('cost', 'This month so far');
-  if (cost) out.push(`Google Cloud has cost ${cost.value} this month so far.`);
+  const [cost, month] = [find('cost', 'In the period'), find('cost', 'This month so far')];
+  if (cost && cost.value !== 'No data') out.push(`Google Cloud cost ${cost.value} in the period.`);
+  else if (month) out.push(`Google Cloud has cost ${month.value} this month so far.`);
   const actions = sections.find((item) => item.part === 'insights')?.tables[0]?.rows.slice(0, 3) ?? [];
   if (actions.length) out.push(`Most in need of attention: ${actions.map((row) => row[0]).join('; ')}.`);
   return out;

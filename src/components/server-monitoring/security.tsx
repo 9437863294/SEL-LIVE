@@ -77,7 +77,7 @@ function Content({ data, reload }: { data: SecurityView; reload: () => void }) {
     { header: 'When', cell: (row) => <Nowrap>{moment(row.at)}</Nowrap> },
     { header: 'Source', cell: (row) => <Nowrap>{row.source}</Nowrap> },
     { header: 'Service', className: 'hidden 2xl:table-cell', cell: (row) => row.service || 'Not known' },
-    { header: 'On', cell: (row) => <span className="line-clamp-2 min-w-[11rem] whitespace-normal break-words" title={row.resource}>{row.resource.split('/').slice(-2).join('/') || 'Not known'}</span> },
+    { header: 'On', cell: (row) => <span className="line-clamp-2 whitespace-normal break-all lg:min-w-[11rem]" title={row.resource}>{row.resource.split('/').slice(-2).join('/') || 'Not known'}</span> },
     ...(data.sensitive ? [{ header: 'Who', cell: (row: SecurityEvent) => <Address>{row.actor || 'Not known'}</Address> }] : []),
     { header: 'Status', cell: (row) => <StatusBadge tone={REVIEW[row.review]}>{REVIEWS[row.review]}</StatusBadge> },
   ];
