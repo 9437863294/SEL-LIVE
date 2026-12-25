@@ -956,6 +956,8 @@ export interface ExpenseRequest {
   gstRegistrationId?: string;
   /** The account the payment goes to — from the Employee module when the party is an employee. See src/lib/expenses-bank.ts. */
   bankDetails?: import("@/lib/expenses-bank").StoredExpenseBank;
+  /** The bill the request was filled from (New Request › Fill from the bill). */
+  billFile?: { name: string; url: string };
 }
 
 export interface AccountHead {

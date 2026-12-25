@@ -395,6 +395,26 @@ function BankDetails({ bank }: { bank: NonNullable<ExpenseRequest['bankDetails']
   );
 }
 
+/** The bill the request was filled from. Only a web address is opened, whatever the record holds. */
+function BillFile({ file }: { file: NonNullable<ExpenseRequest['billFile']> }) {
+  if (!file.url?.startsWith('https://')) return null;
+  return (
+    <section aria-label="Bill" className="space-y-1 border-t pt-4">
+      <h3 className={LABEL}>Bill</h3>
+      <a
+        href={file.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex max-w-full items-center gap-1 text-[13px] font-semibold text-primary underline-offset-2 hover:underline"
+      >
+        <span className="break-all">{file.name || 'Open the bill'}</span>
+        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="sr-only">in a new tab</span>
+      </a>
+    </section>
+  );
+}
+
 /** A link into another module, wrapping inside a narrow dialog rather than widening it. */
 function ModuleLink({ href, children }: { href: string; children: string }) {
   return (
@@ -710,6 +730,7 @@ export function ExpenseDetailsDialog({
               <div className="space-y-4 px-5 pt-4">
                 {expense.bankDetails && <BankDetails bank={expense.bankDetails} />}
                 {expense.statutory && <StatutoryDetails statutory={expense.statutory} />}
+                {expense.billFile && <BillFile file={expense.billFile} />}
 
                 <RequisitionSection expense={expense} requisition={requisition} unavailable={requisitionsUnavailable} />
 

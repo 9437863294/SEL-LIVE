@@ -277,6 +277,18 @@ export default function ExpensesDataControlPage() {
                   />
                 }
               />
+              <RuleRow
+                title="Fill new requests from the bill with AI"
+                hint="New Request offers to read the PDF or photo of a bill and fill the form. The bill is sent to Claude to be read; the person still checks and saves it."
+                control={
+                  <Switch
+                    checked={data.billScanning}
+                    disabled={disabled}
+                    onCheckedChange={checked => set('billScanning', checked)}
+                    aria-label="Fill new requests from the bill with AI"
+                  />
+                }
+              />
             </div>
             <div className="grid grid-cols-1 gap-4 border-t pt-4 sm:grid-cols-2">
               <div className="min-w-0 space-y-1.5">

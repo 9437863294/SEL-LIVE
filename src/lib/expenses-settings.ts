@@ -192,6 +192,8 @@ export interface ExpenseDataControl {
    * refuses, `off` does not look.
    */
   duplicateBillCheck: DuplicateBillCheck;
+  /** New Request offers to read the bill with AI and fill the form. The person still checks and saves it. */
+  billScanning: boolean;
 }
 
 export type DuplicateBillCheck = 'off' | 'warn' | 'stop';
@@ -255,6 +257,7 @@ export const DEFAULT_EXPENSE_DATA_CONTROL: ExpenseDataControl = {
   maxRequestAmount: 0,
   duplicateRequestWarningDays: 0,
   duplicateBillCheck: 'warn',
+  billScanning: true,
 };
 
 export const defaultExpensesSettings = (): ExpensesModuleSettings => ({
@@ -403,6 +406,7 @@ function resolveDataControl(stored: unknown): ExpenseDataControl {
     // behaviour — GST & TDS shown, no amount cap, no duplicate prompt, statutory figures fixed.
     allowStatutoryEditAfterReception: saved.allowStatutoryEditAfterReception === true,
     gstTdsCapture: saved.gstTdsCapture !== false,
+    billScanning: saved.billScanning !== false,
     maxRequestAmount: clampWhole(saved.maxRequestAmount, DEFAULT_EXPENSE_DATA_CONTROL.maxRequestAmount),
     duplicateRequestWarningDays: clampWhole(
       saved.duplicateRequestWarningDays,
@@ -713,6 +717,7 @@ export const DATA_CONTROL_LABELS: Record<keyof ExpenseDataControl, string> = {
   maxRequestAmount: 'Largest request amount (₹, 0 = no limit)',
   duplicateRequestWarningDays: 'Duplicate request warning (days, 0 = off)',
   duplicateBillCheck: 'Same bill on another request (off, warn, stop)',
+  billScanning: 'Fill new requests from the bill with AI',
   importDuplicateDetection: 'Detect duplicates on import',
   importRequestNoSource: 'Imports take request numbers from',
 };

@@ -5,13 +5,15 @@
  * (`readStepForm`), so what is hidden by Field Control is simply not sent.
  */
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { BillScanBox, useBillReader, useBillScanReady } from '@/components/shared/bill-scan';
 import { InfoTip } from '@/components/shared/info-tip';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import type { BillScan, BillScanNotice } from '@/lib/bill-scan';
 import {
   billingPeriodAdjustmentWindow,
   daysUntilDate,
@@ -21,6 +23,7 @@ import {
   type RecurringWorkflowStep,
 } from '@/lib/recurring-payments';
 import { formatDay } from '@/lib/recurring-payments-analytics';
+import { fillSubmitBill, SUBMIT_BILL_SCAN_FIELDS, submitBillFromScan, type SubmitBillScanField } from '@/lib/recurring-payments-bill-scan';
 import { gstRateOf } from '@/lib/recurring-payments-expense';
 import { cn } from '@/lib/utils';
 import { ControlledField } from '../controlled-field';
@@ -67,9 +70,58 @@ function LiveBox({ children, note, bad = false }: { children: ReactNode; note?: 
 
 /* ── Submit Bill ────────────────────────────────────────────────────────────────────────────── */
 
-function SubmitBillFields({ payment, field, settings, earlier }: { payment: PaymentObligation; field: FieldReader; settings: RecurringPaymentSettings; earlier: PaymentObligation[] | null }) {
-  const [amount, setAmount] = useState(String(payment.billAmount || payment.expectedAmount || ''));
-  const [tax, setTax] = useState(payment.taxAmount == null ? '' : String(payment.taxAmount));
+type BillValues = Record<SubmitBillScanField, string>;
+
+const BILL_SCAN_ENDPOINT = '/api/recurring-payments/bill-scan';
+
+/** What the form opens with: the last submission when the bill came back, else the estimate and the generated period. */
+const openingBill = (payment: PaymentObligation): BillValues => ({
+  billNumber: payment.billNumber || '',
+  billDate: payment.billDate || '',
+  billAmount: String(payment.billAmount || payment.expectedAmount || ''),
+  taxAmount: payment.taxAmount == null ? '' : String(payment.taxAmount),
+  billingPeriodStart: payment.billingPeriodStart || '',
+  billingPeriodEnd: payment.billingPeriodEnd || '',
+});
+
+function SubmitBillFields({ payment, field, settings, earlier, attached, onAttach, onReading }: {
+  payment: PaymentObligation;
+  field: FieldReader;
+  settings: RecurringPaymentSettings;
+  earlier: PaymentObligation[] | null;
+  /** The file chosen for this step, and how to put one there: a bill that is read is kept with the payment. */
+  attached: File | null;
+  onAttach: (file: File | null) => void;
+  /** While a bill is being read the form must not be submitted: its boxes are about to change. */
+  onReading: (reading: boolean) => void;
+}) {
+  const [opening] = useState(() => openingBill(payment));
+  const [values, setValues] = useState(opening);
+  const set = (key: SubmitBillScanField) => (value: string) => setValues((current) => ({ ...current, [key]: value }));
+  /** What the last bill read put in each box, so another bill replaces it and never mixes with it. */
+  const [fromBill, setFromBill] = useState<Partial<BillValues>>({});
+
+  const fillFrom = (scan: BillScan): BillScanNotice => {
+    const { read, warnings } = submitBillFromScan(scan, payment, { generated: generatedPeriodOf(payment), days: settings.controls.billingPeriodAdjustmentDays });
+    // A box hidden in Field Control is never filled behind the person's back.
+    for (const key of SUBMIT_BILL_SCAN_FIELDS) if (!field(key).visible) delete read[key];
+    const result = fillSubmitBill(values, opening, read, fromBill);
+    setValues(result.values);
+    setFromBill(result.last);
+    const named = (keys: SubmitBillScanField[]) => keys.map((key) => field(key).label.replace(/^[A-Z](?![A-Z])/, (letter) => letter.toLowerCase()));
+    if (result.cleared.length) warnings.push(`The bill does not say: ${named(result.cleared).join(', ')}. What the last submission had there was cleared.`);
+    const doubtful = { billNumber: 'billNumber', billDate: 'billDate', billAmount: 'totalAmount', taxAmount: 'gstAmount', billingPeriodStart: 'periodStart', billingPeriodEnd: 'periodEnd' } as const;
+    return { filled: named(result.filled), kept: named(result.kept), unclear: named(result.filled.filter((key) => scan.unclear.includes(doubtful[key]))), warnings };
+  };
+  const canRead = useBillScanReady(BILL_SCAN_ENDPOINT, settings.controls.billScanning);
+  const reader = useBillReader({ endpoint: BILL_SCAN_ENDPOINT, fields: { paymentId: payment.id }, onFile: onAttach, onRead: fillFrom });
+  const { reading } = reader;
+  useEffect(() => {
+    onReading(reading);
+    return () => onReading(false);
+  }, [reading, onReading]);
+
+  const { billAmount: amount, taxAmount: tax } = values;
   const billAmount = Number(amount) || 0;
   const gst = field('taxAmount').visible ? Number(tax) || 0 : 0;
   const variance = billVarianceOf(payment, billAmount, earlier ?? [], settings.controls.varianceWarningPercent);
@@ -78,21 +130,26 @@ function SubmitBillFields({ payment, field, settings, earlier }: { payment: Paym
   const showPeriod = payment.billingPeriodStart && payment.billingPeriodEnd && (field('billingPeriodStart').visible || field('billingPeriodEnd').visible);
   return (
     <div className="space-y-4">
+      {canRead && (
+        <BillScanBox reader={reader} attached={attached} checkBefore="before you confirm" onRemove={() => { onAttach(null); reader.undo(); }}>
+          The file is attached to this step when you confirm.
+        </BillScanBox>
+      )}
       <div className={TWO_COLUMNS}>
         <ControlledField setting={field('billNumber')}>
-          <Input name="billNumber" aria-label={field('billNumber').label} defaultValue={payment.billNumber || ''} autoComplete="off" required />
+          <Input name="billNumber" aria-label={field('billNumber').label} value={values.billNumber} onChange={(event) => set('billNumber')(event.target.value)} autoComplete="off" required />
         </ControlledField>
         <ControlledField setting={field('billDate')} info="The date printed on the bill. It goes on the expense request with the bill number.">
-          <Input name="billDate" aria-label={field('billDate').label} type="date" defaultValue={payment.billDate || ''} required={field('billDate').required} />
+          <Input name="billDate" aria-label={field('billDate').label} type="date" value={values.billDate} onChange={(event) => set('billDate')(event.target.value)} required={field('billDate').required} />
         </ControlledField>
         <ControlledField setting={field('billReceivedDate')}>
           <Input name="billReceivedDate" aria-label={field('billReceivedDate').label} type="date" defaultValue={payment.billReceivedDate || recurringDateOnly(new Date())} required />
         </ControlledField>
         <ControlledField setting={field('billAmount')}>
-          <Input name="billAmount" aria-label={field('billAmount').label} type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} required />
+          <Input name="billAmount" aria-label={field('billAmount').label} type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={(event) => set('billAmount')(event.target.value)} required />
         </ControlledField>
         <ControlledField setting={field('taxAmount')} info="The GST already inside the final bill amount. Leave it empty if the bill shows none. TDS is not asked here: Daily Requisition works it out.">
-          <Input name="taxAmount" aria-label={field('taxAmount').label} type="number" inputMode="decimal" min="0" step="0.01" value={tax} onChange={(event) => setTax(event.target.value)} required={field('taxAmount').required} />
+          <Input name="taxAmount" aria-label={field('taxAmount').label} type="number" inputMode="decimal" min="0" step="0.01" value={tax} onChange={(event) => set('taxAmount')(event.target.value)} required={field('taxAmount').required} />
         </ControlledField>
       </div>
       {billAmount > 0 && (
@@ -111,7 +168,7 @@ function SubmitBillFields({ payment, field, settings, earlier }: { payment: Paym
           <LiveRow label="To pay on this bill" value={money(Math.max(0, billAmount - settled))} strong />
         </LiveBox>
       )}
-      {showPeriod && <BillingPeriodFields payment={payment} days={settings.controls.billingPeriodAdjustmentDays} field={field} />}
+      {showPeriod && <BillingPeriodFields payment={payment} days={settings.controls.billingPeriodAdjustmentDays} field={field} start={values.billingPeriodStart} end={values.billingPeriodEnd} onStart={set('billingPeriodStart')} onEnd={set('billingPeriodEnd')} />}
     </div>
   );
 }
@@ -130,12 +187,10 @@ function GstRow({ bill, gst }: { bill: number; gst: number }) {
  * the generated end — so the bill on hand can be recorded against the dates it actually covers.
  * The pickers and day buttons stay inside that window; the save re-checks it.
  */
-function BillingPeriodFields({ payment, days, field }: { payment: PaymentObligation; days: number; field: FieldReader }) {
+function BillingPeriodFields({ payment, days, field, start, end, onStart, onEnd }: { payment: PaymentObligation; days: number; field: FieldReader; start: string; end: string; onStart: (value: string) => void; onEnd: (value: string) => void }) {
   const generated = generatedPeriodOf(payment);
   const limits = billingPeriodAdjustmentWindow(generated, days);
   const locked = limits.days === 0;
-  const [start, setStart] = useState(payment.billingPeriodStart);
-  const [end, setEnd] = useState(payment.billingPeriodEnd);
   return (
     <fieldset className="rounded-lg border p-3">
       <legend className="flex items-center gap-1.5 px-1 text-sm font-medium">
@@ -147,8 +202,8 @@ function BillingPeriodFields({ payment, days, field }: { payment: PaymentObligat
         </InfoTip>
       </legend>
       <div className={TWO_COLUMNS}>
-        <PeriodDateField name="billingPeriodStart" setting={field('billingPeriodStart')} value={start} onChange={setStart} original={generated.start} min={limits.startMin} max={limits.startMax} locked={locked} />
-        <PeriodDateField name="billingPeriodEnd" setting={field('billingPeriodEnd')} value={end} onChange={setEnd} original={generated.end} min={limits.endMin} max={limits.endMax} locked={locked} />
+        <PeriodDateField name="billingPeriodStart" setting={field('billingPeriodStart')} value={start} onChange={onStart} original={generated.start} min={limits.startMin} max={limits.startMax} locked={locked} />
+        <PeriodDateField name="billingPeriodEnd" setting={field('billingPeriodEnd')} value={end} onChange={onEnd} original={generated.end} min={limits.endMin} max={limits.endMax} locked={locked} />
       </div>
       {start > end && <p role="alert" className="mt-2 text-xs text-destructive">The end date is before the start date.</p>}
     </fieldset>
@@ -225,6 +280,7 @@ export function StepActionFields({
   checklist,
   settings,
   earlier,
+  onReading,
 }: {
   payment: PaymentObligation;
   stage: RecurringWorkflowStep;
@@ -233,19 +289,31 @@ export function StepActionFields({
   checklist: ChecklistItem[];
   settings: RecurringPaymentSettings;
   earlier: PaymentObligation[] | null;
+  /** A bill is being read into the form. Must not change between renders. */
+  onReading: (reading: boolean) => void;
 }) {
   const needsDocument = stage.uploadRequired && !UPLOAD_EXEMPT.includes(action);
   const comment = fields.common('comment');
+  // The step's own file input holds the bill that was read, so it is uploaded and kept like any other.
+  const documentInput = useRef<HTMLInputElement>(null);
+  const [attached, setAttached] = useState<File | null>(null);
+  const attach = (file: File | null) => {
+    if (!documentInput.current) return;
+    const files = new DataTransfer();
+    if (file) files.items.add(file);
+    documentInput.current.files = files.files;
+    setAttached(file);
+  };
   return (
     <div className="space-y-4">
-      {action === 'Submit Bill' && <SubmitBillFields payment={payment} field={fields.submitBill} settings={settings} earlier={earlier} />}
+      {action === 'Submit Bill' && <SubmitBillFields payment={payment} field={fields.submitBill} settings={settings} earlier={earlier} attached={attached} onAttach={attach} onReading={onReading} />}
       {action === 'Verify' && <VerifyChecklist items={checklist} />}
       {needsDocument && (
         <fieldset className="rounded-lg border p-3">
           <legend className="px-1 text-sm font-medium">Document for this step: a file or its reference <span className="text-destructive">*</span></legend>
           <div className={TWO_COLUMNS}>
             <ControlledField setting={fields.common('documentFile')}>
-              <Input name="documentFile" aria-label={fields.common('documentFile').label} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" />
+              <Input ref={documentInput} name="documentFile" onChange={(event) => setAttached(event.target.files?.[0] ?? null)} aria-label={fields.common('documentFile').label} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" />
             </ControlledField>
             <ControlledField setting={fields.common('documentReference')}>
               <Input name="documentReference" aria-label={fields.common('documentReference').label} placeholder="Link or document number" />
@@ -253,6 +321,8 @@ export function StepActionFields({
           </div>
         </fieldset>
       )}
+      {/* A step that asks for no document still keeps the bill that was read. */}
+      {action === 'Submit Bill' && !needsDocument && <input ref={documentInput} name="documentFile" type="file" hidden aria-label="Bill" />}
       <ControlledField setting={{ ...comment, required: commentRequired(action, payment) }}>
         <Textarea name="comment" aria-label={comment.label} rows={3} />
       </ControlledField>

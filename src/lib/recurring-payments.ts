@@ -229,6 +229,8 @@ export interface RecurringPaymentSettings {
      * from the period the obligation was generated with. 0 locks the period.
      */
     billingPeriodAdjustmentDays: number;
+    /** Submit Bill offers to read the bill with AI and fill the form. The person still checks and submits it. */
+    billScanning: boolean;
   };
   eApproval: RecurringEApprovalSettings;
   expense: RecurringExpenseSettings;
@@ -310,6 +312,7 @@ export const DEFAULT_RECURRING_PAYMENT_SETTINGS: RecurringPaymentSettings = {
     requireTransactionReference: true, allowAuthorizedReopen: false,
     varianceWarningPercent: 20,
     billingPeriodAdjustmentDays: DEFAULT_BILLING_PERIOD_ADJUSTMENT_DAYS,
+    billScanning: true,
   },
   eApproval: DEFAULT_RECURRING_E_APPROVAL_SETTINGS,
   expense: DEFAULT_RECURRING_EXPENSE_SETTINGS,

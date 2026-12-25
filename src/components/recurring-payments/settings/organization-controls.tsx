@@ -65,6 +65,13 @@ export function OrganizationControls({ organizationId }: { organizationId: strin
             disabled={!canEdit}
             onCheckedChange={(checked) => update({ requireBillBeforeApproval: checked })}
           />
+          <SwitchRow
+            label="Fill bills with AI"
+            description="Submit Bill offers to read the PDF or photo of a bill and fill the form. The bill is sent to Claude to be read. The person still checks and submits it, and may always type it by hand."
+            checked={value.billScanning}
+            disabled={!canEdit}
+            onCheckedChange={(checked) => update({ billScanning: checked })}
+          />
           <RpField
             label="Warn when a bill differs by (%)"
             htmlFor="variance"

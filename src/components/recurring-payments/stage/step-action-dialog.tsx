@@ -5,7 +5,7 @@
  * action. One column on a phone, with the form straight after the key facts.
  */
 
-import { useId, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, FileText, Loader2 } from 'lucide-react';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -209,6 +209,7 @@ export function StepActionDialog({
 }) {
   const formId = useId();
   const earlier = useEarlierBills(payment, payments, moduleWide);
+  const [reading, setReading] = useState(false);
   const preview = canAct && action ? previewStepAction(workflow, stage, action, payment, userId) : null;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -243,7 +244,7 @@ export function StepActionDialog({
                 </div>
                 {action && (
                   <form id={formId} key={`${payment.id}:${action}`} onSubmit={submit}>
-                    <StepActionFields payment={payment} stage={stage} action={action} fields={fields} checklist={checklist} settings={settings} earlier={earlier.bills} />
+                    <StepActionFields payment={payment} stage={stage} action={action} fields={fields} checklist={checklist} settings={settings} earlier={earlier.bills} onReading={setReading} />
                   </form>
                 )}
               </div>
@@ -274,7 +275,7 @@ export function StepActionDialog({
           )}
           <Button type="button" variant="outline" disabled={working} onClick={onClose}>{canAct ? 'Cancel' : 'Close'}</Button>
           {canAct && action && (
-            <Button type="submit" form={formId} disabled={working} variant={DESTRUCTIVE_ACTIONS.includes(action) ? 'destructive' : 'default'}>
+            <Button type="submit" form={formId} disabled={working || reading} variant={DESTRUCTIVE_ACTIONS.includes(action) ? 'destructive' : 'default'}>
               {working && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
               Confirm: {action}
             </Button>

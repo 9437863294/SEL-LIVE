@@ -11,7 +11,9 @@ import { Building2, CheckCircle2, Info, Loader2, ReceiptIndianRupee, Send, Spark
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
+import { storage } from '@/lib/firebase-storage';
 import { collection, getDocs, doc, query, runTransaction, getDoc, where } from 'firebase/firestore';
+import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { Department, Project, SerialNumberConfig, AccountHead, SubAccountHead, ExpenseRequest, DailyRequisitionEntry } from '@/lib/types';
 import { useAuth } from '@/components/auth/AuthProvider';
@@ -43,7 +45,10 @@ import { requisitionsByRequestNo } from '@/lib/requisition-progress';
 import { DuplicateBillDialog, findRaisedBill } from '@/components/expenses/duplicate-bill';
 import { LoadError } from '@/components/expenses/load-error';
 import { RequestSavedPanel } from '@/components/expenses/request-saved-panel';
+import { BillScanBox, useBillReader, useBillScanReady } from '@/components/shared/bill-scan';
 import { PageHeader } from '@/components/shared/page-header';
+import { fillFromBill, type BillScan, type BillScanNotice } from '@/lib/bill-scan';
+import { EXPENSE_SCAN_FIELDS, EXPENSE_SCAN_LABELS, EXPENSE_SCAN_START, expenseFromScan, withoutDoubleGst, type ExpenseScanField } from '@/lib/expenses-bill-scan';
 import { StatutorySection, type StatutoryValue } from '@/components/expenses/statutory-section';
 import {
   ExpenseRequestFields,
@@ -54,6 +59,7 @@ import {
 import { FieldItem, FieldLabel, FieldNote, money, xr } from '@/components/expenses/expense-form-ui';
 import { cn } from '@/lib/utils';
 import { useBillRegistration } from '@/components/expenses/bill-registration';
+import { useGstRegistrations } from '@/components/expenses/use-gst-registrations';
 import { BankDetailsSection } from '@/components/expenses/bank-details-section';
 import { EMPTY_BANK_VALUE, bankErrors, bankIsForParty, toStoredBank, type ExpenseBankValue } from '@/lib/expenses-bank';
 import {
@@ -62,7 +68,24 @@ import {
   computeStatutory,
   hasStatutory,
   statutoryErrors,
+  type GstType,
 } from '@/lib/statutory';
+
+const BILL_SCAN_ENDPOINT = '/api/expenses/bill-scan';
+
+const UPLOAD_LIMIT_MS = 90_000;
+
+async function uploadBill(file: File, requestId: string): Promise<{ name: string; url: string }> {
+  try {
+    const target = storageRef(storage, `expense-requests/${requestId}/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
+    const upload = uploadBytes(target, file, { contentType: file.type || undefined }).then(async () => ({ name: file.name, url: await getDownloadURL(target) }));
+    // Storage keeps retrying for ten minutes on a lost connection, with Save turning all the while.
+    return await Promise.race([upload, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The upload took too long.')), UPLOAD_LIMIT_MS))]);
+  } catch (error) {
+    console.error('Could not upload the bill:', error);
+    throw new Error('The bill could not be uploaded, so nothing was saved. Try again, or remove the bill from the form.');
+  }
+}
 
 function NewExpenseRequestForm() {
   const { toast } = useToast();
@@ -360,6 +383,87 @@ function NewExpenseRequestForm() {
     departmentId: form.watch('departmentId'),
   });
 
+  /** The bill the form was filled from, uploaded with the request when it is saved. */
+  const [billFile, setBillFile] = useState<File | null>(null);
+  /** What the last bill read put in each box, so another bill replaces it and never mixes with it. */
+  const [fromBill, setFromBill] = useState<Partial<Record<ExpenseScanField, string>>>({});
+  const { doc: gst } = useGstRegistrations();
+
+  const fillFrom = (scan: BillScan): BillScanNotice => {
+    const bill = expenseFromScan(scan, {
+      captureGst: captureStatutory,
+      restrictParty: settings.data.restrictPartyToExisting,
+      recordedParties: recordedPartyNames,
+      partiesByGstin: recentRequests.map(request => ({ gstNo: request.statutory?.gstNo ?? '', partyName: request.partyName })).filter(entry => entry.gstNo),
+      registrations: gst.registrations,
+    });
+    const now = form.getValues();
+    const current: Record<ExpenseScanField, string> = {
+      partyName: now.partyName ?? '',
+      subHeadOfAccount: now.subHeadOfAccount ?? '',
+      amount: Number(now.amount) ? String(Number(now.amount)) : '',
+      description: now.description ?? '',
+      remarks: now.remarks ?? '',
+      gstType: statutory.gstType,
+      gstRate: statutory.gstRate ? String(statutory.gstRate) : '',
+      invoiceNo: statutory.invoiceNo,
+      invoiceDate: statutory.invoiceDate,
+      gstNo: statutory.gstNo,
+      hsnSac: statutory.hsnSac,
+      reverseCharge: statutory.reverseCharge ? 'yes' : '',
+      gstRegistrationId: statutory.gstRegistrationId ?? '',
+    };
+    const { read, warnings } = withoutDoubleGst(bill, current, fromBill);
+    // A box hidden in Field Control is never filled behind the person's back.
+    for (const key of ['partyName', 'description', 'remarks'] as const) if (!fieldFor(key).visible) delete read[key];
+    const { values, filled, kept } = fillFromBill(current, EXPENSE_SCAN_START, read, fromBill);
+    const checked = { shouldValidate: form.formState.isSubmitted };
+    form.setValue('partyName', values.partyName, checked);
+    form.setValue('amount', Number(values.amount) || 0, checked);
+    form.setValue('description', values.description, checked);
+    form.setValue('remarks', values.remarks, checked);
+    if (values.subHeadOfAccount !== current.subHeadOfAccount) {
+      const subHead = subAccountHeads.find(entry => entry.name === values.subHeadOfAccount);
+      form.setValue('subHeadOfAccount', subHead?.name ?? '', checked);
+      form.setValue('headOfAccount', accountHeads.find(head => head.id === subHead?.headId)?.name ?? '', checked);
+    }
+    setStatutory(previous => ({
+      ...previous,
+      gstType: values.gstType as GstType,
+      gstRate: Number(values.gstRate) || 0,
+      invoiceNo: values.invoiceNo,
+      invoiceDate: values.invoiceDate,
+      gstNo: values.gstNo,
+      hsnSac: values.hsnSac,
+      reverseCharge: values.reverseCharge === 'yes',
+      gstRegistrationId: values.gstRegistrationId,
+    }));
+    setFromBill(Object.fromEntries(filled.map(key => [key, values[key]])));
+    const named = (keys: readonly ExpenseScanField[]) => [
+      // Only what a person sees: "no GST" on a plain bill is not something that was filled.
+      ...new Set(keys.filter(key => values[key] !== EXPENSE_SCAN_START[key]).map(key => EXPENSE_SCAN_LABELS[key])),
+    ];
+    const doubtful: Partial<Record<ExpenseScanField, BillScan['unclear'][number][]>> = {
+      partyName: ['vendorName'],
+      amount: ['totalAmount', 'taxableAmount'],
+      gstRate: ['gstAmount', 'gstRate'],
+      gstNo: ['vendorGstin'],
+      invoiceNo: ['billNumber'],
+      invoiceDate: ['billDate'],
+      hsnSac: ['hsnSac'],
+      description: ['description', 'accountNumber', 'periodStart', 'periodEnd'],
+      remarks: ['dueDate'],
+    };
+    return { filled: named(filled), kept: named(kept), unclear: named(filled.filter(key => doubtful[key]?.some(entry => scan.unclear.includes(entry)))), warnings };
+  };
+  const canReadBill = useBillScanReady(BILL_SCAN_ENDPOINT, settings.data.billScanning);
+  const reader = useBillReader({
+    endpoint: BILL_SCAN_ENDPOINT,
+    fields: { departmentId: watchedDepartmentId },
+    onFile: setBillFile,
+    onRead: fillFrom,
+  });
+
   const handleSave = async (data: ExpenseFormValues, confirmed: { repeat?: boolean; bill?: boolean } = {}) => {
     if (!user) {
       toast({ title: 'Authentication Error', description: 'You must be logged in.', variant: 'destructive' });
@@ -498,6 +602,8 @@ function NewExpenseRequestForm() {
       ];
       // The id is fixed outside the transaction, so a retried attempt writes the same document.
       const requestRef = doc(collection(db, 'expenseRequests'));
+      // Before the request, so a request never names a bill that did not arrive.
+      const savedBill = billFile ? { billFile: await uploadBill(billFile, requestRef.id) } : {};
       // The number and the request that carries it commit together: a failed write no longer burns
       // a number, and a write that did land cannot be followed by a retry that creates a second copy.
       const newRequestNo = await runTransaction(db, async (transaction) => {
@@ -510,10 +616,10 @@ function NewExpenseRequestForm() {
         );
         const requestNo = requestNos[0];
         transaction.update(configRef, { startingIndex: nextIndex });
-        transaction.set(requestRef, { ...requestFields, requestNo });
+        transaction.set(requestRef, { ...requestFields, ...savedBill, requestNo });
         return requestNo;
       });
-      setSavedRequest({ ...requestFields, departmentId: data.departmentId, id: requestRef.id, requestNo: newRequestNo });
+      setSavedRequest({ ...requestFields, ...savedBill, departmentId: data.departmentId, id: requestRef.id, requestNo: newRequestNo });
 
       await logUserActivity({
         userId: user.id,
@@ -527,6 +633,7 @@ function NewExpenseRequestForm() {
           amount: data.amount,
           ...(withStatutory ? { netPayable: computeStatutory(taxable, statutory).net, gstNo: statutory.gstNo, tdsSection: statutory.tdsSection } : {}),
           // Where the account came from — never the account number itself.
+          ...(billFile ? { billAttached: true } : {}),
           ...(savedBank ? { bankDetailsFrom: savedBank.source, ...(savedBank.edited ? { bankDetailsEdited: true } : {}) } : {}),
         },
         recordId: requestRef.id,
@@ -565,6 +672,9 @@ function NewExpenseRequestForm() {
       setBank(EMPTY_BANK_VALUE);
       setShowBankErrors(false);
       setBankKey(key => key + 1);
+      setBillFile(null);
+      setFromBill({});
+      reader.reset();
     } catch (error: any) {
       console.error('Error creating expense request:', error);
       toast({ title: 'Save Failed', description: error.message || 'An error occurred while saving the request.', variant: 'destructive' });
@@ -648,6 +758,20 @@ function NewExpenseRequestForm() {
       ) : (
         <Form {...form}>
           <form onSubmit={form.handleSubmit(data => handleSave(data))} className="space-y-4">
+            {canReadBill && (
+              <BillScanBox
+                reader={reader}
+                attached={billFile}
+                disabled={isSaving}
+                checkBefore="before you save"
+                onRemove={() => {
+                  setBillFile(null);
+                  reader.undo();
+                }}
+              >
+                The file is kept with the request. TDS and the project are left for you.
+              </BillScanBox>
+            )}
             {/* The same fields the register's Edit dialog shows (components/expenses/expense-request-fields). */}
             <ExpenseRequestFields
               form={form}
@@ -755,11 +879,11 @@ function NewExpenseRequestForm() {
               <button
                 type="submit"
                 className={xr.save}
-                disabled={isSaving || checkingBank || refused}
+                disabled={isSaving || checkingBank || reader.reading || refused}
                 title={refused ? raiseDecision?.reason : undefined}
               >
-                {isSaving || checkingBank ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
-                {isSaving ? 'Saving…' : checkingBank ? 'Checking bank…' : 'Save Request'}
+                {isSaving || checkingBank || reader.reading ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
+                {isSaving ? 'Saving…' : checkingBank ? 'Checking bank…' : reader.reading ? 'Reading bill…' : 'Save Request'}
               </button>
             </div>
           </form>

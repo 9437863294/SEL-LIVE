@@ -177,7 +177,7 @@ export function handbookSections(settings: RecurringPaymentSettings, steps: read
           name: 'You own payments',
           entries: [
             { title: 'Find your work', text: 'A step appears in the menu, under Workflow, when something is waiting for you there. Bill collection is usually the owner’s.' },
-            { title: 'Submit the bill', text: `Enter the bill number, date and amount, and attach the bill.${moveBy > 0 ? ` If it covers slightly different dates, move the billing period by up to ${count(moveBy, 'day')} at either end.` : ''}` },
+            { title: 'Submit the bill', text: `Enter the bill number, date and amount, and attach the bill.${controls.billScanning ? ' Or choose the PDF or photo under Fill from the bill with AI: it is read, attached and filled in for you to check.' : ''}${moveBy > 0 ? ` If it covers slightly different dates, move the billing period by up to ${count(moveBy, 'day')} at either end.` : ''}` },
             { title: 'Something is wrong with it', text: 'Dispute it if you do not agree with the bill, or put it on hold. Both need a comment and keep the payment at your step.' },
           ],
         },
