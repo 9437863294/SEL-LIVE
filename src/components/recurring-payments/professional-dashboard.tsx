@@ -1,768 +1,559 @@
-"use client";
+'use client';
 
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { collection, onSnapshot, query, where } from "firebase/firestore";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
-  AlertTriangle,
-  CalendarClock,
-  CheckCircle2,
-  Download,
-  FileClock,
-  FileWarning,
-  IndianRupee,
-  Loader2,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  WalletCards,
-} from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import {
-  type PaymentObligation,
-  RP_COLLECTIONS,
-  currency,
-  effectiveStatus,
-  hasPaymentProof,
-  isOpenObligation,
-  outstandingAmountOf,
-  visibleObligations,
-} from "@/lib/recurring-payments";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { chartChrome } from "@/components/ui/chart";
-import { PageHeader } from "@/components/shared/page-header";
-import { FilterBar } from "@/components/shared/filter-bar";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { useGlobalScopes } from "./use-global-scopes";
+/**
+ * The module's landing page (`/recurring-payments` and `/recurring-payments/dashboard`): what is
+ * due, late and waiting as things stand today, then where the money goes over a chosen year.
+ *
+ * The two halves answer to different filters on purpose. An unpaid bill from last March does not
+ * stop being owed on 1 April, so nothing about "now" follows the year; project, department, branch
+ * and category narrow everything.
+ */
 
-const DAY = 86_400_000;
-const PIE_COLORS = [
-  "#6366f1",
-  "#8b5cf6",
-  "#f59e0b",
-  "#ef4444",
-  "#10b981",
-  "#0ea5e9",
-  "#64748b",
-];
-const GLASS_CARD =
-  "border-white/60 bg-white/80 shadow-sm backdrop-blur-sm";
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { CalendarClock, FileSpreadsheet, IndianRupee, ListChecks, Loader2, MoreHorizontal, PieChart, Plus, RefreshCw, Repeat2, Store, Timer } from 'lucide-react';
+import { FilterBar } from '@/components/shared/filter-bar';
+import { InfoTip } from '@/components/shared/info-tip';
+import { PageHeader } from '@/components/shared/page-header';
+import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { useAuthorization } from '@/hooks/useAuthorization';
+import { useToast } from '@/hooks/use-toast';
+import { currency, obligationAmountOf } from '@/lib/recurring-payments';
+import { addDaysTo, ageingOf, financialYearOf, financialYearRange, financialYearsOf, groupPayments, inrShort, isVoided, plannedCycles } from '@/lib/recurring-payments-analytics';
+import { exportWorkbook, type ExcelSheet } from '@/lib/report-excel';
+import { BarRows, FilterSelect, LateMark, MoneyOutChart, ViewSwitch } from './dashboard/parts';
+import {
+  APPROVED_UNPAID_STATUSES,
+  HORIZON_DAYS,
+  attentionItems,
+  daysAhead,
+  departmentNameOf,
+  headlineFigures,
+  inScope,
+  isInPeriod,
+  isPaidMonthListed,
+  lastDayOf,
+  longOverdueBefore,
+  missingCycles,
+  moneyByPeriod,
+  namesUsed,
+  periodColumns,
+  plural,
+  projectNameOf,
+  stepLoads,
+  type AttentionItem,
+  type DashboardScope,
+  type ScopeNames,
+} from './dashboard/figures';
+import { useCycleOptions } from './matrix/hooks';
+import { ReportErrorBanner } from './report-ui';
+import { RpBarList, RpEmpty, RpFilterField, RpFindings, RpLegend, RpMoreFilters, RpPanel, RpStatStrip, useRpSeries, type RpFigure } from './rp-ui';
+import { useGlobalScopes } from './use-global-scopes';
+import { useMasters, useObligations, useRpSettings, useToday, useWorkflowSteps } from './use-rp-data';
+
+const REGISTER = '/recurring-payments/payments';
+const REPORTS = '/recurring-payments/reports';
+const TOP = 8;
+
+const EVERY_SCOPE = ['project', 'department', 'branch', 'category'] as const;
+const NO_SCOPE: DashboardScope = { project: 'all', department: 'all', branch: 'all', category: 'all' };
+
+/**
+ * Today and now, read together: on Refresh, and every five minutes, so a dashboard left open passes
+ * a step's deadline, and midnight, by itself.
+ */
+function useClock() {
+  const { today, refresh: refreshToday } = useToday();
+  const [now, setNow] = useState(() => Date.now());
+  const refresh = useCallback(() => {
+    refreshToday();
+    setNow(Date.now());
+  }, [refreshToday]);
+  useEffect(() => {
+    const timer = setInterval(refresh, 300_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+  return { today, now, refresh };
+}
 
 export default function ProfessionalRecurringDashboard() {
-  const { user, users } = useAuth();
   const { can } = useAuthorization();
-  const organizationId = user?.organizationId || "default";
-  const { activeProjects, activeDepartments } = useGlobalScopes();
-  const [payments, setPayments] = useState<PaymentObligation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [filters, setFilters] = useState({
-    financialYear: financialYearFor(new Date()),
-    branch: "all",
-    project: "all",
-    department: "all",
-    category: "all",
-    status: "all",
-    from: "",
-    to: "",
-  });
+  const { toast } = useToast();
+  const { rows: payments, all, loading, error } = useObligations();
+  const { rows: masters, loading: mastersLoading, error: mastersError } = useMasters();
+  const { settings, loading: settingsLoading } = useRpSettings();
+  const steps = useWorkflowSteps();
+  const { projects, departments } = useGlobalScopes();
+  const cycleOptions = useCycleOptions();
+  const { today, now, refresh } = useClock();
+  const series = useRpSeries();
 
-  useEffect(
-    () =>
-      onSnapshot(
-        query(
-          collection(db, RP_COLLECTIONS.payments),
-          where("organizationId", "==", organizationId),
-        ),
-        (snapshot) => {
-          setPayments(
-            visibleObligations(
-              snapshot.docs.map(
-                (item) => ({ id: item.id, ...item.data() }) as PaymentObligation,
-              ),
-            ),
-          );
-          setLoading(false);
-        },
-        () => setLoading(false),
-      ),
-    [organizationId],
-  );
+  const [year, setYear] = useState(() => financialYearOf(today));
+  const [scope, setScope] = useState<DashboardScope>(NO_SCOPE);
+  const [dates, setDates] = useState({ from: '', to: '' });
+  const [spendBy, setSpendBy] = useState<'category' | 'project'>('category');
+  const [exporting, setExporting] = useState(false);
 
-  const normalized = useMemo(
-    () =>
-      payments.map((payment) => ({
-        ...payment,
-        status: effectiveStatus(payment),
-      })),
-    [payments],
+  const names = useMemo<ScopeNames>(
+    () => ({
+      projects: new Map(projects.map((project) => [project.id, project.projectName])),
+      departments: new Map(departments.map((department) => [department.id, department.name])),
+    }),
+    [projects, departments],
   );
-  const branches = useMemo(
-    () =>
-      [
-        ...new Set(
-          normalized.map((item) => item.branchName).filter(Boolean) as string[],
-        ),
-      ].sort(),
-    [normalized],
-  );
-  const projects = activeProjects.map((item) => item.projectName);
-  const departments = activeDepartments.map((item) => item.name);
-  const categories = useMemo(
-    () =>
-      [
-        ...new Set(normalized.map((item) => item.category).filter(Boolean)),
-      ].sort(),
-    [normalized],
-  );
-  const years = useMemo(
-    () =>
-      [
-        ...new Set([
-          financialYearFor(new Date()),
-          ...normalized.map((item) =>
-            financialYearFor(new Date(`${item.dueDate}T00:00:00`)),
-          ),
-        ]),
-      ]
-        .sort()
-        .reverse(),
-    [normalized],
-  );
-  const defaultFilters = {
-    financialYear: financialYearFor(new Date()),
-    branch: "all", project: "all", department: "all", category: "all", status: "all",
-    from: "", to: "",
-  };
-  const activeFilterCount = (Object.keys(defaultFilters) as Array<keyof typeof defaultFilters>)
-    .filter((key) => filters[key] !== defaultFilters[key]).length;
-  const visible = useMemo(
-    () =>
-      normalized.filter((payment) => {
-        if (
-          filters.financialYear !== "all" &&
-          financialYearFor(new Date(`${payment.dueDate}T00:00:00`)) !==
-            filters.financialYear
-        )
-          return false;
-        if (filters.branch !== "all" && payment.branchName !== filters.branch)
-          return false;
-        if (
-          filters.project !== "all" &&
-          payment.projectName !== filters.project
-        )
-          return false;
-        if (
-          filters.department !== "all" &&
-          payment.department !== filters.department
-        )
-          return false;
-        if (filters.category !== "all" && payment.category !== filters.category)
-          return false;
-        if (filters.status !== "all" && payment.status !== filters.status)
-          return false;
-        if (filters.from && payment.dueDate < filters.from) return false;
-        if (filters.to && payment.dueDate > filters.to) return false;
-        return true;
-      }),
-    [normalized, filters],
+  const options = useMemo(() => {
+    const records = [...payments, ...masters];
+    return {
+      years: financialYearsOf(payments, today),
+      projects: namesUsed(records, (record) => projectNameOf(record, names)),
+      departments: namesUsed(records, (record) => departmentNameOf(record, names)),
+      branches: namesUsed(records, (record) => record.branchName),
+      categories: namesUsed(records, (record) => record.category),
+    };
+  }, [payments, masters, names, today]);
+
+  const scoped = useMemo(() => payments.filter((payment) => inScope(payment, scope, names)), [payments, scope, names]);
+  const scopedMasters = useMemo(() => masters.filter((master) => inScope(master, scope, names)), [masters, scope, names]);
+
+  // Cycles nobody has raised yet, far enough for both the 90 days ahead and the chosen year's end.
+  const planned = useMemo(() => {
+    const yearEnd = financialYearRange(year === 'all' ? options.years[0] : year).to;
+    const quarterAhead = addDaysTo(today, HORIZON_DAYS[HORIZON_DAYS.length - 1]);
+    return plannedCycles(scopedMasters, all, { from: today, to: yearEnd > quarterAhead ? yearEnd : quarterAhead }, cycleOptions);
+  }, [scopedMasters, all, year, options.years, today, cycleOptions]);
+
+  /* as things stand today */
+  const headline = useMemo(() => headlineFigures(scoped, today), [scoped, today]);
+  const ahead = useMemo(() => daysAhead(scoped, planned, today), [scoped, planned, today]);
+  const ages = useMemo(() => ageingOf(scoped, today), [scoped, today]);
+  const waiting = useMemo(() => stepLoads(scoped, steps, now), [scoped, steps, now]);
+  const missing = useMemo(() => missingCycles(scopedMasters, all, today, cycleOptions), [scopedMasters, all, today, cycleOptions]);
+  const attention = useMemo(
+    () => attentionItems({ payments: scoped, masters: scopedMasters, missing, steps, variancePercent: Number(settings.controls.varianceWarningPercent || 0), today, now }),
+    [scoped, scopedMasters, missing, steps, settings.controls.varianceWarningPercent, today, now],
   );
 
-  // Read the clock once per mount, not on every render. Calling `new Date()`/`Date.now()` inline
-  // during render made the dashboard's "due today" and "due this week" boundaries depend on which
-  // render they were evaluated in — so a re-render that straddled midnight silently moved every
-  // bucket, and the server and client could disagree on hydration. React's compiler flags this as
-  // an impure call during render for exactly this reason.
-  // The data is a live listener already; Refresh re-reads this clock, so a dashboard left open past
-  // midnight moves its "today"/"this week" buckets forward.
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const today = dateOnly(new Date(nowMs));
-  const inDays = (days: number) => dateOnly(new Date(nowMs + days * DAY));
-  const isOpen = isOpenObligation;
-  const sum = (items: PaymentObligation[]) =>
-    items.reduce(
-      (total, item) =>
-        total + Number(item.billAmount || item.expectedAmount || 0),
-      0,
-    );
-  // Open-exposure figures count what is still owed, not the gross bill — a part-paid obligation
-  // otherwise reported its full amount as overdue / due / about to leave the bank.
-  const outstanding = (items: PaymentObligation[]) =>
-    items.reduce((total, item) => total + outstandingAmountOf(item), 0);
-  const cards = [
-    {
-      label: "Due Today",
-      items: visible.filter((item) => item.dueDate === today && isOpen(item)),
-      icon: CalendarClock,
-      color: "border-blue-100 text-blue-600",
-      href: `/recurring-payments/payments?from=${today}&to=${today}`,
-    },
-    {
-      label: "Due This Week",
-      items: visible.filter(
-        (item) =>
-          item.dueDate >= today && item.dueDate <= inDays(7) && isOpen(item),
-      ),
-      icon: FileClock,
-      color: "border-cyan-100 text-cyan-600",
-      href: "/recurring-payments/upcoming?days=7",
-    },
-    {
-      label: "Overdue",
-      items: visible.filter((item) => item.status === "Overdue"),
-      icon: AlertTriangle,
-      color: "border-rose-100 text-rose-600",
-      href: "/recurring-payments/overdue",
-    },
-    {
-      label: "Awaiting Bill",
-      items: visible.filter((item) => item.status === "Awaiting Bill"),
-      icon: WalletCards,
-      color: "border-violet-100 text-violet-600",
-      href: "/recurring-payments/payments?status=Awaiting%20Bill",
-    },
-    {
-      label: "Pending Verification",
-      items: visible.filter(
-        (item) =>
-          item.status === "Under Verification" ||
-          item.status === "Bill Received",
-      ),
-      icon: ShieldCheck,
-      color: "border-amber-100 text-amber-600",
-      // Both statuses this tile counts, so the drill-down total matches the number clicked.
-      href: "/recurring-payments/payments?status=Under%20Verification,Bill%20Received",
-    },
-    {
-      label: "Pending Approval",
-      items: visible.filter((item) => item.status === "Pending Approval"),
-      icon: ShieldCheck,
-      color: "border-orange-100 text-orange-600",
-      href: "/recurring-payments/approvals",
-    },
-    {
-      label: "Approved but Unpaid",
-      // A part-paid obligation is approved and not yet fully paid, so it belongs here too.
-      items: visible.filter((item) =>
-        ["Approved", "Payment Processing", "Partially Paid"].includes(item.status),
-      ),
-      icon: IndianRupee,
-      color: "border-emerald-100 text-emerald-600",
-      href: "/recurring-payments/payments?status=Approved,Payment%20Processing,Partially%20Paid",
-    },
-    {
-      label: "Missing Payment Proof",
-      items: visible.filter(
-        (item) =>
-          ["Paid", "Closed"].includes(item.status) && !hasPaymentProof(item),
-      ),
-      icon: FileWarning,
-      color: "border-slate-200 text-slate-600",
-      href: "/recurring-payments/payments?missingReceipt=1",
-      // Already-paid rows owe nothing, so this tile shows what was paid without proof.
-      gross: true,
-    },
+  /* over the chosen year */
+  const spend = useMemo(() => {
+    const period = { year, ...dates };
+    const inYear = scoped.filter((payment) => isInPeriod(payment.dueDate, period));
+    const columns = periodColumns(year, options.years, today).filter((column) => (!dates.from || column.to >= dates.from) && (!dates.to || column.from <= dates.to));
+    const money = moneyByPeriod(columns, inYear, planned.filter((cycle) => isInPeriod(cycle.dueDate, period)));
+    const live = inYear.filter((payment) => !isVoided(payment));
+    return {
+      money,
+      total: live.reduce((sum, payment) => sum + obligationAmountOf(payment), 0),
+      soFar: money.reduce((sum, column) => ({ raised: sum.raised + column.raised, paid: sum.paid + column.paid, owed: sum.owed + column.owed, planned: sum.planned + column.planned }), { raised: 0, paid: 0, owed: 0, planned: 0 }),
+      category: groupPayments(inYear, (payment) => payment.category),
+      project: groupPayments(inYear, (payment) => projectNameOf(payment, names)),
+      vendor: groupPayments(inYear, (payment) => payment.vendorName),
+    };
+  }, [scoped, planned, year, dates, options.years, names, today]);
+
+  const canReports = can('View', 'Recurring Payments.Reports');
+  const canPayments = can('View', 'Recurring Payments.Payments');
+  const canMasters = can('View', 'Recurring Payments.Recurring Masters');
+  const canExport = can('Export', 'Recurring Payments.Reports');
+  const canAddPayment = can('Add', 'Recurring Payments.Payments');
+  const canAddMaster = can('Add', 'Recurring Payments.Recurring Masters');
+
+  /**
+   * A link to the rows a figure counts, or none where the list could not show exactly those: its
+   * page is closed to this user, or it cannot take one of the filters set here. Projects and
+   * departments go by id, which still finds payments stored under an old name.
+   */
+  function rowsAt(path: string, query: Record<string, string>, allowed: boolean, takes: ReadonlyArray<keyof DashboardScope> = EVERY_SCOPE): string | undefined {
+    if (!allowed) return undefined;
+    const params = new URLSearchParams(query);
+    for (const key of Object.keys(scope) as Array<keyof DashboardScope>) {
+      if (scope[key] === 'all') continue;
+      if (!takes.includes(key)) return undefined;
+      const entries = key === 'project' ? names.projects : key === 'department' ? names.departments : undefined;
+      params.set(key, [...(entries ?? [])].find(([, name]) => name === scope[key])?.[0] ?? scope[key]);
+    }
+    const search = params.toString();
+    return search ? `${path}?${search}` : path;
+  }
+  const register = (query: Record<string, string>) => rowsAt(REGISTER, query, canPayments, ['project', 'department', 'category']);
+  const dueList = (path: string, query: Record<string, string>) => rowsAt(path, query, canPayments && canReports);
+  const month = today.slice(0, 7);
+  const paidList = isPaidMonthListed(scoped, today) ? rowsAt(`${REPORTS}/expenses`, { dateField: 'paymentDate', from: `${month}-01`, to: lastDayOf(month) }, canReports) : undefined;
+
+  const figures: RpFigure[] = [
+    { label: 'Overdue', value: currency(headline.overdue.amount), note: plural(headline.overdue.count, 'payment'), accent: '#e11d48', alert: headline.overdue.count > 0, info: 'Still owed on payments past their due date and grace period, from any year.', href: dueList('/recurring-payments/overdue', {}) },
+    { label: 'Due in 7 days', value: currency(headline.dueSoon.amount), note: plural(headline.dueSoon.count, 'payment'), accent: series.blue, info: 'Still owed on payments due from today to seven days from now.', href: dueList('/recurring-payments/upcoming', { days: '7' }) },
+    { label: 'Awaiting bill', value: currency(headline.awaitingBill.amount), note: `${plural(headline.awaitingBill.count, 'payment')}, estimated`, accent: '#7c3aed', info: 'Waiting for the vendor’s bill, at the expected amount. Late ones count under Overdue.', href: register({ status: 'Awaiting Bill' }) },
+    { label: 'With approvers', value: currency(headline.withApprovers.amount), note: plural(headline.withApprovers.count, 'payment'), accent: '#d97706', info: 'Verified and waiting for approval. Late ones count under Overdue.', href: register({ status: 'Pending Approval' }) },
+    { label: 'Approved, unpaid', value: currency(headline.approvedUnpaid.amount), note: plural(headline.approvedUnpaid.count, 'payment'), accent: '#0891b2', info: 'What is left to pay on approved payments, part-paid ones included. Late ones count under Overdue.', href: register({ status: APPROVED_UNPAID_STATUSES.join(',') }) },
+    { label: 'Paid this month', value: currency(headline.paidThisMonth.amount), note: plural(headline.paidThisMonth.count, 'payment'), accent: series.aqua, info: 'Paid amounts of payments whose latest payment date is in this month. An earlier instalment of the same payment is included.', href: paidList },
   ];
-  const cardAmount = (card: (typeof cards)[number]) =>
-    card.gross ? sum(card.items) : outstanding(card.items);
-  const paidMonth = visible.filter(
-    (item) =>
-      ["Paid", "Closed"].includes(item.status) &&
-      item.paymentDate?.slice(0, 7) === today.slice(0, 7),
-  );
-  const upcoming30 = visible.filter(
-    (item) =>
-      item.dueDate >= today && item.dueDate <= inDays(30) && isOpen(item),
-  );
 
-  const monthlyTrend = useMemo(
-    () =>
-      Array.from({ length: 12 }, (_, index) => {
-        // "All years" charts the current Indian financial year (Apr–Mar); the calendar year put
-        // next FY's Jan–Mar on the chart from April onwards.
-        const [startYear] = (
-          filters.financialYear === "all"
-            ? financialYearFor(new Date(nowMs))
-            : filters.financialYear
-        )
-          .split("-")
-          .map(Number);
-        const date = new Date(
-          index < 9 ? startYear : startYear + 1,
-          (index + 3) % 12,
-          1,
-        );
-        const key = dateOnly(date).slice(0, 7);
-        const subset = visible.filter((item) => item.dueDate.startsWith(key));
-        return {
-          month: date.toLocaleString("en-IN", { month: "short" }),
-          expected: sum(subset),
-          paid: subset.reduce(
-            (total, item) => total + Number(item.paidAmount || 0),
-            0,
-          ),
-        };
-      }),
-    [filters.financialYear, visible, nowMs],
-  );
-  const categoryChart = useMemo(
-    () =>
-      Object.entries(
-        visible.reduce<Record<string, number>>((accumulator, payment) => {
-          accumulator[payment.category] =
-            (accumulator[payment.category] || 0) +
-            Number(payment.billAmount || payment.expectedAmount || 0);
-          return accumulator;
-        }, {}),
-      )
-        .map(([name, value]) => ({ name, value }))
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 8),
-    [visible],
-  );
-  const statusChart = useMemo(
-    () =>
-      Object.entries(
-        visible.reduce<Record<string, number>>((accumulator, payment) => {
-          accumulator[payment.status] = (accumulator[payment.status] || 0) + 1;
-          return accumulator;
-        }, {}),
-      ).map(([name, value]) => ({ name, value })),
-    [visible],
-  );
-  const activity = useMemo(
-    () =>
-      visible
-        .flatMap((payment) =>
-          (payment.workflowHistory || []).map((entry) => ({
-            ...entry,
-            payment,
-          })),
-        )
-        .sort(
-          (a, b) => timestampMillis(b.timestamp) - timestampMillis(a.timestamp),
-        )
-        .slice(0, 8),
-    [visible],
-  );
-  const upcoming = [...visible]
-    .filter(isOpen)
-    .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
-    .slice(0, 8);
+  // Pending Work takes the project, department and category set here, but not a branch or dates.
+  const pendingWork = (query: Record<string, string>) => rowsAt(`${REPORTS}/pending-work`, query, canReports, ['project', 'department', 'category']);
+  const mastersAt = (query: Record<string, string>) => rowsAt('/recurring-payments/masters', query, canMasters, ['project', 'department', 'category']);
+  const endingList = mastersAt({ view: 'ending' });
 
-  function exportSummary() {
-    const rows = [
-      ["Metric", "Records", "Amount"],
-      ...cards.map((card) => [card.label, card.items.length, cardAmount(card)]),
-      ["Paid This Month", paidMonth.length, sum(paidMonth)],
-      ["Upcoming 30 Days", upcoming30.length, outstanding(upcoming30)],
-    ];
-    const blob = new Blob(
-      [
-        rows
-          .map((row) =>
-            row
-              .map((value) => `"${String(value).replaceAll('"', '""')}"`)
-              .join(","),
-          )
-          .join("\n"),
-      ],
-      { type: "text/csv" },
-    );
-    const anchor = document.createElement("a");
-    anchor.href = URL.createObjectURL(blob);
-    anchor.download = `recurring-payment-dashboard-${today}.csv`;
-    anchor.click();
-    URL.revokeObjectURL(anchor.href);
+  const attentionLinks: Record<AttentionItem['key'], { href?: string; label: string }> = {
+    'long-overdue': { href: dueList('/recurring-payments/overdue', { to: longOverdueBefore(today) }), label: 'Show them' },
+    'missing-cycle': canMasters ? { href: mastersAt({ view: 'attention' }), label: 'Open masters' } : { href: canReports ? `${REPORTS}/tracker` : undefined, label: 'Payment tracker' },
+    'past-step': { href: pendingWork({ late: '1' }) ?? (canReports ? `${REPORTS}/pending-work` : undefined), label: 'Pending work' },
+    'over-expected': { href: rowsAt(`${REPORTS}/variance`, { year: 'all', open: '1', direction: 'over', min: String(settings.controls.varianceWarningPercent) }, canReports), label: 'Show them' },
+    'no-proof': { href: register({ missingReceipt: '1' }), label: 'Show them' },
+    ending: endingList ? { href: endingList, label: 'Show them' } : { href: canReports ? `${REPORTS}/renewals` : undefined, label: 'Renewals' },
+    'no-owner': { href: mastersAt({ view: 'active' }), label: 'Open masters' },
+  };
+
+  const yearName = `${year === 'all' ? 'all years' : `FY ${year}`}${dates.from || dates.to ? ', chosen dates' : ''}`;
+  const moreCount = [scope.branch !== 'all', scope.category !== 'all', dates.from, dates.to].filter(Boolean).length;
+  const filterCount = moreCount + [year !== financialYearOf(today), scope.project !== 'all', scope.department !== 'all'].filter(Boolean).length;
+  const pick = (key: keyof DashboardScope) => (value: string) => setScope((current) => ({ ...current, [key]: value }));
+
+  function clearFilters() {
+    setYear(financialYearOf(today));
+    setScope(NO_SCOPE);
+    setDates({ from: '', to: '' });
   }
 
-  if (loading)
+  async function exportExcel() {
+    setExporting(true);
+    try {
+      const amount = { width: 18, numFmt: '#,##0' };
+      const groups = (name: string, rows: typeof spend.category): ExcelSheet => ({
+        name,
+        columns: [{ header: name.replace('By ', '').replace(/^./, (letter) => letter.toUpperCase()), key: 'name', width: 34 }, { header: 'Payments', key: 'count', width: 12 }, { header: 'Billed or expected', key: 'amount', ...amount }, { header: 'Paid', key: 'paid', ...amount }, { header: 'Still owed', key: 'outstanding', ...amount }],
+        rows: rows.map(({ name: label, count, amount: value, paid, outstanding }) => ({ name: label, count, amount: value, paid, outstanding })),
+      });
+      await exportWorkbook(`recurring-payments-dashboard-${today}.xlsx`, [
+        {
+          name: 'Today',
+          columns: [{ header: 'Figure', key: 'figure', width: 34 }, { header: 'Payments', key: 'count', width: 12 }, { header: 'Amount', key: 'amount', ...amount }],
+          rows: [
+            { figure: 'Overdue', ...headline.overdue },
+            { figure: 'Due in 7 days', ...headline.dueSoon },
+            { figure: 'Awaiting bill (estimated)', ...headline.awaitingBill },
+            { figure: 'With approvers', ...headline.withApprovers },
+            { figure: 'Approved and unpaid', ...headline.approvedUnpaid },
+            { figure: 'Paid this month', ...headline.paidThisMonth },
+            ...ages.map((age) => ({ figure: `Overdue ${age.label.toLowerCase()}`, count: age.count, amount: age.amount })),
+          ],
+        },
+        {
+          name: 'Needs attention',
+          columns: [{ header: 'What', key: 'title', width: 52 }, { header: 'Detail', key: 'detail', width: 90 }],
+          rows: attention.map(({ title, detail }) => ({ title, detail })),
+        },
+        {
+          name: 'Days ahead',
+          columns: [{ header: 'From today', key: 'label', width: 22 }, { header: 'Payments', key: 'count', width: 12 }, { header: 'Raised', key: 'raised', ...amount }, { header: 'Not raised yet', key: 'planned', ...amount }, { header: 'Total', key: 'total', ...amount }],
+          rows: [
+            { label: 'Already due', count: ahead.alreadyDue.count, raised: ahead.alreadyDue.amount, planned: 0, total: ahead.alreadyDue.amount },
+            ...ahead.horizons.map((horizon) => ({ label: `Next ${horizon.days} days`, count: horizon.count, raised: horizon.raised, planned: horizon.planned, total: horizon.total })),
+          ],
+        },
+        {
+          name: year === 'all' ? 'Money out by year' : 'Money out by month',
+          columns: [{ header: year === 'all' ? 'Year' : 'Month', key: 'label', width: 14 }, { header: 'Payments', key: 'raisedCount', width: 12 }, { header: 'Billed or expected', key: 'raised', ...amount }, { header: 'Paid', key: 'paid', ...amount }, { header: 'TDS and deductions', key: 'withheld', ...amount }, { header: 'Still owed', key: 'owed', ...amount }, { header: 'Cycles not raised yet', key: 'plannedCount', width: 20 }, { header: 'Not raised yet', key: 'planned', ...amount }],
+          rows: spend.money.map((column) => ({ ...column })),
+        },
+        groups('By category', spend.category),
+        groups('By project', spend.project),
+        groups('By vendor', spend.vendor),
+        {
+          name: 'Waiting by step',
+          columns: [{ header: 'Step', key: 'name', width: 30 }, { header: 'Payments', key: 'count', width: 12 }, { header: 'Late', key: 'late', width: 10 }, { header: 'Still owed', key: 'amount', ...amount }],
+          rows: waiting.steps.map(({ name, count, late, amount: owed }) => ({ name, count, late, amount: owed })),
+        },
+        {
+          name: 'Filters',
+          columns: [{ header: 'Filter', key: 'filter', width: 24 }, { header: 'Set to', key: 'value', width: 40 }],
+          rows: [
+            { filter: 'As on', value: today },
+            { filter: 'Financial year', value: year === 'all' ? 'All years' : year },
+            { filter: 'Project', value: scope.project === 'all' ? 'All' : scope.project },
+            { filter: 'Department', value: scope.department === 'all' ? 'All' : scope.department },
+            { filter: 'Branch', value: scope.branch === 'all' ? 'All' : scope.branch },
+            { filter: 'Category', value: scope.category === 'all' ? 'All' : scope.category },
+            { filter: 'Due from', value: dates.from || 'Any' },
+            { filter: 'Due to', value: dates.to || 'Any' },
+          ],
+        },
+      ]);
+    } catch {
+      toast({ title: 'The Excel file could not be made', variant: 'destructive' });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  if (loading || mastersLoading || settingsLoading)
     return (
-      <div className="flex min-h-[55vh] items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin text-emerald-600" />
+      <div className="flex min-h-[55vh] items-center justify-center" role="status" aria-label="Loading the dashboard">
+        <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" aria-hidden="true" />
       </div>
     );
+
+  const longestHorizon = Math.max(...ahead.horizons.map((horizon) => horizon.total));
+  const longestStep = Math.max(...waiting.steps.map((step) => step.count));
+  const longestAge = Math.max(...ages.map((age) => age.amount));
+  const inWorkflow = waiting.steps.reduce((sum, step) => sum + step.count, 0);
+  const reportLink = (href: string, label: string) =>
+    canReports ? (
+      <Link href={href} className="text-xs font-medium text-muted-foreground hover:text-foreground hover:underline">
+        {label}
+      </Link>
+    ) : undefined;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
-        icon={WalletCards}
-        eyebrow="Financial obligation control centre"
+        icon={Repeat2}
         title="Recurring Payments"
-        description="Real-time due dates, approvals, exceptions, cash flow and payment risk"
         actions={
           <>
-            <Button
-              variant="outline"
-              className="bg-white/90"
-              onClick={() => setNowMs(Date.now())}
-            >
-              <RefreshCw className="mr-2 h-4 w-4" />
-              Refresh
-            </Button>
-            {can("Export", "Recurring Payments.Reports") && (
-              <Button variant="outline" className="bg-white/90" onClick={exportSummary}>
-                <Download className="mr-2 h-4 w-4" />
-                Export summary
+            {canAddPayment && (
+              <Button asChild>
+                <Link href="/recurring-payments/payments/new">
+                  <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                  New payment
+                </Link>
               </Button>
             )}
-            {can("Add", "Recurring Payments.Payments") && (
-              <Link href="/recurring-payments/payments/new">
-                <Button className="bg-emerald-600 text-white hover:bg-emerald-700">
-                  <Plus className="mr-2 h-4 w-4" />
-                  Manual payment
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline">
+                  {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : <MoreHorizontal className="mr-2 h-4 w-4" aria-hidden="true" />}
+                  More
                 </Button>
-              </Link>
-            )}
-            {can("Add", "Recurring Payments.Recurring Masters") && (
-              <Link href="/recurring-payments/masters/new">
-                <Button className="bg-teal-600 text-white hover:bg-teal-700">
-                  <Plus className="mr-2 h-4 w-4" />
-                  Recurring master
-                </Button>
-              </Link>
-            )}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                {canAddMaster && (
+                  <DropdownMenuItem asChild>
+                    <Link href="/recurring-payments/masters/new">
+                      <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                      New master
+                    </Link>
+                  </DropdownMenuItem>
+                )}
+                {canExport && !error && (
+                  <DropdownMenuItem disabled={exporting} onSelect={() => void exportExcel()}>
+                    <FileSpreadsheet className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Export to Excel
+                  </DropdownMenuItem>
+                )}
+                {/* The data is live already; this re-reads the clock the "today" figures go by. */}
+                <DropdownMenuItem onSelect={refresh}>
+                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Refresh
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </>
         }
       />
 
-      <FilterBar activeCount={activeFilterCount} onClear={() => setFilters(defaultFilters)}>
-        <FilterSelect
-          value={organizationId}
-          options={[organizationId]}
-          label={user?.organizationName || organizationId}
-          disabled
-          onChange={() => undefined}
-        />
-        <FilterSelect
-          value={filters.financialYear}
-          options={years}
-          label="Financial year"
-          onChange={(financialYear) =>
-            setFilters((current) => ({ ...current, financialYear }))
-          }
-        />
-        <FilterSelect
-          value={filters.branch}
-          options={branches}
-          label="All branches"
-          onChange={(branch) =>
-            setFilters((current) => ({ ...current, branch }))
-          }
-        />
-        <FilterSelect
-          value={filters.project}
-          options={projects}
-          label="All projects"
-          onChange={(project) =>
-            setFilters((current) => ({ ...current, project }))
-          }
-        />
-        <FilterSelect
-          value={filters.department}
-          options={departments}
-          label="All departments"
-          onChange={(department) =>
-            setFilters((current) => ({ ...current, department }))
-          }
-        />
-        <Input
-          type="date"
-          aria-label="From date"
-          value={filters.from}
-          onChange={(event) =>
-            setFilters((current) => ({
-              ...current,
-              from: event.target.value,
-            }))
-          }
-        />
-        <Input
-          type="date"
-          aria-label="To date"
-          value={filters.to}
-          onChange={(event) =>
-            setFilters((current) => ({
-              ...current,
-              to: event.target.value,
-            }))
-          }
-        />
+      {error && <ReportErrorBanner message="The payments could not be read, so there are no figures to show. Check your connection, or that you still have access, and open the page again." />}
+      {mastersError && !error && <ReportErrorBanner message="The recurring masters could not be read, so the amounts ahead leave out cycles not raised yet, and nothing below says what is wrong with a master." />}
+
+      <FilterBar
+        activeCount={filterCount}
+        onClear={clearFilters}
+        summary={
+          <span className="inline-flex items-center gap-1.5">
+            Year covers spend only
+            <InfoTip label="What the filters cover">
+              The figures at the top, what needs attention, the days ahead, the waiting steps and the overdue ages show how things stand today, whatever year a payment belongs to. The year and the dates choose, by due date, what the money-out chart, “Where it goes” and “Top vendors” cover. Project, department, branch and category narrow everything.
+            </InfoTip>
+          </span>
+        }
+      >
+        <FilterSelect label="Financial year" value={year} all="All years" options={options.years.map((value) => ({ value, label: `FY ${value}` }))} onChange={setYear} />
+        <FilterSelect label="Project" value={scope.project} all="All projects" options={options.projects} onChange={pick('project')} className="sm:max-w-[13rem]" />
+        <FilterSelect label="Department" value={scope.department} all="All departments" options={options.departments} onChange={pick('department')} className="sm:max-w-[13rem]" />
+        <RpMoreFilters activeCount={moreCount}>
+          <RpFilterField label="Branch" htmlFor="rp-dash-branch">
+            <FilterSelect id="rp-dash-branch" label="Branch" value={scope.branch} all="All branches" options={options.branches} onChange={pick('branch')} />
+          </RpFilterField>
+          <RpFilterField label="Category" htmlFor="rp-dash-category">
+            <FilterSelect id="rp-dash-category" label="Category" value={scope.category} all="All categories" options={options.categories} onChange={pick('category')} />
+          </RpFilterField>
+          <RpFilterField label="Spend due from" htmlFor="rp-dash-from">
+            <Input id="rp-dash-from" type="date" value={dates.from} max={dates.to || undefined} onChange={(event) => setDates((current) => ({ ...current, from: event.target.value }))} />
+          </RpFilterField>
+          <RpFilterField label="Spend due to" htmlFor="rp-dash-to">
+            <Input id="rp-dash-to" type="date" value={dates.to} min={dates.from || undefined} onChange={(event) => setDates((current) => ({ ...current, to: event.target.value }))} />
+          </RpFilterField>
+        </RpMoreFilters>
       </FilterBar>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        {cards.map((card) => {
-          const { label, items, icon: Icon, color, href } = card;
-          return (
-          <Link href={href} key={label}>
-            <Card className={`h-full bg-white/80 shadow-sm backdrop-blur-sm transition hover:-translate-y-0.5 hover:shadow-md ${color}`}>
-              <CardContent className="flex items-center gap-3 p-4">
-                <div className="rounded-xl bg-current/10 p-2.5">
-                  <Icon className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-xs text-slate-500">
-                    {label}
-                  </p>
-                  <p className="text-xl font-bold text-slate-900">{items.length}</p>
-                  <p className="truncate text-xs text-slate-500">
-                    {currency(cardAmount(card))}
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
-          </Link>
-          );
-        })}
-        <MetricCard
-          label="Paid This Month"
-          value={currency(sum(paidMonth))}
-          sub={`${paidMonth.length} payment(s)`}
-          icon={CheckCircle2}
-          color="border-emerald-100 text-emerald-600"
-        />
-        <MetricCard
-          label="Upcoming 30 Days"
-          value={currency(outstanding(upcoming30))}
-          sub={`${upcoming30.length} obligation(s)`}
-          icon={CalendarClock}
-          color="border-indigo-100 text-indigo-600"
-        />
-      </div>
+      {/* With the payments refused, every figure would read ₹0 as if nothing were owed. */}
+      {error ? null : !payments.length && !masters.length && !mastersError ? (
+        <RpEmpty className="min-h-56">
+          <span>
+            No payments yet. Set up a recurring master for each bill that repeats, and its payments are raised for you every cycle.
+            {canAddMaster && (
+              <Link href="/recurring-payments/masters/new" className="ml-1 font-medium text-foreground underline">
+                Set up the first one
+              </Link>
+            )}
+          </span>
+        </RpEmpty>
+      ) : (
+        <>
+          <RpStatStrip label="As things stand today" figures={figures} />
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card className={`${GLASS_CARD} xl:col-span-2`}>
-          <CardHeader>
-            <CardTitle>Monthly payment trend</CardTitle>
-            <CardDescription>
-              Expected obligations compared with completed payments
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={monthlyTrend}>
-                <defs>
-                  <linearGradient id="expected" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={chartChrome.grid} />
-                <XAxis dataKey="month" stroke={chartChrome.axis} />
-                <YAxis tickFormatter={compactCurrency} stroke={chartChrome.axis} />
-                <Tooltip {...chartChrome.tooltip} formatter={(value: number) => currency(value)} />
-                <Area
-                  type="monotone"
-                  dataKey="expected"
-                  stroke="#6366f1"
-                  fill="url(#expected)"
-                />
-                <Area
-                  type="monotone"
-                  dataKey="paid"
-                  stroke="#10b981"
-                  fillOpacity={0}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-        <ChartCard title="Category-wise expense" data={categoryChart} />
-      </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <ChartCard title="Status distribution" data={statusChart} />
-        <Card className={GLASS_CARD}>
-          <CardHeader>
-            <CardTitle>Expected cash outflow</CardTitle>
-            <CardDescription>
-              Open obligations by forecast horizon
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {/* Already past due is its own bucket; the horizons start today, so "Next 7 days"
-                no longer silently includes obligations that fell due months ago. */}
-            {([0, 7, 15, 30, 60, 90] as const).map((days) => {
-              const items = visible.filter(
-                (item) =>
-                  isOpen(item) &&
-                  (days === 0
-                    ? item.dueDate < today
-                    : item.dueDate >= today && item.dueDate <= inDays(days)),
-              );
-              return (
-                <div key={days} className="rounded-xl border border-teal-100 bg-teal-50/60 p-3">
-                  <p className="text-xs text-muted-foreground">{days === 0 ? "Past due" : `Next ${days} days`}</p>
-                  <p className="mt-1 font-bold">{currency(outstanding(items))}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {items.length} item(s)
-                  </p>
-                </div>
-              );
+          <RpFindings
+            title="Needs attention"
+            empty="No long-overdue payments, missed steps, missing cycles or agreements about to end."
+            findings={attention.map((item) => {
+              const link = attentionLinks[item.key];
+              return {
+                ...item,
+                action: link.href ? (
+                  <Button asChild size="sm" variant="outline" className="h-7 shrink-0 px-2.5 text-xs">
+                    <Link href={link.href} aria-label={`${link.label}: ${item.title}`}>
+                      {link.label}
+                    </Link>
+                  </Button>
+                ) : undefined,
+              };
             })}
-          </CardContent>
-        </Card>
-      </div> 
+          />
+
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <RpPanel
+              className="xl:col-span-2"
+              icon={IndianRupee}
+              title={`Money out by ${year === 'all' ? 'year' : 'month'}, ${yearName}`}
+              info="By due date. Billed or expected is the bill once it is received and the estimate until then; cancelled, waived and rejected payments are left out. Paid is what has been paid against the payments due in that period, whenever it was paid. Not raised yet is what active masters will bill in the periods ahead, at their set amounts."
+              aside={<RpLegend items={[{ label: 'Billed or expected', color: series.blue }, { label: 'Paid', color: series.aqua }, { label: 'Not raised yet', color: series.muted }]} />}
+            >
+              <MoneyOutChart data={spend.money} unit={year === 'all' ? 'year' : 'month'} />
+              <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                {(
+                  [
+                    ['Billed or expected', spend.soFar.raised],
+                    ['Paid', spend.soFar.paid],
+                    ['Still owed', spend.soFar.owed],
+                    ['Not raised yet', spend.soFar.planned],
+                  ] as const
+                ).map(([label, value]) => (
+                  <span key={label}>
+                    {label} <b className="font-semibold tabular-nums text-foreground">{currency(value)}</b>
+                  </span>
+                ))}
+              </p>
+            </RpPanel>
+
+            <RpPanel
+              icon={CalendarClock}
+              title="The days ahead"
+              info="What falls due from today: payments already raised, at what is still owed, plus cycles the masters have not raised yet. Each line includes the ones above it, except what is already due."
+              aside={reportLink(`${REPORTS}/cash-flow`, 'Forecast')}
+            >
+              <div className="mb-3 flex items-baseline justify-between gap-3 border-b pb-3 text-[13px]">
+                <span>
+                  <span className="font-medium">Already due</span>
+                  <span className="ml-1.5 text-xs text-muted-foreground">{plural(ahead.alreadyDue.count, 'payment')}</span>
+                </span>
+                <span className="font-semibold tabular-nums">{currency(ahead.alreadyDue.amount)}</span>
+              </div>
+              <BarRows
+                longest={longestHorizon}
+                rows={ahead.horizons.map((horizon) => ({
+                  id: String(horizon.days),
+                  name: `Next ${horizon.days} days`,
+                  note: plural(horizon.count, 'payment'),
+                  figure: <span className="font-semibold">{currency(horizon.total)}</span>,
+                  segments: [
+                    { value: horizon.raised, color: series.blue },
+                    { value: horizon.planned, color: series.muted },
+                  ],
+                }))}
+              />
+              <div className="mt-3">
+                <RpLegend items={[{ label: 'Raised', color: series.blue }, { label: `Not raised yet (${inrShort(ahead.horizons[ahead.horizons.length - 1].planned)} of the 90 days)`, color: series.muted }]} />
+              </div>
+            </RpPanel>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <RpPanel
+              icon={PieChart}
+              title={`Where it goes, ${yearName}`}
+              info="Payments due in the chosen period, at the bill or, until it is received, the estimate."
+              aside={<ViewSwitch label="Group spend by" value={spendBy} onChange={setSpendBy} options={[{ value: 'category', label: 'Category' }, { value: 'project', label: 'Project' }]} />}
+            >
+              <RpBarList rows={spend[spendBy].slice(0, TOP).map((group) => ({ name: group.name, value: group.amount }))} total={spend.total} empty="No payments fall in this period." />
+            </RpPanel>
+            <RpPanel icon={Store} title={`Top vendors, ${yearName}`} info="The vendors billed most in the chosen period, at the bill or, until it is received, the estimate." aside={reportLink(`${REPORTS}/vendor-spend`, 'All vendors')}>
+              <RpBarList rows={spend.vendor.slice(0, TOP).map((group) => ({ name: group.name, value: group.amount }))} total={spend.total} empty="No payments fall in this period." />
+            </RpPanel>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <RpPanel
+              icon={ListChecks}
+              title="Waiting at each step"
+              info="Payments at each step of the workflow now. Late means past the deadline set for that step, which allows for working hours and holidays."
+              aside={reportLink(`${REPORTS}/pending-work`, 'Pending work')}
+            >
+              {inWorkflow ? (
+                <>
+                  <BarRows
+                    longest={longestStep}
+                    rows={waiting.steps.map((step) => ({
+                      id: step.id,
+                      name: step.name,
+                      note: step.amount ? `${inrShort(step.amount)} owed` : undefined,
+                      figure: (
+                        <>
+                          <span className="font-semibold">{step.count.toLocaleString('en-IN')}</span>
+                          <LateMark count={step.late} />
+                        </>
+                      ),
+                      segments: [
+                        { value: step.count - step.late, color: series.blue },
+                        { value: step.late, color: series.orange },
+                      ],
+                      href: step.count ? pendingWork({ step: step.id }) : undefined,
+                    }))}
+                  />
+                  <div className="mt-3">
+                    <RpLegend items={[{ label: 'In time', color: series.blue }, { label: 'Late', color: series.orange }]} />
+                  </div>
+                </>
+              ) : (
+                <RpEmpty>Nothing is waiting at a step.</RpEmpty>
+              )}
+              {waiting.notStarted > 0 && <p className="mt-3 text-xs text-muted-foreground">{plural(waiting.notStarted, 'open payment')} not in the workflow.</p>}
+            </RpPanel>
+            <RpPanel
+              icon={Timer}
+              title="Overdue by age"
+              info="What is still owed on overdue payments, by days since the grace period ended (since the due date, where there is no grace)."
+              aside={canPayments ? reportLink('/recurring-payments/overdue', 'Overdue list') : undefined}
+            >
+              {headline.overdue.count ? (
+                <BarRows
+                  longest={longestAge}
+                  rows={ages.map((age) => ({
+                    id: age.key,
+                    name: age.label,
+                    note: plural(age.count, 'payment'),
+                    figure: <span className="font-semibold">{currency(age.amount)}</span>,
+                    segments: [{ value: age.amount, color: series.orange }],
+                    href: age.count ? dueList('/recurring-payments/overdue', { bucket: age.key }) : undefined,
+                  }))}
+                />
+              ) : (
+                <RpEmpty>Nothing is overdue.</RpEmpty>
+              )}
+            </RpPanel>
+          </div>
+        </>
+      )}
     </div>
   );
-}
-
-function FilterSelect({
-  value,
-  options,
-  label,
-  onChange,
-  disabled = false,
-}: {
-  value: string;
-  options: string[];
-  label: string;
-  onChange: (value: string) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger>
-        <SelectValue placeholder={label} />
-      </SelectTrigger>
-      <SelectContent>
-        {!disabled && <SelectItem value="all">{label}</SelectItem>}
-        {options.map((option) => (
-          <SelectItem value={option} key={option}>
-            {disabled ? label : option}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-function MetricCard({
-  label,
-  value,
-  sub,
-  icon: Icon,
-  color,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  icon: React.ElementType;
-  color: string;
-}) {
-  return (
-    <Card className={`bg-white/80 shadow-sm backdrop-blur-sm ${color}`}>
-      <CardContent className="flex items-center gap-3 p-4">
-        <div className="rounded-xl bg-current/10 p-2.5">
-          <Icon className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <p className="truncate text-xs text-slate-500">{label}</p>
-          <p className="truncate text-lg font-bold text-slate-900">{value}</p>
-          <p className="text-xs text-slate-500">{sub}</p>
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-function ChartCard({
-  title,
-  data,
-}: {
-  title: string;
-  data: Array<{ name: string; value: number }>;
-}) {
-  return (
-    <Card className={GLASS_CARD}>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="h-72">
-        {data.length ? (
-          <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
-              <Pie
-                data={data}
-                dataKey="value"
-                nameKey="name"
-                innerRadius={55}
-                outerRadius={90}
-                paddingAngle={2}
-                stroke={chartChrome.surface}
-              >
-                {data.map((item, index) => (
-                  <Cell
-                    key={item.name}
-                    fill={PIE_COLORS[index % PIE_COLORS.length]}
-                  />
-                ))}
-              </Pie>
-              <Tooltip
-                {...chartChrome.tooltip}
-                formatter={(value: number) =>
-                  typeof value === "number" && value > 1000
-                    ? currency(value)
-                    : value
-                }
-              />
-            </PieChart>
-          </ResponsiveContainer>
-        ) : (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            No chart data.
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-function dateOnly(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-function financialYearFor(date: Date) {
-  const start =
-    date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
-  return `${start}-${String(start + 1).slice(-2)}`;
-}
-function compactCurrency(value: number) {
-  return value >= 10_000_000
-    ? `₹${(value / 10_000_000).toFixed(1)}Cr`
-    : value >= 100_000
-      ? `₹${(value / 100_000).toFixed(1)}L`
-      : `₹${Math.round(value / 1000)}K`;
-}
-function timestampMillis(value: unknown) {
-  const timestamp = value as {
-    toMillis?: () => number;
-    seconds?: number;
-  } | null;
-  return timestamp?.toMillis?.() || Number(timestamp?.seconds || 0) * 1000;
-}
-function formatTimestamp(value: unknown) {
-  const milliseconds = timestampMillis(value);
-  return milliseconds ? new Date(milliseconds).toLocaleString("en-IN") : "—";
 }

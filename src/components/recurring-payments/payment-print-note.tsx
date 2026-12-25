@@ -1,237 +1,176 @@
-"use client";
+'use client';
 
-import {
-  currency,
-  effectiveStatus,
-  maskAccount,
-  outstandingAmountOf,
-  type PaymentObligation,
-  type PaymentTransaction,
-} from "@/lib/recurring-payments";
-import { CompanyFooterLine, CompanyLetterhead } from "@/components/shared/company-letterhead";
-import { useUiText } from "@/hooks/use-company-profile";
+import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { CompanyFooterLine, CompanyLetterhead, SignatureBlock } from '@/components/shared/company-letterhead';
+import { useUiText } from '@/hooks/use-company-profile';
+import { rupeesInWords } from '@/lib/bank-balance-transfer';
+import { effectiveStatus, maskAccount, outstandingAmountOf, type PaymentObligation, type RecurringWorkflowStep } from '@/lib/recurring-payments';
+import { workflowProgress, type RpTransaction } from '@/lib/recurring-payments-action-rules';
+import { formatDay } from '@/lib/recurring-payments-analytics';
+import { dateTime } from './payment/format';
 
 /**
- * The printable payment note.
+ * The printable payment note: one A4 sheet with the letterhead, the bill, what was paid, who
+ * approved it and when, and room to sign.
  *
- * `window.print()` on the detail page used to render the page as it appears on screen: the module
- * sidebar, a dark gradient header that swallowed a colour cartridge and turned white text
- * invisible, eight tabs of which only the open one printed, and interactive controls that mean
- * nothing on paper. This is a purpose-built document instead — sender, vendor, billing period,
- * amount breakdown, approval trail and sign-off — rendered only for print (`hidden print:block`)
- * while `@media print` in globals.css suppresses the live UI around it.
- *
- * Everything here comes from the obligation itself, so the note is a faithful record of what was
- * approved and paid rather than a screenshot of a UI state.
+ * Rendered beside the page and shown only in print; `@media print` in globals.css hides the
+ * application around `.rp-print-document`. Everything comes from the record itself, so the note says
+ * what was approved and paid rather than how the screen looked.
  */
 
-const line = (label: string, value: string) => ({ label, value });
+/** To the paisa: a printed note is reconciled against the bank, and the amount is also in words. */
+const money = (value: number | undefined) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(Number(value) || 0);
 
-function Field({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="break-inside-avoid">
-      <p className="text-[9pt] uppercase tracking-wide text-neutral-500">{label}</p>
-      <p className="text-[10.5pt] font-medium text-black">{value || "—"}</p>
-    </div>
-  );
+const CELL = 'border border-neutral-400 px-2 py-1 align-top';
+const HEAD = `${CELL} text-left text-[8.5pt] font-semibold`;
+
+function Heading({ children }: { children: string }) {
+  return <h2 className="mb-1 mt-3 text-[10pt] font-bold">{children}</h2>;
 }
 
-function AmountRow({
-  label,
-  value,
-  strong,
-  negative,
-}: {
-  label: string;
-  value: number;
-  strong?: boolean;
-  negative?: boolean;
-}) {
-  return (
-    <tr className={strong ? "border-t-2 border-black font-bold" : "border-t border-neutral-300"}>
-      <td className="py-1.5 pr-3 text-[10.5pt]">{label}</td>
-      <td className="py-1.5 text-right text-[10.5pt] tabular-nums">
-        {negative && value ? `(${currency(value)})` : currency(value)}
-      </td>
-    </tr>
-  );
-}
-
-export default function PaymentPrintNote({
-  payment,
-  organizationName,
-  ownerName,
-  approverNames,
-  transactions,
-}: {
+export default function PaymentPrintNote({ payment, workflow, nameOf, transactions }: {
   payment: PaymentObligation;
-  organizationName: string;
-  ownerName: string;
-  approverNames: string[];
-  transactions: PaymentTransaction[];
+  workflow: RecurringWorkflowStep[];
+  nameOf: (id?: string) => string;
+  /** Without the reversed ones. */
+  transactions: RpTransaction[];
 }) {
   const t = useUiText();
+  const [printedAt, setPrintedAt] = useState(() => Date.now());
+  useEffect(() => {
+    // Stamped as the print dialog opens: the page may have been open for hours.
+    const stamp = () => flushSync(() => setPrintedAt(Date.now()));
+    window.addEventListener('beforeprint', stamp);
+    return () => window.removeEventListener('beforeprint', stamp);
+  }, []);
+
+  const billed = Number(payment.billAmount || 0) > 0;
   const gross = Number(payment.billAmount || payment.expectedAmount || 0);
   const net = Number(payment.netPayableAmount || gross);
-  const paid = Number(payment.settledAmount || payment.paidAmount || 0);
-  // Outstanding on the same basis every settlement writer stores: bill less settled. Net payable is
-  // already after TDS and deductions, which `settled` also includes, so net − settled counted them twice.
-  const outstanding = outstandingAmountOf(payment);
-  const identity = [
-    line("Payment reference", payment.id),
-    line("Bill number", payment.billNumber || "Not received"),
-    line("Bill date", payment.billDate || payment.billReceivedDate || "—"),
-    line("Billing period", `${payment.billingPeriodStart} to ${payment.billingPeriodEnd}`),
-    line("Due date", payment.dueDate),
-    line("Status", effectiveStatus(payment)),
+  const paid = Number(payment.paidAmount || 0);
+  const settledOtherwise = Number(payment.settledAmount || paid) - paid;
+  const facts: Array<[string, string]> = [
+    ['Vendor', payment.vendorName],
+    ['Vendor account', maskAccount(payment.accountNumber)],
+    ['Bill number', payment.billNumber || 'Not received'],
+    ['Bill date', formatDay(payment.billDate || payment.billReceivedDate)],
+    ['Billing period', `${formatDay(payment.billingPeriodStart)} – ${formatDay(payment.billingPeriodEnd)}`],
+    ['Due date', formatDay(payment.dueDate)],
+    ['Category', payment.category],
+    ['Project / branch', payment.projectName || payment.branchName || 'Organization-wide'],
+    ['Department', payment.department || ''],
+    ['Cost centre / ledger', [payment.costCentre, payment.ledger].filter(Boolean).join(' / ')],
+    ['Payment owner', nameOf(payment.assignedTo)],
+    ['Status', effectiveStatus(payment)],
   ];
-  const parties = [
-    line("Vendor", payment.vendorName),
-    line("Account reference", maskAccount(payment.accountNumber) || "—"),
-    line("Category", payment.category),
-    line("Project / branch", payment.projectName || payment.branchName || "Organization-wide"),
-    line("Department", payment.department || "—"),
-    line("Cost centre / ledger", payment.costCentre || payment.ledger || "—"),
-  ];
+  const amounts = [
+    { label: billed ? 'Bill amount' : 'Expected amount (bill not received)', value: gross },
+    { label: 'Tax in the bill', value: Number(payment.taxAmount || 0), optional: true },
+    { label: 'Less: TDS to deduct', value: -Number(payment.tdsAmount || 0), optional: true },
+    { label: 'Less: other deductions', value: -Number(payment.deductionAmount || 0), optional: true },
+    { label: 'Adjustment', value: Number(payment.adjustmentAmount || 0), optional: true },
+    { label: 'Net payable', value: net, strong: true },
+    { label: 'Paid', value: paid },
+    // Settled includes these; printed as "paid to date" they made the vendor look paid more than it was.
+    { label: 'TDS, deductions and adjustments recorded', value: settledOtherwise, optional: true },
+    { label: 'Outstanding', value: outstandingAmountOf(payment), strong: true },
+  ].filter((row) => !row.optional || Math.abs(row.value) > 0.004);
+  const rowsOfTwo = Array.from({ length: Math.ceil(facts.length / 2) }, (_, index) => facts.slice(index * 2, index * 2 + 2));
+  const words = rupeesInWords(net);
 
   return (
-    // Hidden on screen; `@media print` reveals it and hides the application chrome.
-    <section className="hidden bg-white text-black print:block">
-      <CompanyLetterhead
-        className="mb-4"
-        title="Payment Note"
-        subtitle={payment.title}
-        meta={[
-          { label: "Printed", value: new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) },
-          { label: "Module", value: "Recurring Payments" },
-        ]}
-      />
+    <section className="hidden bg-white text-[9.5pt] leading-snug text-black print:block">
+      <CompanyLetterhead compact title="Payment Note" subtitle={payment.title} />
 
-      <div className="mb-4 grid grid-cols-3 gap-x-6 gap-y-3">
-        {identity.map((item) => (
-          <Field key={item.label} {...item} />
-        ))}
-      </div>
+      <table className="mt-3 w-full border-collapse">
+        <tbody>
+          {rowsOfTwo.map((pair) => (
+            <tr key={pair[0][0]}>
+              {pair.flatMap(([label, value]) => [
+                <th key={label} scope="row" className={`${HEAD} w-[17%]`}>{label}</th>,
+                <td key={`${label}-value`} className={`${CELL} w-[33%]`}>{value || '—'}</td>,
+              ])}
+            </tr>
+          ))}
+        </tbody>
+      </table>
 
-      <h2 className="mb-2 border-b border-neutral-400 pb-1 text-[10pt] font-bold uppercase tracking-wide">
-        Vendor and allocation
-      </h2>
-      <div className="mb-4 grid grid-cols-3 gap-x-6 gap-y-3">
-        {parties.map((item) => (
-          <Field key={item.label} {...item} />
-        ))}
-      </div>
-
-      <div className="mb-4 grid grid-cols-2 gap-6">
-        <div className="break-inside-avoid">
-          <h2 className="mb-2 border-b border-neutral-400 pb-1 text-[10pt] font-bold uppercase tracking-wide">
-            Amount breakdown
-          </h2>
-          <table className="w-full">
-            <tbody>
-              <AmountRow label="Expected amount" value={Number(payment.expectedAmount || 0)} />
-              <AmountRow label="Bill amount" value={gross} />
-              <AmountRow label="Tax" value={Number(payment.taxAmount || 0)} />
-              <AmountRow label="TDS deducted" value={Number(payment.tdsAmount || 0)} negative />
-              <AmountRow
-                label="Other deductions"
-                value={Number(payment.deductionAmount || 0)}
-                negative
-              />
-              <AmountRow label="Adjustment" value={Number(payment.adjustmentAmount || 0)} />
-              <AmountRow label="Net payable" value={net} strong />
-              <AmountRow label="Paid to date" value={paid} />
-              <AmountRow label="Outstanding" value={outstanding} strong />
-            </tbody>
-          </table>
-        </div>
-
-        <div className="break-inside-avoid">
-          <h2 className="mb-2 border-b border-neutral-400 pb-1 text-[10pt] font-bold uppercase tracking-wide">
-            Approval trail
-          </h2>
-          {approverNames.length ? (
-            <ol className="ml-4 list-decimal space-y-1 text-[10.5pt]">
-              {approverNames.map((name, index) => (
-                <li key={`${name}-${index}`}>{name}</li>
-              ))}
-            </ol>
-          ) : (
-            <p className="text-[10.5pt] text-neutral-600">
-              Approval handled by the configured workflow.
-            </p>
-          )}
-          <div className="mt-3 space-y-1 text-[10.5pt]">
-            <p>
-              <span className="text-neutral-500">Payment owner: </span>
-              {ownerName}
-            </p>
-            <p>
-              <span className="text-neutral-500">Current stage: </span>
-              {payment.stage || "—"}
-            </p>
-          </div>
-        </div>
-      </div>
+      <Heading>Amount</Heading>
+      <table className="w-full border-collapse">
+        <tbody>
+          {amounts.map((row) => (
+            <tr key={row.label} className={row.strong ? 'font-bold' : undefined}>
+              <td className={CELL}>{row.label}</td>
+              <td className={`${CELL} w-[28%] text-right tabular-nums`}>{row.value < 0 ? `(${money(-row.value)})` : money(row.value)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {words && <p className="mt-1"><span className="font-semibold">Net payable in words:</span> {words}</p>}
 
       {transactions.length > 0 && (
-        <div className="mb-4 break-inside-avoid">
-          <h2 className="mb-2 border-b border-neutral-400 pb-1 text-[10pt] font-bold uppercase tracking-wide">
-            Recorded transactions
-          </h2>
-          <table className="w-full">
+        <>
+          <Heading>Payments made</Heading>
+          <table className="w-full border-collapse">
             <thead>
-              <tr className="border-b border-neutral-400 text-left text-[9pt] uppercase text-neutral-500">
-                <th className="py-1 pr-3 font-semibold">Date</th>
-                <th className="py-1 pr-3 font-semibold">Mode</th>
-                <th className="py-1 pr-3 font-semibold">Reference</th>
-                <th className="py-1 pr-3 font-semibold">Bank</th>
-                <th className="py-1 text-right font-semibold">Amount</th>
+              <tr>
+                <th className={HEAD}>Date</th>
+                <th className={HEAD}>Mode</th>
+                <th className={HEAD}>Reference</th>
+                <th className={HEAD}>Bank account</th>
+                <th className={`${HEAD} text-right`}>TDS</th>
+                <th className={`${HEAD} text-right`}>Amount</th>
               </tr>
             </thead>
             <tbody>
-              {transactions.map((item) => (
-                <tr key={item.id} className="border-b border-neutral-200 text-[10pt]">
-                  <td className="py-1 pr-3">{item.paymentDate}</td>
-                  <td className="py-1 pr-3">{item.mode}</td>
-                  <td className="py-1 pr-3">
-                    {item.transactionReference || item.chequeNumber || "—"}
-                  </td>
-                  <td className="py-1 pr-3">{maskAccount(item.bankAccount) || "—"}</td>
-                  <td className="py-1 text-right tabular-nums">{currency(item.amount)}</td>
+              {[...transactions].reverse().map((item) => (
+                <tr key={item.id}>
+                  <td className={CELL}>{formatDay(item.paymentDate)}</td>
+                  <td className={CELL}>{item.mode}</td>
+                  <td className={`${CELL} break-all`}>{item.transactionReference || item.chequeNumber || '—'}</td>
+                  <td className={CELL}>{maskAccount(item.bankAccount) || '—'}</td>
+                  <td className={`${CELL} text-right tabular-nums`}>{item.tdsAmount ? money(item.tdsAmount) : '—'}</td>
+                  <td className={`${CELL} text-right tabular-nums`}>{money(item.amount)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-        </div>
+        </>
       )}
+
+      <Heading>Workflow and approvals</Heading>
+      <table className="w-full border-collapse">
+        <thead>
+          <tr>
+            <th className={HEAD}>Step</th>
+            <th className={HEAD}>By</th>
+            <th className={HEAD}>Date and time</th>
+            <th className={HEAD}>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {workflowProgress(payment, workflow, printedAt).map((step) => (
+            <tr key={step.id}>
+              <td className={CELL}>{step.name}</td>
+              <td className={CELL}>{(step.state === 'current' ? step.holders.map(nameOf) : [...step.by].reverse()).filter(Boolean).join(', ') || '—'}</td>
+              <td className={CELL}>{step.at ? dateTime(step.at) : '—'}</td>
+              <td className={CELL}>{{ done: 'Done', current: 'Pending', waiting: 'Not started', skipped: 'Skipped', stopped: 'Rejected' }[step.state]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
 
       {payment.description && (
-        <div className="mb-4 break-inside-avoid">
-          <h2 className="mb-1 border-b border-neutral-400 pb-1 text-[10pt] font-bold uppercase tracking-wide">
-            Remarks
-          </h2>
-          <p className="text-[10.5pt]">{payment.description}</p>
-        </div>
+        <>
+          <Heading>Description</Heading>
+          <p className="whitespace-pre-wrap">{payment.description}</p>
+        </>
       )}
 
-      {/* Three columns of ruled space, so the note works as the physical sign-off sheet it
-          replaces rather than needing one stapled to it. */}
-      <div className="mt-10 grid grid-cols-3 gap-8 break-inside-avoid">
-        {[t("preparedBy"), t("checkedBy", "Verified by"), t("authorisedSignatory", "Authorised by")].map((role) => (
-          <div key={role}>
-            <div className="h-10 border-b border-black" />
-            <p className="mt-1 text-[9.5pt] font-medium">{role}</p>
-            <p className="text-[8.5pt] text-neutral-500">Name, signature &amp; date</p>
-          </div>
-        ))}
-      </div>
-
-      <p className="mt-6 border-t border-neutral-300 pt-2 text-[8.5pt] text-neutral-500">
-        System-generated from {organizationName} · Recurring Payments · reference {payment.id}. This
-        note reflects the record at the time of printing.
-      </p>
-      <CompanyFooterLine className="mt-2" />
+      <SignatureBlock className="mt-6 break-inside-avoid" labels={[t('preparedBy'), t('checkedBy', 'Verified by'), t('authorisedSignatory', 'Authorised by')]} />
+      <p className="mt-3 text-[8pt]">Payment ID {payment.id}. Printed on {dateTime(printedAt)}. Shows the record as it stood then.</p>
+      <CompanyFooterLine className="mt-1" />
     </section>
   );
 }

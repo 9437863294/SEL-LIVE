@@ -7,6 +7,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import type { PaymentObligation } from '@/lib/recurring-payments';
@@ -47,11 +48,12 @@ export function PaymentEApprovalCard({
   // the bridge itself.
   const canUnlink = can('Edit', 'Recurring Payments.Settings');
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const mirror = payment.eApproval;
   if (!mirror?.requestId) return null;
 
   const detached = Boolean(mirror.detachedAt);
-  const closed = isRecurringMirrorClosed(mirror);
+  const isClosed = isRecurringMirrorClosed(mirror);
   // The payment module's own word for where the mirror stands — the step name while the workflow is
   // running, 'Completed' once every step is done. E-Approval's "Approved" is true of the approval
   // and misleading on a payment that still has four steps to go.
@@ -77,7 +79,6 @@ export function PaymentEApprovalCard({
   async function detach() {
     const actor = recurringPaymentEApprovalActor(user);
     if (!actor || !canUnlink) return;
-    if (!window.confirm('Unlink this payment from its E-Approval request? Both records are kept, but from now on each runs on its own and actions on one no longer move the other.')) return;
     setBusy(true);
     try {
       await detachRecurringPaymentApproval(payment.id, `Detached by ${actor.userName}.`, actor);
@@ -90,57 +91,59 @@ export function PaymentEApprovalCard({
     }
   }
 
+  const note = detached
+    ? mirror.detachedReason || 'This payment no longer follows its approval.'
+    : isClosed
+      ? 'The request is finished. Nothing more happens to it.'
+      : mirror.mode === 'Visibility'
+        ? `This step needs details only the payment's own form collects, so E-Approval shows it without a decision. ${mirror.pendingLabel || ''}`.trim()
+        : mirror.pendingLabel || 'It can be decided here or there. Whichever moves first moves the other.';
+
   return (
-    <div className={`rounded-xl border ${detached ? 'border-dashed bg-muted/30' : 'border-indigo-200 bg-indigo-50/60'} p-3`}>
+    <div className={`rounded-xl border p-3 ${detached ? 'border-dashed bg-muted' : 'bg-card'}`}>
       <div className="flex flex-wrap items-start gap-3">
-        <ShieldCheck className={`mt-0.5 h-5 w-5 shrink-0 ${detached ? 'text-muted-foreground' : 'text-indigo-600'}`} />
-        <div className="min-w-0 flex-1">
+        <ShieldCheck className={`mt-0.5 h-5 w-5 shrink-0 ${detached ? 'text-muted-foreground' : 'text-primary'}`} aria-hidden="true" />
+        <div className="min-w-0 flex-1 basis-56">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold">
-              {detached ? 'Unlinked from E-Approval' : 'Also running in E-Approval'}
-            </p>
-            {mirror.referenceNo && (
-              <Badge variant="outline" className="font-mono">{mirror.referenceNo}</Badge>
-            )}
+            <p className="text-sm font-semibold">{detached ? 'Unlinked from E-Approval' : 'Also in E-Approval'}</p>
+            {mirror.referenceNo && <Badge variant="outline" className="font-mono">{mirror.referenceNo}</Badge>}
             {label && <StatusBadge status={label} />}
-            {mirror.mode === 'Visibility' && !detached && (
-              <Badge variant="outline">Complete here, not there</Badge>
-            )}
+            {mirror.mode === 'Visibility' && !detached && !isClosed && <Badge variant="outline">Complete it here</Badge>}
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {detached
-              ? mirror.detachedReason || 'This payment no longer follows its approval.'
-              : mirror.mode === 'Visibility'
-                ? `This step needs details only this form collects, so E-Approval shows it without offering a decision. ${mirror.pendingLabel || ''}`.trim()
-                : mirror.pendingLabel || 'Either side can act — whichever moves first brings the other with it.'}
-          </p>
+          <p className="mt-1 text-xs text-muted-foreground">{note}</p>
           {mirror.lastError && (
             <p className="mt-1 flex items-start gap-1.5 text-xs text-amber-800">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {mirror.lastError}
             </p>
           )}
         </div>
         <div className="flex shrink-0 flex-wrap gap-1.5">
           <Button asChild size="sm" variant="outline" className="h-8 gap-1.5">
-            <Link href={`/e-approval/${mirror.requestId}`}>
-              <ExternalLink className="h-3.5 w-3.5" /> Open
-            </Link>
+            <Link href={`/e-approval/${mirror.requestId}`}><ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> Open</Link>
           </Button>
           {!compact && !detached && (
             <>
               <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={resync} disabled={busy}>
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Sync
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />} Sync
               </Button>
               {canUnlink && (
-                <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-muted-foreground" onClick={detach} disabled={busy}>
-                  <Link2Off className="h-3.5 w-3.5" /> Unlink
+                <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-muted-foreground" onClick={() => setConfirming(true)} disabled={busy}>
+                  <Link2Off className="h-3.5 w-3.5" aria-hidden="true" /> Unlink
                 </Button>
               )}
             </>
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="Unlink from E-Approval?"
+        description="Both records are kept. From then on each runs on its own, and an action on one no longer moves the other."
+        confirmLabel="Unlink"
+        onConfirm={detach}
+      />
     </div>
   );
 }

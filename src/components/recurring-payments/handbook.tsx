@@ -1,385 +1,125 @@
 'use client';
 
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import {
-  ArrowRight,
-  BarChart3,
-  BookOpen,
-  CalendarClock,
-  CalendarDays,
-  CircleDollarSign,
-  ClipboardCheck,
-  HelpCircle,
-  LayoutDashboard,
-  ListChecks,
-  ReceiptIndianRupee,
-  Repeat2,
-  Settings,
-  Tags,
-  Users,
-} from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { PageHeader } from '@/components/shared/page-header';
+import { BookOpen } from 'lucide-react';
+import { SearchInput } from '@/components/shared/filter-bar';
+import { PageHeader, SectionHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
-import { TableCard } from '@/components/shared/table-card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Card } from '@/components/ui/card';
+import { useAuthorization } from '@/hooks/useAuthorization';
+import { cn } from '@/lib/utils';
+import { handbookSections, type HandbookEntry, type HandbookSection } from './handbook-content';
+import { RpEmpty } from './rp-ui';
+import { useRpSettings, useWorkflowSteps } from './use-rp-data';
 
-type StepItem = { title: string; detail: string };
+/** Sections cut down to the entries that hold every word searched for; a section's or group's own name counts. */
+function search(sections: HandbookSection[], text: string): HandbookSection[] {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return sections;
+  return sections
+    .map((section) => ({
+      ...section,
+      groups: section.groups
+        .map((group) => ({
+          ...group,
+          entries: group.entries.filter((entry) => {
+            const whole = [section.title, group.name, entry.title, entry.text, entry.who].filter(Boolean).join(' ').toLowerCase();
+            return words.every((word) => whole.includes(word));
+          }),
+        }))
+        .filter((group) => group.entries.length > 0),
+    }))
+    .filter((section) => section.groups.length > 0);
+}
 
-function StepList({ items }: { items: StepItem[] }) {
+const entriesIn = (sections: HandbookSection[]) => sections.reduce((sum, section) => sum + section.groups.reduce((total, group) => total + group.entries.length, 0), 0);
+
+export default function RecurringPaymentsHandbook() {
+  const { can } = useAuthorization();
+  const { settings } = useRpSettings();
+  const steps = useWorkflowSteps();
+  const [query, setQuery] = useState('');
+  const sections = useMemo(() => handbookSections(settings, steps), [settings, steps]);
+  const found = useMemo(() => search(sections, query), [sections, query]);
+  const count = entriesIn(found);
+  const canOpen = (entry: HandbookEntry) => Boolean(entry.href) && (!entry.resource || can(entry.action ?? 'View', `Recurring Payments.${entry.resource}`));
+
   return (
-    <ol className="space-y-3">
-      {items.map((item, index) => (
-        <li key={item.title} className="flex gap-3">
-          <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-700">
-            {index + 1}
-          </span>
-          <div>
-            <p className="text-sm font-semibold text-slate-800">{item.title}</p>
-            <p className="text-sm text-muted-foreground">{item.detail}</p>
-          </div>
-        </li>
-      ))}
-    </ol>
+    <div className="space-y-4">
+      <PageHeader icon={BookOpen} title="Handbook" breadcrumbs={[{ label: 'Recurring Payments', href: '/recurring-payments' }]} />
+
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
+        <Card className="min-w-0 p-3 print:hidden lg:sticky lg:top-[calc(var(--app-header-offset,4rem)_+_1rem)]">
+          <SearchInput value={query} onChange={setQuery} placeholder="Search the handbook" />
+          <p className="mt-2 px-1 text-xs text-muted-foreground" aria-live="polite">
+            {query.trim() ? `${count} ${count === 1 ? 'entry' : 'entries'} found` : 'Contents'}
+          </p>
+          <nav aria-label="Handbook contents" className="mt-1 grid grid-cols-2 gap-x-2 sm:grid-cols-3 lg:grid-cols-1">
+            {found.map((section) => (
+              <a key={section.id} href={`#handbook-${section.id}`} className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1.5 text-[13px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <section.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate" title={section.title}>{section.title}</span>
+              </a>
+            ))}
+          </nav>
+        </Card>
+
+        <div className="min-w-0 space-y-4">
+          {found.map((section) => (
+            <Card key={section.id} id={`handbook-${section.id}`} className="min-w-0 scroll-mt-24 p-4 sm:p-5">
+              <SectionHeader title={section.title} icon={section.icon} />
+              <div className="space-y-5">
+                {section.groups.map((group) => (
+                  <div key={group.name ?? section.id}>
+                    {group.name && <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{group.name}</h3>}
+                    {section.numbered && !query.trim() ? (
+                      <ol className="divide-y">
+                        {group.entries.map((entry, index) => (
+                          <li key={`${index}-${entry.title}`} className="flex gap-3 py-3 first:pt-1 last:pb-0">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold tabular-nums" aria-hidden="true">{index + 1}</span>
+                            <EntryText entry={entry} stacked />
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <ul className="divide-y">
+                        {group.entries.map((entry, index) => (
+                          <li key={`${index}-${entry.title}`} className="py-2.5 first:pt-1 last:pb-0">
+                            <EntryText entry={entry} href={canOpen(entry) ? entry.href : undefined} stacked={section.id === 'questions'} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ))}
+          {!found.length && <RpEmpty className="min-h-56">Nothing in the handbook matches “{query.trim()}”. Try one word, such as reminder or approval.</RpEmpty>}
+        </div>
+      </div>
+    </div>
   );
 }
 
-const lifecycle: { title: string; who: string; detail: string }[] = [
-  {
-    title: 'A Recurring Master is created',
-    who: 'Admin',
-    detail:
-      'An admin sets up a Recurring Master under Recurring Masters — vendor, category, amount, frequency (weekly / monthly / bi-monthly / quarterly / half-yearly / yearly / renewable / custom), the bill-date and due-date rules, and who is assigned to each step (bill owner, verifier, approver, accounts processor).',
-  },
-  {
-    title: 'A payment obligation is generated',
-    who: 'System (or Admin)',
-    detail:
-      'Each cycle has its own generation date — the expected bill date minus the master’s lead time. Every day the system checks each active master and creates any cycle whose generation date has arrived; an admin can also trigger it manually with "Generate all" on Recurring Masters, or "Generate now" on a single master’s detail page. It starts as Scheduled, then becomes Generated / Awaiting Bill once the due date is close enough to activate the workflow.',
-  },
-  {
-    title: 'Bill Collection',
-    who: 'Bill / Payment Owner',
-    detail:
-      'The assigned owner submits the bill number, bill date and final amount, and uploads the bill copy (required at this step). If the bill covers slightly different dates, they can move the billing period start and end up to 5 days either way of the generated period (the limit is set in Settings › Organization). They can also raise a Dispute or put the payment On Hold instead.',
-  },
-  {
-    title: 'Bill Verification',
-    who: 'Verifier',
-    detail:
-      'The verifier works through a mandatory checklist (vendor, amount, tax, account details, supporting documents, and more), sees the variance against previous bills, then Verifies, Returns for Correction, or Rejects.',
-  },
-  {
-    title: 'Payment Approval',
-    who: 'Approver(s)',
-    detail:
-      'The obligation is routed to whichever approver(s) match the Approval Rule for its amount, category and project — Sequential (one approver at a time, in order) or Parallel (everyone must sign off). They Approve, Return for Correction, Reject, or place it On Hold.',
-  },
-  {
-    title: 'Payment Processing',
-    who: 'Accounts / Processor',
-    detail:
-      'The accounts team records the payment date, amount, mode (NEFT / RTGS / IMPS / UPI / Cheque / Cash / Auto-debit / etc.), bank details or UTR/cheque number, TDS/GST deductions, and uploads the receipt. Partial payments are supported — the obligation stays Partially Paid until the full outstanding amount is recorded.',
-  },
-  {
-    title: 'Receipt & Closure',
-    who: 'Accounts / Processor',
-    detail:
-      'Once the receipt is verified and the amount is fully settled, the obligation is Closed. If your organization’s controls require it, closed payments are then locked from further edits.',
-  },
-];
-
-const navMap: { href: string; label: string; icon: React.ElementType; description: string }[] = [
-  { href: '/recurring-payments', label: 'Dashboard', icon: LayoutDashboard, description: 'Due today / this week, overdue, awaiting bill, pending approval and cash-outflow charts at a glance.' },
-  { href: '/recurring-payments/payments', label: 'All Payments', icon: ReceiptIndianRupee, description: 'Every payment obligation, filterable by status, vendor, category and project.' },
-  { href: '/recurring-payments/upcoming', label: 'Upcoming', icon: CalendarClock, description: 'Obligations due soon but not yet overdue.' },
-  { href: '/recurring-payments/overdue', label: 'Overdue', icon: CircleDollarSign, description: 'Anything past its due date and grace period that is not yet paid or closed.' },
-  { href: '/recurring-payments/approvals', label: 'Pending Approvals', icon: ClipboardCheck, description: 'Your personal approval queue — My Pending, Approved, Rejected, Delegated and All.' },
-  { href: '/recurring-payments/calendar', label: 'Payment Calendar', icon: CalendarDays, description: 'A calendar view of every obligation by due date.' },
-  { href: '/recurring-payments/masters', label: 'Recurring Masters', icon: Repeat2, description: 'The recurring bill templates — create, edit and bulk-generate obligations from here.' },
-  { href: '/recurring-payments/vendors', label: 'Vendors', icon: Users, description: 'Vendor master data used across masters and payments.' },
-  { href: '/recurring-payments/categories', label: 'Categories', icon: Tags, description: 'Payment categories used for classification and reporting — approval rules can be scoped to them.' },
-  { href: '/recurring-payments/reports', label: 'Reports', icon: BarChart3, description: 'Upcoming, overdue, expenses, cash-flow, payment-mode reconciliation, automation-health and workflow-completion reports.' },
-  { href: '/recurring-payments/settings', label: 'Settings', icon: Settings, description: 'Approval rules, notification rules, automation, workflow steps and permissions.' },
-];
-
-const statusGlossary: { status: string; meaning: string }[] = [
-  { status: 'Draft', meaning: 'Not yet finalized — not visible in the active workflow.' },
-  { status: 'Scheduled', meaning: 'A master’s next cycle exists but hasn’t entered the workflow yet.' },
-  { status: 'Generated', meaning: 'Obligation created; waiting for the workflow to activate near the due date.' },
-  { status: 'Awaiting Bill', meaning: 'At Bill Collection — waiting on the payment owner to submit the bill.' },
-  { status: 'Bill Received', meaning: 'Bill submitted; about to move into Verification.' },
-  { status: 'Under Verification', meaning: 'The verifier is checking the bill against the checklist.' },
-  { status: 'Pending Approval', meaning: 'Waiting on one or more approvers.' },
-  { status: 'Approved', meaning: 'Cleared for payment; about to enter Processing.' },
-  { status: 'Payment Processing', meaning: 'Accounts is recording the transaction.' },
-  { status: 'Partially Paid', meaning: 'Some amount recorded; balance still outstanding.' },
-  { status: 'Paid', meaning: 'Full amount paid; awaiting receipt verification and closure.' },
-  { status: 'Closed', meaning: 'Fully settled and closed. Locked if "Lock closed payments" is enabled.' },
-  { status: 'Returned for Correction', meaning: 'Sent back one step for a fix.' },
-  { status: 'Rejected', meaning: 'Stopped at verification or approval. Final — it never reads as Overdue, and there is no reopen path; raise a new payment if the amount is still owed.' },
-  { status: 'Disputed', meaning: 'The payment owner flagged a disagreement with the vendor or amount.' },
-  { status: 'Payment Failed', meaning: 'A payment attempt failed at Processing.' },
-  { status: 'Paid Receipt Pending', meaning: 'Paid, but the receipt/proof isn’t yet uploaded or verified.' },
-  { status: 'On Hold', meaning: 'Manually paused at any actionable step.' },
-  { status: 'Waived', meaning: 'Marked as not payable and closed without payment.' },
-  { status: 'Cancelled', meaning: 'Cancelled before completion.' },
-  { status: 'Overdue', meaning: 'Computed live — past the end of the master’s grace period (the due date itself, where no grace is configured) and not yet paid/closed. Between the due date and the end of grace a payment reads as “past due — in grace”, not as overdue. Shown on the Dashboard and Overdue page.' },
-];
-
-const faqs: { q: string; a: string }[] = [
-  {
-    q: 'What’s the difference between a Recurring Master and a Payment (obligation)?',
-    a: 'A Master is the reusable template — vendor, category, amount, frequency and assignees — configured once under Recurring Masters. Each billing cycle, one Payment obligation is generated from that master, and it’s the obligation that actually moves through Bill Collection → Verification → Approval → Processing → Closure.',
-  },
-  {
-    q: 'How does auto-generation decide exactly when to create a payment?',
-    a: 'Each master sets when its bill is expected (start or end of the billing period, a fixed day of the month, or a number of days after the period ends) and a lead time before that date. The daily automatic run — the same as pressing “Generate all” — creates the obligation once that generation date arrives. It runs at the time and on the days set in Settings › Automation (06:00 every day by default), and only while automatic runs are switched on there. The due date is then measured from the bill date, and a grace period can delay when it reads as overdue. The obligation enters the workflow’s first step as soon as it is created, so its owner sees it straight away. The master form shows the next three cycles with all of these dates resolved.',
-  },
-  {
-    q: 'Can I generate a payment outside the automatic schedule?',
-    a: 'Yes — with the "Generate Manually" permission, use "Generate all" on the Recurring Masters list to generate the next due cycle for every eligible master, or "Generate now" on a single master’s detail page for just that one.',
-  },
-  {
-    q: 'What’s the difference between Sequential and Parallel approval?',
-    a: 'Sequential means approvers act one at a time in the configured order — the obligation only reaches the next approver after the previous one approves. Parallel means every configured approver must approve before the step is considered complete.',
-  },
-  {
-    q: 'Can I make a partial payment?',
-    a: 'Yes — Record Payment can be entered more than once against the same obligation. It stays Partially Paid until the recorded total covers the full outstanding amount, at which point Closure becomes available.',
-  },
-  {
-    q: 'What do "Return for Correction", "Reject", "On Hold" and "Disputed" actually do?',
-    a: 'Return for Correction sends the obligation back one step (e.g. verifier → bill owner) for a fix. Reject stops it entirely at verification or approval. On Hold pauses it at any actionable step without rejecting it. Disputed is raised by the payment owner during Bill Collection when there’s a disagreement with the vendor or amount.',
-  },
-  {
-    q: 'Where do reminders come from?',
-    a: 'Settings › Notifications controls the channels (in-app / email / push / WhatsApp), how many days before and after the due date reminders fire, and whether overdue items escalate daily. The daily automation run builds that reminder queue alongside generating new obligations.',
-  },
-  {
-    q: 'I don’t see a page or button I need — who do I ask?',
-    a: 'Every section (Dashboard, Payments, Approvals, Masters, Vendors, Categories, Reports, Settings) is individually permission-gated. Ask your administrator to grant the relevant action under Settings › Permissions (or role management) if something is greyed out or missing entirely.',
-  },
-];
-
-export default function RecurringPaymentsHandbook() {
+/** A name and what it means: side by side from `md`, or one above the other when `stacked`. */
+function EntryText({ entry, href, stacked = false }: { entry: HandbookEntry; href?: string; stacked?: boolean }) {
   return (
-    <div className="space-y-6">
-      <PageHeader
-        icon={BookOpen}
-        title="Recurring Payments Handbook"
-        description="A step-by-step guide to collecting bills, verifying, approving, paying and closing recurring obligations in this module — written for anyone new here."
-      />
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Users className="h-5 w-5 text-emerald-600" /> Quick start — find your role
-          </CardTitle>
-          <CardDescription>Pick the role that matches what you do, and follow the steps below.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Tabs defaultValue="owner">
-            <TabsList className="h-auto w-full justify-start gap-1 sm:grid sm:grid-cols-5">
-              <TabsTrigger value="owner">Bill Owner</TabsTrigger>
-              <TabsTrigger value="verifier">Verifier</TabsTrigger>
-              <TabsTrigger value="approver">Approver</TabsTrigger>
-              <TabsTrigger value="processor">Accounts</TabsTrigger>
-              <TabsTrigger value="admin">Admin</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="owner" className="space-y-4 pt-4">
-              <p className="text-sm text-muted-foreground">
-                You submit the bill when it’s your turn at the <strong>Bill Collection</strong> step — usually
-                because you’re the assigned (or backup) owner on a Recurring Master.
-              </p>
-              <StepList
-                items={[
-                  { title: 'Open your task queue', detail: 'Go to Bill Collection in the left menu (your organization may have renamed it) and switch to "My pending tasks".' },
-                  { title: 'Submit the bill', detail: 'Click "Submit Bill" on the payment, enter the bill number, bill date and final amount — and adjust the billing period dates if the bill covers slightly different ones (up to 5 days either way, by default) — then upload the bill copy, which is required at this step.' },
-                  { title: 'Or flag a problem', detail: 'Use "Dispute" if the vendor amount or details are wrong, or "On Hold" to pause it without rejecting.' },
-                  { title: 'Track what’s due', detail: 'Check Upcoming and Overdue regularly — reminders are sent automatically before and after the due date based on Settings › Notifications.' },
-                ]}
-              />
-            </TabsContent>
-
-            <TabsContent value="verifier" className="space-y-4 pt-4">
-              <p className="text-sm text-muted-foreground">
-                You work items sitting at the <strong>Bill Verification</strong> step, checking the bill before it
-                moves on for approval.
-              </p>
-              <StepList
-                items={[
-                  { title: 'Open your task queue', detail: 'Go to Bill Verification and switch to "My pending tasks".' },
-                  { title: 'Work the checklist', detail: 'Verify the vendor, amount, tax details, account details and supporting documents against the mandatory checklist shown in the action dialog.' },
-                  { title: 'Check the variance', detail: 'The screen shows the amount vs. the previous bill and the 3- and 6-month averages, so anything unusual stands out before you sign off.' },
-                  { title: 'Decide', detail: '"Verify" moves it on to approval, "Return for Correction" sends it back to the bill owner, "Reject" stops it here.' },
-                ]}
-              />
-            </TabsContent>
-
-            <TabsContent value="approver" className="space-y-4 pt-4">
-              <p className="text-sm text-muted-foreground">
-                You act on items at the <strong>Payment Approval</strong> step, routed to you by the Approval Rule
-                that matches the amount, category and project.
-              </p>
-              <StepList
-                items={[
-                  { title: 'Check your queue', detail: 'Use Pending Approvals for a personal, cross-payment view — My Pending, Approved by Me, Rejected by Me, Delegated and All.' },
-                  { title: 'Know the mode', detail: 'Sequential rules need one approver at a time in order; Parallel rules need every configured approver to sign off before the step completes.' },
-                  { title: 'Decide', detail: '"Approve" sends it to Processing, "Return for Correction" sends it back, "Reject" stops it, "On Hold" pauses it without deciding yet.' },
-                  { title: 'Delegate if needed', detail: 'If you’ll be away, use Delegate from the approvals queue so approvals keep moving.' },
-                ]}
-              />
-            </TabsContent>
-
-            <TabsContent value="processor" className="space-y-4 pt-4">
-              <p className="text-sm text-muted-foreground">
-                You handle <strong>Payment Processing</strong> and <strong>Receipt &amp; Closure</strong> — actually
-                paying the vendor and closing the obligation out.
-              </p>
-              <StepList
-                items={[
-                  { title: 'Record the payment', detail: 'Enter the payment date, amount, mode (NEFT/RTGS/UPI/Cheque/etc.), and the matching bank account, UTR or cheque number, plus any TDS/GST deductions.' },
-                  { title: 'Upload the receipt', detail: 'Attach the payment receipt/proof — required before the obligation can be closed.' },
-                  { title: 'Partial payments are fine', detail: 'You can record payment more than once; the obligation shows Partially Paid until the full outstanding amount is recorded.' },
-                  { title: 'Close it out', detail: 'Once the outstanding amount is fully settled and the receipt is verified, use "Close" to finish the obligation.' },
-                ]}
-              />
-            </TabsContent>
-
-            <TabsContent value="admin" className="space-y-4 pt-4">
-              <p className="text-sm text-muted-foreground">
-                You set up the master data, rules and automation everyone else relies on.
-              </p>
-              <StepList
-                items={[
-                  { title: 'Set up master data', detail: 'Add Vendors and Categories first — masters pick from them, and approval rules can be scoped to a category.' },
-                  { title: 'Create Recurring Masters', detail: 'Define the vendor, category, amount, frequency, due-day rule and who’s assigned to each step (owner, verifier, approver, processor).' },
-                  { title: 'Configure Approval Rules', detail: 'Under Settings › Approval Rules, set amount ranges, category/project scope, and Sequential vs. Parallel approvers.' },
-                  { title: 'Configure Notifications', detail: 'Under Settings › Notifications, set reminder channels and days before/after due date.' },
-                  { title: 'Configure Automation', detail: 'Under Settings › Automation, control auto-generation and the workflow activation lead time — or trigger "Run automation now" manually.' },
-                  { title: 'Configure the Workflow', detail: 'Under Settings › Workflow, customize the steps, TAT, assignment type, available actions and whether an upload is required at each step.' },
-                  { title: 'Manage Permissions', detail: 'Under Settings › Permissions, control which roles can view or act on each resource.' },
-                ]}
-              />
-            </TabsContent>
-          </Tabs>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <ListChecks className="h-5 w-5 text-emerald-600" /> How a payment moves through the system
-          </CardTitle>
-          <CardDescription>The full lifecycle, from master to closure.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ol className="space-y-5">
-            {lifecycle.map((item, index) => (
-              <li key={item.title} className="flex gap-4">
-                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-sm font-semibold text-white">
-                  {index + 1}
-                </span>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-semibold text-slate-800">{item.title}</p>
-                    <Badge variant="outline">{item.who}</Badge>
-                  </div>
-                  <p className="mt-1 text-sm text-muted-foreground">{item.detail}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-          <p className="mt-5 rounded-lg bg-muted p-3 text-xs text-muted-foreground">
-            At any actionable step, "Return for Correction" sends the obligation back one step, "Reject"/"Dispute"
-            stop or flag it, and "On Hold" pauses it without deciding. Closed and Rejected payments are final — this
-            module has no reopen action yet, whatever “Allow authorized reopening” is set to.
-          </p>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <LayoutDashboard className="h-5 w-5 text-emerald-600" /> Where to find things
-          </CardTitle>
-          <CardDescription>What each section of the left menu is for.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {navMap.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="group flex flex-col gap-2 rounded-xl border p-4 transition-colors hover:border-emerald-300 hover:bg-emerald-50/40"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-                      <Icon className="h-4 w-4" />
-                    </span>
-                    <p className="text-sm font-semibold text-slate-800">{item.label}</p>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{item.description}</p>
-                  <span className="mt-auto flex items-center gap-1 text-xs font-medium text-emerald-700 opacity-0 transition-opacity group-hover:opacity-100">
-                    Open <ArrowRight className="h-3 w-3" />
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
-
-      <TableCard
-        icon={ClipboardCheck}
-        title="Status glossary"
-        description="What every status you’ll see on a payment actually means."
-        scroll="natural"
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-48">Status</TableHead>
-              <TableHead>Meaning</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {statusGlossary.map((item) => (
-              <TableRow key={item.status}>
-                <TableCell className="whitespace-nowrap">
-                  <StatusBadge status={item.status} />
-                </TableCell>
-                <TableCell>{item.meaning}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </TableCard>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <HelpCircle className="h-5 w-5 text-emerald-600" /> Frequently asked questions
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Accordion type="single" collapsible className="w-full">
-            {faqs.map((item, index) => (
-              <AccordionItem key={item.q} value={`faq-${index}`}>
-                <AccordionTrigger className="text-left">{item.q}</AccordionTrigger>
-                <AccordionContent className="text-sm text-muted-foreground">{item.a}</AccordionContent>
-              </AccordionItem>
-            ))}
-          </Accordion>
-        </CardContent>
-      </Card>
+    <div className={cn('grid min-w-0 flex-1 grid-cols-1 gap-x-4 gap-y-1 text-sm', !stacked && 'md:grid-cols-[13rem_minmax(0,1fr)]')}>
+      <div className="min-w-0">
+        {entry.status ? (
+          <StatusBadge status={entry.title} />
+        ) : href ? (
+          <Link href={href} className="font-semibold text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground">
+            {entry.title}
+          </Link>
+        ) : (
+          <span className="font-semibold text-foreground">{entry.title}</span>
+        )}
+        {entry.who && <span className={cn('text-xs text-muted-foreground', stacked ? 'ml-2' : 'block')}>{entry.who}</span>}
+      </div>
+      <p className="min-w-0 leading-relaxed text-muted-foreground">{entry.text}</p>
     </div>
   );
 }

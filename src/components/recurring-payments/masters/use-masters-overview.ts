@@ -1,0 +1,104 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { loadWorkingCalendar, RP_COLLECTIONS, type ApprovalRule, type PaymentObligation, type RecurringPaymentMaster } from '@/lib/recurring-payments';
+import { monthlyCommitment } from '@/lib/recurring-payments-analytics';
+import { makeIsWorkingDay } from '@/lib/working-hours';
+import { useMasters, useObligations, useToday } from '../use-rp-data';
+import { masterFacts, type MasterFacts } from './master-utils';
+
+/**
+ * The organization's working-day test, so a "last working day" due date shown here matches the one
+ * the nightly run writes. Monday to Friday until the calendar loads.
+ */
+export function useIsWorkingDay() {
+  const [calendar, setCalendar] = useState<Awaited<ReturnType<typeof loadWorkingCalendar>> | null>(null);
+  useEffect(() => {
+    let active = true;
+    loadWorkingCalendar().then((value) => active && setCalendar(value)).catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+  return useMemo(() => makeIsWorkingDay(calendar?.workingHours, calendar?.holidays), [calendar]);
+}
+
+/** The organization's approval rules, live. */
+export function useApprovalRules() {
+  const { user } = useAuth();
+  const organizationId = user?.organizationId || 'default';
+  const [rules, setRules] = useState<ApprovalRule[]>([]);
+  useEffect(
+    () =>
+      onSnapshot(
+        query(collection(db, RP_COLLECTIONS.approvalRules), where('organizationId', '==', organizationId)),
+        (snapshot) => setRules(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as ApprovalRule)),
+        () => undefined,
+      ),
+    [organizationId],
+  );
+  return rules;
+}
+
+/** One master with everything the register shows about it. */
+export interface MasterRow extends MasterFacts {
+  id: string;
+  master: RecurringPaymentMaster;
+  /** What it costs in an average month, whatever its billing frequency. */
+  monthlyCost: number;
+  ownerName: string;
+}
+
+const NO_PAYMENTS: PaymentObligation[] = [];
+
+/** Every master that is not archived, with its standing worked out from its payments. */
+export function useMastersOverview() {
+  const { user, users } = useAuth();
+  const organizationId = user?.organizationId || 'default';
+  const { today } = useToday();
+  const isWorkingDay = useIsWorkingDay();
+  const { rows: masters, loading: mastersLoading, error: mastersError } = useMasters();
+  const { rows: payments, all, loading: paymentsLoading, error: paymentsError } = useObligations();
+
+  // Built once: a per-master Set re-copied every payment id for every master.
+  const generatedIds = useMemo(() => new Set(all.map((payment) => payment.id)), [all]);
+  const byMaster = useMemo(() => {
+    const groups = new Map<string, PaymentObligation[]>();
+    for (const payment of payments) {
+      if (!payment.masterId) continue;
+      const group = groups.get(payment.masterId);
+      if (group) group.push(payment);
+      else groups.set(payment.masterId, [payment]);
+    }
+    return groups;
+  }, [payments]);
+  const names = useMemo(() => new Map(users.map((item) => [item.id, item.name])), [users]);
+
+  const rows = useMemo<MasterRow[]>(
+    () =>
+      masters.map((master) => ({
+        ...masterFacts(master, { organizationId, payments: byMaster.get(master.id) ?? NO_PAYMENTS, generatedIds, today, isWorkingDay }),
+        // Without the payments every cycle would read as missing.
+        ...(paymentsError ? { issue: null, missing: [], nextDue: null } : {}),
+        id: master.id,
+        master,
+        monthlyCost: monthlyCommitment(master),
+        ownerName: (master.assignedTo && names.get(master.assignedTo)) || master.assignedToName || '',
+      })),
+    [masters, byMaster, generatedIds, today, isWorkingDay, organizationId, names, paymentsError],
+  );
+
+  return {
+    rows,
+    masters,
+    generatedIds,
+    today,
+    loading: mastersLoading || paymentsLoading,
+    error: mastersError || paymentsError,
+    /** Payments could not be read, so "missing a cycle" cannot be judged. */
+    paymentsError,
+  };
+}

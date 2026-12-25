@@ -73,7 +73,7 @@ export const RP_FORM_REGISTRY: Record<RPFormKey, RPFormDef> = {
       { key: "dueDateRule", defaultLabel: "When payment is due", defaultRequired: false },
       { key: "dueDay", defaultLabel: "Due day / offset", defaultRequired: false },
       { key: "gracePeriodDays", defaultLabel: "Grace period (days after due)", defaultRequired: false },
-      { key: "generateLeadDays", defaultLabel: "Create obligation this many days before the bill date", defaultRequired: false },
+      { key: "generateLeadDays", defaultLabel: "Create payment this many days before the bill date", defaultRequired: false },
       { key: "autoGenerationEnabled", defaultLabel: "Enable auto-generation", defaultRequired: false },
       { key: "amountType", defaultLabel: "Amount type", defaultRequired: false },
       { key: "amount", defaultLabel: "Amount", defaultRequired: true, locked: true },

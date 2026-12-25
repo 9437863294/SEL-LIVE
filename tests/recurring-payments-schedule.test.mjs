@@ -418,9 +418,9 @@ test('describeRecurrence states every rule in the chain', () => {
   const summary = describeRecurrence({ ...utilityMaster, gracePeriodDays: 3 });
   assert.match(summary, /^Monthly · /);
   assert.match(summary, /bill expected on the last day of each period/);
-  assert.match(summary, /payment due 25 day\(s\) after the bill date/);
-  assert.match(summary, /overdue after 3 grace day\(s\)/);
-  assert.match(summary, /obligation created 1 day\(s\) before the bill date/);
+  assert.match(summary, /payment due 25 days after the bill date/);
+  assert.match(summary, /overdue after 3 grace days/);
+  assert.match(summary, /payment created 1 day before the bill date/);
 });
 
 /* ---------------------------------------------------------------------------
@@ -673,7 +673,7 @@ test('a payment inside its grace period is late but not overdue', () => {
   assert.equal(timing.daysUntilDue, -2);
   assert.equal(timing.isOverdue, false, 'grace has not run out yet');
   assert.equal(timing.withinGrace, true);
-  assert.equal(timing.label, '2 day(s) past due — in grace');
+  assert.equal(timing.label, '2 days past due — in grace');
 });
 
 test('overdue is counted from the end of grace, not from the due date', () => {
@@ -681,7 +681,7 @@ test('overdue is counted from the end of grace, not from the due date', () => {
   assert.equal(timing.isOverdue, true);
   assert.equal(timing.withinGrace, false);
   assert.equal(timing.daysPastGrace, 3, 'three days past the end of grace, not eight past the due date');
-  assert.equal(timing.label, '3 day(s) overdue');
+  assert.equal(timing.label, '3 days overdue');
 });
 
 test('the last day of grace is still inside it', () => {
@@ -696,11 +696,11 @@ test('an obligation with no grace date falls back to its due date', () => {
   const timing = paymentTiming({ dueDate: '2026-09-10' }, asOf('2026-09-12'));
   assert.equal(timing.isOverdue, true);
   assert.equal(timing.withinGrace, false);
-  assert.equal(timing.label, '2 day(s) overdue');
+  assert.equal(timing.label, '2 days overdue');
 });
 
 test('upcoming and same-day obligations read as due, never as late', () => {
-  assert.equal(paymentTiming({ dueDate: '2026-09-20' }, asOf('2026-09-18')).label, 'Due in 2 day(s)');
+  assert.equal(paymentTiming({ dueDate: '2026-09-20' }, asOf('2026-09-18')).label, 'Due in 2 days');
   assert.equal(paymentTiming({ dueDate: '2026-09-18' }, asOf('2026-09-18')).label, 'Due today');
   assert.equal(paymentTiming({ dueDate: '2026-09-18' }, asOf('2026-09-18')).isOverdue, false);
 });
@@ -785,4 +785,18 @@ test('without a timing window, activation happens as soon as an owner resolves',
   assert.equal(activation.currentStepId, '1');
   assert.deepEqual(activation.assignees, ['u-owner']);
   assert.equal(resolveWorkflowActivation(step, { ...far, assignedTo: '' }), null, 'still null with nobody to hold it');
+});
+
+test('an ended agreement still raises the closing bill that falls due for generation after its end', () => {
+  const master = {
+    frequency: 'Monthly', startDate: '2026-04-01', endDate: '2027-01-31', billDateRule: 'Days after period end', billDayOffset: 5,
+    dueDateRule: 'Days after bill date', dueDay: 10, generateLeadDays: 0,
+  };
+  const periods = (date) => pendingRecurringCycles(master, asOf(date)).map((cycle) => cycle.billingPeriodEnd);
+  assert.deepEqual(periods('2027-02-04'), [], 'not before its generation date');
+  assert.deepEqual(periods('2027-02-05'), ['2027-01-31']);
+  assert.equal(actionableRecurringCycle(master, asOf('2027-02-10'), { isGenerated: () => false })?.billingPeriodEnd, '2027-01-31');
+  assert.deepEqual(periods('2027-06-01'), [], 'a master left Active long after its end raises nothing');
+  // A last bill that could be raised while the master ran is not raised again after it.
+  assert.deepEqual(pendingRecurringCycles({ ...master, billDateRule: 'Start of billing period' }, asOf('2027-02-10')), []);
 });

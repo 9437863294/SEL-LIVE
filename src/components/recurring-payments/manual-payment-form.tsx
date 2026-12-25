@@ -1,354 +1,224 @@
-"use client";
+'use client';
 
-import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  query,
-  serverTimestamp,
-  Timestamp,
-  where,
-  writeBatch,
-} from "firebase/firestore";
-import {
-  getDownloadURL,
-  ref as storageRef,
-  uploadBytes,
-} from "firebase/storage";
-import { FilePlus2, Loader2, Save, Send } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { storage } from "@/lib/firebase-storage";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import { useToast } from "@/hooks/use-toast";
-import {
-  DEFAULT_PAYMENT_CATEGORIES,
-  DEFAULT_RECURRING_PAYMENT_SETTINGS,
-  DEFAULT_RECURRING_WORKFLOW,
-  loadWorkingCalendar,
-  type ApprovalRule,
-  type RecurringPaymentSettings,
-  type RecurringWorkflowStep,
-  RP_COLLECTIONS,
-  currency,
-} from "@/lib/recurring-payments";
-import { logRecurringActivity } from "@/lib/recurring-payments-activity";
-import { addBusinessHours } from "@/lib/working-hours";
-import { ControlledField } from "./controlled-field";
-import {
-  useFieldControl,
-  validateFieldControlRequirements,
-  type RPFieldSetting,
-} from "./use-field-control";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { PageHeader, SectionHeader } from "@/components/shared/page-header";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import { useGlobalScopes } from "./use-global-scopes";
+/** A bill paid once, outside the masters: entered whole, then sent to verification or kept as a draft. */
 
-type NamedRecord = { id: string; name: string; status?: string };
+import { useMemo, useRef, useState, type ComponentProps, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import { collection, doc, getDocs, query, serverTimestamp, Timestamp, where, writeBatch } from 'firebase/firestore';
+import { CalendarRange, FilePlus2, IndianRupee, ListChecks, Loader2, MapPin, Paperclip, Save, Send, UsersRound } from 'lucide-react';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { PageAccessDenied } from '@/components/shared/module-shell';
+import { PageHeader } from '@/components/shared/page-header';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { useBackNavigation } from '@/hooks/use-back-navigation';
+import { useAuthorization } from '@/hooks/useAuthorization';
+import { useToast } from '@/hooks/use-toast';
+import { db } from '@/lib/firebase';
+import { markNextNavigationAsReplace } from '@/lib/navigation-history';
+import { currency, matchApprovalRule, recurringDateOnly, RP_COLLECTIONS } from '@/lib/recurring-payments';
+import { logRecurringActivity } from '@/lib/recurring-payments-activity';
+import { syncRecurringPaymentApprovalInBackground } from '@/lib/recurring-payments-e-approval-service';
+import { RP_FORM_REGISTRY } from '@/lib/recurring-payments-field-registry';
+import {
+  AmountInput, ChoiceSelect, focusFirstError, FORM_GRID, FormActionBar, FormField, personOptions, scopeOptions, SimilarPaymentsNotice, SummaryLine,
+} from './register/form-parts';
+import {
+  approvalFields, DRAFT_FIELDS, loadSubmissionContext, PAYMENT_FILE_TYPES, submittedFields, tellVerifier, uploadPaymentDocument, verificationStepOf,
+} from './register/manual-submission';
+import { similarOpenPayments } from './register/register-model';
+import { useFormLists } from './register/use-form-lists';
+import { WorkflowPreview } from './register/workflow-preview';
+import { RpPanel } from './rp-ui';
+import { useFieldControl } from './use-field-control';
+import { useGlobalScopes } from './use-global-scopes';
+import { useObligations, useRpSettings } from './use-rp-data';
+
+const PRIORITIES = ['Low', 'Normal', 'High', 'Critical'].map((value) => ({ value, label: value }));
+
+/** What differs from one bill to the next, and is cleared for "Add another". */
+const BLANK_BILL = {
+  title: '', description: '', billNumber: '', billDate: '', billingPeriodStart: '', billingPeriodEnd: '', dueDate: '', exceptionReason: '',
+  billAmount: '', taxAmount: '', tdsAmount: '', deductionAmount: '', adjustmentAmount: '', notes: '',
+};
+/** Who and where: usually the same for the next bill, so kept. */
+const BLANK_SETUP = {
+  vendorName: '', category: '', priority: 'Normal', branchName: '', projectId: 'none', departmentId: 'none',
+  ownerId: '', verifierId: '', approverId: '', accountsProcessorId: '',
+};
+const BLANK_FORM = { ...BLANK_BILL, ...BLANK_SETUP };
+
+type FormValues = typeof BLANK_FORM;
+type FieldKey = keyof FormValues;
+type FileKey = 'billFile' | 'supportingFile';
+type Errors = Partial<Record<FieldKey | FileKey, string>>;
+
+const toRupees = (value: number) => Math.round(value * 100) / 100;
+const chosen = (value: string) => (value === 'none' ? '' : value);
 
 export default function ManualPaymentForm() {
   const router = useRouter();
+  const back = useBackNavigation('/recurring-payments/payments', { replace: true });
   const { user, users } = useAuth();
   const { can } = useAuthorization();
   const { toast } = useToast();
-  const { field } = useFieldControl("manualPayment");
-  const organizationId = user?.organizationId || "default";
-  const { projects, departments, activeProjects, activeDepartments } =
-    useGlobalScopes();
-  const [vendors, setVendors] = useState<NamedRecord[]>([]);
-  const [categories, setCategories] = useState<NamedRecord[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [amounts, setAmounts] = useState({
-    bill: 0,
-    tax: 0,
-    tds: 0,
-    deduction: 0,
-    adjustment: 0,
-  });
-  const netPayable = useMemo(
-    () =>
-      Math.max(
-        0,
-        amounts.bill +
-          amounts.tax -
-          amounts.tds -
-          amounts.deduction +
-          amounts.adjustment,
-      ),
-    [amounts],
+  const { field } = useFieldControl('manualPayment');
+  const organizationId = user?.organizationId || 'default';
+  const { projects, departments, activeProjects, activeDepartments } = useGlobalScopes();
+  const { rows: payments } = useObligations();
+  const { settings: liveSettings } = useRpSettings();
+  const { vendors, isInactiveVendor, categoryOptions } = useFormLists();
+  const [values, setValues] = useState<FormValues>(BLANK_FORM);
+  const [files, setFiles] = useState<Record<FileKey, File | null>>({ billFile: null, supportingFile: null });
+  /** Changed to empty the file boxes, whose content the browser keeps to itself. */
+  const [round, setRound] = useState(0);
+  const [errors, setErrors] = useState<Errors>({});
+  const [addAnother, setAddAnother] = useState(false);
+  const [saving, setSaving] = useState<'draft' | 'submit' | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  const set = (key: FieldKey) => (value: string) => {
+    setValues((current) => ({ ...current, [key]: value }));
+    setErrors((current) => ({ ...current, [key]: undefined }));
+  };
+  const setFile = (key: FileKey) => (file: File | null) => {
+    setFiles((current) => ({ ...current, [key]: file }));
+    setErrors((current) => ({ ...current, [key]: undefined }));
+  };
+
+  const amounts = {
+    bill: Number(values.billAmount || 0),
+    tax: Number(values.taxAmount || 0),
+    tds: Number(values.tdsAmount || 0),
+    deduction: Number(values.deductionAmount || 0),
+    adjustment: Number(values.adjustmentAmount || 0),
+  };
+  // The payment settles against the gross invoice (bill + tax). TDS, deductions and adjustments are
+  // recorded at payment time as components of `settledAmount`, so they stay informational here and
+  // `netPayableAmount` is only the expected cash outflow.
+  const gross = toRupees(amounts.bill + amounts.tax);
+  const netPayable = toRupees(Math.max(0, gross - amounts.tds - amounts.deduction + amounts.adjustment));
+  // The period as it will be stored, after the bill-date and due-date fallbacks.
+  const periodStart = values.billingPeriodStart || values.billDate || values.dueDate;
+  const periodEnd = values.billingPeriodEnd || values.billDate || values.dueDate;
+  const dueBeforeBill = Boolean(values.billDate && values.dueDate && values.dueDate < values.billDate);
+  const projectId = chosen(values.projectId);
+  const departmentId = chosen(values.departmentId);
+  const projectName = projects.find((item) => item.id === projectId)?.projectName || '';
+  const similar = useMemo(
+    () => similarOpenPayments(payments, { vendorName: values.vendorName, amounts: [gross, amounts.bill], periodStart, periodEnd }),
+    [payments, values.vendorName, gross, amounts.bill, periodStart, periodEnd],
   );
+  const personName = (id: string) => users.find((person) => person.id === id)?.name || 'Former user';
 
-  useEffect(() => {
-    Promise.all([
-      getDocs(
-        query(
-          collection(db, RP_COLLECTIONS.vendors),
-          where("organizationId", "==", organizationId),
-        ),
-      ),
-      getDocs(
-        query(
-          collection(db, RP_COLLECTIONS.categories),
-          where("organizationId", "==", organizationId),
-        ),
-      ),
-    ]).then(([vendorSnapshot, categorySnapshot]) => {
-      setVendors(
-        vendorSnapshot.docs.map(
-          (item) => ({ id: item.id, ...item.data() }) as NamedRecord,
-        ),
-      );
-      setCategories(
-        categorySnapshot.docs.map(
-          (item) => ({ id: item.id, ...item.data() }) as NamedRecord,
-        ),
-      );
-    }).catch(() =>
-      toast({
-        title: "Vendors and categories could not be loaded",
-        description: "Reload the page to try again.",
-        variant: "destructive",
-      }),
-    );
-  }, [organizationId, toast]);
+  const missing = RP_FORM_REGISTRY.manualPayment.fields.filter((item) => {
+    const setting = field(item.key);
+    if (!setting.visible || !setting.required) return false;
+    if (item.key === 'billFile' || item.key === 'supportingFile') return !files[item.key]?.size;
+    return !chosen(values[item.key as FieldKey]).trim();
+  });
 
-  async function upload(
-    file: FormDataEntryValue | null,
-    paymentId: string,
-    type: string,
-  ) {
-    if (!(file instanceof File) || !file.size) return null;
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const reference = storageRef(
-      storage,
-      `recurring-payments/${organizationId}/${paymentId}/documents/${Date.now()}-${safeName}`,
-    );
-    await uploadBytes(reference, file);
-    return {
-      reference: await getDownloadURL(reference),
-      fileName: file.name,
-      fileType: file.type || file.name.split(".").pop() || "file",
-      fileSize: file.size,
-      type,
-    };
+  function check(): Errors {
+    const found: Errors = {};
+    for (const item of missing) found[item.key as FieldKey | FileKey] = `${field(item.key).label} is required`;
+    if (!found.billAmount && amounts.bill <= 0) found.billAmount = 'Enter an amount above zero';
+    for (const key of ['taxAmount', 'tdsAmount', 'deductionAmount'] as const) if (Number(values[key] || 0) < 0) found[key] = 'This cannot be negative';
+    if (periodStart && periodEnd && periodEnd < periodStart) found[field('billingPeriodEnd').visible ? 'billingPeriodEnd' : 'billingPeriodStart'] = 'The period cannot end before it starts';
+    // Not asked for where Field Control hides the box: nobody could answer it.
+    if (dueBeforeBill && field('exceptionReason').visible && !values.exceptionReason.trim()) found.exceptionReason = 'Say why the due date is before the bill date';
+    return found;
   }
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!user || !can("Add", "Recurring Payments.Payments"))
-      return toast({
-        title: "You do not have permission to create payments",
-        variant: "destructive",
-      });
-    const submitter = event.nativeEvent as SubmitEvent;
-    const intent =
-      (submitter.submitter as HTMLButtonElement | null)?.value || "draft";
-    const form = new FormData(event.currentTarget);
-    const billingStart = String(form.get("billingPeriodStart") || "");
-    const billingEnd = String(form.get("billingPeriodEnd") || "");
-    const dueDate = String(form.get("dueDate") || "");
-    const billDate = String(form.get("billDate") || "");
-    const vendorName = String(form.get("vendorName") || "").trim();
-    const billNumber = String(form.get("billNumber") || "").trim();
-    // Validate the period as it will be stored, after the bill-date / due-date fallbacks.
-    const billingPeriodStart = billingStart || billDate || dueDate;
-    const billingPeriodEnd = billingEnd || billDate || dueDate;
-    // The obligation settles against the gross invoice (bill + tax). TDS, deductions and
-    // adjustments are recorded at payment time as settlement components of `settledAmount`, so
-    // they stay informational here and `netPayableAmount` is only the expected cash outflow.
-    const grossBill = amounts.bill + amounts.tax;
-    if (billingPeriodStart && billingPeriodEnd && billingPeriodEnd < billingPeriodStart)
-      return toast({
-        title: "Billing period end cannot be before the start date",
-        variant: "destructive",
-      });
-    if (
-      billDate &&
-      dueDate &&
-      dueDate < billDate &&
-      !String(form.get("exceptionReason") || "").trim()
-    )
-      return toast({
-        title:
-          "Enter an exception reason when the due date is before the bill date",
-        variant: "destructive",
-      });
-    const fieldValues = {
-      ...Object.fromEntries(form.entries()),
-      projectId: String(form.get("projectId") || "") === "none" ? "" : form.get("projectId"),
-      departmentId: String(form.get("departmentId") || "") === "none" ? "" : form.get("departmentId"),
-      billAmount: amounts.bill,
-      taxAmount: amounts.tax,
-      tdsAmount: amounts.tds,
-      deductionAmount: amounts.deduction,
-      adjustmentAmount: amounts.adjustment,
-    };
-    const missingLabel = validateFieldControlRequirements("manualPayment", fieldValues, field);
-    if (missingLabel)
-      return toast({ title: `${missingLabel} is required`, variant: "destructive" });
+    if (saving) return;
+    if (!user || !can('Add', 'Recurring Payments.Payments'))
+      return toast({ title: 'You do not have permission to create payments', variant: 'destructive' });
+    const intent = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'submit' ? 'submit' : 'draft';
+    const found = check();
+    if (intent === 'submit' && liveSettings.controls.requireBillBeforeApproval && !files.billFile?.size) found.billFile = 'Attach the bill to submit this payment';
+    setErrors(found);
+    const problems = Object.values(found);
+    if (problems.length) {
+      focusFirstError(formRef.current);
+      return toast({ title: problems[0], description: problems.length > 1 ? `and ${problems.length - 1} more, marked in the form` : undefined, variant: 'destructive' });
+    }
 
-    setSaving(true);
+    const title = values.title.trim();
+    const vendorName = values.vendorName.trim();
+    const billNumber = values.billNumber.trim();
+    setSaving(intent);
     try {
-      const duplicates = await getDocs(
-        query(
-          collection(db, RP_COLLECTIONS.payments),
-          where("organizationId", "==", organizationId),
-        ),
-      );
-      const duplicate = duplicates.docs.find((item) => {
+      const existing = await getDocs(query(collection(db, RP_COLLECTIONS.payments), where('organizationId', '==', organizationId)));
+      const duplicate = existing.docs.find((item) => {
         const payment = item.data();
-        // A deleted obligation is not a duplicate of anything: it is hidden from every register and
+        // A deleted payment is not a duplicate of anything: it is hidden from every register and
         // report, so matching against it blocked re-entering a bill the user had just deleted with
         // an error pointing at a record they could no longer open.
         if (payment.deleted === true) return false;
         return (
-          String(payment.vendorName || "").toLowerCase() ===
-            vendorName.toLowerCase() &&
-          String(payment.billNumber || "").toLowerCase() ===
-            billNumber.toLowerCase() &&
-          String(payment.billDate || "") === billDate &&
+          String(payment.vendorName || '').trim().toLowerCase() === vendorName.toLowerCase() &&
+          String(payment.billNumber || '').trim().toLowerCase() === billNumber.toLowerCase() &&
+          String(payment.billDate || '') === values.billDate &&
           // Older manual bills stored billAmount without tax; match either basis.
-          [grossBill, amounts.bill].includes(Number(payment.billAmount || 0))
+          [gross, amounts.bill].some((amount) => Math.abs(amount - Number(payment.billAmount || 0)) < 0.01)
         );
       });
-      if (duplicate)
-        throw new Error(
-          `Possible duplicate bill found in payment ${duplicate.id}.`,
-        );
+      if (duplicate) throw new Error(`This bill is already entered as "${duplicate.data().title || duplicate.id}".`);
 
-      const settingsSnapshot = await getDoc(
-        doc(
-          db,
-          RP_COLLECTIONS.settings,
-          organizationId.replace(/[^a-zA-Z0-9_-]/g, "_"),
-        ),
-      );
-      const settingsData = settingsSnapshot.data() as
-        Partial<RecurringPaymentSettings> | undefined;
-      const settings = {
-        ...DEFAULT_RECURRING_PAYMENT_SETTINGS,
-        ...settingsData,
-        controls: {
-          ...DEFAULT_RECURRING_PAYMENT_SETTINGS.controls,
-          ...settingsData?.controls,
-        },
-      };
-      const billFile = form.get("billFile");
-      if (
-        intent === "submit" &&
-        settings.controls.requireBillBeforeApproval &&
-        (!(billFile instanceof File) || !billFile.size)
-      )
-        throw new Error("A bill attachment is required before submission.");
+      const { settings, workflow, rules, calendar } = await loadSubmissionContext(organizationId, user);
+      if (intent === 'submit' && settings.controls.requireBillBeforeApproval && !files.billFile?.size) {
+        setErrors({ billFile: 'Attach the bill to submit this payment' });
+        focusFirstError(formRef.current);
+        throw new Error('A bill attachment is required before submission.');
+      }
+      const step = verificationStepOf(workflow);
+      if (intent === 'submit' && !step) throw new Error('The workflow has no steps. An administrator has to set it up under Settings.');
 
+      // Everything that can refuse the payment has been asked by now, so no file is uploaded for one
+      // that is then turned away.
       const paymentRef = doc(collection(db, RP_COLLECTIONS.payments));
-      const uploadedBill = await upload(billFile, paymentRef.id, "Bill");
-      const supporting = await upload(
-        form.get("supportingFile"),
-        paymentRef.id,
-        "Supporting document",
-      );
-      const workflowSnapshot = await getDoc(
-        doc(db, "workflows", "recurring-payments-workflow"),
-      );
-      const workflow = (workflowSnapshot.data()?.steps?.length
-        ? workflowSnapshot.data()?.steps
-        : DEFAULT_RECURRING_WORKFLOW) as RecurringWorkflowStep[];
-      const verificationStep =
-        workflow.find((step) =>
-          step.name.toLowerCase().includes("verification"),
-        ) || workflow[0];
-      const verifierId = String(form.get("verifierId") || "");
-      if (intent === "submit" && !verifierId)
-        throw new Error("Select a verifier before submitting.");
-      const category = String(form.get("category") || "");
-      const selectedProjectId = String(form.get("projectId") || "");
-      const selectedDepartmentId = String(form.get("departmentId") || "");
-      const projectId = selectedProjectId === "none" ? "" : selectedProjectId;
-      const departmentId =
-        selectedDepartmentId === "none" ? "" : selectedDepartmentId;
-      const projectName =
-        projects.find((item) => item.id === projectId)?.projectName || "";
-      const department =
-        departments.find((item) => item.id === departmentId)?.name || "";
-      const [ruleSnapshot, calendar] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, RP_COLLECTIONS.approvalRules),
-            where("organizationId", "==", organizationId),
-          ),
-        ),
-        loadWorkingCalendar(),
-      ]);
-      const approvalRule = ruleSnapshot.docs
-        .map((item) => ({ id: item.id, ...item.data() }) as ApprovalRule)
-        .find(
-          (rule) =>
-            rule.active &&
-            netPayable >= Number(rule.minAmount || 0) &&
-            netPayable <=
-              (rule.maxAmount == null
-                ? Number.POSITIVE_INFINITY
-                : Number(rule.maxAmount)) &&
-            (!rule.category || rule.category === category) &&
-            (!rule.project ||
-              rule.project === projectId ||
-              rule.project === projectName),
-        );
-      const timestamp = Timestamp.now();
-      const documents = [uploadedBill, supporting]
-        .filter(Boolean)
-        .map((document, index) => ({
-          stepId: verificationStep?.id || "manual",
-          action: "Manual Payment Created",
-          reference: document!.reference,
-          addedBy: user.id,
-          addedAt: timestamp,
-          category: document!.type,
-          fileType: document!.fileType,
-          fileName: document!.fileName,
-          fileSize: document!.fileSize,
-          version: index + 1,
+      const documents = [];
+      for (const [file, category] of [[files.billFile, 'Bill'], [files.supportingFile, 'Supporting document']] as const) {
+        if (!file?.size) continue;
+        documents.push(await uploadPaymentDocument({
+          organizationId, paymentId: paymentRef.id, file, category, stepId: step?.id || 'manual', action: 'Manual Payment Created', userId: user.id, version: documents.length + 1,
         }));
-      const status = intent === "submit" ? "Under Verification" : "Draft";
+      }
+
+      // The shared matcher, not a copy: a rule with no upper limit is stored as 0, and the copy that
+      // stood here read it as "up to ₹0" and passed it over.
+      const approvalRule = matchApprovalRule(rules, { amount: netPayable, category: values.category, projectId, projectName });
+      const timestamp = Timestamp.now();
+      const submitted = intent === 'submit' && step ? submittedFields(step, values.verifierId, calendar, timestamp) : null;
+      const status = submitted ? submitted.status : DRAFT_FIELDS.status;
+      const reason = dueBeforeBill ? values.exceptionReason.trim() : '';
       const batch = writeBatch(db);
       batch.set(paymentRef, {
         organizationId,
         cycleKey: `${organizationId}_manual_${paymentRef.id}`,
-        sourceType: "Manual",
-        masterId: "",
-        title: String(form.get("title") || "").trim(),
-        category,
+        sourceType: 'Manual',
+        masterId: '',
+        title,
+        category: values.category,
         vendorName,
-        description: String(form.get("description") || ""),
-        branchName: String(form.get("branchName") || ""),
+        description: values.description,
+        branchName: values.branchName,
         projectId,
         projectName,
         departmentId,
-        department,
-        priority: String(form.get("priority") || "Normal"),
+        department: departments.find((item) => item.id === departmentId)?.name || '',
+        priority: values.priority || 'Normal',
         billNumber,
-        billDate,
-        billReceivedDate: dateOnly(new Date()),
-        billingPeriodStart,
-        billingPeriodEnd,
-        dueDate,
-        expectedAmount: grossBill,
-        billAmount: grossBill,
+        billDate: values.billDate,
+        billReceivedDate: recurringDateOnly(new Date()),
+        billingPeriodStart: periodStart,
+        billingPeriodEnd: periodEnd,
+        dueDate: values.dueDate,
+        expectedAmount: gross,
+        billAmount: gross,
         taxAmount: amounts.tax,
         tdsAmount: amounts.tds,
         deductionAmount: amounts.deduction,
@@ -357,42 +227,23 @@ export default function ManualPaymentForm() {
         paidAmount: 0,
         settledAmount: 0,
         // outstandingAmountOf with nothing settled yet.
-        outstandingAmount: grossBill,
-        assignedTo: String(form.get("ownerId") || ""),
-        verifierId,
-        approverId: String(form.get("approverId") || ""),
-        accountsProcessorId: String(form.get("accountsProcessorId") || ""),
-        approvalRuleId: approvalRule?.id || null,
-        approvalMode: approvalRule?.mode || null,
-        approvalLevels: approvalRule?.approvers || [],
-        currentApprovalLevel: approvalRule ? 1 : 0,
-        approvalCompletedBy: [],
-        finalAccountsVerification:
-          approvalRule?.finalAccountsVerification !== false,
+        outstandingAmount: gross,
+        assignedTo: values.ownerId,
+        verifierId: values.verifierId,
+        approverId: chosen(values.approverId),
+        accountsProcessorId: chosen(values.accountsProcessorId),
+        ...approvalFields(approvalRule),
         generatedAutomatically: false,
-        status,
-        workflowStatus: intent === "submit" ? "In Progress" : "Scheduled",
-        stage: intent === "submit" ? verificationStep.name : "Draft",
-        currentStepId: intent === "submit" ? verificationStep.id : null,
-        assignees: intent === "submit" ? [verifierId] : [],
-        workflowStartedAt: intent === "submit" ? timestamp : null,
-        stepEnteredAt: intent === "submit" ? timestamp : null,
-        workflowDeadline:
-          intent === "submit"
-            ? Timestamp.fromMillis(
-                addBusinessHours(new Date(), Math.max(1, verificationStep.tat), calendar.workingHours, calendar.holidays).getTime(),
-              )
-            : null,
+        ...(submitted ?? DRAFT_FIELDS),
         documentReferences: documents,
         workflowHistory: [
           {
-            action:
-              intent === "submit" ? "Created and submitted" : "Saved as draft",
-            comment: String(form.get("notes") || ""),
+            action: submitted ? 'Created and submitted' : 'Saved as draft',
+            comment: [values.notes.trim(), reason && `Due before the bill date: ${reason}`].filter(Boolean).join('\n'),
             userId: user.id,
             userName: user.name,
-            stepId: verificationStep?.id || "manual",
-            stepName: intent === "submit" ? verificationStep.name : "Draft",
+            stepId: step?.id || 'manual',
+            stepName: submitted ? submitted.stage : 'Draft',
             timestamp,
           },
         ],
@@ -402,378 +253,227 @@ export default function ManualPaymentForm() {
       batch.set(doc(collection(paymentRef, RP_COLLECTIONS.auditLogs)), {
         organizationId,
         paymentId: paymentRef.id,
-        action:
-          intent === "submit"
-            ? "Manual payment submitted"
-            : "Manual payment draft created",
-        summary: `${String(form.get("title") || "")} for ${currency(netPayable)}`,
-        page: "/recurring-payments/payments/new",
+        action: submitted ? 'Manual payment submitted' : 'Manual payment draft created',
+        summary: `${title} for ${currency(netPayable)}`,
+        page: '/recurring-payments/payments/new',
         recordId: paymentRef.id,
         previousValue: null,
-        newValue: { status, netPayable },
+        newValue: { status, netPayable, ...(reason ? { exceptionReason: reason } : {}) },
         userId: user.id,
         userName: user.name,
-        reason: String(form.get("notes") || ""),
+        reason: values.notes,
         createdAt: timestamp,
       });
       await batch.commit();
-      logRecurringActivity(user, intent === "submit" ? "Create Manual Payment" : "Save Manual Payment Draft", {
-        status,
-        vendor: String(form.get("vendorName") || "") || undefined,
-        category: String(form.get("category") || "") || undefined,
-        netPayable,
-      }, { recordId: paymentRef.id, recordRef: String(form.get("title") || "").trim() });
+      logRecurringActivity(user, submitted ? 'Create Manual Payment' : 'Save Manual Payment Draft', {
+        status, vendor: vendorName || undefined, category: values.category || undefined, netPayable,
+      }, { recordId: paymentRef.id, recordRef: title });
+      if (submitted && step) tellVerifier(values.verifierId, step, { id: paymentRef.id, title, dueDate: values.dueDate });
+
       toast({
-        title:
-          intent === "submit"
-            ? "Payment submitted for verification"
-            : "Manual payment draft saved",
+        title: submitted ? 'Payment submitted for verification' : 'Draft saved',
+        description: submitted ? `${title} is with ${personName(values.verifierId)}.` : title,
       });
-      router.push(`/recurring-payments/payments/${paymentRef.id}`);
+      if (addAnother) {
+        // The payment page raises the mirrored E-Approval request when it opens; here it does not open.
+        if (submitted) syncRecurringPaymentApprovalInBackground(paymentRef.id, user);
+        setValues((current) => ({ ...current, ...BLANK_BILL }));
+        setFiles({ billFile: null, supportingFile: null });
+        setRound((current) => current + 1);
+        requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('input')?.focus());
+      } else {
+        markNextNavigationAsReplace();
+        router.replace(`/recurring-payments/payments/${paymentRef.id}`);
+      }
     } catch (error) {
-      toast({
-        title: "Payment could not be saved",
-        description:
-          error instanceof Error ? error.message : "Please try again.",
-        variant: "destructive",
-      });
+      toast({ title: 'The payment could not be saved', description: error instanceof Error ? error.message : 'Please try again.', variant: 'destructive' });
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   }
 
+  if (!can('Add', 'Recurring Payments.Payments')) return <PageAccessDenied message="Your role does not allow creating payments." />;
+
+  const textField = (key: FieldKey, props: ComponentProps<typeof Input> = {}, className?: string) => (
+    <FormField setting={field(key)} error={errors[key]} hint={key === 'vendorName' && isInactiveVendor(values.vendorName) ? 'This vendor is inactive in the vendor list' : undefined} className={className}>
+      {(control) => <Input {...props} {...control} value={values[key]} onChange={(event) => set(key)(event.target.value)} />}
+    </FormField>
+  );
+  const amountField = (key: 'billAmount' | 'taxAmount' | 'tdsAmount' | 'deductionAmount' | 'adjustmentAmount', info?: string) => (
+    <FormField setting={field(key)} error={errors[key]} info={info}>
+      {(control) => <AmountInput control={control} value={values[key]} onChange={set(key)} allowNegative={key === 'adjustmentAmount'} />}
+    </FormField>
+  );
+  const personField = (key: 'ownerId' | 'verifierId' | 'approverId' | 'accountsProcessorId', info: string) => (
+    <FormField setting={field(key)} error={errors[key]} info={info}>
+      {(control) => (
+        <ChoiceSelect
+          control={control}
+          value={values[key]}
+          onChange={set(key)}
+          placeholder="Choose a person"
+          options={[...(field(key).required ? [] : [{ value: 'none', label: 'Nobody in particular' }]), ...personOptions(users, values[key])]}
+        />
+      )}
+    </FormField>
+  );
+  const fileField = (key: FileKey) => (
+    <FormField setting={field(key)} error={errors[key]} hint={`${key === 'billFile' && liveSettings.controls.requireBillBeforeApproval ? 'Needed to submit. ' : ''}PDF, picture, Excel or Word`}>
+      {(control) => <Input key={round} {...control} type="file" accept={PAYMENT_FILE_TYPES} onChange={(event) => setFile(key)(event.target.files?.[0] ?? null)} />}
+    </FormField>
+  );
+  const showsReason = dueBeforeBill || field('exceptionReason').required || Boolean(values.exceptionReason);
+
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="space-y-4">
       <PageHeader
-        backHref="/recurring-payments/payments"
-        backLabel="Back to payments"
-        title="Create Manual Payment"
-        description="Create a one-time financial obligation outside recurring generation."
+        icon={FilePlus2}
+        breadcrumbs={[{ label: 'Recurring Payments', href: '/recurring-payments' }, { label: 'All payments', href: '/recurring-payments/payments' }]}
+        title="New payment"
+        backHref={back.href}
+        backLabel={back.label}
+        onBackClick={back.onClick}
       />
-      <form onSubmit={submit} className="space-y-5">
-        <Section
-          title="Basic information"
-          description="Organization scope, ownership and priority"
-        >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Organization *">
-              <Input
-                value={user?.organizationName || organizationId}
-                disabled
-              />
-            </Field>
-            <ControlledField setting={field("branchName")}>
-              <Input name="branchName" />
-            </ControlledField>
-            <ControlledField setting={field("projectId")}>
-              <Select name="projectId" defaultValue="none">
-                <SelectTrigger>
-                  <SelectValue placeholder="Select global project" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No project</SelectItem>
-                  {activeProjects.map((project) => (
-                    <SelectItem value={project.id} key={project.id}>
-                      {project.projectName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ControlledField>
-            <ControlledField setting={field("departmentId")}>
-              <Select name="departmentId" defaultValue="none">
-                <SelectTrigger>
-                  <SelectValue placeholder="Select global department" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No department</SelectItem>
-                  {activeDepartments.map((department) => (
-                    <SelectItem value={department.id} key={department.id}>
-                      {department.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ControlledField>
-            <ControlledField setting={field("title")}>
-              <Input name="title" required={field("title").required} />
-            </ControlledField>
-            <ControlledField setting={field("category")}>
-              <Select name="category" required={field("category").required}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent>
-                  {[
-                    ...new Set([
-                      ...DEFAULT_PAYMENT_CATEGORIES,
-                      ...categories.map((item) => item.name),
-                    ]),
-                  ].map((item) => (
-                    <SelectItem value={item} key={item}>
-                      {item}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ControlledField>
-            <ControlledField setting={field("vendorName")}>
-              <Input name="vendorName" required={field("vendorName").required} list="manual-payment-vendors" />
-              <datalist id="manual-payment-vendors">
-                {vendors.map((item) => (
-                  <option key={item.id}>{item.name}</option>
-                ))}
-              </datalist>
-            </ControlledField>
-            <ControlledField setting={field("priority")}>
-              <Select name="priority" defaultValue="Normal">
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {["Low", "Normal", "High", "Critical"].map((item) => (
-                    <SelectItem value={item} key={item}>
-                      {item}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ControlledField>
-            <div className="sm:col-span-2 lg:col-span-4">
-              <ControlledField setting={field("description")}>
-                <Textarea name="description" />
-              </ControlledField>
-            </div>
+      {/* Checked here rather than by the browser, which cannot reach the pickers or name the field. */}
+      <form ref={formRef} onSubmit={submit} noValidate className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
+          <div className="min-w-0 space-y-4">
+            <RpPanel title="What and who" icon={FilePlus2} info="A payment entered here is made once. For a bill that repeats, add a recurring master instead.">
+              <div className={FORM_GRID}>
+                {textField('title', { autoComplete: 'off' }, 'sm:col-span-2')}
+                <FormField setting={field('priority')}>
+                  {(control) => <ChoiceSelect control={control} value={values.priority} onChange={set('priority')} options={PRIORITIES} />}
+                </FormField>
+                {textField('vendorName', { list: 'manual-payment-vendors', autoComplete: 'off' }, 'xl:col-span-2')}
+                <datalist id="manual-payment-vendors">
+                  {vendors.map((name) => <option key={name} value={name} />)}
+                </datalist>
+                <FormField setting={field('category')} error={errors.category}>
+                  {(control) => (
+                    <ChoiceSelect
+                      control={control}
+                      value={values.category}
+                      onChange={set('category')}
+                      placeholder="Choose a category"
+                      options={categoryOptions(values.category)}
+                    />
+                  )}
+                </FormField>
+                <FormField setting={field('description')} error={errors.description} className="sm:col-span-2 xl:col-span-3">
+                  {(control) => <Textarea {...control} rows={2} value={values.description} onChange={(event) => set('description')(event.target.value)} />}
+                </FormField>
+              </div>
+            </RpPanel>
+
+            <RpPanel title="Period and dates" icon={CalendarRange} info="Leave the period blank for a bill that covers a single day: the bill date is used, or the due date without one.">
+              <div className={FORM_GRID}>
+                {textField('billNumber', { autoComplete: 'off' })}
+                {textField('billDate', { type: 'date' })}
+                {textField('dueDate', { type: 'date' })}
+                {textField('billingPeriodStart', { type: 'date' })}
+                {textField('billingPeriodEnd', { type: 'date', min: values.billingPeriodStart || undefined })}
+                {showsReason && (
+                  <FormField
+                    setting={{ ...field('exceptionReason'), required: field('exceptionReason').required || dueBeforeBill }}
+                    error={errors.exceptionReason}
+                    hint={dueBeforeBill ? 'The due date is before the bill date' : undefined}
+                    className="sm:col-span-2 xl:col-span-3"
+                  >
+                    {(control) => <Input {...control} value={values.exceptionReason} onChange={(event) => set('exceptionReason')(event.target.value)} />}
+                  </FormField>
+                )}
+              </div>
+            </RpPanel>
+
+            <RpPanel title="Amount" icon={IndianRupee}>
+              <div className={FORM_GRID}>
+                {amountField('billAmount', 'The bill before tax.')}
+                {amountField('taxAmount')}
+                {amountField('tdsAmount', 'Held back from the vendor. It still settles the bill, so it is recorded again when the payment is made.')}
+                {amountField('deductionAmount')}
+                {amountField('adjustmentAmount', 'Added to what the vendor receives. Enter a minus for a reduction.')}
+              </div>
+            </RpPanel>
+
+            <RpPanel title="Where it is charged" icon={MapPin}>
+              <div className={FORM_GRID}>
+                <FormField setting={field('projectId')} error={errors.projectId}>
+                  {(control) => <ChoiceSelect control={control} value={values.projectId} onChange={set('projectId')} options={scopeOptions(activeProjects.map((item) => ({ value: item.id, label: item.projectName })), 'No project', values.projectId, projectName)} />}
+                </FormField>
+                <FormField setting={field('departmentId')} error={errors.departmentId}>
+                  {(control) => <ChoiceSelect control={control} value={values.departmentId} onChange={set('departmentId')} options={scopeOptions(activeDepartments.map((item) => ({ value: item.id, label: item.name })), 'No department', values.departmentId)} />}
+                </FormField>
+                {textField('branchName')}
+              </div>
+            </RpPanel>
+
+            <RpPanel title="People" icon={UsersRound}>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {personField('ownerId', 'Answers for this payment and gets its reminders.')}
+                {personField('verifierId', 'Checks the bill first, once the payment is submitted.')}
+                {personField('approverId', 'Approves where neither an approval rule nor the workflow step names somebody.')}
+                {personField('accountsProcessorId', 'Makes the payment where the workflow step names nobody.')}
+              </div>
+            </RpPanel>
+
+            <RpPanel title="Attachments and notes" icon={Paperclip}>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {fileField('billFile')}
+                {fileField('supportingFile')}
+                <FormField setting={field('notes')} error={errors.notes} className="sm:col-span-2">
+                  {(control) => <Textarea {...control} rows={2} value={values.notes} onChange={(event) => set('notes')(event.target.value)} />}
+                </FormField>
+              </div>
+            </RpPanel>
           </div>
-        </Section>
-        <Section
-          title="Billing information"
-          description="Bill, period, due date and payable calculation"
-        >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <ControlledField setting={field("billNumber")}>
-              <Input name="billNumber" required={field("billNumber").required} />
-            </ControlledField>
-            <ControlledField setting={field("billDate")}>
-              <Input name="billDate" type="date" />
-            </ControlledField>
-            <ControlledField setting={field("billingPeriodStart")}>
-              <Input name="billingPeriodStart" type="date" />
-            </ControlledField>
-            <ControlledField setting={field("billingPeriodEnd")}>
-              <Input name="billingPeriodEnd" type="date" />
-            </ControlledField>
-            <ControlledField setting={field("dueDate")}>
-              <Input name="dueDate" type="date" required={field("dueDate").required} />
-            </ControlledField>
-            <AmountField
-              setting={field("billAmount")}
-              allowNegative={false}
-              value={amounts.bill}
-              onChange={(bill) =>
-                setAmounts((current) => ({ ...current, bill }))
-              }
-            />
-            <AmountField
-              setting={field("taxAmount")}
-              allowNegative={false}
-              value={amounts.tax}
-              onChange={(tax) => setAmounts((current) => ({ ...current, tax }))}
-            />
-            <AmountField
-              setting={field("tdsAmount")}
-              allowNegative={false}
-              value={amounts.tds}
-              onChange={(tds) => setAmounts((current) => ({ ...current, tds }))}
-            />
-            <AmountField
-              setting={field("deductionAmount")}
-              allowNegative={false}
-              value={amounts.deduction}
-              onChange={(deduction) =>
-                setAmounts((current) => ({ ...current, deduction }))
-              }
-            />
-            <AmountField
-              setting={field("adjustmentAmount")}
-              allowNegative
-              value={amounts.adjustment}
-              onChange={(adjustment) =>
-                setAmounts((current) => ({ ...current, adjustment }))
-              }
-            />
-            <Field label="Net payable">
-              <Input
-                value={currency(netPayable)}
-                disabled
-                className="font-bold"
+
+          <aside aria-label="Summary" className="grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:sticky xl:top-[calc(var(--app-header-offset,4rem)+1rem)] xl:grid-cols-1 xl:self-start">
+            {similar.length > 0 && <div className="sm:col-span-2 xl:col-span-1"><SimilarPaymentsNotice payments={similar} /></div>}
+            <RpPanel title="To pay" icon={IndianRupee}>
+              <dl className="space-y-1.5" aria-live="polite">
+                <SummaryLine label="Bill" value={currency(amounts.bill)} />
+                {amounts.tax !== 0 && <SummaryLine label="Tax" value={`+ ${currency(amounts.tax)}`} />}
+                {amounts.tds !== 0 && <SummaryLine label="TDS" value={`− ${currency(amounts.tds)}`} />}
+                {amounts.deduction !== 0 && <SummaryLine label="Deductions" value={`− ${currency(amounts.deduction)}`} />}
+                {amounts.adjustment !== 0 && <SummaryLine label="Adjustment" value={`${amounts.adjustment < 0 ? '−' : '+'} ${currency(Math.abs(amounts.adjustment))}`} />}
+                <SummaryLine label="Net payable" value={currency(netPayable)} strong />
+              </dl>
+            </RpPanel>
+            <RpPanel
+              title="After you submit"
+              icon={ListChecks}
+              info="A draft goes to nobody when you save it. Submit it later from its Edit page."
+            >
+              <WorkflowPreview
+                personName={personName}
+                payment={{
+                  category: values.category, projectId, projectName, gross, netPayable,
+                  ownerId: values.ownerId, verifierId: values.verifierId, approverId: chosen(values.approverId), accountsProcessorId: chosen(values.accountsProcessorId),
+                }}
               />
-            </Field>
-            <ControlledField setting={field("exceptionReason")}>
-              <Input
-                name="exceptionReason"
-                placeholder="Required for unusual due date"
-              />
-            </ControlledField>
-          </div>
-        </Section>
-        <Section
-          title="Assignment"
-          description="People responsible for verification, approval and processing"
-        >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <UserSelect
-              name="ownerId"
-              setting={field("ownerId")}
-              users={users}
-            />
-            <UserSelect name="verifierId" setting={field("verifierId")} users={users} />
-            <UserSelect name="approverId" setting={field("approverId")} users={users} />
-            <UserSelect
-              name="accountsProcessorId"
-              setting={field("accountsProcessorId")}
-              users={users}
-            />
-          </div>
-        </Section>
-        <Section
-          title="Documents and notes"
-          description="Bill and supporting evidence"
-        >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <ControlledField setting={field("billFile")}>
-              <Input
-                name="billFile"
-                type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.xlsx,.docx"
-              />
-            </ControlledField>
-            <ControlledField setting={field("supportingFile")}>
-              <Input
-                name="supportingFile"
-                type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.xlsx,.docx"
-              />
-            </ControlledField>
-            <div className="sm:col-span-2">
-              <ControlledField setting={field("notes")}>
-                <Textarea name="notes" />
-              </ControlledField>
-            </div>
-          </div>
-        </Section>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => router.back()}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            name="intent"
-            value="draft"
-            variant="secondary"
-            disabled={saving}
-          >
-            <Save className="mr-2 h-4 w-4" />
+            </RpPanel>
+          </aside>
+        </div>
+
+        <FormActionBar>
+          <p className="mr-auto w-full min-w-0 truncate text-xs text-muted-foreground sm:w-auto sm:max-w-[40%]" title={missing.map((item) => field(item.key).label).join(', ')}>
+            {missing.length ? `Still needed: ${missing.map((item) => field(item.key).label).join(', ')}` : 'Everything required is filled in'}
+          </p>
+          <label className="flex items-center gap-2 text-sm max-sm:w-full">
+            <Checkbox checked={addAnother} onCheckedChange={(checked) => setAddAnother(checked === true)} />
+            Add another after saving
+          </label>
+          <Button type="button" variant="outline" onClick={() => back.go()} disabled={saving !== null}>Cancel</Button>
+          <Button type="submit" value="draft" variant="secondary" disabled={saving !== null}>
+            {saving === 'draft' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="mr-2 h-4 w-4" aria-hidden="true" />}
             Save as draft
           </Button>
-          <Button type="submit" name="intent" value="submit" disabled={saving}>
-            {saving ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="mr-2 h-4 w-4" />
-            )}
-            Save and submit for verification
+          <Button type="submit" value="submit" disabled={saving !== null}>
+            {saving === 'submit' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="mr-2 h-4 w-4" aria-hidden="true" />}
+            Submit
           </Button>
-        </div>
+        </FormActionBar>
       </form>
     </div>
   );
-}
-
-function Section({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <Card>
-      <CardHeader>
-        <SectionHeader className="mb-0" icon={FilePlus2} title={title} description={description} />
-      </CardHeader>
-      <CardContent>{children}</CardContent>
-    </Card>
-  );
-}
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
-      {children}
-    </div>
-  );
-}
-function AmountField({
-  setting,
-  allowNegative = false,
-  value,
-  onChange,
-}: {
-  setting: RPFieldSetting;
-  allowNegative?: boolean;
-  value: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <ControlledField setting={setting}>
-      <Input
-        type="number"
-        min={allowNegative ? undefined : 0}
-        step="0.01"
-        value={value || ""}
-        onChange={(event) => onChange(Number(event.target.value || 0))}
-        required={setting.required}
-      />
-    </ControlledField>
-  );
-}
-function UserSelect({
-  name,
-  setting,
-  users,
-}: {
-  name: string;
-  setting: RPFieldSetting;
-  users: Array<{ id: string; name: string; status: string }>;
-}) {
-  return (
-    <ControlledField setting={setting}>
-      <Select name={name} required={setting.required}>
-        <SelectTrigger>
-          <SelectValue placeholder="Select user" />
-        </SelectTrigger>
-        <SelectContent>
-          {users
-            .filter((item) => item.status === "Active")
-            .map((item) => (
-              <SelectItem value={item.id} key={item.id}>
-                {item.name}
-              </SelectItem>
-            ))}
-        </SelectContent>
-      </Select>
-    </ControlledField>
-  );
-}
-function dateOnly(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }

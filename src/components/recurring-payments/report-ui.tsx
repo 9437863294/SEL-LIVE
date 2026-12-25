@@ -21,29 +21,21 @@ import {
 import { TableCard } from "@/components/shared/table-card";
 
 /**
- * Shared chrome for the Recurring Payments "Reports" section. Every report hand-rolled its own
- * hero banner (six different gradients across seven screens, none reliably matching the module's
- * actual emerald/teal brand), metric tile, loading/permission-denied block, and name/count/amount
- * summary table. Centralizing them here means the whole section now looks and behaves like one
- * product, a palette change only has to happen once, and print styling is baked in everywhere
- * instead of only on the overview dashboard.
+ * What the reports show around their figures: loading, no access, a failed read, and the
+ * name / count / amount ranking. The figures themselves go in `RpStatStrip` (`rp-ui.tsx`).
  */
 
 /**
- * Visualization tokens.
- *
- * `#059669` is the module's emerald, validated against both card surfaces (white in light mode,
- * `#1f1f21` in dark): inside the lightness band, above the chroma floor, and ≥3:1 contrast in each
- * mode. The dark step is selected rather than flipped — `#0e9f6e` reads brighter against the dark
- * card while still sitting inside the dark band.
+ * The first series colour of the module's charts (`rp-ui.tsx`), light and dark, so a ranking here
+ * and a chart beside it read as one system.
  *
  * There is deliberately **one** bar colour, not a ramp. The things these tables rank — vendors,
  * payment modes, bank accounts, categories — are nominal, with no inherent order, so shading each
  * bar darker-where-longer would double-encode the length as hue and spend the only free channel
  * restating what the bar already says.
  */
-const BAR_FILL = "bg-[#059669] dark:bg-[#0e9f6e]";
-const BAR_TRACK = "bg-emerald-100/70 dark:bg-emerald-950";
+const BAR_FILL = "bg-[#2a78d6] dark:bg-[#3987e5]";
+const BAR_TRACK = "bg-muted";
 
 const inr = (value: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -54,8 +46,9 @@ const inr = (value: number) =>
 
 export function ReportLoading() {
   return (
-    <div className="flex min-h-[50vh] items-center justify-center">
-      <Loader2 className="h-7 w-7 animate-spin text-emerald-600" />
+    <div className="flex min-h-[50vh] items-center justify-center" role="status">
+      <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" aria-hidden="true" />
+      <span className="sr-only">Loading the report</span>
     </div>
   );
 }
@@ -64,7 +57,7 @@ export function ReportAccessDenied() {
   return (
     <Card>
       <CardContent className="py-16 text-center">
-        <AlertTriangle className="mx-auto mb-3 h-9 w-9 text-amber-500" />
+        <AlertTriangle className="mx-auto mb-3 h-9 w-9 text-amber-500" aria-hidden="true" />
         <p className="font-semibold text-muted-foreground">
           You don&apos;t have permission to view this report.
         </p>
@@ -77,13 +70,13 @@ export function ReportAccessDenied() {
  * "no records" table. Render this alongside (not instead of) the table when a listener errors, so
  * a permission-denied/offline error reads as an error, not as "there's just no data." */
 export function ReportErrorBanner({
-  message = "Couldn't load live data for this report. Check your connection, or that you still have access, and try refreshing the page.",
+  message = "Some of the data on this page could not be loaded, so its figures may be incomplete. Check your connection and that you still have access, then refresh the page.",
 }: {
   message?: string;
 }) {
   return (
-    <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+    <div role="alert" className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <p>{message}</p>
     </div>
   );
@@ -182,8 +175,8 @@ export function ReportSummaryTable({
   rows,
   totals,
   nameHeader = "Name",
-  countHeader = "Records",
-  emptyLabel = "No data yet.",
+  countHeader = "Payments",
+  emptyLabel = "Nothing to show for these filters.",
 }: {
   title: string;
   description?: string;
@@ -206,7 +199,7 @@ export function ReportSummaryTable({
   // Rows were cut before reaching this table, so the footer covers more than is listed above it.
   const hasOthers = !!totals && totals.count > shownCount;
   return (
-    <TableCard title={title} description={description} icon={Icon} count={ranked.length} noun="row">
+    <TableCard title={title} description={description} descriptionAs="info" icon={Icon} scroll="natural">
       <Table>
         <TableHeader>
           <TableRow>
@@ -228,7 +221,7 @@ export function ReportSummaryTable({
                 : `${sharePct.toFixed(1)}%`;
             return (
               <TableRow key={row.id ?? row.name}>
-                <TableCell className="font-medium">{row.name}</TableCell>
+                <TableCell className="font-medium"><span className="block max-w-[14rem] truncate" title={row.name}>{row.name}</span></TableCell>
                 <TableCell className="text-right tabular-nums">
                   {row.count.toLocaleString("en-IN")}
                 </TableCell>

@@ -114,6 +114,8 @@ export function normalizeDueDateRule(value?: string): DueDateRule {
 }
 
 const DAY_MS = 86_400_000;
+/** "1 day", "3 days". */
+const dayCount = (days: number, word = 'day') => `${days} ${word}${days === 1 ? '' : 's'}`;
 
 const padDatePart = (value: number) => String(value).padStart(2, '0');
 
@@ -392,6 +394,33 @@ export function buildRecurringCycleSchedule(
   return cycles;
 }
 
+/** How long after its generation date a closing bill is still raised (see `closingCycles`). */
+const CLOSING_BILL_DAYS = 60;
+
+/**
+ * The last bills of an agreement that has ended: cycles inside its dates whose generation date only
+ * arrives after the end date. A connection given up on 31 January and billed five days after each
+ * month is generated in February, when the master is already past its end — so its closing bill was
+ * never raised, by automation or by hand.
+ *
+ * Only cycles that could not have been raised while the master ran, and only for a while: a master
+ * that ended long ago and was left Active must not start producing old bills.
+ */
+function closingCycles(master: RecurrenceRuleInput, today: Date, options: RecurrenceOptions): RecurringCycle[] {
+  if (!master.endDate) return [];
+  const end = localDate(master.endDate);
+  if (today <= end || end < localDate(master.startDate)) return [];
+  const last = cycleIndexAt(master, end);
+  const cycles: RecurringCycle[] = [];
+  for (let index = Math.max(0, last - 3); index <= last; index += 1) {
+    const cycle = buildCycleAtIndex(master, index, options);
+    if (!cycle) continue;
+    const generated = localDate(cycle.generationDate);
+    if (generated > end && generated <= today && today <= addDays(generated, CLOSING_BILL_DAYS)) cycles.push(cycle);
+  }
+  return cycles;
+}
+
 /**
  * Cycles whose generation date has already arrived and whose obligation should therefore exist by
  * now. Empty when nothing is due yet, so a caller must not treat an empty result as "outside the
@@ -420,7 +449,7 @@ export function pendingRecurringCycles(
 ): RecurringCycle[] {
   const today = new Date(asOf.getFullYear(), asOf.getMonth(), asOf.getDate());
   const current = buildRecurringCycle(master, today, options);
-  if (!current) return [];
+  if (!current) return closingCycles(master, today, options);
   const lookahead = Math.max(0, options.lookahead ?? 2);
   const lookbehind = Math.max(0, options.lookbehind ?? 3);
   const cycles: RecurringCycle[] = [];
@@ -490,12 +519,12 @@ export function describeRecurrence(master: RecurrenceRuleInput): string {
   const billOffset = Math.max(0, Math.round(Number(master.billDayOffset ?? 1)));
   const bill = billRule === 'End of billing period' ? 'bill expected on the last day of each period'
     : billRule === 'Start of billing period' ? 'bill expected on the first day of each period'
-      : billRule === 'Days after period end' ? `bill expected ${billOffset} day(s) after each period ends`
-        : billRule === 'Days before period start' ? `bill expected ${billOffset} day(s) before each period starts (paid in advance)`
+      : billRule === 'Days after period end' ? `bill expected ${dayCount(billOffset)} after each period ends`
+        : billRule === 'Days before period start' ? `bill expected ${dayCount(billOffset)} before each period starts (paid in advance)`
           : `bill expected on day ${billOffset} of the month`;
   const dueDay = Math.max(0, Math.round(Number(master.dueDay ?? 1)));
   const dueRule = normalizeDueDateRule(master.dueDateRule);
-  const due = dueRule === 'Days after bill date' ? `payment due ${dueDay} day(s) after the bill date`
+  const due = dueRule === 'Days after bill date' ? `payment due ${dayCount(dueDay)} after the bill date`
     : dueRule === 'Fixed day of month' ? `payment due on day ${dueDay} of the month`
       : dueRule === 'Last day of month' ? 'payment due on the last day of the month'
         : dueRule === 'Last working day of month' ? 'payment due on the last working day of the month'
@@ -507,8 +536,8 @@ export function describeRecurrence(master: RecurrenceRuleInput): string {
     ...(anchorDay > 1 ? [`period runs day ${anchorDay} to day ${anchorDay - 1} of the next month`] : []),
     bill,
     due,
-    grace ? `overdue after ${grace} grace day(s)` : 'overdue the day after it falls due',
-    `obligation created ${recurrenceLeadDays(master)} day(s) before the bill date`,
+    grace ? `overdue after ${dayCount(grace, 'grace day')}` : 'overdue the day after it falls due',
+    `payment created ${dayCount(recurrenceLeadDays(master))} before the bill date`,
   ].join(' · ');
 }
 
@@ -648,11 +677,11 @@ export function billingPeriodAdjustmentError(generated: BillingPeriod, proposed:
   const window = billingPeriodAdjustmentWindow(generated, days);
   if (proposed.start < window.startMin || proposed.start > window.startMax)
     return window.days
-      ? `The period start can only move ${window.days} day(s) either way — between ${window.startMin} and ${window.startMax}.`
+      ? `The period start can only move ${dayCount(window.days)} either way — between ${window.startMin} and ${window.startMax}.`
       : 'The billing period cannot be changed.';
   if (proposed.end < window.endMin || proposed.end > window.endMax)
     return window.days
-      ? `The period end can only move ${window.days} day(s) either way — between ${window.endMin} and ${window.endMax}.`
+      ? `The period end can only move ${dayCount(window.days)} either way — between ${window.endMin} and ${window.endMax}.`
       : 'The billing period cannot be changed.';
   return null;
 }
@@ -705,11 +734,11 @@ export function paymentTiming(payment: ObligationTimingDates, asOf: Date = new D
     isOverdue,
     withinGrace,
     label: isOverdue
-      ? `${daysPastGrace} day(s) overdue`
+      ? `${dayCount(daysPastGrace)} overdue`
       : withinGrace
-        ? `${Math.abs(daysUntilDue)} day(s) past due — in grace`
+        ? `${dayCount(Math.abs(daysUntilDue))} past due — in grace`
         : daysUntilDue === 0
           ? 'Due today'
-          : `Due in ${daysUntilDue} day(s)`,
+          : `Due in ${dayCount(daysUntilDue)}`,
   };
 }

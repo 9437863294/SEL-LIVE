@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
-import { FieldValue, Timestamp, type DocumentData } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { accessErrorResponse, authenticateAccess, requireAnyAccess } from '@/lib/access-control-server';
-import { ALL_WEEKDAYS, automationRunDue, DEFAULT_AUTOMATION_RUN_TIME, buildPaymentObligationFields, CONCLUDED_PAYMENT_STATUSES, DEFAULT_RECURRING_WORKFLOW, matchApprovalRule, pendingRecurringCycles, recurringObligationId, resolveEntryAssignees, stepStatus, type ApprovalRule, type PaymentObligation, type RecurringPaymentMaster, type RecurringWorkflowStep } from '@/lib/recurring-payments';
+import { ALL_WEEKDAYS, automationRunDue, DEFAULT_AUTOMATION_RUN_TIME, buildPaymentObligationFields, CONCLUDED_PAYMENT_STATUSES, DEFAULT_RECURRING_PAYMENT_SETTINGS, DEFAULT_RECURRING_WORKFLOW, matchApprovalRule, pendingRecurringCycles, recurringObligationId, resolveEntryAssignees, stepStatus, type ApprovalRule, type PaymentObligation, type RecurringPaymentMaster, type RecurringWorkflowStep } from '@/lib/recurring-payments';
 import { addBusinessHours, makeIsWorkingDay, normalizeWorkingHoursDoc } from '@/lib/working-hours';
 import { dispatchNotificationOnce } from '@/lib/notifications-server';
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
@@ -34,6 +34,40 @@ function organizationToday(now: Date, timeZone: string): Date {
   } catch {
     // An unknown/misconfigured zone must not take the whole run down; fall back to server-local.
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+}
+
+const dayCount = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+
+/**
+ * Documents of `recurringPaymentSettings` that are not an organization's settings: its field control
+ * and list order (`fieldControl_…`, which also covers `fieldControl_…_sortOrder`) and its budgets
+ * (`budgets_…`) are kept in the same collection. Read as settings, each became an organization of
+ * its own — claimed, run and logged every day — and one that names its `organizationId` would have
+ * replaced that organization's real run time and on/off switch.
+ */
+const isSettingsDocument = (id: string) => !/^(fieldControl|sortControl|budgets)_/.test(id);
+
+/** How long a claimed run may stay "Running" before it counts as cut off: well past `maxDuration`. */
+const STALLED_RUN_MS = 30 * 60_000;
+const MAX_RUN_ATTEMPTS = 3;
+
+/**
+ * Takes over a day whose run was claimed and then cut off — the server stopped or timed out, so
+ * nothing released the claim and the day would have been lost. Safe to repeat: every step of a run
+ * writes only what is missing. The `lastUpdateTime` condition lets one of two overlapping ticks win.
+ */
+async function takeOverStalledRun(claim: DocumentReference, now: Date): Promise<boolean> {
+  const snapshot = await claim.get();
+  const run = snapshot.data();
+  const attempts = Number(run?.attempts || 1);
+  const startedAt = run?.startedAt instanceof Timestamp ? run.startedAt.toMillis() : now.getTime();
+  if (run?.status !== 'Running' || attempts >= MAX_RUN_ATTEMPTS || now.getTime() - startedAt < STALLED_RUN_MS) return false;
+  try {
+    await claim.update({ startedAt: FieldValue.serverTimestamp(), attempts: attempts + 1 }, { lastUpdateTime: snapshot.updateTime });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -74,7 +108,9 @@ export async function GET(request: Request) {
     db.collection('recurringPaymentMasters').where('status', '==', 'Active').select('organizationId').get(),
   ]);
   const settingsByOrg = new Map<string, DocumentData>();
-  for (const item of settingsSnap.docs) settingsByOrg.set(String(item.data().organizationId || item.id), item.data());
+  for (const item of settingsSnap.docs) {
+    if (isSettingsDocument(item.id)) settingsByOrg.set(String(item.data().organizationId || item.id), item.data());
+  }
   const organizations = new Set<string>([
     ...settingsByOrg.keys(),
     ...mastersSnap.docs.map((item) => String(item.data().organizationId || 'default')),
@@ -97,9 +133,9 @@ export async function GET(request: Request) {
     try {
       await claim.create({ organizationId, localDate: check.localDate, status: 'Running', startedAt: FieldValue.serverTimestamp() });
     } catch (error) {
+      if ((error as { code?: number })?.code !== 6) throw error;
       // ALREADY_EXISTS: today's run for this organization has been claimed already.
-      if ((error as { code?: number })?.code === 6) { waiting.push({ organizationId, reason: 'Already ran today' }); continue; }
-      throw error;
+      if (!(await takeOverStalledRun(claim, now))) { waiting.push({ organizationId, reason: 'Already ran today' }); continue; }
     }
     try {
       const result = await runRecurringAutomation(organizationId, 'Scheduled automation run');
@@ -271,6 +307,9 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
         // `deleted` first: a soft-deleted obligation is hidden from every register and report, so
         // activating it would put a record nobody can open into somebody's workflow queue.
         if (payment.deleted || payment.currentStepId || CONCLUDED_PAYMENT_STATUSES.includes(payment.status) || !payment.dueDate) continue;
+        // A draft was saved without being submitted, and is submitted from its Edit page. This sweep used
+        // to send it to the first step the next morning, finished or not.
+        if (payment.status === 'Draft') continue;
         const organizationId = String(payment.organizationId || 'default');
         const settings = await loadSettings(organizationId);
         // No activation window: an obligation enters its first step as soon as it exists, exactly as
@@ -333,8 +372,9 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
       if (payment.deleted || CONCLUDED_PAYMENT_STATUSES.includes(payment.status) || !payment.dueDate) continue;
       const organizationId = String(payment.organizationId || 'default');
       const settings = await loadSettings(organizationId);
-      const notification = settings?.notifications;
-      if (!notification) continue;
+      // Over the defaults, as Settings › Notifications shows them: an organization that had never
+      // saved that page saw reminders switched on there, and was sent none.
+      const notification = { ...DEFAULT_RECURRING_PAYMENT_SETTINGS.notifications, ...settings?.notifications };
       const orgToday = organizationToday(now, String(settings?.automation?.timezone || 'Asia/Kolkata'));
       const due = new Date(`${payment.dueDate}T00:00:00`);
       const daysUntilDue = Math.round((due.getTime() - orgToday.getTime()) / 86_400_000);
@@ -358,19 +398,23 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
       const queueId = `${paymentDoc.id}_${dateOnly(orgToday)}`.replace(/[^a-zA-Z0-9_-]/g, '_');
       const queueRef = db.collection('recurringPaymentNotificationQueue').doc(queueId);
       if ((await queueRef.get()).exists) continue;
-      const channels = ['inApp','email','push','sms'].filter(channel => notification[channel] === true);
+      // Only the channels something delivers: email and SMS can be stored as on, but nothing sends them,
+      // and the payment's reminder history listed them as if they had gone out.
+      const channels = (['inApp', 'push'] as const).filter(channel => notification[channel] === true);
+      // The same owner the workflow falls back to; a payment with only a backup owner reminded nobody.
+      const owner = String(payment.assignedTo || payment.backupAssignedTo || '');
       await queueRef.create({
         organizationId, paymentId: paymentDoc.id, title: payment.title,
         dueDate: payment.dueDate, daysUntilDue, daysPastGrace, channels,
-        recipients: notification.recipients || [], assignedTo: payment.assignedTo || '',
+        recipients: notification.recipients || [], assignedTo: owner,
         status: 'Pending', attempts: 0, createdAt: FieldValue.serverTimestamp(),
       });
       // `dispatchNotificationOnce` delivers the in-app record *and* the push, so gating it on
       // `inApp` alone meant an organization that turned in-app off and push on received nothing at
       // all — the push channel was silently dependent on a different channel's setting.
-      if ((notification.inApp || notification.push) && payment.assignedTo) {
-        await dispatchNotificationOnce(
-          { userIds: [String(payment.assignedTo)] },
+      if ((notification.inApp || notification.push) && owner) {
+        const delivered = await dispatchNotificationOnce(
+          { userIds: [owner] },
           {
             type: 'recurring_payment_reminder',
             // Three distinct states, because the middle one used to be described as the last one:
@@ -379,10 +423,10 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
             // payment the app itself still showed as in good standing.
             title: daysPastGrace > 0 ? `Overdue: ${payment.title}` : `Payment due: ${payment.title}`,
             body: daysPastGrace > 0
-              ? `Payment was due ${Math.abs(daysUntilDue)} day(s) ago${withinGrace ? ' and its grace period has ended' : ''}.`
+              ? `Payment was due ${dayCount(Math.abs(daysUntilDue))} ago${withinGrace ? ' and its grace period has ended' : ''}.`
               : daysUntilDue < 0
-                ? `Payment was due ${Math.abs(daysUntilDue)} day(s) ago and is inside its grace period until ${payment.overdueDate}.`
-                : daysUntilDue === 0 ? 'Payment is due today.' : `Payment is due in ${daysUntilDue} day(s).`,
+                ? `Payment was due ${dayCount(Math.abs(daysUntilDue))} ago and is inside its grace period until ${payment.overdueDate}.`
+                : daysUntilDue === 0 ? 'Payment is due today.' : `Payment is due in ${dayCount(daysUntilDue)}.`,
             module: ACTIVITY_MODULES.RECURRING_PAYMENTS,
             // Escalate only once grace has actually run out; still due today, or late but covered by
             // grace, is a warning rather than a crisis.
@@ -393,6 +437,8 @@ async function runRecurringAutomation(targetOrganizationId: string, jobName = 'M
           },
           `recurring_${queueId}`,
         );
+        // Left at "Pending", a delivered reminder read as unsent in the payment's history for good.
+        if (delivered) await queueRef.update({ status: 'Sent', attempts: 1, sentAt: FieldValue.serverTimestamp() });
       }
       remindersQueued++;
     } catch (error) {

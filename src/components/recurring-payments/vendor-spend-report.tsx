@@ -1,379 +1,330 @@
-"use client";
-
-import { useEffect, useMemo, useState } from "react";
-import { collection, onSnapshot, query, where } from "firebase/firestore";
-import { Download, Loader2, Printer, Store } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import {
-  matchesScopeFilter,
-  RP_COLLECTIONS,
-  currency,
-  effectiveStatus,
-  outstandingAmountOf,
-  paymentTiming,
-  recurringDateOnly,
-  type PaymentObligation,
-  visibleObligations,
-} from "@/lib/recurring-payments";
-import { exportWorkbook } from "@/lib/report-excel";
-import type { RecurringVendor } from "./vendor-management";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { Button } from "@/components/ui/button";
-import { FilterBar } from "@/components/shared/filter-bar";
-import { TableCard } from "@/components/shared/table-card";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { useGlobalScopes } from "./use-global-scopes";
-import {
-  ReportAccessDenied,
-  ReportErrorBanner,
-  ReportLoading,
-  ReportMetricTile,
-} from "./report-ui";
-import { PageHeader } from "@/components/shared/page-header";
-import { CompanyLetterhead } from "@/components/shared/company-letterhead";
+'use client';
 
 /**
- * Vendor is a first-class entity in this module (its own register, its own masked banking
- * details) but had zero dedicated reporting — every other report groups by category or shows a
- * flat obligation list, so "how much do we owe this vendor, and how overdue is it" had no answer
- * short of manually filtering the Upcoming/Overdue tables one vendor at a time. Groups every
- * obligation by `vendorName` (obligations only ever store the vendor's name, not an id) and joins
- * the vendor register in for status/category context.
+ * Vendor Spend & Ageing: for each vendor, what the period cost, and what is owed to them today.
+ *
+ * Those are two different questions, so they are measured differently: spend covers payments due in
+ * the chosen period, while owed and overdue are the position today over every open payment, whatever
+ * its date. Limiting the ageing to the period as well hid the oldest debts, the ones it is for.
+ *
+ * Payments store the vendor's name, not an id. `vendorResolver` finds the register's record by its
+ * name now or an earlier one, so a renamed vendor is one row and not two.
  */
-const DEFAULT_FILTERS = {
-  from: "",
-  to: "",
-  category: "all",
-  project: "all",
-  department: "all",
-  search: "",
-};
 
-type VendorRow = {
-  vendorName: string;
-  category: string;
+import { Suspense, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ReceiptText } from 'lucide-react';
+import Link from 'next/link';
+import { FilterBar } from '@/components/shared/filter-bar';
+import { TableCard } from '@/components/shared/table-card';
+import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { Table, TableBody, TableCell, TableEmpty, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { currency, isOpenObligation, obligationAmountOf, outstandingAmountOf } from '@/lib/recurring-payments';
+import { daysOverdue, formatDay, inrShort, isVoided, percentOf } from '@/lib/recurring-payments-analytics';
+import type { ExcelSheet } from '@/lib/report-excel';
+import { ReportFrame } from './report-frame';
+import { ReportLoading } from './report-ui';
+import { Cut, NameLink, plural } from './reports/cells';
+import { countColumn, dayColumn, excelDay, moneyColumn, percentColumn, textColumn } from './reports/excel';
+import { ALL, askedFor, OptionSelect, optionsOf, useReportScope } from './reports/filters';
+import { usePaged } from './reports/paged';
+import { inRange } from './reports/period';
+import { PeriodFilter, useReportPeriod } from './reports/period-filter';
+import { useVendors } from './reports/use-report-data';
+import { vendorNameKey, vendorResolver } from './vendors/vendor-rules';
+import { RP_PIN_END, RP_PIN_END_HEAD, RP_PIN_START, RP_PIN_START_HEAD, RpFilterField, RpFindings, RpMoreFilters, RpStatStrip, type RpFinding } from './rp-ui';
+import { useObligations, useToday } from './use-rp-data';
+
+const NO_VENDOR = 'Not recorded';
+
+interface VendorRow {
+  key: string;
+  name: string;
+  /** The register's record, when the name is, or was, in it. */
+  vendorId?: string;
   vendorStatus: string;
+  category: string;
+  /** Due in the period. */
   count: number;
-  expected: number;
-  billed: number;
+  amount: number;
   paid: number;
-  outstanding: number;
-  overdueCount: number;
-  oldestOverdueDays: number;
-  lastPaymentDate: string;
-};
+  /** Today, over every open payment. */
+  owed: number;
+  late30: number;
+  late60: number;
+  lateOver60: number;
+  lateCount: number;
+  oldestDays: number;
+  lastPaid: string;
+  /** The names its payments carry, all of them and those due in the period: a renamed vendor has several. */
+  names: Set<string>;
+  namesInPeriod: Set<string>;
+}
 
-export default function VendorSpendReport() {
-  const { user } = useAuth();
-  const { can } = useAuthorization();
-  const organizationId = user?.organizationId || "default";
-  const { activeProjects, activeDepartments } = useGlobalScopes();
-  const [payments, setPayments] = useState<PaymentObligation[]>([]);
-  const [vendors, setVendors] = useState<RecurringVendor[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
-  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+function VendorSpendView() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const { rows: payments, loading, error } = useObligations();
+  const vendors = useVendors();
+  const { today } = useToday();
+  const period = useReportPeriod(today, params);
+  const scope = useReportScope(payments, params);
+  const [search, setSearch] = useState(() => (params?.get('vendor') || '').trim());
+  const [category, setCategory] = useState(() => askedFor(params, 'category'));
+  const [showIdle, setShowIdle] = useState(false);
+  const { range } = period;
+  const { matches } = scope;
+  const dueDates = useMemo(() => payments.map((payment) => payment.dueDate), [payments]);
+  const categories = useMemo(() => optionsOf(payments.map((payment) => payment.category)), [payments]);
 
-  useEffect(() => {
-    const stops = [
-      onSnapshot(
-        query(collection(db, RP_COLLECTIONS.payments), where("organizationId", "==", organizationId)),
-        (snapshot) => {
-          setPayments(
-            visibleObligations(
-              snapshot.docs.map(
-                (item) =>
-                  ({
-                    id: item.id,
-                    ...item.data(),
-                    status: effectiveStatus({ id: item.id, ...item.data() } as PaymentObligation),
-                  }) as PaymentObligation,
-              ),
-            ),
-          );
-          setLoading(false);
-        },
-        () => {
-          setLoading(false);
-          setLoadError(true);
-        },
-      ),
-      onSnapshot(
-        query(collection(db, RP_COLLECTIONS.vendors), where("organizationId", "==", organizationId)),
-        (snapshot) => setVendors(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as RecurringVendor)),
-        () => setLoadError(true),
-      ),
-    ];
-    return () => stops.forEach((stop) => stop());
-  }, [organizationId]);
+  const all = useMemo<VendorRow[]>(() => {
+    const resolve = vendorResolver(vendors.rows);
+    const rows = new Map<string, VendorRow>();
+    const spendByCategory = new Map<string, Map<string, number>>();
+    const rowFor = (rawName?: string, vendor = resolve(rawName)) => {
+      const nameKey = vendorNameKey(rawName);
+      const key = vendor ? `id:${vendor.id}` : `name:${nameKey}`;
+      const known = rows.get(key);
+      if (known) return known;
+      const row: VendorRow = {
+        key, name: vendor?.name || rawName?.trim() || NO_VENDOR, vendorId: vendor?.id,
+        vendorStatus: !nameKey ? '' : vendor ? vendor.status || 'Active' : 'Not in the register',
+        category: vendor?.category || '', count: 0, amount: 0, paid: 0, owed: 0, late30: 0, late60: 0, lateOver60: 0, lateCount: 0, oldestDays: 0, lastPaid: '', names: new Set(), namesInPeriod: new Set(),
+      };
+      rows.set(key, row);
+      return row;
+    };
 
-  const categories = useMemo(
-    () => [...new Set(payments.map((item) => item.category).filter(Boolean))].sort(),
-    [payments],
-  );
-
-  const filtered = useMemo(
-    () =>
-      payments.filter((item) => {
-        if (filters.from && item.dueDate < filters.from) return false;
-        if (filters.to && item.dueDate > filters.to) return false;
-        if (filters.category !== "all" && item.category !== filters.category) return false;
-        if (
-          !matchesScopeFilter(
-            filters.project,
-            { id: item.projectId, name: item.projectName },
-            activeProjects.map((project) => ({ id: project.id, name: project.projectName })),
-          )
-        )
-          return false;
-        if (
-          !matchesScopeFilter(
-            filters.department,
-            { id: item.departmentId, name: item.department },
-            activeDepartments.map((department) => ({ id: department.id, name: department.name })),
-          )
-        )
-          return false;
-        return true;
-      }),
-    [payments, filters, activeProjects, activeDepartments],
-  );
-
-  const activeFilterCount = (Object.keys(DEFAULT_FILTERS) as Array<keyof typeof DEFAULT_FILTERS>)
-    .filter((key) => filters[key] !== DEFAULT_FILTERS[key]).length;
-
-  const vendorMap = useMemo(() => new Map(vendors.map((item) => [item.name, item])), [vendors]);
-
-  const rows = useMemo<VendorRow[]>(() => {
-    const byVendor = new Map<string, VendorRow>();
-    filtered.forEach((item) => {
-      // Cancelled/Waived/Rejected obligations were never owed, so they count toward neither the
-      // vendor's billed value nor what is outstanding with them.
-      if (["Cancelled", "Waived", "Rejected"].includes(item.status)) return;
-      const name = item.vendorName || "Unspecified";
-      const row =
-        byVendor.get(name) ||
-        ({
-          vendorName: name,
-          category: item.category || "",
-          vendorStatus: vendorMap.get(name)?.status || "Not in register",
-          count: 0,
-          expected: 0,
-          billed: 0,
-          paid: 0,
-          outstanding: 0,
-          overdueCount: 0,
-          oldestOverdueDays: 0,
-          lastPaymentDate: "",
-        } as VendorRow);
-      row.count += 1;
-      row.expected += Number(item.expectedAmount || 0);
-      row.billed += Number(item.billAmount || item.expectedAmount || 0);
-      row.paid += Number(item.paidAmount || 0);
-      row.outstanding += outstandingAmountOf(item);
-      if (item.status === "Overdue") {
-        row.overdueCount += 1;
-        // Days past grace — the point the payment became Overdue — not past the due date.
-        row.oldestOverdueDays = Math.max(row.oldestOverdueDays, paymentTiming(item).daysPastGrace);
+    for (const payment of payments) {
+      // Cancelled, waived and rejected payments were never owed: neither spend nor debt.
+      if (isVoided(payment) || !matches(payment) || (category !== ALL && payment.category !== category)) continue;
+      const row = rowFor(payment.vendorName);
+      const name = payment.vendorName?.trim();
+      if (name) row.names.add(name);
+      if (inRange(payment.dueDate, range)) {
+        if (name) row.namesInPeriod.add(name);
+        row.count += 1;
+        row.amount += obligationAmountOf(payment);
+        row.paid += Number(payment.paidAmount || 0);
+        const split = spendByCategory.get(row.key) ?? new Map<string, number>();
+        split.set(payment.category || '', (split.get(payment.category || '') ?? 0) + obligationAmountOf(payment));
+        spendByCategory.set(row.key, split);
       }
-      if (item.paymentDate && item.paymentDate > row.lastPaymentDate) row.lastPaymentDate = item.paymentDate;
-      byVendor.set(name, row);
-    });
-    return [...byVendor.values()]
-      .filter((row) => !filters.search || row.vendorName.toLowerCase().includes(filters.search.trim().toLowerCase()))
-      .sort((a, b) => b.outstanding - a.outstanding);
-  }, [filtered, vendorMap, filters.search]);
-
-  const totals = useMemo(
-    () => ({
-      vendorCount: rows.length,
-      billed: rows.reduce((sum, row) => sum + row.billed, 0),
-      paid: rows.reduce((sum, row) => sum + row.paid, 0),
-      outstanding: rows.reduce((sum, row) => sum + row.outstanding, 0),
-      vendorsOverdue: rows.filter((row) => row.overdueCount > 0).length,
-    }),
-    [rows],
-  );
-
-  async function exportReport() {
-    setIsExporting(true);
-    try {
-      await exportWorkbook(`recurring-vendor-spend-${recurringDateOnly(new Date())}.xlsx`, [
-        {
-          name: "Vendor Spend & Ageing",
-          columns: [
-            { header: "Vendor", key: "vendorName", width: 30 },
-            { header: "Category", key: "category", width: 20 },
-            { header: "Vendor Status", key: "vendorStatus", width: 16 },
-            { header: "Payments", key: "count", width: 12 },
-            { header: "Billed", key: "billed", width: 16 },
-            { header: "Paid", key: "paid", width: 16 },
-            { header: "Outstanding", key: "outstanding", width: 16 },
-            { header: "Overdue Count", key: "overdueCount", width: 14 },
-            { header: "Oldest Overdue (days)", key: "oldestOverdueDays", width: 18 },
-            { header: "Last Payment Date", key: "lastPaymentDate", width: 16 },
-          ],
-          rows,
-        },
-      ]);
-    } finally {
-      setIsExporting(false);
+      if (payment.paymentDate && payment.paymentDate > row.lastPaid) row.lastPaid = payment.paymentDate;
+      if (!isOpenObligation(payment)) continue;
+      const owed = outstandingAmountOf(payment);
+      const days = daysOverdue(payment, today);
+      row.owed += owed;
+      if (days > 0) {
+        row.lateCount += 1;
+        row.oldestDays = Math.max(row.oldestDays, days);
+        if (days <= 30) row.late30 += owed;
+        else if (days <= 60) row.late60 += owed;
+        else row.lateOver60 += owed;
+      }
     }
-  }
+    // What the vendor is mostly paid for, rather than whichever payment happened to be read first.
+    for (const [key, split] of spendByCategory) {
+      const [top] = [...split].sort((a, b) => b[1] - a[1]);
+      if (top?.[0]) rows.get(key)!.category = top[0];
+    }
+    // Vendors with nothing at all are only worth listing when no filter explains their absence.
+    if (category === ALL) for (const vendor of vendors.rows) rowFor(vendor.name, vendor);
+    return [...rows.values()].sort((a, b) => b.amount - a.amount || b.owed - a.owed || a.name.localeCompare(b.name));
+  }, [payments, vendors.rows, matches, category, range, today]);
 
-  if (loading) return <ReportLoading />;
-  if (!can("View", "Recurring Payments.Reports")) return <ReportAccessDenied />;
+  const needle = search.toLowerCase();
+  const isIdle = (row: VendorRow) => row.count === 0 && row.owed === 0;
+  const found = all.filter((row) => !needle || [row.name, ...row.names].some((name) => name.toLowerCase().includes(needle)));
+  const idle = found.filter(isIdle).length;
+  const rows = showIdle ? found : found.filter((row) => !isIdle(row));
+
+  const totals = rows.reduce(
+    (sum, row) => ({
+      count: sum.count + row.count, amount: sum.amount + row.amount, paid: sum.paid + row.paid, owed: sum.owed + row.owed,
+      late30: sum.late30 + row.late30, late60: sum.late60 + row.late60, lateOver60: sum.lateOver60 + row.lateOver60, lateCount: sum.lateCount + row.lateCount,
+    }),
+    { count: 0, amount: 0, paid: 0, owed: 0, late30: 0, late60: 0, lateOver60: 0, lateCount: 0 },
+  );
+  // Shares are of every vendor that passes the filters, so searching for one does not make it 100%.
+  const wholeAmount = all.reduce((sum, row) => sum + row.amount, 0);
+  const share = (row: VendorRow) => percentOf(row.amount, wholeAmount);
+  const late = totals.late30 + totals.late60 + totals.lateOver60;
+  const spending = rows.filter((row) => row.count > 0);
+  const topThree = all.slice(0, 3).reduce((sum, row) => sum + row.amount, 0);
+
+  const resetKey = `${range.from}|${range.to}|${scope.project}|${scope.department}|${category}|${needle}|${showIdle}`;
+  const { visible, pager } = usePaged(rows, resetKey);
+
+  const missing = vendors.loading || vendors.error ? [] : rows.filter((row) => row.name !== NO_VENDOR && !row.vendorId && !isIdle(row));
+  const inactive = rows.filter((row) => row.vendorStatus === 'Inactive' && row.owed > 0);
+  const worst = rows.filter((row) => row.lateOver60 > 0).sort((a, b) => b.lateOver60 - a.lateOver60);
+  const names = (list: VendorRow[]) => list.slice(0, 4).map((row) => row.name).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : '');
+  const findings: RpFinding[] = [
+    ...(worst.length ? [{ key: 'over60', tone: 'danger' as const, title: `${plural(worst.length, 'vendor')} unpaid for over 60 days`, detail: `${currency(totals.lateOver60)}: ${names(worst)}` }] : []),
+    ...(inactive.length ? [{ key: 'inactive', tone: 'warning' as const, title: `${plural(inactive.length, 'inactive vendor')} still owed money`, detail: names(inactive) }] : []),
+    ...(missing.length ? [{ key: 'missing', tone: 'warning' as const, title: `${plural(missing.length, 'vendor')} not in the vendor register`, detail: `${names(missing)}. Their bank and tax details are not recorded` }] : []),
+  ];
+
+  /**
+   * This vendor's payments of the period in the payment register, under the same filters; all of
+   * them when none was due in it. The register's vendor filter takes one name, so a vendor whose
+   * payments carry several opens on its own page, whose payment list covers every name it has had.
+   */
+  const paymentsHref = (row: VendorRow) => {
+    const inPeriod = row.namesInPeriod.size > 0;
+    const names = inPeriod ? row.namesInPeriod : row.names;
+    if (names.size > 1 && row.vendorId) return `/recurring-payments/vendors/${row.vendorId}?tab=payments`;
+    const query = new URLSearchParams(names.size === 1 ? { vendor: [...names][0] } : { search: row.name });
+    if (category !== ALL) query.set('category', category);
+    if (scope.project !== ALL) query.set('project', scope.project);
+    if (scope.department !== ALL) query.set('department', scope.department);
+    if (inPeriod && range.from) query.set('from', range.from);
+    if (inPeriod && range.to) query.set('to', range.to);
+    return `/recurring-payments/payments?${query}`;
+  };
+
+  const sheets = (): ExcelSheet[] => [
+    {
+      name: 'Vendor spend and ageing',
+      columns: [
+        textColumn('Vendor', 'name', 34), textColumn('Main category', 'category', 24), textColumn('Register status', 'vendorStatus', 18), countColumn('Payments', 'count'),
+        moneyColumn('Amount in period', 'amount', 18), percentColumn('Share', 'share'), moneyColumn('Paid in period', 'paid', 18), moneyColumn('Owed today', 'owed'),
+        moneyColumn('Not late', 'notLate'), moneyColumn('1–30 days late', 'late30'), moneyColumn('31–60 days late', 'late60'), moneyColumn('Over 60 days late', 'lateOver60', 18),
+        countColumn('Late payments', 'lateCount', 14), countColumn('Oldest (days late)', 'oldestDays', 18), dayColumn('Last paid', 'lastPaid'),
+      ],
+      rows: rows.map((row) => ({ ...row, share: share(row) ?? 0, notLate: row.owed - row.late30 - row.late60 - row.lateOver60, lastPaid: excelDay(row.lastPaid) })),
+    },
+  ];
 
   return (
-    <div className="space-y-5">
-      {/* The company letterhead heads the printed report; the screen keeps the page header. */}
-      <CompanyLetterhead className="mb-4 hidden print:block" title="Vendor Spend & Ageing" />
-      <PageHeader
-        title="Vendor Spend & Ageing"
-        description="Total billed, paid and outstanding value per vendor, with overdue ageing"
-        meta={[{
-          label: "Outstanding",
-          value: currency(totals.outstanding),
-          hint: `across ${totals.vendorCount} vendor(s)`,
-        }]}
-        actions={
-          <>
-            {can("Export", "Recurring Payments.Reports") && (
-              <Button variant="secondary" onClick={exportReport} disabled={isExporting}>
-                {isExporting ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="mr-2 h-4 w-4" />
-                )}
-                Export Excel
-              </Button>
-            )}
-            <Button variant="secondary" onClick={() => window.print()}>
-              <Printer className="mr-2 h-4 w-4" />
-              Print / PDF
-            </Button>
-          </>
-        }
+    <ReportFrame id="vendor-spend" loading={loading || vendors.loading} error={error || vendors.error} sheets={error ? undefined : sheets} period={`${range.label} · ${scope.label}`}>
+      <FilterBar
+        className="print:hidden"
+        search={{ value: search, onChange: setSearch, placeholder: 'Search vendor…', className: 'sm:w-48' }}
+        activeCount={scope.activeCount + Number(period.changed) + Number(category !== ALL) + Number(showIdle)}
+        onClear={() => {
+          period.reset();
+          scope.reset();
+          setSearch('');
+          setCategory(ALL);
+          setShowIdle(false);
+        }}
+      >
+        <PeriodFilter value={period.period} onChange={period.setPeriod} dates={dueDates} today={today} />
+        <OptionSelect label="Category" value={category} onChange={setCategory} options={categories} allLabel="All categories" />
+        <RpMoreFilters activeCount={scope.activeCount + Number(showIdle)}>
+          <RpFilterField label="Project" htmlFor="vendor-spend-project">
+            <OptionSelect id="vendor-spend-project" label="Project" value={scope.project} onChange={scope.setProject} options={scope.projectOptions} allLabel="All projects" />
+          </RpFilterField>
+          <RpFilterField label="Department" htmlFor="vendor-spend-department">
+            <OptionSelect id="vendor-spend-department" label="Department" value={scope.department} onChange={scope.setDepartment} options={scope.departmentOptions} allLabel="All departments" />
+          </RpFilterField>
+          <div className="flex items-center gap-2 sm:col-span-2">
+            <Switch id="vendor-spend-idle" checked={showIdle} onCheckedChange={setShowIdle} />
+            <Label htmlFor="vendor-spend-idle" className="text-sm font-normal">Show vendors with nothing due or owed{idle ? ` (${idle})` : ''}</Label>
+          </div>
+        </RpMoreFilters>
+      </FilterBar>
+
+      <RpStatStrip
+        label="Vendor totals"
+        figures={[
+          { label: 'Vendors', value: String(spending.length), note: `with payments, ${range.label}`, accent: '#64748b' },
+          { label: 'Amount', value: currency(totals.amount), note: plural(totals.count, 'payment'), accent: '#2a78d6', info: 'Payments due in the period: the bill once received, the estimate before.' },
+          { label: 'Paid', value: currency(totals.paid), accent: '#1baf7a', info: 'Money sent against those payments. Tax deducted and other deductions are not in it.' },
+          { label: 'Owed today', value: currency(totals.owed), note: 'every open payment', accent: '#eb6834', info: 'What is left on every open payment, whatever its due date. The period filter does not change it.' },
+          { label: 'Overdue today', value: currency(late), note: plural(totals.lateCount, 'payment'), accent: '#e11d48', alert: late > 0, info: 'The part of what is owed that is past its due date and grace.' },
+          { label: 'Top 3 vendors', value: wholeAmount ? `${((topThree / wholeAmount) * 100).toFixed(0)}%` : '—', note: 'of the amount', accent: '#94a3b8' },
+        ]}
       />
-      {loadError && <ReportErrorBanner />}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <ReportMetricTile label="Vendors with activity" value={String(totals.vendorCount)} icon={Store} tone="neutral" />
-        <ReportMetricTile label="Total billed" value={currency(totals.billed)} tone="neutral" />
-        <ReportMetricTile label="Total paid" value={currency(totals.paid)} tone="good" />
-        <ReportMetricTile
-          label="Outstanding"
-          value={currency(totals.outstanding)}
-          tone={totals.outstanding > 0 ? "warning" : "good"}
-        />
-      </div>
+
+      {findings.length > 0 && <RpFindings findings={findings} empty="Nothing stands out." />}
+
       <TableCard
         title="Vendors"
         count={rows.length}
+        total={found.length}
         noun="vendor"
-        description={<>Sorted by outstanding value, highest first — {totals.vendorsOverdue} with at least one overdue payment</>}
-        toolbar={
-          <FilterBar
-            search={{
-              value: filters.search,
-              onChange: (search) => setFilters((current) => ({ ...current, search })),
-              placeholder: "Search vendor...",
-            }}
-            activeCount={activeFilterCount - (filters.search ? 1 : 0)}
-            onClear={() => setFilters(DEFAULT_FILTERS)}
-          >
-            <Input
-              type="date"
-              aria-label="Due date from"
-              value={filters.from}
-              onChange={(event) => setFilters((current) => ({ ...current, from: event.target.value }))}
-            />
-            <Input
-              type="date"
-              aria-label="Due date to"
-              value={filters.to}
-              onChange={(event) => setFilters((current) => ({ ...current, to: event.target.value }))}
-            />
-            <Select value={filters.category} onValueChange={(category) => setFilters((current) => ({ ...current, category }))}>
-              <SelectTrigger aria-label="Category"><SelectValue placeholder="All categories" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All categories</SelectItem>
-                {categories.map((category) => <SelectItem value={category} key={category}>{category}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={filters.project} onValueChange={(project) => setFilters((current) => ({ ...current, project }))}>
-              <SelectTrigger aria-label="Project"><SelectValue placeholder="All global projects" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All global projects</SelectItem>
-                {activeProjects.map((project) => <SelectItem value={project.id} key={project.id}>{project.projectName}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </FilterBar>
-        }
+        descriptionAs="info"
+        description="Amount, share and paid are for payments due in the period. Owed and the days-late columns are the position today, over every open payment."
+        footer={pager}
       >
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Vendor</TableHead>
-              <TableHead>Category</TableHead>
-              <TableHead>Status</TableHead>
+              <TableHead className={RP_PIN_START_HEAD}>Vendor</TableHead>
               <TableHead className="text-right">Payments</TableHead>
-              <TableHead className="text-right">Billed</TableHead>
+              <TableHead className="text-right">Amount</TableHead>
+              <TableHead className="text-right">Share</TableHead>
               <TableHead className="text-right">Paid</TableHead>
-              <TableHead className="text-right">Outstanding</TableHead>
-              <TableHead>Ageing</TableHead>
-              <TableHead>Last payment</TableHead>
+              <TableHead className="text-right">Owed today</TableHead>
+              <TableHead className="text-right">1–30 late</TableHead>
+              <TableHead className="text-right">31–60 late</TableHead>
+              <TableHead className="text-right">60+ late</TableHead>
+              <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Payments</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.vendorName}>
-                <TableCell className="whitespace-nowrap font-medium">{row.vendorName}</TableCell>
-                <TableCell className="whitespace-nowrap">{row.category || "—"}</TableCell>
-                <TableCell className="whitespace-nowrap">
-                  <StatusBadge status={row.vendorStatus} />
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right">{row.count}</TableCell>
-                <TableCell className="whitespace-nowrap text-right">{currency(row.billed)}</TableCell>
-                <TableCell className="whitespace-nowrap text-right">{currency(row.paid)}</TableCell>
-                <TableCell className="whitespace-nowrap text-right">{currency(row.outstanding)}</TableCell>
-                <TableCell className="whitespace-nowrap">
-                  {row.overdueCount > 0 ? (
-                    <StatusBadge tone="danger">
-                      {row.overdueCount} overdue · {row.oldestOverdueDays}d oldest
-                    </StatusBadge>
-                  ) : (
-                    <span className="text-muted-foreground">On track</span>
-                  )}
-                </TableCell>
-                <TableCell className="whitespace-nowrap">{row.lastPaymentDate || "—"}</TableCell>
-              </TableRow>
-            ))}
-            {!rows.length && (
-              <TableEmpty colSpan={9}>No vendor activity matches the report filters.</TableEmpty>
-            )}
+            {visible.map((row) => {
+              const percent = share(row);
+              return (
+                <TableRow key={row.key} className={row.vendorId ? 'cursor-pointer' : undefined} onClick={row.vendorId ? () => router.push(`/recurring-payments/vendors/${row.vendorId}`) : undefined}>
+                  <TableCell className={RP_PIN_START}>
+                    {row.vendorId ? <NameLink href={`/recurring-payments/vendors/${row.vendorId}`} name={row.name} /> : <Cut text={row.name} className="max-w-[13rem] font-medium" />}
+                  </TableCell>
+                  <TableCell className="text-right">{row.count || '—'}</TableCell>
+                  <TableCell className="text-right">{row.count ? currency(row.amount) : '—'}</TableCell>
+                  <TableCell className="text-right">{!row.count || percent === null ? '—' : percent > 0 && percent < 0.1 ? '<0.1%' : `${percent.toFixed(1)}%`}</TableCell>
+                  <TableCell className="text-right">{row.count ? currency(row.paid) : '—'}</TableCell>
+                  <TableCell className="text-right font-medium">{row.owed ? currency(row.owed) : '—'}</TableCell>
+                  <TableCell className="text-right">{row.late30 ? currency(row.late30) : '—'}</TableCell>
+                  <TableCell className="text-right">{row.late60 ? currency(row.late60) : '—'}</TableCell>
+                  <TableCell className={row.lateOver60 ? 'text-right font-medium text-rose-700' : 'text-right'}>{row.lateOver60 ? currency(row.lateOver60) : '—'}</TableCell>
+                  <TableCell className={RP_PIN_END}>
+                    {row.names.size > 0 && (
+                      <Button asChild variant="ghost" size="icon" className="h-8 w-8 print:hidden">
+                        <Link href={paymentsHref(row)} aria-label={`Payments of ${row.name}`} title={`Payments of ${row.name}`} onClick={(event) => event.stopPropagation()}>
+                          <ReceiptText className="h-4 w-4" aria-hidden="true" />
+                        </Link>
+                      </Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+            {!rows.length && <TableEmpty colSpan={10}>No vendor has payments for these filters.</TableEmpty>}
           </TableBody>
+          {rows.length > 1 && (
+            <TableFooter>
+              <TableRow>
+                <TableCell>Total</TableCell>
+                <TableCell className="text-right">{totals.count}</TableCell>
+                <TableCell className="text-right">{currency(totals.amount)}</TableCell>
+                <TableCell className="text-right">{wholeAmount ? `${((totals.amount / wholeAmount) * 100).toFixed(0)}%` : '—'}</TableCell>
+                <TableCell className="text-right">{currency(totals.paid)}</TableCell>
+                <TableCell className="text-right">{currency(totals.owed)}</TableCell>
+                <TableCell className="text-right">{currency(totals.late30)}</TableCell>
+                <TableCell className="text-right">{currency(totals.late60)}</TableCell>
+                <TableCell className="text-right">{currency(totals.lateOver60)}</TableCell>
+                <TableCell />
+              </TableRow>
+            </TableFooter>
+          )}
         </Table>
       </TableCard>
-    </div>
+      <p className="hidden text-xs text-muted-foreground print:block">Owed and days late as at {formatDay(today)}. {inrShort(late)} overdue in all.</p>
+    </ReportFrame>
   );
 }
 
+/** Next needs the boundary around a component that reads the query string, or the build fails. */
+export default function VendorSpendReport() {
+  return (
+    <Suspense fallback={<ReportLoading />}>
+      <VendorSpendView />
+    </Suspense>
+  );
+}

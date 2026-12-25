@@ -1,422 +1,384 @@
-"use client";
-
-import { useEffect, useMemo, useState } from "react";
-import { collection, doc, getDoc, onSnapshot, query, where } from "firebase/firestore";
-import { Download, Loader2, Printer } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/components/auth/AuthProvider";
-import { useAuthorization } from "@/hooks/useAuthorization";
-import {
-  DEFAULT_RECURRING_WORKFLOW,
-  resolveWorkflowActivation,
-  RP_COLLECTIONS,
-  currency,
-  recurringDateOnly,
-  type PaymentObligation,
-  type RecurringPaymentMaster,
-  type RecurringWorkflowStep,
-  visibleObligations,
-} from "@/lib/recurring-payments";
-import { exportWorkbook } from "@/lib/report-excel";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { Button } from "@/components/ui/button";
-import { TableCard } from "@/components/shared/table-card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  ReportAccessDenied,
-  ReportErrorBanner,
-  ReportLoading,
-  ReportMetricTile,
-} from "./report-ui";
-import { PageHeader } from "@/components/shared/page-header";
-import { CompanyLetterhead } from "@/components/shared/company-letterhead";
-
-type AutomationLog = {
-  id: string;
-  organizationId: string;
-  jobName: string;
-  startedAt?: unknown;
-  status: string;
-  result?: {
-    generated?: number;
-    skipped?: number;
-    automationDisabled?: number;
-    workflowTriggered?: number;
-    assigneeMissing?: number;
-    remindersQueued?: number;
-    checked?: number;
-  };
-};
+'use client';
 
 /**
- * Answers "is the automation actually working" — the question every other report in this module
- * assumes the answer to is yes. Reads `recurringPaymentAutomationLogs` (the daily cron's own run
- * history — never surfaced anywhere before this) alongside masters that aren't currently
- * generating and obligations stuck at "Scheduled" with no workflow step, diagnosing each stuck
- * item with the same `resolveWorkflowActivation` logic the generation route itself uses.
+ * Automation Health: is the daily run happening, and has it done its job? When it last ran and runs
+ * next, billing cycles with no payment, payments nobody is being asked to work on, and masters that
+ * are not generating, each with the reason and the page that puts it right.
+ *
+ * The checks follow the run's own rules (`reports/automation-checks.ts`), so what the next run will
+ * settle by itself is shown as such and is not counted as a problem.
  */
+
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Bot, CalendarX2, PauseCircle, Settings2, UserRoundX } from 'lucide-react';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { InfoTip } from '@/components/shared/info-tip';
+import { StatusBadge } from '@/components/shared/status-badge';
+import { TableCard } from '@/components/shared/table-card';
+import { Button } from '@/components/ui/button';
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useAuthorization } from '@/hooks/useAuthorization';
+import { currency, nextAutomationRun, obligationAmountOf, visibleObligations, zonedClock, type PaymentObligation, type RecurringPaymentMaster } from '@/lib/recurring-payments';
+import type { RpReassignTarget } from '@/lib/recurring-payments-actions';
+import { formatDay, monthlyCommitment } from '@/lib/recurring-payments-analytics';
+import type { ExcelSheet } from '@/lib/report-excel';
+import { makeIsWorkingDay } from '@/lib/working-hours';
+import { ReassignDialog } from './payment-action-dialogs';
+import { ReportFrame } from './report-frame';
+import { failedIn, isScheduledRun, latestDueRun, missingCycles, runStartedAt, stuckPayments, type StuckPayment } from './reports/automation-checks';
+import { Cut, NameLink, formatStamp, paymentHref, plural } from './reports/cells';
+import { countColumn, dayColumn, excelDay, excelStamp, moneyColumn, stampColumn, textColumn } from './reports/excel';
+import { usePaged } from './reports/paged';
+import { useAutomationLogs, useWorkingCalendar } from './reports/use-report-data';
+import { RP_PIN_END, RP_PIN_END_HEAD, RP_PIN_START, RP_PIN_START_HEAD, RpFindings, RpStatStrip, type RpFinding } from './rp-ui';
+import { useMasters, useObligations, useRpSettings, useWorkflowSteps } from './use-rp-data';
+
+const RUNS_SHOWN = 20;
+/** Shown in place of "nothing is wrong" when a read failed: an empty list proves nothing then. */
+const NOT_CHECKED = 'This could not be checked: some of the data did not load.';
+const SETTINGS = '/recurring-payments/settings/automation';
+const masterHref = (id: string) => `/recurring-payments/masters/${id}`;
+
+/** Why an existing master raises nothing by itself; `null` when it does. */
+function whyIdle(master: RecurringPaymentMaster): string | null {
+  if (master.status === 'Draft') return 'Still a draft';
+  if (master.status !== 'Active') return master.status === 'Paused' ? 'Paused' : 'Inactive';
+  return master.autoGenerationEnabled === false ? 'Automatic raising is off' : null;
+}
+
+/** `25 Dec, 06:00`, short enough for a figure. */
+const shortStamp = (ms: number) => new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+function ReasonCell({ text, needsAction }: { text: string; needsAction: boolean }) {
+  return (
+    <TableCell>
+      <span className="flex items-start gap-2">
+        <StatusBadge tone={needsAction ? 'danger' : 'neutral'} className="shrink-0">{needsAction ? 'Fix' : 'Waiting'}</StatusBadge>
+        <span className="min-w-[11rem] max-w-[20rem] text-xs leading-5 [overflow-wrap:anywhere]">{text}</span>
+      </span>
+    </TableCell>
+  );
+}
+
+const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+
 export default function AutomationHealthReport() {
-  const { user, users } = useAuth();
+  const router = useRouter();
+  const { users } = useAuth();
   const { can } = useAuthorization();
-  const organizationId = user?.organizationId || "default";
-  const [logs, setLogs] = useState<AutomationLog[]>([]);
-  const [masters, setMasters] = useState<RecurringPaymentMaster[]>([]);
-  const [payments, setPayments] = useState<PaymentObligation[]>([]);
-  const [workflow, setWorkflow] = useState<RecurringWorkflowStep[]>(DEFAULT_RECURRING_WORKFLOW);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
-
+  const obligations = useObligations();
+  const masters = useMasters();
+  const { settings, loading: settingsLoading } = useRpSettings();
+  const steps = useWorkflowSteps();
+  const logs = useAutomationLogs();
+  const calendar = useWorkingCalendar();
+  const [assigning, setAssigning] = useState<{ payment: PaymentObligation; target: RpReassignTarget } | null>(null);
+  // Read again every minute, so "next run" does not go stale on a screen left open.
+  const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    // The daily cron logs its runs under organizationId "all" (it isn't scoped to one org),
-    // while a manually-triggered run logs under the actual org — so both have to be included or
-    // the daily job's own history would never show up here.
-    const stops = [
-      onSnapshot(
-        query(
-          collection(db, RP_COLLECTIONS.automationLogs),
-          where("organizationId", "in", [organizationId, "all"]),
-        ),
-        (snapshot) =>
-          setLogs(
-            snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as AutomationLog),
-          ),
-        () => setLoadError(true),
-      ),
-      onSnapshot(
-        query(
-          collection(db, RP_COLLECTIONS.masters),
-          where("organizationId", "==", organizationId),
-        ),
-        (snapshot) =>
-          setMasters(
-            snapshot.docs
-              .map((item) => ({ id: item.id, ...item.data() }) as RecurringPaymentMaster)
-              .filter((item) => !item.deleted),
-          ),
-        () => setLoadError(true),
-      ),
-      onSnapshot(
-        query(
-          collection(db, RP_COLLECTIONS.payments),
-          where("organizationId", "==", organizationId),
-        ),
-        (snapshot) => {
-          setPayments(
-            visibleObligations(
-              snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as PaymentObligation),
-            ),
-          );
-          setLoading(false);
-        },
-        () => {
-          setLoading(false);
-          setLoadError(true);
-        },
-      ),
-    ];
-    (async () => {
-      const workflowSnap = await getDoc(doc(db, "workflows", "recurring-payments-workflow"));
-      // An empty saved list falls back too — `[]` is truthy, and with no first step every stuck
-      // item would read as "No assignee resolved".
-      const steps = workflowSnap.data()?.steps as RecurringWorkflowStep[] | undefined;
-      setWorkflow(steps?.length ? steps : DEFAULT_RECURRING_WORKFLOW);
-    })().catch(() => setLoadError(true));
-    return () => stops.forEach((stop) => stop());
-  }, [organizationId]);
+    const timer = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const recentRuns = useMemo(
+  const schedule = settings.automation;
+  const runs = useMemo(() => [...logs.rows].sort((a, b) => runStartedAt(b) - runStartedAt(a)), [logs.rows]);
+  const recent = runs.slice(0, RUNS_SHOWN);
+  const lastRun = runs[0];
+  const lastScheduled = runs.find(isScheduledRun);
+  const dateOf = (ms: number) => zonedClock(new Date(ms), schedule.timezone).date;
+  const ranToday = Boolean(lastScheduled) && dateOf(runStartedAt(lastScheduled!)) === dateOf(now.getTime());
+  const next = nextAutomationRun(schedule, now, ranToday);
+  const due = latestDueRun(schedule, now);
+  const missed = !logs.error && due !== null && (!lastScheduled || dateOf(runStartedAt(lastScheduled)) < due);
+  const failedRuns = recent.filter((run) => failedIn(run) > 0);
+
+  const cycles = useMemo(
     () =>
-      [...logs]
-        .sort((a, b) => millis(b.startedAt) - millis(a.startedAt))
-        .slice(0, 20),
-    [logs],
+      // Without the payments every cycle would look missing.
+      calendar && !settingsLoading && !obligations.error
+        ? missingCycles(masters.rows, obligations.all, { schedule, lastRun, now, isWorkingDay: makeIsWorkingDay(calendar.workingHours, calendar.holidays) })
+        : [],
+    [calendar, settingsLoading, masters.rows, obligations.all, obligations.error, schedule, lastRun, now],
   );
-
-  const inactiveMasters = useMemo(
-    () => masters.filter((item) => item.status !== "Active" || item.autoGenerationEnabled === false),
-    [masters],
-  );
-
-  const stuck = useMemo(
+  // The stored records: the check has to tell a draft past its date from a payment that is overdue.
+  const stuck = useMemo(() => stuckPayments(visibleObligations(obligations.all), steps, schedule), [obligations.all, steps, schedule]);
+  const idle = useMemo(
     () =>
-      payments
-        .filter(
-          (item) =>
-            item.status === "Scheduled" &&
-            !item.currentStepId &&
-            !["Cancelled", "Waived"].includes(item.status),
-        )
-        .map((item) => ({ item, diagnosis: diagnose(item, workflow) }))
-        .sort((a, b) => a.item.dueDate.localeCompare(b.item.dueDate)),
-    [payments, workflow],
+      masters.rows
+        .map((master) => ({ master, why: whyIdle(master) }))
+        .filter((row): row is { master: RecurringPaymentMaster; why: string } => row.why !== null)
+        .sort((a, b) => a.why.localeCompare(b.why) || a.master.title.localeCompare(b.master.title)),
+    [masters.rows],
   );
 
-  const stuckNeedingAttention = stuck.filter((row) => row.diagnosis.actionable);
+  const failed = obligations.error || masters.error || logs.error;
 
-  async function exportReport() {
-    setIsExporting(true);
-    try {
-      await exportWorkbook(`recurring-automation-health-${recurringDateOnly(new Date())}.xlsx`, [
-        {
-          name: "Stuck obligations",
-          columns: [
-            { header: "Payment", key: "title", width: 30 },
-            { header: "Vendor", key: "vendor", width: 24 },
-            { header: "Due Date", key: "dueDate", width: 14 },
-            { header: "Owner", key: "owner", width: 20 },
-            { header: "Amount", key: "amount", width: 14 },
-            { header: "Diagnosis", key: "diagnosis", width: 40 },
-          ],
-          rows: stuck.map(({ item, diagnosis }) => ({
-            title: item.title,
-            vendor: item.vendorName,
-            dueDate: item.dueDate,
-            owner: users.find((entry) => entry.id === item.assignedTo)?.name || "Unassigned",
-            amount: item.billAmount || item.expectedAmount || 0,
-            diagnosis: diagnosis.label,
-          })),
-        },
-        {
-          name: "Masters not generating",
-          columns: [
-            { header: "Master", key: "title", width: 30 },
-            { header: "Category", key: "category", width: 20 },
-            { header: "Vendor", key: "vendor", width: 24 },
-            { header: "Status", key: "status", width: 16 },
-            { header: "Auto-generation", key: "autoGeneration", width: 18 },
-          ],
-          rows: inactiveMasters.map((item) => ({
-            title: item.title,
-            category: item.category,
-            vendor: item.vendorName,
-            status: item.status,
-            autoGeneration: item.autoGenerationEnabled === false ? "Disabled" : "Enabled",
-          })),
-        },
-      ]);
-    } finally {
-      setIsExporting(false);
-    }
-  }
+  const cyclesToFix = cycles.filter((cycle) => cycle.needsAction);
+  const stuckToFix = stuck.filter((row) => row.needsAction);
+  const active = masters.rows.filter((master) => master.status === 'Active').length;
+  const cyclePages = usePaged(cycles, 'cycles', 25);
+  const stuckPages = usePaged(stuck, 'stuck', 25);
+  const idlePages = usePaged(idle, 'idle', 25);
 
-  if (loading) return <ReportLoading />;
-  if (!can("View", "Recurring Payments.Reports")) return <ReportAccessDenied />;
+  const people = useMemo(() => new Map(users.map((user) => [user.id, user.name])), [users]);
+  const ownerOf = (payment: PaymentObligation) => (payment.assignedTo ? people.get(payment.assignedTo) || 'Unknown person' : '');
+  const mayAssign = can('Reassign', 'Recurring Payments.Payments') || can('Bulk Assign', 'Recurring Payments.Payments');
+  const maySettings = can('View', 'Recurring Payments.Settings');
+
+  const findings: RpFinding[] = [
+    ...(!schedule.enabled ? [{ key: 'off', tone: 'danger' as const, title: 'Automation is switched off', detail: 'No payments are raised, sent to their first step or reminded about until it is on again' }] : []),
+    ...(schedule.enabled && !schedule.runDays.length ? [{ key: 'days', tone: 'danger' as const, title: 'No run days are chosen', detail: 'Automation is on, but there is no day for it to run' }] : []),
+    ...(missed ? [{
+      key: 'missed', tone: 'danger' as const, title: `The run on ${formatDay(due)} did not happen`,
+      detail: lastScheduled ? `The last scheduled run was ${formatStamp(runStartedAt(lastScheduled))}. The scheduler may have stopped calling` : 'No scheduled run is recorded at all. The scheduler may not be set up',
+    }] : []),
+    ...(lastRun && failedIn(lastRun) > 0 ? [{ key: 'failed', tone: 'danger' as const, title: `The last run skipped ${plural(failedIn(lastRun), 'record')} that failed`, detail: lastRun.errorDetails?.split('\n')[0] || 'No reason was recorded' }] : []),
+  ];
+
+  const sheets = (): ExcelSheet[] => [
+    {
+      name: 'Missing cycles',
+      columns: [textColumn('Master', 'title', 34), textColumn('Vendor', 'vendor', 26), textColumn('Cycle', 'cycle', 24), dayColumn('Should be raised', 'raise', 16), dayColumn('Due', 'due'), moneyColumn('Amount', 'amount'), textColumn('Why', 'why', 60), textColumn('Needs action', 'action', 14)],
+      rows: cycles.map((cycle) => ({ title: cycle.master.title, vendor: cycle.master.vendorName, cycle: cycle.cycleLabel, raise: excelDay(cycle.generationDate), due: excelDay(cycle.dueDate), amount: Number(cycle.master.amount || 0), why: cycle.why, action: cycle.needsAction ? 'Yes' : 'No' })),
+    },
+    {
+      name: 'Payments not moving',
+      columns: [textColumn('Payment', 'title', 34), textColumn('Vendor', 'vendor', 26), dayColumn('Due', 'due'), textColumn('Owner', 'owner', 24), moneyColumn('Amount', 'amount'), textColumn('Why', 'why', 60), textColumn('Needs action', 'action', 14)],
+      rows: stuck.map((row) => ({ title: row.payment.title, vendor: row.payment.vendorName, due: excelDay(row.payment.dueDate), owner: ownerOf(row.payment) || 'No owner', amount: obligationAmountOf(row.payment), why: row.why, action: row.needsAction ? 'Yes' : 'No' })),
+    },
+    {
+      name: 'Masters not generating',
+      columns: [textColumn('Master', 'title', 34), textColumn('Vendor', 'vendor', 26), textColumn('Category', 'category', 22), textColumn('Why', 'why', 26), textColumn('Frequency', 'frequency', 14), moneyColumn('Amount', 'amount'), moneyColumn('A month', 'monthly')],
+      rows: idle.map(({ master, why }) => ({ title: master.title, vendor: master.vendorName, category: master.category, why, frequency: master.frequency, amount: Number(master.amount || 0), monthly: monthlyCommitment(master) })),
+    },
+    {
+      name: 'Runs',
+      columns: [stampColumn('Started', 'started'), textColumn('Run', 'kind', 14), countColumn('Masters checked', 'checked', 16), countColumn('Raised', 'generated'), countColumn('Sent to a step', 'triggered', 14), countColumn('No owner', 'noOwner'), countColumn('Reminders', 'reminders'), countColumn('Failed', 'failed'), textColumn('Status', 'status', 20), textColumn('Failures', 'errors', 60)],
+      rows: recent.map((run) => ({
+        started: excelStamp(runStartedAt(run)), kind: isScheduledRun(run) ? 'Scheduled' : 'By hand', checked: run.result?.checked ?? run.recordsProcessed ?? null, generated: run.result?.generated ?? null,
+        triggered: run.result?.workflowTriggered ?? null, noOwner: run.result?.assigneeMissing ?? null, reminders: run.result?.remindersQueued ?? null, failed: failedIn(run), status: run.status || '', errors: run.errorDetails || '',
+      })),
+    },
+  ];
+
+  const fixLink = (href: string, label: string, title: string) => (
+    <Button asChild size="sm" variant="ghost" className="h-8 print:hidden">
+      <Link href={href} aria-label={`${label}: ${title}`}>{label}</Link>
+    </Button>
+  );
+  const fixButton = (row: StuckPayment) =>
+    row.fix !== 'link' && mayAssign ? (
+      <Button type="button" size="sm" variant="outline" className="h-8 print:hidden" aria-label={`${row.fixLabel}: ${row.payment.title}`} onClick={() => setAssigning({ payment: row.payment, target: row.fix === 'owner' ? 'owner' : 'step' })}>
+        {row.fixLabel}
+      </Button>
+    ) : (
+      fixLink(row.fixHref, row.fix === 'link' ? row.fixLabel : 'Open', row.payment.title)
+    );
 
   return (
-    <div className="space-y-5">
-      {/* The company letterhead heads the printed report; the screen keeps the page header. */}
-      <CompanyLetterhead className="mb-4 hidden print:block" title="Automation & Generation Health" />
-      <PageHeader
-        title="Automation & Generation Health"
-        // This report exists to surface problems, so it leads with the count that needs someone
-        // to act rather than with a total that looks reassuring.
-        meta={[{
-          label: "Needing attention",
-          value: String(stuckNeedingAttention.length),
-          hint: `of ${stuck.length} obligation(s) stuck before a workflow queue`,
-        }]}
-        description="Which masters aren't generating, which obligations never reached a workflow queue, and why"
-        actions={
-          <>
-            {can("Export", "Recurring Payments.Reports") && (
-              <Button variant="secondary" onClick={exportReport} disabled={isExporting}>
-                {isExporting ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="mr-2 h-4 w-4" />
-                )}
-                Export Excel
-              </Button>
-            )}
-            <Button variant="secondary" onClick={() => window.print()}>
-              <Printer className="mr-2 h-4 w-4" />
-              Print / PDF
-            </Button>
-          </>
-        }
+    <ReportFrame
+      id="automation-health"
+      loading={obligations.loading || masters.loading || settingsLoading || logs.loading || !calendar}
+      error={failed}
+      sheets={failed ? undefined : sheets}
+      period={`As at ${formatStamp(now.getTime())}`}
+      actions={
+        maySettings ? (
+          <Button asChild variant="outline">
+            <Link href={SETTINGS}>
+              <Settings2 className="mr-2 h-4 w-4" aria-hidden="true" />
+              Automation
+            </Link>
+          </Button>
+        ) : undefined
+      }
+    >
+      <RpStatStrip
+        label="Automation"
+        figures={[
+          { label: 'Last run', value: lastRun ? shortStamp(runStartedAt(lastRun)) : 'None', note: lastRun ? `${isScheduledRun(lastRun) ? 'scheduled' : 'by hand'}, ${lastRun.result?.generated ?? 0} raised` : 'none recorded', accent: '#2a78d6', alert: missed },
+          { label: 'Next run', value: next ? `${formatDay(next.date).slice(0, 6)}, ${next.time}` : 'Not set', note: next ? next.weekday : schedule.enabled ? 'no run days' : 'switched off', accent: '#1baf7a', alert: !next, info: `By the schedule in Settings › Automation, in ${schedule.timezone} time.` },
+          { label: 'Runs with failures', value: String(failedRuns.length), note: recent.length ? `of the last ${recent.length}` : 'no runs yet', accent: '#e11d48', alert: failedRuns.length > 0, info: 'Runs that could not process at least one master or payment. The rest of the run still went ahead.' },
+          { label: 'Missing cycles', value: String(cyclesToFix.length), note: cycles.length > cyclesToFix.length ? `${cycles.length - cyclesToFix.length} more next run` : 'to raise', accent: '#eb6834', alert: cyclesToFix.length > 0, info: 'Billing cycles whose payment should exist by now and does not, and which the next run will not raise by itself.' },
+          { label: 'Payments not moving', value: String(stuckToFix.length), note: stuck.length > stuckToFix.length ? `${stuck.length - stuckToFix.length} more next run` : 'to fix', accent: '#7c3aed', alert: stuckToFix.length > 0, info: 'Open payments nobody is being asked to work on: no owner, no due date, nobody at the step, or a step that no longer exists.' },
+          { label: 'Masters generating', value: String(active - idle.filter((row) => row.master.status === 'Active').length), note: `of ${plural(masters.rows.length, 'master')}`, accent: '#64748b' },
+        ]}
       />
-      {loadError && <ReportErrorBanner />}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <ReportMetricTile label="Active masters" value={String(masters.filter((item) => item.status === "Active").length)} />
-        <ReportMetricTile label="Not active (draft / paused / inactive)" value={String(masters.filter((item) => item.status !== "Active").length)} />
-        <ReportMetricTile label="Auto-generation disabled" value={String(masters.filter((item) => item.autoGenerationEnabled === false).length)} />
-        <ReportMetricTile
-          label="Stuck obligations needing attention"
-          value={String(stuckNeedingAttention.length)}
-          tone={stuckNeedingAttention.length ? "warning" : "good"}
-        />
-      </div>
+
+      <RpFindings findings={findings} title="The daily run" empty={logs.error ? 'The run history did not load.' : `Running as scheduled${lastRun ? `; the last run raised ${plural(lastRun.result?.generated ?? 0, 'payment')} and sent ${plural(lastRun.result?.remindersQueued ?? 0, 'reminder')}` : ''}.`} />
+
       <TableCard
-        title="Recent automation runs"
-        description={<>Last {recentRuns.length} run(s) of the daily generation job</>}
+        title="Missing cycles"
+        icon={CalendarX2}
+        count={cycles.length}
+        noun="cycle"
+        descriptionAs="info"
+        description="Cycles of active masters from the past year with no payment. A cycle whose payment was raised and later deleted or cancelled is not missing. Open the master and press Generate now to raise one."
+        scroll="natural"
+        footer={cyclePages.pager}
       >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className={RP_PIN_START_HEAD}>Master</TableHead>
+              <TableHead>Cycle</TableHead>
+              <TableHead>Due</TableHead>
+              <TableHead className="text-right">Amount</TableHead>
+              <TableHead>Why</TableHead>
+              <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Fix</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {cyclePages.visible.map((cycle) => (
+              <TableRow key={cycle.id} className="cursor-pointer" onClick={() => router.push(masterHref(cycle.master.id))}>
+                <TableCell className={RP_PIN_START}><NameLink href={masterHref(cycle.master.id)} name={cycle.master.title} className="max-w-[12rem]" /></TableCell>
+                <TableCell className="whitespace-nowrap">{cycle.cycleLabel}</TableCell>
+                <TableCell className="whitespace-nowrap">{formatDay(cycle.dueDate)}</TableCell>
+                <TableCell className="whitespace-nowrap text-right">{currency(Number(cycle.master.amount || 0))}</TableCell>
+                <ReasonCell text={cycle.why} needsAction={cycle.needsAction} />
+                <TableCell className={RP_PIN_END} onClick={stop}>
+                  {fixLink(cycle.fixHref, cycle.fixLabel, cycle.master.title)}
+                </TableCell>
+              </TableRow>
+            ))}
+            {!cycles.length && <TableEmpty colSpan={6}>{obligations.error || masters.error ? NOT_CHECKED : 'Every cycle that should have a payment has one.'}</TableEmpty>}
+          </TableBody>
+        </Table>
+      </TableCard>
+
+      <TableCard
+        title="Payments not moving"
+        icon={UserRoundX}
+        count={stuck.length}
+        noun="payment"
+        descriptionAs="info"
+        description="Open payments that are in nobody’s queue: raised but never sent to a first step, or at a step with nobody on it. Drafts are left out, as they wait for whoever is writing them."
+        scroll="natural"
+        footer={stuckPages.pager}
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className={RP_PIN_START_HEAD}>Payment</TableHead>
+              <TableHead>Vendor</TableHead>
+              <TableHead>Due</TableHead>
+              <TableHead>Owner</TableHead>
+              <TableHead className="text-right">Amount</TableHead>
+              <TableHead>Why</TableHead>
+              <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Fix</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {stuckPages.visible.map((row) => (
+              <TableRow key={row.payment.id} className="cursor-pointer" onClick={() => router.push(paymentHref(row.payment.id))}>
+                <TableCell className={RP_PIN_START}><NameLink href={paymentHref(row.payment.id)} name={row.payment.title} className="max-w-[12rem]" /></TableCell>
+                <TableCell><Cut text={row.payment.vendorName} className="max-w-[8rem]" /></TableCell>
+                <TableCell className="whitespace-nowrap">{formatDay(row.payment.dueDate)}</TableCell>
+                <TableCell>{ownerOf(row.payment) ? <Cut text={ownerOf(row.payment)} className="max-w-[8rem]" /> : <StatusBadge tone="warning">No owner</StatusBadge>}</TableCell>
+                <TableCell className="whitespace-nowrap text-right">{currency(obligationAmountOf(row.payment))}</TableCell>
+                <ReasonCell text={row.why} needsAction={row.needsAction} />
+                <TableCell className={RP_PIN_END} onClick={stop}>{fixButton(row)}</TableCell>
+              </TableRow>
+            ))}
+            {!stuck.length && <TableEmpty colSpan={7}>{obligations.error ? NOT_CHECKED : 'Every open payment is with somebody.'}</TableEmpty>}
+          </TableBody>
+        </Table>
+      </TableCard>
+
+      <TableCard
+        title="Masters not generating"
+        icon={PauseCircle}
+        count={idle.length}
+        noun="master"
+        descriptionAs="info"
+        description="Masters the daily run passes over on purpose. A month is what each would cost on average if it were running."
+        scroll="natural"
+        footer={idlePages.pager}
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className={RP_PIN_START_HEAD}>Master</TableHead>
+              <TableHead>Vendor</TableHead>
+              <TableHead>Category</TableHead>
+              <TableHead>Why</TableHead>
+              <TableHead>Frequency</TableHead>
+              <TableHead className="text-right">A month</TableHead>
+              <TableHead className={RP_PIN_END_HEAD}><span className="sr-only">Fix</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {idlePages.visible.map(({ master, why }) => (
+              <TableRow key={master.id} className="cursor-pointer" onClick={() => router.push(masterHref(master.id))}>
+                <TableCell className={RP_PIN_START}><NameLink href={masterHref(master.id)} name={master.title} /></TableCell>
+                <TableCell><Cut text={master.vendorName} /></TableCell>
+                <TableCell><Cut text={master.category} /></TableCell>
+                <TableCell className="whitespace-nowrap"><StatusBadge tone={why.startsWith('Automatic') ? 'warning' : 'neutral'}>{why}</StatusBadge></TableCell>
+                <TableCell className="whitespace-nowrap">{master.frequency || '—'}</TableCell>
+                <TableCell className="whitespace-nowrap text-right">{currency(monthlyCommitment(master))}</TableCell>
+                <TableCell className={RP_PIN_END} onClick={stop}>
+                  {fixLink(masterHref(master.id), 'Open', master.title)}
+                </TableCell>
+              </TableRow>
+            ))}
+            {!idle.length && <TableEmpty colSpan={7}>{masters.error ? NOT_CHECKED : 'Every master is active and generating.'}</TableEmpty>}
+          </TableBody>
+        </Table>
+      </TableCard>
+
+      <TableCard title="Recent runs" icon={Bot} count={recent.length} total={runs.length} noun="run" scroll="natural">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Started</TableHead>
-              <TableHead>Job</TableHead>
-              <TableHead className="text-right">Checked</TableHead>
-              <TableHead className="text-right">Generated</TableHead>
-              <TableHead className="text-right">Workflow triggered</TableHead>
-              <TableHead className="text-right">Assignee missing</TableHead>
-              <TableHead className="text-right">Reminders queued</TableHead>
+              <TableHead>Run</TableHead>
+              <TableHead className="text-right">Masters</TableHead>
+              <TableHead className="text-right">Raised</TableHead>
+              <TableHead className="text-right">Sent to a step</TableHead>
+              <TableHead className="text-right">No owner</TableHead>
+              <TableHead className="text-right">Reminders</TableHead>
+              <TableHead className="text-right">Failed</TableHead>
               <TableHead>Status</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {recentRuns.map((run) => (
+            {recent.map((run) => (
               <TableRow key={run.id}>
-                <TableCell>{formatTimestamp(run.startedAt)}</TableCell>
-                <TableCell>{run.jobName}</TableCell>
-                <TableCell className="text-right">{run.result?.checked ?? "—"}</TableCell>
-                <TableCell className="text-right">{run.result?.generated ?? "—"}</TableCell>
-                <TableCell className="text-right">{run.result?.workflowTriggered ?? "—"}</TableCell>
-                <TableCell className="text-right">
-                  {run.result?.assigneeMissing ? (
-                    <StatusBadge tone="danger">{run.result.assigneeMissing}</StatusBadge>
-                  ) : (
-                    run.result?.assigneeMissing ?? 0
-                  )}
-                </TableCell>
-                <TableCell className="text-right">{run.result?.remindersQueued ?? "—"}</TableCell>
+                <TableCell className="whitespace-nowrap font-medium">{formatStamp(runStartedAt(run))}</TableCell>
+                <TableCell className="whitespace-nowrap">{isScheduledRun(run) ? 'Scheduled' : 'By hand'}</TableCell>
+                <TableCell className="text-right">{run.result?.checked ?? run.recordsProcessed ?? '—'}</TableCell>
+                <TableCell className="text-right">{run.result?.generated ?? '—'}</TableCell>
+                <TableCell className="text-right">{run.result?.workflowTriggered ?? '—'}</TableCell>
+                <TableCell className={run.result?.assigneeMissing ? 'text-right font-medium text-rose-700' : 'text-right'}>{run.result?.assigneeMissing ?? '—'}</TableCell>
+                <TableCell className="text-right">{run.result?.remindersQueued ?? '—'}</TableCell>
+                <TableCell className={failedIn(run) ? 'text-right font-medium text-rose-700' : 'text-right'}>{failedIn(run) || '—'}</TableCell>
                 <TableCell>
-                  <StatusBadge status={run.status} />
+                  <span className="flex items-center gap-1.5">
+                    <StatusBadge status={run.status || 'Unknown'} />
+                    {run.errorDetails && (
+                      <InfoTip label={`What failed in the run of ${formatStamp(runStartedAt(run))}`}>
+                        <span className="block max-h-60 overflow-y-auto whitespace-pre-line [overflow-wrap:anywhere]">{run.errorDetails}</span>
+                      </InfoTip>
+                    )}
+                  </span>
                 </TableCell>
               </TableRow>
             ))}
-            {!recentRuns.length && (
-              <TableEmpty colSpan={8}>No automation runs recorded yet.</TableEmpty>
-            )}
+            {!recent.length && <TableEmpty colSpan={9}>No runs are recorded yet.</TableEmpty>}
           </TableBody>
         </Table>
       </TableCard>
-      <TableCard
-        title={<>Obligations stuck at &quot;Scheduled&quot;</>}
-        count={stuck.length}
-        noun="obligation"
-        description={
-          <>
-            Generated, but never entered a workflow step — each enters its first step on the next
-            automation run once it has an owner
-          </>
-        }
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Due date</TableHead>
-              <TableHead>Payment</TableHead>
-              <TableHead>Vendor</TableHead>
-              <TableHead>Owner</TableHead>
-              <TableHead className="text-right">Amount</TableHead>
-              <TableHead>Diagnosis</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {stuck.map(({ item, diagnosis }) => (
-              <TableRow key={item.id}>
-                <TableCell className="whitespace-nowrap">{item.dueDate || "—"}</TableCell>
-                <TableCell className="whitespace-nowrap font-medium">{item.title}</TableCell>
-                <TableCell className="whitespace-nowrap">{item.vendorName}</TableCell>
-                <TableCell className="whitespace-nowrap">
-                  {users.find((entry) => entry.id === item.assignedTo)?.name || (
-                    <StatusBadge tone="warning">Unassigned</StatusBadge>
-                  )}
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right">
-                  {currency(item.billAmount || item.expectedAmount || 0)}
-                </TableCell>
-                <TableCell className="whitespace-nowrap">
-                  <StatusBadge tone={diagnosis.actionable ? "danger" : "neutral"}>
-                    {diagnosis.label}
-                  </StatusBadge>
-                </TableCell>
-              </TableRow>
-            ))}
-            {!stuck.length && (
-              <TableEmpty colSpan={6}>Nothing is stuck — every generated obligation has entered its workflow.</TableEmpty>
-            )}
-          </TableBody>
-        </Table>
-      </TableCard>
-      <TableCard
-        title="Masters not currently generating"
-        count={inactiveMasters.length}
-        noun="master"
-        description="Draft, paused, inactive, or with auto-generation turned off"
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Master</TableHead>
-              <TableHead>Category</TableHead>
-              <TableHead>Vendor</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Auto-generation</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {inactiveMasters.map((item) => (
-              <TableRow key={item.id}>
-                <TableCell className="whitespace-nowrap">{item.title}</TableCell>
-                <TableCell className="whitespace-nowrap">{item.category}</TableCell>
-                <TableCell className="whitespace-nowrap">{item.vendorName}</TableCell>
-                <TableCell className="whitespace-nowrap">
-                  <StatusBadge status={item.status} />
-                </TableCell>
-                <TableCell className="whitespace-nowrap">
-                  {item.autoGenerationEnabled === false ? (
-                    <StatusBadge tone="danger">Disabled</StatusBadge>
-                  ) : (
-                    "Enabled"
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-            {!inactiveMasters.length && (
-              <TableEmpty colSpan={5}>Every master is active and auto-generating.</TableEmpty>
-            )}
-          </TableBody>
-        </Table>
-      </TableCard>
-    </div>
+
+      <ReassignDialog
+        open={assigning !== null}
+        onOpenChange={(open) => {
+          if (!open) setAssigning(null);
+        }}
+        payments={assigning ? [assigning.payment] : []}
+        target={assigning?.target}
+      />
+    </ReportFrame>
   );
-}
-
-function diagnose(
-  payment: PaymentObligation,
-  workflow: RecurringWorkflowStep[],
-): { label: string; actionable: boolean } {
-  if (!payment.dueDate) return { label: "Missing due date", actionable: true };
-  // The same rule the generation route applies: there is no waiting window, so a Scheduled
-  // obligation either has an owner and activates on the next run, or needs one assigned.
-  const activation = resolveWorkflowActivation(workflow[0], payment);
-  if (!activation)
-    return {
-      label: "No assignee resolved — check the master's owner / backup owner",
-      actionable: true,
-    };
-  return { label: "Ready — will activate on the next automation run", actionable: false };
-}
-
-function millis(value: unknown): number {
-  const data = value as { toMillis?: () => number; seconds?: number } | null | undefined;
-  if (data?.toMillis) return data.toMillis();
-  if (data?.seconds) return data.seconds * 1000;
-  return 0;
-}
-
-function formatTimestamp(value: unknown): string {
-  const data = value as { toDate?: () => Date; seconds?: number } | null | undefined;
-  const date = data?.toDate ? data.toDate() : data?.seconds ? new Date(data.seconds * 1000) : null;
-  return date ? date.toLocaleString("en-IN") : "—";
 }

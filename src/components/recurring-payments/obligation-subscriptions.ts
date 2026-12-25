@@ -38,6 +38,9 @@ export interface ObligationSubscriptionOptions {
  *
  * A module-wide subscription the rules refuse — a grant the browser counts as module access and the
  * rules do not — falls back to the named queries rather than leaving the screen empty.
+ *
+ * One refused named query does not hide what the others found: `onError` is called once, and
+ * `onNext` still delivers the obligations that could be read.
  */
 export function subscribeVisibleObligations(
   { organizationId, userId, moduleWide }: ObligationSubscriptionOptions,
@@ -72,9 +75,14 @@ export function subscribeVisibleObligations(
           emit();
         },
         (error) => {
-          if (failed) return;
-          failed = true;
-          onError(error);
+          if (!failed) {
+            failed = true;
+            onError(error);
+          }
+          // Counted as answered. The rows wait for all eight queries, so one that never answered
+          // used to keep the other seven's obligations off the screen for good.
+          results.set(field, []);
+          emit();
         },
       );
     });
