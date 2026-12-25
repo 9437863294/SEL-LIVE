@@ -20,14 +20,19 @@ import { parseRunTime } from './recurring-payments-schedule.ts';
  * stop copying them; that does not remove what is already in newdatabase — drop those by hand.
  */
 export const EXCLUDED_COLLECTIONS: string[] = [
+  'serverMonitoringAlerts',
   'serverMonitoringAppDaily',
   'serverMonitoringAppHourly',
   'serverMonitoringCheckpoints',
+  'serverMonitoringCopies',
   'serverMonitoringDaily',
   'serverMonitoringErrors',
   'serverMonitoringHourly',
+  'serverMonitoringIncidents',
+  'serverMonitoringPreferences',
   'serverMonitoringResources',
   'serverMonitoringSearches',
+  'serverMonitoringSecurity',
   'serverMonitoringSettings',
 ];
 

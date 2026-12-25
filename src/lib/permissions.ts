@@ -1170,6 +1170,18 @@ export const permissionModules = {
     Errors: ["View", "Manage"],
     Logs: ["View", "Export"],
     Traces: ["View"],
+    "Database Usage": ["View"],
+    "Scheduled Jobs": ["View"],
+    Deployments: ["View"],
+    "Uptime & SLA": ["View"],
+    "Cloud Billing": ["View"],
+    "Security & Audit": ["View"],
+    // "Acknowledge" takes an alert on; "Manage" sets rules, recipients, channels and maintenance.
+    Alerts: ["View", "Acknowledge", "Manage"],
+    Incidents: ["View", "Manage"],
+    "System Insights": ["View"],
+    "Capacity Planning": ["View"],
+    Reports: ["View", "Export"],
     // IP addresses and names of employees, where a screen can show them. Each look is audited.
     "View Sensitive": [],
     // "Manage" changes levels, business hours, projects and how long history is kept.

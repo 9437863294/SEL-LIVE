@@ -9,9 +9,10 @@ import 'server-only';
 import { MARK, type BrowserLine, type CallCounts, type CallsLine, type ErrorLine } from '../app/lines';
 import { moduleOf } from '../app/modules';
 import { fingerprintOf, redactText } from '../app/redact';
-import { FILES, UNMATCHED, kindOf, routeOf, type RequestKind } from '../app/route-match';
-import { MOST, OTHER, addTo, countRequest, layoutOf, mark, mergeService, newParts, newRequests, newService, newUse, newVital, rowOf, type ErrorTally, type Parts, type ServiceTally } from '../app/tally';
+import { FILES, UNMATCHED, kindOf, pathOf, routeOf, type RequestKind } from '../app/route-match';
+import { MOST, OTHER, addTo, RUNS_KEPT, countRequest, layoutOf, mark, mergeCollection, mergeService, newCollection, newJob, newParts, newRequests, newService, newUse, newVital, rowOf, type ErrorTally, type Parts, type ServiceTally } from '../app/tally';
 import { ratingOf } from '../app/vitals';
+import { JOB_ROUTES, KNOWN_JOBS } from '../ops/known-jobs';
 import { HOUR_MS, floorHour } from '../time';
 import { GoogleApiError, asGoogleError, providers, type LogEntry } from './google';
 import { knownRoutes } from './known-routes';
@@ -93,6 +94,25 @@ function noteError(where: Where, sample: Omit<ErrorSample, 'revision' | 'at'>, s
   if ((!held || held.at < at) && (held || service.samples.size < MOST.errors)) service.samples.set(sample.fingerprint, { ...sample, revision, at });
 }
 
+const JOB_PATTERNS = new Set(JOB_ROUTES.map((item) => item.path));
+const JOB_PATHS = new Set(KNOWN_JOBS.map((item) => item.path));
+/** `/api/fleet/cron/[job]` is many jobs: each is counted under the address its schedule calls. */
+function noteRun({ parts, at }: Where, path: string, route: string, status: number, ms: number): void {
+  const job = rowOf(parts.jobs, JOB_PATHS.has(path) ? path : route, MOST.jobs, newJob);
+  if (status === 401 || status === 403 || status === 503) {
+    // Refused at the door, which is no run. 503 is how a route answers while no secret is set.
+    job.denied += 1;
+    return;
+  }
+  job.n += 1;
+  addTo(job.time, ms);
+  if (status >= 400) {
+    job.failed += 1;
+    job.lastFailed = Math.max(job.lastFailed, at);
+  } else job.lastOk = Math.max(job.lastOk, at);
+  job.runs = [...job.runs, { at, ms: Math.round(ms), status }].slice(-RUNS_KEPT);
+}
+
 function noteRequest(where: Where, entry: LogEntry, failed: Map<string, { where: Where; route: string; method: string; status: number }>): void {
   const http = entry.httpRequest;
   if (!http?.requestUrl) return;
@@ -104,6 +124,7 @@ function noteRequest(where: Where, entry: LogEntry, failed: Map<string, { where:
   const { parts } = where;
   countRequest(rowOf(parts.requests, requestKey(kind, method, route), MOST.requests, newRequests, requestKey(kind, method, OTHER)), status, ms, bytes);
   if (where.revision) countRequest(rowOf(parts.revisions, where.revision, MOST.revisions, newRequests), status, ms, bytes);
+  if (JOB_PATTERNS.has(route)) noteRun(where, pathOf(http.requestUrl), route, status, ms ?? 0);
   if (status >= 500) failed.set(traceIdOf(entry) ?? `${where.at}|${failed.size}`, { where, route, method, status });
 }
 
@@ -130,6 +151,7 @@ function noteBrowser({ parts }: Where, line: BrowserLine): void {
 function noteCalls({ parts }: Where, line: CallsLine): void {
   for (const [name, counts] of Object.entries(line.services)) parts.services[name] = mergeService(rowOf(parts.services, name, MOST.services, newService), callsOf(counts));
   for (const [name, counts] of Object.entries(line.database)) parts.database[name] = mergeService(rowOf(parts.database, name, MOST.services, newService), callsOf(counts));
+  for (const [name, counts] of Object.entries(line.collections ?? {})) parts.collections[name] = mergeCollection(rowOf(parts.collections, name, MOST.collections, newCollection), counts);
 }
 
 /** Pages of entries, oldest first, until there are no more or no more may be read. */

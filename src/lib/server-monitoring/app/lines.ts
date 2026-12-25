@@ -53,6 +53,7 @@ export interface CallsLine {
   selMonitoring: 'calls';
   services: Record<string, CallCounts>;
   database: Record<string, CallCounts>;
+  collections: Record<string, { n: number; docs: number; repeated: number; modules: Record<string, number> }>;
 }
 export interface TracePart {
   name: string;

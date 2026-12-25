@@ -102,6 +102,8 @@ service cloud.firestore {
         'auditDailySummaries', 'applicationAuditFailures', 'applicationAuditSettings',
         // Server Monitoring (src/lib/server-monitoring): hourly and daily summaries, where collection
         // has got to, the resources found and the settings. Only /api/server-monitoring uses them.
+        'serverMonitoringAlerts', 'serverMonitoringCopies', 'serverMonitoringIncidents',
+        'serverMonitoringPreferences', 'serverMonitoringSecurity',
         'serverMonitoringAppDaily', 'serverMonitoringAppHourly', 'serverMonitoringCheckpoints',
         'serverMonitoringDaily', 'serverMonitoringErrors', 'serverMonitoringHourly',
         'serverMonitoringResources', 'serverMonitoringSearches', 'serverMonitoringSettings'

@@ -18,7 +18,7 @@ import type { CallCounts, CallsLine, ErrorLine, MonitoringLine, TraceLine, Trace
 import { moduleOf } from '../app/modules';
 import { cleanStack, fingerprintOf, redactText } from '../app/redact';
 import { VITALS_PATH, kindOf, pathOf, routeOf, type RequestKind } from '../app/route-match';
-import { addTo, newSpread, rowOf } from '../app/tally';
+import { addTo, newCollection, newSpread, rowOf } from '../app/tally';
 import { telemetryNow } from '../app/telemetry-config';
 import { knownRoutes } from './known-routes';
 
@@ -33,6 +33,8 @@ interface Context {
   more: number;
   database: { n: number; ms: number };
   services: { n: number; ms: number };
+  /** Reads of each collection so far. */
+  read: Map<string, number>;
 }
 interface Outgoing {
   name: string;
@@ -49,7 +51,8 @@ const MOST_A_MINUTE = { error: 60, trace: 60 } as const;
 const current = new AsyncLocalStorage<Context | undefined>();
 let write: (line: string) => void = (line) => void process.stdout.write(line);
 let clock = { minute: 0, error: 0, trace: 0 };
-let calls: CallsLine = { selMonitoring: 'calls', services: {}, database: {} };
+const noCalls = (): CallsLine => ({ selMonitoring: 'calls', services: {}, database: {}, collections: {} });
+let calls = noCalls();
 let flushedAt = Date.now();
 
 const allowed = (kind: keyof typeof MOST_A_MINUTE): boolean => {
@@ -100,13 +103,66 @@ function finished(call: Outgoing, outcome: Outcome): void {
   else context.more += 1;
 }
 
+/** The first five reads of a collection in one request are taken as wanted. */
+const READS_EXPECTED = 5;
+export function noteRead(collection: string, docs: number): void {
+  const context = current.getStore();
+  const row = rowOf(calls.collections, /^[\w-]{1,80}$/.test(collection) ? collection : '(other)', 150, newCollection);
+  row.n += 1;
+  row.docs += Math.max(1, docs);
+  const owner = context?.module ?? '';
+  row.modules[owner] = (row.modules[owner] ?? 0) + 1;
+  if (!context) return;
+  const before = context.read.get(collection) ?? 0;
+  if (before < 1000) context.read.set(collection, before + 1);
+  if (before >= READS_EXPECTED) row.repeated += 1;
+}
+
+interface Reference {
+  /** Of a document. */
+  parent?: { id?: string } | null;
+  /** Of a query: the SDK keeps the collection asked in here. */
+  _queryOptions?: { collectionId?: string };
+}
+const collectionOf = (target: Reference): string => target._queryOptions?.collectionId ?? target.parent?.id ?? '';
+type Reads = Record<string, { prototype: Record<string, unknown> } | undefined>;
+
+/**
+ * Counts what the Firestore library is asked to read, by the name of the collection. The library's own
+ * function runs as it was, with the same arguments and the same answer; only how many documents came
+ * back is looked at, once they have.
+ */
+export function watchReads(library: Reads): void {
+  const wrap = (owner: string, method: string, read: (self: Reference, args: unknown[], answer: unknown) => Array<[string, number]>) => {
+    const prototype = library[owner]?.prototype;
+    const original = prototype?.[method];
+    if (!prototype || typeof original !== 'function') return;
+    prototype[method] = function watched(this: Reference, ...args: unknown[]) {
+      const answer: unknown = original.apply(this, args);
+      if (answer instanceof Promise) answer.then((value) => quietly(() => read(this, args, value).forEach(([name, docs]) => noteRead(name, docs)))(null), () => {});
+      return answer;
+    };
+  };
+  const sizeOf = (answer: unknown) => (typeof answer === 'object' && answer !== null && 'size' in answer && typeof answer.size === 'number' ? answer.size : 1);
+  const each = (refs: unknown[]): Array<[string, number]> => {
+    const found = new Map<string, number>();
+    for (const ref of refs) if (typeof ref === 'object' && ref !== null && 'parent' in ref) found.set(collectionOf(ref as Reference), (found.get(collectionOf(ref as Reference)) ?? 0) + 1);
+    return [...found];
+  };
+  wrap('Query', 'get', (self, _args, answer) => [[collectionOf(self), sizeOf(answer)]]);
+  wrap('DocumentReference', 'get', (self) => [[collectionOf(self), 1]]);
+  wrap('Firestore', 'getAll', (_self, args) => each(args));
+  wrap('Transaction', 'getAll', (_self, args) => each(args));
+  wrap('Transaction', 'get', (_self, [target], answer) => [[collectionOf(target as Reference), sizeOf(answer)]]);
+}
+
 export function flush(force = false): void {
   if (force) for (const error of [...waiting.keys()]) reportWaiting(error);
   if (!force && Date.now() - flushedAt < FLUSH_EVERY_MS) return;
   flushedAt = Date.now();
-  if (!Object.keys(calls.services).length && !Object.keys(calls.database).length) return;
+  if (!Object.keys(calls.services).length && !Object.keys(calls.database).length && !Object.keys(calls.collections).length) return;
   const line = calls;
-  calls = { selMonitoring: 'calls', services: {}, database: {} };
+  calls = noCalls();
   emit(line, 'INFO', 'Monitoring: calls to other services');
 }
 
@@ -216,7 +272,7 @@ export function startInstrumentation(options: { write?: (line: string) => void }
       return;
     }
     const route = routeOf(address, knownRoutes());
-    const context: Context = { trace: traceOf(request.headers), method: request.method ?? 'GET', route, module: moduleOf(route), kind, start: Date.now(), parts: [], more: 0, database: { n: 0, ms: 0 }, services: { n: 0, ms: 0 } };
+    const context: Context = { trace: traceOf(request.headers), method: request.method ?? 'GET', route, module: moduleOf(route), kind, start: Date.now(), parts: [], more: 0, database: { n: 0, ms: 0 }, services: { n: 0, ms: 0 }, read: new Map() };
     incoming.set(request, context);
     current.enterWith(context);
   }));

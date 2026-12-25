@@ -65,12 +65,14 @@ export interface RequestTally {
   s4: number;
   s5: number;
   timeouts: number;
+  /** Answered 401 or 403. */
+  denied: number;
   bytes: number;
   /** Requests whose size is known. */
   sized: number;
   time: Spread;
 }
-export const newRequests = (): RequestTally => ({ n: 0, s2: 0, s3: 0, s4: 0, s5: 0, timeouts: 0, bytes: 0, sized: 0, time: newSpread() });
+export const newRequests = (): RequestTally => ({ n: 0, s2: 0, s3: 0, s4: 0, s5: 0, timeouts: 0, denied: 0, bytes: 0, sized: 0, time: newSpread() });
 export function countRequest(tally: RequestTally, status: number, ms: number | null, bytes: number | null): void {
   tally.n += 1;
   if (status >= 500) tally.s5 += 1;
@@ -78,13 +80,14 @@ export function countRequest(tally: RequestTally, status: number, ms: number | n
   else if (status >= 300) tally.s3 += 1;
   else tally.s2 += 1;
   if (status === 504 || status === 408) tally.timeouts += 1;
+  if (status === 401 || status === 403) tally.denied += 1;
   if (bytes !== null) {
     tally.bytes += bytes;
     tally.sized += 1;
   }
   if (ms !== null) addTo(tally.time, ms);
 }
-const mergeRequests = (a: RequestTally, b: RequestTally): RequestTally => ({ n: a.n + b.n, s2: a.s2 + b.s2, s3: a.s3 + b.s3, s4: a.s4 + b.s4, s5: a.s5 + b.s5, timeouts: a.timeouts + b.timeouts, bytes: a.bytes + b.bytes, sized: a.sized + b.sized, time: mergeSpread(a.time, b.time) });
+const mergeRequests = (a: RequestTally, b: RequestTally): RequestTally => ({ n: a.n + b.n, s2: a.s2 + b.s2, s3: a.s3 + b.s3, s4: a.s4 + b.s4, s5: a.s5 + b.s5, timeouts: a.timeouts + b.timeouts, denied: a.denied + b.denied, bytes: a.bytes + b.bytes, sized: a.sized + b.sized, time: mergeSpread(a.time, b.time) });
 
 /* ── how many people ─────────────────────────────────────────────────────────────────────────── */
 
@@ -152,6 +155,29 @@ export interface SessionTally {
   minutes: Spread;
 }
 
+/** Reads of one Firestore collection by the server, as the app's own tracker saw them. */
+export interface CollectionTally {
+  n: number;
+  /** Documents returned; a read that found nothing is billed as one. */
+  docs: number;
+  /** Reads after the fifth of the same collection within one request. */
+  repeated: number;
+  modules: Record<string, number>;
+}
+/** Runs of one scheduled job. */
+export interface JobTally {
+  n: number;
+  failed: number;
+  /** Turned away: no secret, or a wrong one. */
+  denied: number;
+  time: Spread;
+  lastOk: number;
+  lastFailed: number;
+  /** Start, milliseconds and status of the newest runs, oldest first. */
+  runs: Array<{ at: number; ms: number; status: number }>;
+}
+export const RUNS_KEPT = 60;
+
 /** The parts an hour is stored in: a screen reads only the parts it draws. */
 export interface Parts {
   /** "api|GET|/api/hr/employees" → its requests. */
@@ -166,16 +192,21 @@ export interface Parts {
   services: Record<string, ServiceTally>;
   /** Firestore calls of the server, by operation and by module. */
   database: Record<string, ServiceTally>;
+  collections: Record<string, CollectionTally>;
+  /** By the address the schedule calls. */
+  jobs: Record<string, JobTally>;
   errors: Record<string, ErrorTally>;
   sessions: SessionTally | null;
 }
-export type Part = 'requests' | 'speed' | 'use' | 'services' | 'errors' | 'sessions';
+export type Part = 'requests' | 'speed' | 'use' | 'services' | 'errors' | 'jobs' | 'sessions';
 /** Which fields make up a stored part. */
-export const PART_FIELDS = { requests: ['requests', 'revisions'], speed: ['speed'], use: ['use', 'signIns'], services: ['services', 'database'], errors: ['errors'], sessions: ['sessions'] } as const satisfies Record<Part, ReadonlyArray<keyof Parts>>;
+export const PART_FIELDS = { requests: ['requests', 'revisions'], speed: ['speed'], use: ['use', 'signIns'], services: ['services', 'database', 'collections'], errors: ['errors'], jobs: ['jobs'], sessions: ['sessions'] } as const satisfies Record<Part, ReadonlyArray<keyof Parts>>;
 export const PARTS = Object.keys(PART_FIELDS) as Part[];
-export const MOST: Record<'requests' | 'speed' | 'services' | 'errors' | 'use' | 'revisions', number> = { requests: 700, speed: 900, services: 60, errors: 250, use: 80, revisions: 30 };
+export const MOST: Record<'requests' | 'speed' | 'services' | 'errors' | 'use' | 'revisions' | 'collections' | 'jobs', number> = { collections: 200, jobs: 100, requests: 700, speed: 900, services: 60, errors: 250, use: 80, revisions: 30 };
 
-export const newParts = (): Parts => ({ requests: {}, revisions: {}, speed: {}, use: {}, signIns: { ok: 0, failed: 0 }, services: {}, database: {}, errors: {}, sessions: null });
+export const newParts = (): Parts => ({ requests: {}, revisions: {}, speed: {}, use: {}, signIns: { ok: 0, failed: 0 }, services: {}, database: {}, collections: {}, jobs: {}, errors: {}, sessions: null });
+export const newCollection = (): CollectionTally => ({ n: 0, docs: 0, repeated: 0, modules: {} });
+export const newJob = (): JobTally => ({ n: 0, failed: 0, denied: 0, time: newSpread(), lastOk: 0, lastFailed: 0, runs: [] });
 export const newService = (): ServiceTally => ({ n: 0, ok: 0, auth: 0, quota: 0, refused: 0, failed: 0, timeouts: 0, time: newSpread(), lastOk: 0, lastFailed: 0, modules: {} });
 export const newUse = (): UseTally => ({ views: 0, web: 0, app: 0, people: [] });
 export const newVital = (): VitalTally => ({ good: 0, fair: 0, poor: 0, spread: newSpread() });
@@ -213,6 +244,8 @@ const mergeSpeed = (a: Parts['speed'], b: Parts['speed']): Parts['speed'] => {
 };
 export const layoutOf = speedLayout;
 export const mergeService = (a: ServiceTally, b: ServiceTally): ServiceTally => ({ n: a.n + b.n, ok: a.ok + b.ok, auth: a.auth + b.auth, quota: a.quota + b.quota, refused: a.refused + b.refused, failed: a.failed + b.failed, timeouts: a.timeouts + b.timeouts, time: mergeSpread(a.time, b.time), lastOk: Math.max(a.lastOk, b.lastOk), lastFailed: Math.max(a.lastFailed, b.lastFailed), modules: addNumbers(a.modules, b.modules) });
+export const mergeCollection = (a: CollectionTally, b: CollectionTally): CollectionTally => ({ n: a.n + b.n, docs: a.docs + b.docs, repeated: a.repeated + b.repeated, modules: addNumbers(a.modules, b.modules) });
+export const mergeJob = (a: JobTally, b: JobTally): JobTally => ({ n: a.n + b.n, failed: a.failed + b.failed, denied: a.denied + b.denied, time: mergeSpread(a.time, b.time), lastOk: Math.max(a.lastOk, b.lastOk), lastFailed: Math.max(a.lastFailed, b.lastFailed), runs: [...a.runs, ...b.runs].sort((x, y) => x.at - y.at).slice(-RUNS_KEPT) });
 const mergeUse = (a: UseTally, b: UseTally): UseTally => ({ views: a.views + b.views, web: a.web + b.web, app: a.app + b.app, people: mergeMarks(a.people, b.people) });
 const mergeErrors = (a: ErrorTally, b: ErrorTally): ErrorTally => ({ n: a.n + b.n, requests: a.requests + b.requests, first: Math.min(a.first, b.first), last: Math.max(a.last, b.last) });
 /** Active sessions cannot be added up over hours: the highest hour is kept. */
@@ -233,6 +266,8 @@ export const mergeParts = (list: Iterable<Partial<Parts>>): Parts => {
       signIns: addNumbers(out.signIns, next.signIns),
       services: mergeTable(out.services, next.services, mergeService),
       database: mergeTable(out.database, next.database, mergeService),
+      collections: mergeTable(out.collections, next.collections, mergeCollection),
+      jobs: mergeTable(out.jobs, next.jobs, mergeJob),
       errors: mergeTable(out.errors, next.errors, mergeErrors),
       sessions: mergeSessions(out.sessions, next.sessions),
     };

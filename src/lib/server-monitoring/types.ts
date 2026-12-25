@@ -23,6 +23,8 @@ export interface ServiceConfig {
   maxInstances: number | null;
   concurrency: number | null;
   latestRevision: string | null;
+  /** Per cent of the requests, by revision. */
+  traffic?: Record<string, number>;
   updatedAt: number | null;
   revisions: RevisionInfo[];
 }

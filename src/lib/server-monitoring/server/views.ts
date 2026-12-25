@@ -30,7 +30,7 @@ const once = <T>(name: string, query: URLSearchParams, make: () => Promise<T>): 
   return answers.get(`${name}|${key}`, make) as Promise<T>;
 };
 
-interface Frame {
+export interface Frame {
   settings: MonitoringSettings;
   range: TimeRange;
   resources: Resource[];
@@ -82,7 +82,7 @@ function liveOf(recent: Reading | null, at: number): Meta['live'] {
   return { state: 'ok', message: recent.failed.size ? `Not available in this project: ${[...recent.failed.keys()].map((key) => METRIC_NAMES[key]).join(', ')}.` : null, at };
 }
 
-async function frame(query: URLSearchParams, now: number): Promise<Frame> {
+export async function frame(query: URLSearchParams, now: number): Promise<Frame> {
   const settings = await loadSettings();
   const projects = projectsOf(settings);
   const range = rangeFrom(query, now);

@@ -26,6 +26,8 @@ export type MetricKey =
   | 'reads'
   | 'writes'
   | 'deletes'
+  | 'calls'
+  | 'connections'
   | 'uptime';
 
 export type ResourceKind = 'run' | 'firestore' | 'uptime';
@@ -65,6 +67,8 @@ export const METRICS: readonly MetricSpec[] = [
   { key: 'reads', ...FIRESTORE, metric: 'firestore.googleapis.com/document/read_ops_count', shape: 'sum', aligner: 'ALIGN_DELTA', period: 300 },
   { key: 'writes', ...FIRESTORE, metric: 'firestore.googleapis.com/document/write_ops_count', shape: 'sum', aligner: 'ALIGN_DELTA', period: 300 },
   { key: 'deletes', ...FIRESTORE, metric: 'firestore.googleapis.com/document/delete_ops_count', shape: 'sum', aligner: 'ALIGN_DELTA', period: 300 },
+  { key: 'calls', ...FIRESTORE, metric: 'firestore.googleapis.com/api/request_count', shape: 'sum', aligner: 'ALIGN_DELTA', period: 300, by: 'metric.labels.response_code' },
+  { key: 'connections', ...FIRESTORE, metric: 'firestore.googleapis.com/network/active_connections', shape: 'gauge', aligner: 'ALIGN_MAX', period: 300 },
   { key: 'uptime', kind: 'uptime', resourceType: 'uptime_url', identity: ['metric.labels.check_id', 'resource.labels.host'], metric: 'monitoring.googleapis.com/uptime_check/check_passed', shape: 'gauge', aligner: 'ALIGN_FRACTION_TRUE', period: 300 },
 ];
 

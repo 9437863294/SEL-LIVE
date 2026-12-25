@@ -10,8 +10,11 @@ import type { Instrumentation } from 'next';
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.K_SERVICE) {
     try {
-      const { startInstrumentation } = await import('@/lib/server-monitoring/server/instrument');
+      const { startInstrumentation, watchReads } = await import('@/lib/server-monitoring/server/instrument');
       startInstrumentation();
+      // Loaded from outside the bundle, so these are the very classes the app uses.
+      const { DocumentReference, Firestore, Query, Transaction } = await import('firebase-admin/firestore');
+      watchReads({ DocumentReference, Firestore, Query, Transaction } as unknown as Parameters<typeof watchReads>[0]);
     } catch (error) {
       console.error('[server-monitoring] The tracker did not start:', error);
     }

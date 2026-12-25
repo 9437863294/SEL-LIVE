@@ -51,7 +51,7 @@ test('reads stay open to signed-in users, as before', async () => {
 });
 
 test('summaries, failures and settings are server-only', async () => {
-  for (const path of ['auditDailySummaries/2026-12-14', 'applicationAuditFailures/f1', 'applicationAuditSettings/config', 'serverMonitoringHourly/h1', 'serverMonitoringDaily/d1', 'serverMonitoringCheckpoints/c1', 'serverMonitoringResources/r1', 'serverMonitoringSettings/main', 'serverMonitoringAppHourly/a1', 'serverMonitoringAppDaily/a1', 'serverMonitoringErrors/e1', 'serverMonitoringSearches/s1']) {
+  for (const path of ['auditDailySummaries/2026-12-14', 'applicationAuditFailures/f1', 'applicationAuditSettings/config', 'serverMonitoringHourly/h1', 'serverMonitoringDaily/d1', 'serverMonitoringCheckpoints/c1', 'serverMonitoringResources/r1', 'serverMonitoringSettings/main', 'serverMonitoringAppHourly/a1', 'serverMonitoringAppDaily/a1', 'serverMonitoringErrors/e1', 'serverMonitoringSearches/s1', 'serverMonitoringAlerts/a1', 'serverMonitoringIncidents/i1', 'serverMonitoringSecurity/s1', 'serverMonitoringCopies/c1', 'serverMonitoringPreferences/p1']) {
     await assertFails(as(env, 'u1').doc(path).get());
     await assertFails(as(env, 'u1').doc(path).set({ x: 1 }));
   }

@@ -13,4 +13,10 @@ export const MONITORING_COLLECTIONS = {
   appDaily: 'serverMonitoringAppDaily',
   errors: 'serverMonitoringErrors',
   searches: 'serverMonitoringSearches',
+  alerts: 'serverMonitoringAlerts',
+  incidents: 'serverMonitoringIncidents',
+  security: 'serverMonitoringSecurity',
+  /** Copies of what Google was asked for: schedules, deployments, backups, cost by month; and reports sent. */
+  copies: 'serverMonitoringCopies',
+  preferences: 'serverMonitoringPreferences',
 } as const;

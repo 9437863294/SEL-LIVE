@@ -1,8 +1,8 @@
 import 'server-only';
 
 /**
- * Google Cloud, read-only, over its REST APIs: Cloud Monitoring, Cloud Run Admin, Cloud Logging and
- * Cloud Trace. Nothing here can change a resource.
+ * Google Cloud, read-only, over its REST APIs: Cloud Monitoring, Cloud Run Admin, Cloud Logging, Cloud
+ * Trace, Cloud Scheduler, App Hosting, Cloud Build, Firestore's backups and BigQuery. Nothing here can change a resource.
  *
  * The identity is the one the server runs as (Application Default Credentials), so there is no key
  * to keep. A development server has none unless it opted in, and then says "not connected".
@@ -78,7 +78,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 interface GoogleErrorBody {
   error?: { message?: string; status?: string; details?: Array<{ reason?: string }> };
 }
-const APIS: Record<string, string> = { run: 'Cloud Run Admin API', logging: 'Cloud Logging API', cloudtrace: 'Cloud Trace API' };
+const APIS: Record<string, string> = { run: 'Cloud Run Admin API', logging: 'Cloud Logging API', cloudtrace: 'Cloud Trace API', cloudscheduler: 'Cloud Scheduler API', cloudbuild: 'Cloud Build API', firebaseapphosting: 'Firebase App Hosting API', firestore: 'Firestore API', bigquery: 'BigQuery API' };
 const apiName = (url: string) => APIS[/\/\/(\w+)\./.exec(url)?.[1] ?? ''] ?? 'Cloud Monitoring API';
 
 function errorFor(status: number, body: GoogleErrorBody, url: string): GoogleApiError {
@@ -168,7 +168,48 @@ export interface TraceProvider {
   /** Null: Cloud Trace kept nothing of it. Cloud Run traces only some requests. */
   spans(project: string, trace: string): Promise<TraceSpan[] | null>;
 }
+/** A job of Cloud Scheduler. Its headers are never asked for: the secret is in them. */
+export interface ScheduledJob {
+  name: string;
+  schedule: string;
+  zone: string;
+  url: string;
+  enabled: boolean;
+  lastAttempt: number | null;
+  /** When it is due next, a repeat after a failure included. */
+  next: number | null;
+  /** A code of gRPC; 0 is success, null when it never ran. */
+  code: number | null;
+}
+export interface BuildInfo {
+  id: string;
+  createdAt: number | null;
+  state: string;
+  commit: string | null;
+  message: string | null;
+  author: string | null;
+  error: string | null;
+  /** The Cloud Build run that made it. */
+  run: { startedAt: number | null; finishedAt: number | null; status: string } | null;
+}
+export interface BackupInfo {
+  schedules: Array<{ every: string; keepDays: number | null }>;
+  newest: number | null;
+  count: number;
+}
+export interface QueryAnswer {
+  rows: Array<Array<string | null>>;
+  bytes: number;
+}
+export interface OperationsProvider {
+  jobs(project: string, region: string): Promise<ScheduledJob[]>;
+  builds(project: string, region: string): Promise<BuildInfo[]>;
+  backups(project: string, database: string, location: string): Promise<BackupInfo>;
+  /** One question of BigQuery with its values apart, and an end to what it may read. */
+  query(project: string, sql: string, values: Record<string, string>, maxBytes: number): Promise<QueryAnswer>;
+}
 export interface Providers {
+  operations: OperationsProvider;
   metrics: MetricsProvider;
   resources: ResourceProvider;
   logs: LogsProvider;
@@ -242,6 +283,7 @@ interface RunService {
   latestReadyRevision?: string;
   terminalCondition?: RunCondition;
   scaling?: RunScaling;
+  trafficStatuses?: Array<{ type?: string; revision?: string; percent?: number }>;
   template?: { scaling?: RunScaling; maxInstanceRequestConcurrency?: number; containers?: Array<{ resources?: { limits?: Record<string, string> } }> };
 }
 interface RunRevisions {
@@ -268,7 +310,7 @@ export const parseMemory = (value: string | undefined): number | null => {
 const resources: ResourceProvider = {
   async service(project, region, name) {
     const base = `https://run.googleapis.com/v2/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/services/${encodeURIComponent(name)}`;
-    const [service, history] = await Promise.all([googleGet<RunService>(base), googleGet<RunRevisions>(`${base}/revisions?pageSize=20`)]);
+    const [service, history] = await Promise.all([googleGet<RunService>(base), googleGet<RunRevisions>(`${base}/revisions?pageSize=50`)]);
     const limits = service.template?.containers?.[0]?.resources?.limits ?? {};
     const scaling = service.template?.scaling;
     return {
@@ -281,11 +323,13 @@ const resources: ResourceProvider = {
       maxInstances: scaling?.maxInstanceCount ?? service.scaling?.maxInstanceCount ?? null,
       concurrency: service.template?.maxInstanceRequestConcurrency ?? null,
       latestRevision: lastPart(service.latestReadyRevision),
+      // An entry for "the latest" names no revision of its own.
+      traffic: Object.fromEntries((service.trafficStatuses ?? []).filter((target) => target.percent).map((target) => [lastPart(target.revision) ?? lastPart(service.latestReadyRevision) ?? '', target.percent!])),
       updatedAt: time(service.updateTime),
       revisions: (history.revisions ?? [])
         .map((revision) => ({ name: lastPart(revision.name) ?? '', createdAt: time(revision.createTime), ready: succeeded(revision.conditions?.find((condition) => condition.type === 'Ready')?.state) }))
         .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-        .slice(0, 10),
+        .slice(0, 30),
     };
   },
 };
@@ -315,7 +359,78 @@ const traces: TraceProvider = {
   },
 };
 
-const real: Providers = { metrics, resources, logs, traces };
+const enc = encodeURIComponent;
+/** Every page of a list, up to `most` pages. */
+async function pagesOf<T>(url: string, key: string, most = 5): Promise<T[]> {
+  const out: T[] = [];
+  let next = '';
+  for (let page = 0; page < most; page += 1) {
+    const answer: Record<string, unknown> = await googleGet(`${url}${next ? `&pageToken=${enc(next)}` : ''}`);
+    out.push(...((answer[key] as T[] | undefined) ?? []));
+    next = typeof answer.nextPageToken === 'string' ? answer.nextPageToken : '';
+    if (!next) break;
+  }
+  return out;
+}
+interface RawBuild {
+  id?: string;
+  status?: string;
+  startTime?: string;
+  finishTime?: string;
+}
+const operations: OperationsProvider = {
+  async jobs(project, region) {
+    const fields = 'nextPageToken,jobs(name,schedule,timeZone,state,lastAttemptTime,scheduleTime,status,httpTarget/uri)';
+    const found = await pagesOf<{ name?: string; schedule?: string; timeZone?: string; state?: string; lastAttemptTime?: string; scheduleTime?: string; status?: { code?: number }; httpTarget?: { uri?: string } }>(`https://cloudscheduler.googleapis.com/v1/projects/${enc(project)}/locations/${enc(region)}/jobs?pageSize=200&fields=${enc(fields)}`, 'jobs');
+    return found.map((job) => ({ name: lastPart(job.name) ?? '', schedule: job.schedule ?? '', zone: job.timeZone ?? 'Etc/UTC', url: job.httpTarget?.uri ?? '', enabled: job.state === 'ENABLED', lastAttempt: time(job.lastAttemptTime), next: time(job.scheduleTime), code: job.lastAttemptTime ? (job.status?.code ?? 0) : null }));
+  },
+  async builds(project, region) {
+    const base = `https://firebaseapphosting.googleapis.com/v1/projects/${enc(project)}/locations/${enc(region)}/backends`;
+    const backends = await pagesOf<{ name?: string }>(`${base}?pageSize=20`, 'backends', 1);
+    const found = (
+      await Promise.all(
+        backends.map((backend) =>
+          pagesOf<{ name?: string; state?: string; createTime?: string; buildLogsUri?: string; error?: { message?: string }; errors?: Array<{ error?: { message?: string } }>; source?: { codebase?: { hash?: string; commitMessage?: string; author?: { displayName?: string } } } }>(`${base}/${enc(lastPart(backend.name) ?? '')}/builds?pageSize=50&orderBy=${enc('createTime desc')}`, 'builds', 1),
+        ),
+      )
+    ).flat();
+    // Times and duration are Cloud Build's. Without its permission the builds are listed without them.
+    const runs = new Map<string, RawBuild>();
+    try {
+      for (const run of await pagesOf<RawBuild>(`https://cloudbuild.googleapis.com/v1/projects/${enc(project)}/locations/${enc(region)}/builds?pageSize=100&fields=${enc('nextPageToken,builds(id,status,startTime,finishTime)')}`, 'builds', 1)) if (run.id) runs.set(run.id, run);
+    } catch (error) {
+      if (!(error instanceof GoogleApiError)) throw error;
+    }
+    return found.map((build) => {
+      const run = [...runs.values()].find((item) => build.buildLogsUri?.includes(item.id!));
+      const code = build.source?.codebase;
+      return { id: lastPart(build.name) ?? '', createdAt: time(build.createTime), state: build.state ?? '', commit: code?.hash ?? null, message: code?.commitMessage?.split('\n')[0].slice(0, 200) ?? null, author: code?.author?.displayName ?? null, error: (build.error?.message ?? build.errors?.[0]?.error?.message ?? null)?.slice(0, 500) ?? null, run: run ? { startedAt: time(run.startTime), finishedAt: time(run.finishTime), status: run.status ?? '' } : null };
+    });
+  },
+  async backups(project, database, location) {
+    const base = `https://firestore.googleapis.com/v1/projects/${enc(project)}`;
+    const [plans, kept] = await Promise.all([
+      googleGet<{ backupSchedules?: Array<{ retention?: string; dailyRecurrence?: object; weeklyRecurrence?: { day?: string } }> }>(`${base}/databases/${enc(database)}/backupSchedules`),
+      googleGet<{ backups?: Array<{ database?: string; snapshotTime?: string }> }>(`${base}/locations/${enc(location)}/backups`),
+    ]);
+    const own = (kept.backups ?? []).filter((backup) => backup.database?.endsWith(`/databases/${database}`));
+    return {
+      schedules: (plans.backupSchedules ?? []).map((plan) => ({ every: plan.weeklyRecurrence ? `Weekly${plan.weeklyRecurrence.day ? `, ${plan.weeklyRecurrence.day.charAt(0)}${plan.weeklyRecurrence.day.slice(1).toLowerCase()}` : ''}` : 'Daily', keepDays: Number.parseInt(plan.retention ?? '', 10) ? Math.round(Number.parseInt(plan.retention!, 10) / 86_400) : null })),
+      newest: own.reduce<number | null>((newest, backup) => Math.max(newest ?? 0, time(backup.snapshotTime) ?? 0) || newest, null),
+      count: own.length,
+    };
+  },
+  async query(project, sql, values, maxBytes) {
+    const answer = await googleGet<{ jobComplete?: boolean; pageToken?: string; totalBytesProcessed?: string; rows?: Array<{ f?: Array<{ v?: unknown }> }> }>(`https://bigquery.googleapis.com/bigquery/v2/projects/${enc(project)}/queries`, {
+      body: { query: sql, useLegacySql: false, maximumBytesBilled: String(maxBytes), timeoutMs: 15_000, maxResults: 10_000, parameterMode: 'NAMED', queryParameters: Object.entries(values).map(([name, value]) => ({ name, parameterType: { type: 'STRING' }, parameterValue: { value } })) },
+    });
+    if (!answer.jobComplete) throw new GoogleApiError('server', 'BigQuery did not finish the question in time.');
+    if (answer.pageToken) throw new GoogleApiError('server', 'BigQuery answered with more than expected.');
+    return { rows: (answer.rows ?? []).map((row) => (row.f ?? []).map((cell) => (cell.v === null || cell.v === undefined ? null : String(cell.v)))), bytes: Number(answer.totalBytesProcessed ?? 0) };
+  },
+};
+
+const real: Providers = { operations, metrics, resources, logs, traces };
 let current: Providers = real;
 export const providers = (): Providers => current;
 /** Tests put their own in place of Google; null puts Google back. */

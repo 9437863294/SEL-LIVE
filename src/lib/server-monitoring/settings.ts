@@ -1,6 +1,7 @@
 /** What an administrator can change on Settings, its defaults, and how a saved value is checked. */
 
 import { DEFAULT_TELEMETRY, type TelemetrySettings } from './app/telemetry-config.ts';
+import { DEFAULT_OPS, opsProblem, readOps, type OpsSettings } from './ops/settings.ts';
 import type { BusinessHours } from './peaks.ts';
 
 export interface Level {
@@ -40,6 +41,8 @@ export interface MonitoringSettings {
   telemetry: TelemetrySettings;
   /** When a resolved error seen again is opened again: at once, only in a newer version, or never. */
   reopenErrors: ReopenRule;
+  /** Alerts, notifications, cost, service levels and reports. */
+  ops: OpsSettings;
 }
 
 export type ReopenRule = 'always' | 'newVersion' | 'never';
@@ -61,6 +64,7 @@ export const DEFAULT_SETTINGS: MonitoringSettings = {
   retention: { hourlyDays: 100, dailyDays: 800, errorDays: 180 },
   telemetry: DEFAULT_TELEMETRY,
   reopenErrors: 'always',
+  ops: DEFAULT_OPS,
 };
 
 const LIMITS: Record<keyof MonitoringSettings['thresholds'], [number, number, string]> = {
@@ -117,6 +121,7 @@ export function readSettings(stored: unknown): MonitoringSettings {
     retention: { hourlyDays: whole(retention.hourlyDays, 45, 400, d.retention.hourlyDays), dailyDays: whole(retention.dailyDays, 95, 3650, d.retention.dailyDays), errorDays: whole(retention.errorDays, 30, 800, d.retention.errorDays) },
     telemetry: { browserPercent: whole(telemetry.browserPercent, 0, 100, d.telemetry.browserPercent), tracePercent: number(telemetry.tracePercent, 0, 100, d.telemetry.tracePercent), slowMs: whole(telemetry.slowMs, 200, 60_000, d.telemetry.slowMs) },
     reopenErrors: typeof raw.reopenErrors === 'string' && Object.hasOwn(REOPEN_RULES, raw.reopenErrors) ? (raw.reopenErrors as ReopenRule) : d.reopenErrors,
+    ops: readOps(raw.ops),
   };
 }
 
@@ -161,5 +166,5 @@ export function settingsProblem(input: unknown): string | null {
   if (read.reopenErrors !== input.reopenErrors) return 'Choose when a resolved error opens again.';
   if (read.refreshSeconds !== input.refreshSeconds) return 'Auto refresh must be 30 to 3,600 seconds.';
   if (read.minRequests !== input.minRequests) return 'Enough requests to judge by must be a whole number from 1 to 100,000.';
-  return null;
+  return opsProblem(input.ops);
 }
