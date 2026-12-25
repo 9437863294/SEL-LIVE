@@ -166,7 +166,7 @@ env:
   # Then uncomment these four lines and deploy. A secret that does not exist fails the deployment.
   # From that deployment on, every caller of a scheduled route must send the same value.
   #
-  # - variable: CRON_SECRET
-  #   secret: cron-secret
-  #   availability:
-  #     - RUNTIME
+  - variable: CRON_SECRET
+    secret: cron-secret
+    availability:
+      - RUNTIME
