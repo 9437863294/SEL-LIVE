@@ -101,7 +101,8 @@ function columnsOf({ tab, steps, autoSend, access }: Pick<ExpenseTableProps, 'ta
   if (tab === 'paid') {
     return [vendor, amount, paid, { header: 'Paid on', cell: (row) => formatDay(row.paidOn) }, place, request, reception, { header: 'Voucher', cell: ({ payment }) => <VoucherNos payment={payment} access={access} /> }];
   }
-  return [vendor, amount, request, reception, place, since, paid, due];
+  // "Since" is how long one has waited where it is; in a list of paid and unpaid together it says little.
+  return tab === 'all' ? [vendor, amount, request, reception, place, paid, due] : [vendor, amount, request, reception, place, since, paid, due];
 }
 
 function RowActions({ row, maySend, onSend, onLink, onUnlink, wide = false }: Pick<ExpenseTableProps, 'maySend' | 'onSend' | 'onLink' | 'onUnlink'> & { row: ExpenseRow; wide?: boolean }) {
@@ -205,9 +206,9 @@ export function ExpenseTable(props: ExpenseTableProps) {
             {rows.map((row) => (
               <TableRow key={row.id} className="cursor-pointer" data-state={selected.has(row.id) ? 'selected' : undefined} onClick={(event) => { if (isRowClick(event)) router.push(paymentHref(row.id)); }}>
                 {selectable && <TableCell data-row-control=""><RowCheckbox payment={row.payment} selected={selected} onChange={onSelect} /></TableCell>}
-                <TableCell className={cn('max-w-0', RP_PIN_START)}>{title(row)}</TableCell>
+                <TableCell className={cn('min-w-[11rem] max-w-0', RP_PIN_START)}>{title(row)}</TableCell>
                 {columns.map((column) => (
-                  <TableCell key={column.header} title={column.title?.(row)} className={cn('px-2', column.width ? 'max-w-0 truncate' : 'whitespace-nowrap', column.right && 'text-right tabular-nums')}>
+                  <TableCell key={column.header} title={column.title?.(row)} className={cn('px-2', column.width ? 'min-w-[7rem] max-w-0 truncate' : 'whitespace-nowrap', column.right && 'text-right tabular-nums')}>
                     {column.cell(row)}
                   </TableCell>
                 ))}

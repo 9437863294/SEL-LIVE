@@ -153,7 +153,7 @@ test('the badge', () => {
   assert.deepEqual(badge(payment('x', { expense: { state: 'to-send', open: false, problem: 'No bill amount is recorded.' } })), ['Not sent', 'warning']);
   assert.deepEqual(badge(sent('x', 'awaiting-payment', {}, { label: 'Awaiting payment' })), ['Awaiting payment', 'progress']);
   assert.deepEqual(badge(sent('x', 'not-received', {}, { label: 'With Expenses' })), ['With Expenses', 'info']);
-  assert.deepEqual(badge(all[11]), ['Cancelled in Daily Requisition', 'danger']);
+  assert.deepEqual(badge(all[11]), ['Cancelled', 'danger']);
   assert.deepEqual(badge(paid('x', '2026-12-01')), ['Paid', 'success']);
   assert.deepEqual(badge(all[0]), ['Payment Approval', 'neutral']);
 });

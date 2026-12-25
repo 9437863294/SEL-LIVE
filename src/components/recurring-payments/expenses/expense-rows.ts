@@ -283,7 +283,8 @@ export function placeBadgeOf(row: PlacedPayment, steps: readonly RecurringWorkfl
       return state === 'ready' ? { label, tone: 'info' } : { label: state === 'held' ? 'Not sent' : label, tone: 'warning', title: note };
     }
     case 'cancelled':
-      return { label, tone: 'danger', title: row.expense?.problem };
+      // Short, so the column stays narrow; where and why is on hover and in the Cancelled tab.
+      return { label: 'Cancelled', tone: 'danger', title: [label, row.expense?.problem].filter(Boolean).join('. ') };
     case 'paid':
       return { label, tone: 'success' };
     case 'bill':
