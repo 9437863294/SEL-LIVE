@@ -72,6 +72,8 @@ export interface MonitoringRights {
   alertsManage: boolean;
   incidents: boolean;
   incidentsManage: boolean;
+  /** Has a screen on which a person is chosen: looks people up by name. */
+  choosePeople: boolean;
   /** IP addresses and who somebody is. Opens no screen by itself. */
   sensitive: boolean;
   settingsView: boolean;
@@ -114,6 +116,7 @@ export function monitoringRightsFrom(can: PermissionCheck): MonitoringRights {
     incidentsManage,
     reportsExport: app.reports && can('Export', MONITORING_RESOURCES.reports),
     logsExport: app.logs && can('Export', MONITORING_RESOURCES.logs),
+    choosePeople: errorsManage || alertsAcknowledge || incidentsManage || settingsManage,
     sensitive: can('View Sensitive', MONITORING_MODULE),
     settingsView,
     settingsManage,
@@ -153,6 +156,7 @@ export const RIGHT_NAMES: Record<MonitoringRight, string> = {
   alertsManage: 'Alerts › Manage',
   incidentsManage: 'Incidents › Manage',
   sensitive: 'View Sensitive',
+  choosePeople: 'a right to manage something',
   settingsView: 'Settings › View',
   settingsManage: 'Settings › Manage',
   any: 'one of the Server Monitoring screens',

@@ -378,6 +378,20 @@ export async function connectionChecks(now: number): Promise<ConnectionCheck[]> 
       const { entries } = await providers().logs.entries(project, { filter: `logName="${REQUEST_LOG(project)}" AND timestamp>="${iso(now - HOUR_MS)}"`, newestFirst: true, size: 1 });
       return entries.length ? ['ok', 'Requests are in the log.', null] : ['warning', 'Connected, but no request was logged in the last hour.', 'Check that request logs are not excluded in Cloud Logging.'];
     });
+    const { ops } = settings;
+    await tried('schedules', 'Cloud Scheduler', 'cloudscheduler.googleapis.com', 'Cloud Scheduler Viewer (roles/cloudscheduler.viewer)', async () => {
+      const list = await providers().operations.jobs(project, ops.schedulerRegion);
+      return list.length ? ['ok', `${list.length} jobs in ${ops.schedulerRegion}.`, null] : ['warning', `No job in ${ops.schedulerRegion}.`, 'Create the jobs, or set their region under Cost and service levels.'];
+    });
+    if (service) {
+      const { region } = service;
+      await tried('builds', 'Firebase App Hosting', 'firebaseapphosting.googleapis.com', 'Firebase App Hosting Viewer (roles/firebaseapphosting.viewer)', async () => ['ok', `${(await providers().operations.builds(project, region)).length} builds.`, null]);
+    }
+    const database = (await readResources(settings)).find((resource) => resource.kind === 'firestore' && resource.project === project);
+    if (database) await tried('backups', 'Firestore backups', 'firestore.googleapis.com', 'Cloud Datastore Viewer (roles/datastore.viewer)', async () => {
+      const { schedules, count } = await providers().operations.backups(project, database.name, database.region);
+      return schedules.length ? ['ok', `${schedules.length} schedules, ${count} backups.`, null] : ['warning', 'No backup is scheduled.', 'Schedule one in Google Cloud: Firestore › Disaster recovery.'];
+    });
     await tried('trace', 'Cloud Trace', 'cloudtrace.googleapis.com', 'Cloud Trace User (roles/cloudtrace.user)', async () => {
       // A trace that cannot exist: being told so is what shows that asking is allowed.
       await providers().traces.spans(project, '0'.repeat(31) + '1');

@@ -16,8 +16,12 @@ import { hasReports, newParts } from '../app/tally';
 import { readApp } from './app-collector';
 import { LOG_PARTS, readAppCheckpoint, rebuildAppDay, saveAppCheckpoint, writeAppHours } from './app-store';
 import { blocking, inTurns, readMetrics, rebuildDay, storeReading, type Found } from './collector';
+import { runAlerts } from './alert-engine';
 import { removeOldErrors, storeErrors } from './error-store';
 import { asGoogleError, providers } from './google';
+import { alertRunRef, sendReports } from './ops-lists';
+import { collectSecurity, syncCost, syncOperations } from './ops-sync';
+import { buildReport } from './report-builder';
 import { sessionHour, sessionsOwner } from './sessions';
 import { db, dropLease, loadSettings, projectsOf, readCheckpoint, readResources, removeOld, saveCheckpoint, takeLease, type Checkpoint } from './store';
 
@@ -296,15 +300,17 @@ async function hourly(run: Run): Promise<JobResult> {
   const settings = await loadSettings();
   const projects: ProjectResult[] = [];
   for (const { id } of projectsOf(settings)) projects.push(await collectProject(id, settings, run));
-  // Sessions first: they can only be counted now, while the log waits.
   const own = projectsOf(settings)[0]?.id;
+  const security: Array<string | null> = [];
+  for (const { id } of projectsOf(settings)) security.push(await collectSecurity(id, run.now));
+  // Sessions first: they can only be counted now, while the log waits.
   const sessions = own ? await collectSessions(own, run.now) : null;
   const app: ProjectResult[] = [];
   for (const { id } of projectsOf(settings)) app.push(await collectApp(id, settings, run));
   // A service seen for the first time has no configuration yet; do not wait for the next sync.
   const fresh = (await readResources(settings)).filter((resource) => !resource.syncedAt && !resource.configError);
   const sync = await syncConfigs(fresh, run.now);
-  return { failed: !projects.length || [...projects, ...app].some((project) => project.error) || sessions !== null, projects, app, sessions, synced: sync.synced, ...(projects.length ? {} : { error: 'No project to read.' }) };
+  return { failed: !projects.length || [...projects, ...app].some((project) => project.error) || sessions !== null, projects, app, sessions, security: security.filter(Boolean), synced: sync.synced, ...(projects.length ? {} : { error: 'No project to read.' }) };
 }
 
 /** Read yesterday whole once more, when nothing can still be on its way, and work the day out again. */
@@ -328,20 +334,49 @@ async function daily(run: Run): Promise<JobResult> {
     const checkpoint = await readCheckpoint(project);
     await saveCheckpoint(project, { ...checkpoint, runs: [runOf('daily-summary', startedAt, run.now, result), ...checkpoint.runs].slice(0, RUNS_KEPT) });
   }
-  return { failed: projects.some((project) => project.error), day, projects };
+  // The bill is the first project's to ask for: one export holds all of them.
+  const payer = projectsOf(settings)[0]?.id;
+  const cost = payer ? await syncCost(payer, settings, run.now) : null;
+  return { failed: projects.some((project) => project.error), day, projects, cost };
+}
+
+/** Security events are kept for more than a year, whatever is set for figures. */
+const SECURITY_DAYS = 400;
+async function removeWhere(collection: 'alerts' | 'security', field: string, before: number): Promise<number> {
+  const { docs } = await db().collection(C[collection]).where(field, '>', 0).where(field, '<', before).limit(300).get();
+  if (!docs.length) return 0;
+  const batch = db().batch();
+  for (const document of docs) batch.delete(document.ref);
+  await batch.commit();
+  return docs.length;
+}
+
+async function alerts(run: Run): Promise<JobResult> {
+  const { failed, ...result } = await runAlerts(run.now);
+  await alertRunRef().set({ at: run.now, looked: result.looked });
+  return { failed, ...result };
+}
+
+async function reports(run: Run): Promise<JobResult> {
+  const { skipped, ...result } = await sendReports((plan, query, person, rights) => buildReport(plan.type, query, plan.audience, rights, person.name, run.now), run.now);
+  return { failed: result.problems.length > 0, already: skipped, ...result };
 }
 
 async function cleanup(run: Run): Promise<JobResult> {
   const { retention } = await loadSettings();
   const hourlyBefore = floorDay(run.now - retention.hourlyDays * DAY_MS);
   const dailyBefore = floorDay(run.now - retention.dailyDays * DAY_MS);
-  return { failed: false, hourly: await removeOld('hourly', hourlyBefore, 6000), daily: await removeOld('daily', dailyBefore, 1500), appHourly: await removeOld('appHourly', hourlyBefore, 6000), appDaily: await removeOld('appDaily', dailyBefore, 1500), errors: await removeOldErrors(run.now - retention.errorDays * DAY_MS, 300) };
+  return { failed: false, hourly: await removeOld('hourly', hourlyBefore, 6000), daily: await removeOld('daily', dailyBefore, 1500), appHourly: await removeOld('appHourly', hourlyBefore, 6000), appDaily: await removeOld('appDaily', dailyBefore, 1500), alerts: await removeWhere('alerts', 'clearedAt', dailyBefore), security: await removeWhere('security', 'at', run.now - SECURITY_DAYS * DAY_MS), errors: await removeOldErrors(run.now - retention.errorDays * DAY_MS, 300) };
 }
 
 async function resourceSync(run: Run): Promise<JobResult> {
   const recent = (await readResources(await loadSettings())).filter((resource) => (resource.lastSeenAt ?? 0) > run.now - 30 * DAY_MS);
   const { synced, errors } = await syncConfigs(recent, run.now);
-  return { failed: errors.length > 0, synced, errors };
+  const settings = await loadSettings();
+  const operations: Record<string, Record<string, string | null>> = {};
+  // What is not permitted is said on its screen; it is no reason to repeat the job.
+  for (const { id } of projectsOf(settings)) operations[id] = await syncOperations(id, settings, run.now);
+  return { failed: errors.length > 0, synced, errors, operations };
 }
 
 /** The jobs there are, and the lease each needs: the two that collect never run side by side. */
@@ -349,6 +384,8 @@ export const MONITORING_JOBS = {
   'hourly-summary': { lease: 'collect', work: hourly },
   'daily-summary': { lease: 'collect', work: daily },
   cleanup: { lease: 'cleanup', work: cleanup },
+  alerts: { lease: 'alerts', work: alerts },
+  'daily-report': { lease: 'reports', work: reports },
   'resource-sync': { lease: 'resources', work: resourceSync },
 } as const;
 export type MonitoringJob = keyof typeof MONITORING_JOBS;
