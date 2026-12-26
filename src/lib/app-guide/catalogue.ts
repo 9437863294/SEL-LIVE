@@ -646,6 +646,6 @@ export const APP_GUIDE: readonly GuideModule[] = [
     ['/audit-logs', 'Audit Logs', 'What people did in the app.', 'Audit Logs|User Management|Role Management'],
     ['/working-hours', 'Working Hours', 'Office hours and holidays.', 'Working Hrs', SETUP],
     ['/email-authorization', 'Email Authorization', 'The account the app sends mail from.', 'Email Authorization', SETUP],
-    ['/app-assistant', 'App Assistant', 'Switch AI answers on or off, set the daily limit and add company notes.', 'App Assistant|App Assistant:Edit', SETUP],
+    ['/app-assistant', 'App Assistant', 'Choose who can use the assistant, switch AI answers on or off, set the daily limit and add company notes.', 'App Assistant|App Assistant:Edit', SETUP],
   ], { entry: 'everyone' }),
 ];

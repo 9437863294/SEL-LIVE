@@ -1,9 +1,9 @@
 'use client';
 
 /**
- * Settings › App Assistant — AI answers on or off, how many questions a person may ask in a day, what
- * to say about pages somebody cannot open, and the company's own notes for the answers. Finding a page
- * by its name is always on: it runs in the browser and costs nothing.
+ * Settings › App Assistant — who has it, AI answers on or off, how many questions a person may ask in a
+ * day, what to say about pages somebody cannot open, and the company's own notes for the answers. For
+ * those who have it, finding a page by its name is always on: it runs in the browser and costs nothing.
  */
 
 import { useEffect, useState } from 'react';
@@ -15,14 +15,21 @@ import { SettingsAccessDenied, SettingsNotice, SettingsPage, SettingsPageSkeleto
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useBackNavigation } from '@/hooks/use-back-navigation';
 import { useToast } from '@/hooks/use-toast';
-import { APP_ASSISTANT_RESOURCE, DAILY_LIMIT_MAX, NOTES_MAX, type AppAssistantSettings } from '@/lib/app-guide/assistant';
+import { APP_ASSISTANT_RESOURCE, ASSISTANT_AUDIENCES, DAILY_LIMIT_MAX, NOTES_MAX, type AppAssistantSettings, type AssistantAudience } from '@/lib/app-guide/assistant';
 import { fetchAssistantSettings, saveAssistantSettings } from '@/lib/app-guide/assistant-client';
 
 const TITLE = 'App Assistant';
+
+const AUDIENCE_LABELS: Record<AssistantAudience, string> = {
+  off: 'No one (switched off)',
+  managers: 'Only people who manage it',
+  everyone: 'Everyone',
+};
 
 export default function AppAssistantSettingsPage() {
   const back = useBackNavigation('/settings');
@@ -130,6 +137,27 @@ export default function AppAssistantSettingsPage() {
           ) : undefined
         }
       >
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <Label htmlFor="assistant-audience">Who can use it</Label>
+            <InfoTip label="About who can use it">
+              Its button is in the top bar only for the people chosen here. Those who manage it are people whose role has the App
+              Assistant permission, so you can try it before everyone gets it.
+            </InfoTip>
+          </div>
+          <Select value={draft.availableTo} onValueChange={(availableTo) => change({ availableTo: availableTo as AssistantAudience })} disabled={locked}>
+            <SelectTrigger id="assistant-audience" className="w-full sm:w-72">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ASSISTANT_AUDIENCES.map((audience) => (
+                <SelectItem key={audience} value={audience}>
+                  {AUDIENCE_LABELS[audience]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <SwitchRow
           label="AI answers"
           description="People can ask questions in their own words. Each question is paid Claude use. When off, the assistant only finds pages by name."

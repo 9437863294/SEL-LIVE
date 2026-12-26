@@ -3,7 +3,7 @@ import { AccessDeniedError, accessErrorResponse, authenticateAccessViewingAs } f
 import { ACTIVITY_MODULES } from '@/lib/activity-modules';
 import { logServerActivity, requestProvenance } from '@/lib/activity-logger-server';
 import { QUESTION_MAX, sanitizeHistory, sanitizePage } from '@/lib/app-guide/assistant';
-import { appAssistantConfigured, canAskAboutRecords, openQuestion, questionsLeft, readAppAssistantSettings } from '@/lib/app-guide/assistant-server';
+import { appAssistantConfigured, assistantOpenTo, canAskAboutRecords, openQuestion, questionsLeft, readAppAssistantSettings } from '@/lib/app-guide/assistant-server';
 import { HrAiError } from '@/lib/hr-ai-server';
 
 export const runtime = 'nodejs';
@@ -28,14 +28,16 @@ function failure(error: unknown): NextResponse {
  */
 const asker = (request: Request) => authenticateAccessViewingAs(new Request(request.url, { headers: request.headers }));
 
-/** `GET` — whether AI answers are on, whether they may use records, and the questions left today. */
+/** `GET` — whether this person has the assistant, whether AI answers are on, whether they may use records, and the questions left today. */
 export async function GET(request: Request) {
   try {
     const context = await asker(request);
     const settings = await readAppAssistantSettings();
-    const ai = settings.aiAnswers && appAssistantConfigured();
+    const available = assistantOpenTo(context, settings);
+    const ai = available && settings.aiAnswers && appAssistantConfigured();
     return NextResponse.json(
       {
+        available,
         ai,
         records: ai && canAskAboutRecords(context, settings),
         left: ai ? await questionsLeft(context.viewedBy?.userId ?? context.userId, settings.dailyLimit) : 0,
@@ -48,7 +50,7 @@ export async function GET(request: Request) {
 }
 
 /**
- * `POST { question, history, page }` — any signed-in user. Answers as lines of JSON while it works:
+ * `POST { question, history, page }` — anyone who has the assistant. Answers as lines of JSON while it works:
  * `{ step }` for each lookup, then one `{ answer }` or `{ error }`. A question that may not be asked is
  * an ordinary error response instead.
  */

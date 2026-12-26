@@ -25,7 +25,7 @@ const nextConfig: NextConfig = {
   // and keeps a source map for each file it loads, and from 2026-11-12 the App Hosting build machine
   // ran out of memory at that step (process Killed, exit 137) and no deploy went out. Off, only build-
   // time error traces lose their original file and line; the deployed app is unaffected.
-  // (node_modules/next/dist/docs/01-app/02-guides/memory-usage.md › Disable source maps)
+  // (node_modules/next/dist/docs/app/guides/memory-usage.md › Disable source maps)
   enablePrerenderSourceMaps: false,
   async redirects() {
     return [
@@ -136,7 +136,7 @@ const nextConfig: NextConfig = {
     // of memory, and from 2026-11-13 most builds either died there or ran to Cloud Build's 57-minute
     // timeout. Off, as Next's docs advise for build machines that don't keep .next/cache; the deployed
     // app is unaffected.
-    // (node_modules/next/dist/docs/01-app/03-api-reference/05-config/01-next-config-js/turbopackFileSystemCache.md)
+    // (node_modules/next/dist/docs/app/api-reference/config/next-config-js/turbopackFileSystemCache.md)
     turbopackFileSystemCacheForBuild: false,
     // These are all imported by name across hundreds of files. Without this the
     // barrel entry point is pulled into the shared chunk graph wholesale.

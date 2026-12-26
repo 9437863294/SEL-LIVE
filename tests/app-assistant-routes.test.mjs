@@ -33,15 +33,44 @@ const ask = async (body) => {
   return { status: last.error ? 'failed' : 200, body: last.answer ?? last, steps: lines.slice(0, -1).map((line) => line.step) };
 };
 const status = async () => read(await route.GET(request('GET')));
+/** The assistant's settings, for everyone unless the test says otherwise. */
+const setUp = (settings = {}) => at('settings/appAssistant').set({ availableTo: 'everyone', ...settings });
 const at = (path) => globalThis.__db.collection(path.split('/')[0]).doc(path.split('/')[1]);
 
-beforeEach(() => {
+beforeEach(async () => {
   calls.length = 0;
   turns = [];
   reply = { answer: 'Open Account Statement in Bank Balance.', pages: [STATEMENT, '/hr/offers'], outcome: 'answered' };
   globalThis.__logs = [];
   globalThis.__db = new FakeFirestore();
   globalThis.__authenticate = async () => person();
+  await setUp();
+});
+
+test('nobody has it until it is turned on; then those who manage it, or everyone', async () => {
+  const off = { available: false, ai: false, records: false, left: 0 };
+  const manager = person({ permissions: { 'Settings.App Assistant': ['View'] } });
+  const tried = async () => [(await status()).body.available, (await ask({ question: 'one' })).status];
+  for (const settings of [undefined, { aiAnswers: true, readRecords: true }, { availableTo: 'all' }]) {
+    globalThis.__db = new FakeFirestore();
+    if (settings) await at('settings/appAssistant').set(settings);
+    for (const who of [person(), manager]) {
+      globalThis.__authenticate = async () => who;
+      assert.deepEqual((await status()).body, off);
+      const refused = await ask({ question: 'one' });
+      assert.equal(refused.status, 403);
+      assert.match(refused.body.error, /switched off/);
+    }
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await at('appAssistantUsage/u1').get()).exists, false, 'a refused question is not counted');
+
+  await setUp({ availableTo: 'managers' });
+  assert.deepEqual(await tried(), [true, 200]);
+  globalThis.__authenticate = async () => person();
+  assert.deepEqual(await tried(), [false, 403]);
+  await setUp();
+  assert.deepEqual(await tried(), [true, 200]);
 });
 
 test('an answer comes back with links the person can open, and pages they cannot open are never sent', async () => {
@@ -76,7 +105,7 @@ test('an empty or overlong question is refused before anything is counted or sen
 });
 
 test('the day\'s limit holds, and a new day starts again', async () => {
-  await at('settings/appAssistant').set({ dailyLimit: 2 });
+  await setUp({ dailyLimit: 2 });
   assert.equal((await ask({ question: 'one' })).body.left, 1);
   assert.equal((await ask({ question: 'two' })).body.left, 0);
   const third = await ask({ question: 'three' });
@@ -103,10 +132,10 @@ test('viewing as somebody: their pages, the administrator\'s count', async () =>
 });
 
 test('switched off, or without a key, nothing is sent and the panel is told so', async () => {
-  await at('settings/appAssistant').set({ aiAnswers: false });
-  assert.deepEqual((await status()).body, { ai: false, records: false, left: 0 });
+  await setUp({ aiAnswers: false });
+  assert.deepEqual((await status()).body, { available: true, ai: false, records: false, left: 0 });
   assert.equal((await ask({ question: 'one' })).status, 403);
-  await at('settings/appAssistant').set({ aiAnswers: true });
+  await setUp({ aiAnswers: true });
   delete process.env.ANTHROPIC_API_KEY;
   assert.equal((await status()).body.ai, false);
   assert.equal((await ask({ question: 'one' })).status, 503);
@@ -125,14 +154,14 @@ test('settings are saved by those allowed to, cleaned, and logged as what change
   const put = async (body) => read(await settingsRoute.PUT(request('PUT', body)));
   assert.equal((await put({ dailyLimit: 5 })).status, 403);
   globalThis.__authenticate = async () => person({ permissions: { 'Settings.App Assistant': ['Edit'] } });
-  const { status: code, body } = await put({ aiAnswers: true, dailyLimit: 5, nameLockedPages: true, notes: ' Ask IT. ', odd: 1 });
+  const { status: code, body } = await put({ availableTo: 'managers', aiAnswers: true, dailyLimit: 5, nameLockedPages: true, notes: ' Ask IT. ', odd: 1 });
   assert.equal(code, 200, JSON.stringify(body));
-  assert.deepEqual(body.settings, { aiAnswers: true, dailyLimit: 5, readRecords: true, closedModules: [], nameLockedPages: true, notes: 'Ask IT.' });
+  assert.deepEqual(body.settings, { availableTo: 'managers', aiAnswers: true, dailyLimit: 5, readRecords: true, closedModules: [], nameLockedPages: true, notes: 'Ask IT.' });
   assert.ok(body.modules.some((entry) => entry.key === 'Insurance'));
   assert.equal('odd' in (await at('settings/appAssistant').get()).data(), false);
   const [log] = globalThis.__logs;
   assert.equal(log.module, 'Settings');
-  assert.deepEqual(Object.keys(log.details.changes).sort(), ['dailyLimit', 'nameLockedPages', 'notes']);
+  assert.deepEqual(Object.keys(log.details.changes).sort(), ['availableTo', 'dailyLimit', 'nameLockedPages', 'notes']);
 });
 
 /* ── Questions about records ─────────────────────────────────────────────────────────────────── */
@@ -183,7 +212,7 @@ test('records switched off, or their module closed: it only says where things ar
   assert.equal((await status()).body.records, true);
   for (const settings of [{ readRecords: false }, { closedModules: ['Insurance', 'Recurring Payments'] }]) {
     calls.length = 0;
-    await at('settings/appAssistant').set(settings);
+    await setUp(settings);
     await ask({ question: 'Which insurance is due?' });
     assert.doesNotMatch(JSON.stringify(calls[0].tools ?? []), /personal_policies/);
   }

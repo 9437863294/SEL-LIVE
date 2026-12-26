@@ -11,6 +11,7 @@ import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import { askClaudeWithTools, hrAiConfigured, HrAiError, indiaToday } from '@/lib/hr-ai-server';
 import { guideFor } from './access';
 import {
+  APP_ASSISTANT_RESOURCE,
   ASSISTANT_SCHEMA,
   sanitizeAppAssistantSettings,
   sanitizeAssistantAnswer,
@@ -42,6 +43,11 @@ export async function saveAppAssistantSettings(settings: AppAssistantSettings, u
 }
 
 type Asker = Pick<AccessRequestContext, 'userId' | 'userName' | 'organizationId' | 'permissions' | 'roleNames' | 'projectIds' | 'departmentIds'>;
+
+/** Whether this person has the assistant at all: Settings › App Assistant › Who can use it. */
+export const assistantOpenTo = (asker: Asker, settings: AppAssistantSettings): boolean =>
+  settings.availableTo === 'everyone' ||
+  (settings.availableTo === 'managers' && ['View', 'Edit'].some((action) => dataViewer(asker).can(action, APP_ASSISTANT_RESOURCE)));
 
 /** The record kinds this person can ask about under the settings in force. */
 const sourcesFor = (asker: Asker, settings: AppAssistantSettings) =>
@@ -96,6 +102,7 @@ export async function openQuestion(input: {
   page: string | null;
 }): Promise<(onStep: (text: string) => void) => Promise<{ reply: AssistantReply; recordsRead: string[] }>> {
   const settings = await readAppAssistantSettings();
+  if (!assistantOpenTo(input.asker, settings)) throw new HrAiError('The App Assistant is switched off.', 403);
   if (!settings.aiAnswers) throw new HrAiError('AI answers are switched off. You can still find a page by typing its name.', 403);
   if (!appAssistantConfigured()) throw new HrAiError('AI is not set up on this server yet. You can still find a page by typing its name.', 503);
 

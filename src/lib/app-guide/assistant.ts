@@ -23,7 +23,13 @@ export const HISTORY_TURNS = 8;
 const HISTORY_TEXT_MAX = 4000;
 export const ANSWER_PAGES_MAX = 6;
 
+/** Who has the assistant: nobody, those with a right on its settings (to try it first), or everyone. */
+export const ASSISTANT_AUDIENCES = ['off', 'managers', 'everyone'] as const;
+export type AssistantAudience = (typeof ASSISTANT_AUDIENCES)[number];
+
 export interface AppAssistantSettings {
+  /** Off until somebody turns it on: its button is then hidden and the server refuses questions. */
+  availableTo: AssistantAudience;
   /** AI answers. Off: the panel still finds pages by their words, which costs nothing. */
   aiAnswers: boolean;
   /** Questions one person may ask in a day. */
@@ -39,6 +45,7 @@ export interface AppAssistantSettings {
 }
 
 export const DEFAULT_APP_ASSISTANT_SETTINGS: AppAssistantSettings = {
+  availableTo: 'off',
   aiAnswers: true,
   dailyLimit: 30,
   readRecords: true,
@@ -52,6 +59,7 @@ export function sanitizeAppAssistantSettings(input: unknown): AppAssistantSettin
   const fallback = DEFAULT_APP_ASSISTANT_SETTINGS;
   const limit = Math.round(Number(raw.dailyLimit));
   return {
+    availableTo: ASSISTANT_AUDIENCES.find((audience) => audience === raw.availableTo) ?? fallback.availableTo,
     aiAnswers: typeof raw.aiAnswers === 'boolean' ? raw.aiAnswers : fallback.aiAnswers,
     dailyLimit: Number.isFinite(limit) && limit >= 1 ? Math.min(limit, DAILY_LIMIT_MAX) : fallback.dailyLimit,
     readRecords: typeof raw.readRecords === 'boolean' ? raw.readRecords : fallback.readRecords,

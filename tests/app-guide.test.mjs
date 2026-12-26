@@ -200,6 +200,7 @@ test('a page address is taken only as a path inside the app', () => {
 test('settings and history from outside are cleaned', () => {
   assert.deepEqual(sanitizeAppAssistantSettings({ closedModules: ['Loan', 7, 'Loan', 'Insurance'], readRecords: false }), { ...DEFAULT_APP_ASSISTANT_SETTINGS, readRecords: false, closedModules: ['Insurance', 'Loan'] });
   assert.deepEqual(sanitizeAppAssistantSettings(null), DEFAULT_APP_ASSISTANT_SETTINGS);
+  assert.equal(DEFAULT_APP_ASSISTANT_SETTINGS.availableTo, 'off');
   const settings = sanitizeAppAssistantSettings({ aiAnswers: false, dailyLimit: '9999', nameLockedPages: 'yes', notes: 'n'.repeat(NOTES_MAX + 5), extra: 1 });
   assert.equal(settings.aiAnswers, false);
   assert.equal(settings.dailyLimit, 500);

@@ -32,6 +32,8 @@ async function call<T>(path: string, init: RequestInit, failure: string): Promis
 }
 
 export interface AssistantStatus {
+  /** This person has the assistant. Off, its button is not shown. */
+  available: boolean;
   /** AI answers are switched on, and the server can give them. */
   ai: boolean;
   /** Answers may use the company's records, and this person has some to ask about. */
@@ -95,5 +97,11 @@ export interface AssistantSettingsReply {
 export const fetchAssistantSettings = () =>
   call<AssistantSettingsReply>('/api/app-assistant/settings', {}, 'The settings could not be loaded.');
 
-export const saveAssistantSettings = (settings: AppAssistantSettings) =>
-  call<AssistantSettingsReply>('/api/app-assistant/settings', { method: 'PUT', body: JSON.stringify(settings) }, 'The settings could not be saved.');
+/** Sent to the window after a save, so the button in the header appears or goes without a reload. */
+export const ASSISTANT_CHANGED = 'sel:app-assistant-changed';
+
+export async function saveAssistantSettings(settings: AppAssistantSettings): Promise<AssistantSettingsReply> {
+  const reply = await call<AssistantSettingsReply>('/api/app-assistant/settings', { method: 'PUT', body: JSON.stringify(settings) }, 'The settings could not be saved.');
+  window.dispatchEvent(new Event(ASSISTANT_CHANGED));
+  return reply;
+}
