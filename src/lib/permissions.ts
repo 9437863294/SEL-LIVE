@@ -1247,5 +1247,9 @@ export const permissionModules = {
     // src/lib/company-profile.ts). Everyone reads the profile — every letterhead needs it — so these
     // only gate the settings screen: "View" opens it read-only, "Edit" saves.
     "Company Profile": ["View", "Edit"],
+    // Settings › App Assistant (src/lib/app-guide): AI answers on or off, the daily limit and the
+    // company's notes. Using the assistant needs no permission: it only names pages the person can
+    // already open.
+    "App Assistant": ["View", "Edit"],
   },
 };

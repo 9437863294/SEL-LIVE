@@ -133,18 +133,111 @@ export async function askClaudeJson<T>(input: {
       throw new HrAiError(`${input.failure} Claude returned an unreadable answer; try again.`, 502);
     }
   } catch (error) {
-    if (error instanceof HrAiError) throw error;
-    if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
-      console.error(`[hr ai ${input.label}] the Claude API key was refused`, error.status);
-      throw new HrAiError('AI is not available: the Claude API key was refused. Ask the administrator to check it.', 503);
+    throw claudeFailure(error, input);
+  }
+}
+
+/** Any failure of a Claude call, as the sentence the screen shows. */
+function claudeFailure(error: unknown, input: { label: string; failure: string }): unknown {
+  if (error instanceof HrAiError) return error;
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
+    console.error(`[hr ai ${input.label}] the Claude API key was refused`, error.status);
+    return new HrAiError('AI is not available: the Claude API key was refused. Ask the administrator to check it.', 503);
+  }
+  if (error instanceof Anthropic.RateLimitError) return new HrAiError('AI is busy. Try again in a minute.', 429);
+  if (error instanceof Anthropic.APIConnectionError) return new HrAiError('Could not reach Claude. Check the connection and try again.', 502);
+  if (error instanceof Anthropic.APIError) {
+    console.error(`[hr ai ${input.label}] Claude API error`, error.status, error.message);
+    return new HrAiError(`${input.failure} Try again in a moment.`, 502);
+  }
+  return error;
+}
+
+/** One lookup Claude may ask for. */
+export interface ClaudeTool {
+  name: string;
+  description: string;
+  strict: boolean;
+  input_schema: { type: 'object'; properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
+}
+
+/** Rounds of lookups before Claude has to answer with what it has. */
+const TOOL_ROUNDS_MAX = 7;
+
+/**
+ * `askClaudeJson` for a question Claude may look things up for: it asks for lookups, gets their
+ * results, and ends with an answer in `schema`. `runTool` returns what to tell it; a thrown `Error`
+ * of the `correctable` class is told to it as a mistake to correct, anything else ends the call.
+ */
+export async function askClaudeWithTools<T>(input: {
+  label: string;
+  system: string;
+  /** Earlier turns of the conversation, oldest first, ending with Claude's. */
+  history?: { role: 'user' | 'assistant'; content: string }[];
+  question: string;
+  tools: readonly ClaudeTool[];
+  runTool: (name: string, input: unknown) => Promise<unknown>;
+  correctable: new (message?: string) => Error;
+  /** Called as each lookup starts, to say what is being done. */
+  onTool?: (name: string, input: unknown) => void;
+  schema: Record<string, unknown>;
+  sanitize: (raw: unknown) => T;
+  failure: string;
+  effort?: 'low' | 'medium' | 'high';
+}): Promise<T> {
+  if (!hrAiConfigured()) throw new HrAiError('AI is not set up on this server yet (the Claude API key is missing).', 503);
+
+  const messages: Anthropic.Beta.BetaMessageParam[] = [...(input.history ?? []), { role: 'user', content: input.question }];
+  // The history only ever grows: a turn is sent back exactly as it came, its thinking included.
+  const ask = (last: boolean) =>
+    anthropic().beta.messages.create({
+      model: HR_AI_MODEL,
+      max_tokens: 16000,
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: input.effort ?? 'medium', format: { type: 'json_schema', schema: input.schema } },
+      // Kept in Claude's cache for a few minutes: the instructions for the same person's next question,
+      // and the conversation so far for the next round of this one.
+      cache_control: { type: 'ephemeral' },
+      system: [{ type: 'text', text: input.system, cache_control: { type: 'ephemeral' } }],
+      ...(input.tools.length ? { tools: input.tools as unknown as Anthropic.Beta.BetaTool[], tool_choice: { type: last ? 'none' as const : 'auto' as const } } : {}),
+      messages,
+    });
+
+  try {
+    for (let round = 0; round <= TOOL_ROUNDS_MAX; round += 1) {
+      const last = round === TOOL_ROUNDS_MAX;
+      let response = await ask(last);
+      if (response.stop_reason === 'schema_enforcement_failed') response = await ask(last);
+
+      if (response.stop_reason === 'refusal') throw new HrAiError(`${input.failure} Claude declined this request.`);
+      if (response.stop_reason === 'tool_use') {
+        messages.push({ role: 'assistant', content: response.content });
+        const calls = response.content.filter((block) => block.type === 'tool_use');
+        const results = await Promise.all(calls.map(async (call): Promise<Anthropic.Beta.BetaToolResultBlockParam> => {
+          input.onTool?.(call.name, call.input);
+          try {
+            return { type: 'tool_result', tool_use_id: call.id, content: JSON.stringify(await input.runTool(call.name, call.input)) };
+          } catch (error) {
+            if (!(error instanceof input.correctable)) throw error;
+            return { type: 'tool_result', tool_use_id: call.id, content: error.message, is_error: true };
+          }
+        }));
+        messages.push({ role: 'user', content: results });
+        continue;
+      }
+      if (response.stop_reason !== 'end_turn') throw new HrAiError(`${input.failure} The answer was cut short; try again.`, 502);
+      const text = response.content.filter((block) => block.type === 'text').at(-1);
+      if (!text || text.type !== 'text') throw new HrAiError(`${input.failure} Claude returned nothing; try again.`, 502);
+      try {
+        return input.sanitize(JSON.parse(text.text));
+      } catch {
+        throw new HrAiError(`${input.failure} Claude returned an unreadable answer; try again.`, 502);
+      }
     }
-    if (error instanceof Anthropic.RateLimitError) throw new HrAiError('AI is busy. Try again in a minute.', 429);
-    if (error instanceof Anthropic.APIConnectionError) throw new HrAiError('Could not reach Claude. Check the connection and try again.', 502);
-    if (error instanceof Anthropic.APIError) {
-      console.error(`[hr ai ${input.label}] Claude API error`, error.status, error.message);
-      throw new HrAiError(`${input.failure} Try again in a moment.`, 502);
-    }
-    throw error;
+    throw new HrAiError(`${input.failure} It took too many lookups; ask about one thing at a time.`, 502);
+  } catch (error) {
+    throw claudeFailure(error, input);
   }
 }
 

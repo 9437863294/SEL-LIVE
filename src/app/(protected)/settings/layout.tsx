@@ -4,11 +4,12 @@ import { useMemo } from 'react';
 import {
   Activity, Briefcase, Building2, Clock, Construction, DatabaseZap, LayoutDashboard,
   LogIn, MailCheck, MapPinned, MonitorSmartphone, Palette, Settings2,
-  ShieldCheck, User as UserIcon, Users,
+  ShieldCheck, Sparkles, User as UserIcon, Users,
 } from 'lucide-react';
 import { ModuleShell, type ModuleNavGroup, type ModuleNavTab } from '@/components/shared/module-shell';
 import { useCompanyProfile } from '@/hooks/use-company-profile';
 import { canOpenAccessManagement } from '@/lib/access-control';
+import { APP_ASSISTANT_RESOURCE } from '@/lib/app-guide/assistant';
 import { COMPANY_PROFILE_RESOURCE } from '@/lib/company-profile';
 import { REPORTING_COPY_RESOURCE } from '@/lib/reporting-copy';
 import { useAuthorization } from '@/hooks/useAuthorization';
@@ -64,6 +65,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       label: 'Config',
       items: [
         { id: 'working-hours', href: '/settings/working-hours', icon: Clock, label: 'Working Hrs', visible: can('View', 'Settings.Working Hrs'), tone: 'teal' },
+        { id: 'app-assistant', href: '/settings/app-assistant', icon: Sparkles, label: 'App Assistant', visible: can('View', APP_ASSISTANT_RESOURCE) || can('Edit', APP_ASSISTANT_RESOURCE), tone: 'purple' },
       ],
     },
     {

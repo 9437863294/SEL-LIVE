@@ -40,6 +40,7 @@ import { moduleBadgeClass } from '@/lib/activity-modules';
 import { moduleDisplayName } from '@/lib/module-display-names';
 import { useAppearance } from '@/components/theme/ThemeProvider';
 import { BREADCRUMBS_BAR_ID } from '@/components/app/Breadcrumbs';
+import { AssistantLauncher } from '@/components/app-assistant/assistant-launcher';
 import { HeaderAvatarRing, HeaderBrand, HeaderSurface, headerDesignOf, headerLogoSrc } from '@/components/app/header-surface';
 
 // The header renders on every authenticated page, but these dialogs are only
@@ -569,11 +570,14 @@ export default function Header() {
         <HeaderSurface design={headerDesign} mode={resolvedMode} className="flex h-14 items-center px-3 md:h-16 md:px-6">
           <HeaderBrand logoSrc={logoSrc} companyName={branding.companyName} tagline={branding.headerTagline} href="/" preload />
 
-          <div className="ml-auto flex items-center gap-1 sm:gap-2 md:gap-4" data-header-actions="">
+          <div className="ml-auto flex items-center gap-1 max-[380px]:gap-0 sm:gap-2 md:gap-4" data-header-actions="">
              <span className="text-sm font-medium text-foreground hidden sm:inline">{user?.name}</span>
             <TooltipProvider>
               {/* The signed-in user's own light / dark / system choice — saved to their profile. */}
               <ThemeToggleButton />
+
+              {/* Find a page or report, or ask where something is. It shows only what the person can open. */}
+              <AssistantLauncher />
 
               {/*
                 A link, deliberately without a count.

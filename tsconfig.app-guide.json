@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "next-env.d.ts",
+    "src/lib/app-guide/**/*.ts",
+    "src/components/app-assistant/**/*.tsx",
+    "src/app/api/app-assistant/**/*.ts",
+    "src/app/(protected)/settings/app-assistant/page.tsx",
+    "src/app/(protected)/settings/layout.tsx",
+    "src/components/app/Header.tsx",
+    "src/lib/hr-ai-server.ts",
+    "src/lib/app-data/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

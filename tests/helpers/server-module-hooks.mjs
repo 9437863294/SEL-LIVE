@@ -64,6 +64,7 @@ const STUBS = {
     export async function authenticateAccess(request) { if (globalThis.__authenticate) return globalThis.__authenticate(request); throw new Error('not used in tests'); }
     export const authenticateAccessViewingAs = authenticateAccess;
     export function requireAnyAccess(context) { if (context?.refused) throw new AccessDeniedError('not allowed'); }
+    export function requireAccess(context, resource, action) { if (context?.refused || !context?.permissions?.[resource]?.includes(action)) throw new AccessDeniedError('not allowed'); }
     export async function authenticateUserById(userId) { if (globalThis.__authenticateUser) return globalThis.__authenticateUser(userId); throw new AccessDeniedError("not registered"); }
   `,
 };

@@ -73,6 +73,7 @@
     "typecheck:work-dashboard": "tsc -p tsconfig.work-dashboard.json",
     "check:greythr-swipes": "node --experimental-strip-types scripts/check-greythr-swipes.mjs",
     "test:navigation": "node --experimental-strip-types --test tests/floating-nav-geometry.test.mjs tests/back-navigation.test.mjs tests/navigation-history.test.mjs",
+    "test:app-guide": "node --experimental-strip-types --import ./tests/helpers/server-module-hooks.mjs --test tests/app-guide.test.mjs tests/app-assistant-routes.test.mjs tests/app-data-sources.test.mjs tests/app-data-tools.test.mjs tests/app-data-views.test.mjs tests/app-data-dues.test.mjs tests/app-data-money.test.mjs tests/app-data-billing.test.mjs tests/app-data-projects.test.mjs tests/app-data-people.test.mjs tests/app-data-assets.test.mjs",
     "typecheck:navigation": "tsc -p tsconfig.navigation.json",
     "theme:dark-compat": "node scripts/generate-dark-compat.mjs",
     "test:theme": "node --experimental-strip-types --test tests/appearance-model.test.mjs tests/appearance-admin.test.mjs",

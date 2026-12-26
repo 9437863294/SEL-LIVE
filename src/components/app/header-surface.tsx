@@ -228,9 +228,10 @@ export function HeaderBrand({
   return (
     <div className="flex items-center gap-2 md:gap-4">
       {href ? <Link href={href}>{logo}</Link> : logo}
-      <div className="border-l pl-3 md:pl-4">
+      {/* From `sm` up, where there is a name to divide from: a phone needs the room for its buttons. */}
+      <div className="hidden border-l pl-3 sm:block md:pl-4">
         {/* Not a heading: each page's own title is its one <h1>. */}
-        <p className="hidden text-sm font-semibold text-foreground sm:block md:text-lg">{companyName}</p>
+        <p className="text-sm font-semibold text-foreground md:text-lg">{companyName}</p>
         {tagline ? <p className="hidden truncate text-[11px] font-semibold leading-tight text-muted-foreground md:block">{tagline}</p> : null}
       </div>
     </div>
