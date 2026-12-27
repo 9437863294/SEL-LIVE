@@ -78,11 +78,14 @@ test('policies, catalogue and versions: readable in the module, written by their
   await assertFails(reports.doc('windowsAgentVersions/9.9.9').set({ channel: 'stable' }));
 });
 
-test('the audit trail: added to by anyone in the module, read with Audit Logs View, never edited', async () => {
-  await assertSucceeds(as(env, 'reports').collection('windowsAuditLogs').add({ action: 'viewed' }));
+test('the audit trail: added to by anyone in the module under their own name, read with Audit Logs View, never edited', async () => {
+  const reports = as(env, 'reports').collection('windowsAuditLogs');
+  await assertSucceeds(reports.add({ action: 'viewed', actorId: 'x' }));
+  await assertFails(reports.add({ action: 'viewed', actorId: 'somebody-else' }));
+  await assertFails(reports.add({ action: 'viewed' }));
   await assertSucceeds(as(env, 'admin').collection('windowsAuditLogs').orderBy('action').limit(300).get());
   await assertFails(as(env, 'reports').collection('windowsAuditLogs').get());
-  await assertFails(as(env, 'other').collection('windowsAuditLogs').add({ action: 'x' }));
+  await assertFails(as(env, 'other').collection('windowsAuditLogs').add({ action: 'x', actorId: 'x' }));
   await assertFails(as(env, 'admin').doc('windowsAuditLogs/a1').update({ action: 'y' }));
   await assertFails(as(env, 'admin').doc('windowsAuditLogs/a1').delete());
 });

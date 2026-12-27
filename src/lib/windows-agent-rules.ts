@@ -274,6 +274,12 @@ export function todayWorkDate(timeZone: string = WINDOWS_AGENT_TIME_ZONE, now: D
   return workDateOf(now, timeZone);
 }
 
+/** Midnight at the end of a work date, in the office's time zone: the last instant a session of that day can hold. */
+export function endOfWorkDate(workDate: IsoDate, timeZone: string = WINDOWS_AGENT_TIME_ZONE): Date {
+  const next = new Date(Date.parse(`${workDate}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  return zonedTimeToUtc(next, '00:00', timeZone);
+}
+
 /** `09h 46m`, the format §7 and §9 print totals in. Seconds are shown only below a minute. */
 export function formatSeconds(totalSeconds: number | null | undefined): string {
   const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
@@ -316,6 +322,8 @@ export interface NormalizedSpan {
   windowTitle: string | null;
   browserDomain: string | null;
   documentName: string | null;
+  /** How long the idleness this span ends in has lasted, earlier spans included (`withIdleRuns`). */
+  idleRunSeconds?: number;
 }
 
 export interface SpanRejection {
@@ -474,6 +482,58 @@ export function resolveSpanOverlaps(spans: readonly NormalizedSpan[]): Normalize
   return out;
 }
 
+/** Shorten a span to a window, or null when nothing of it is left. Idle goes in proportion. */
+function trimSpan(span: NormalizedSpan, from: Date, to: Date): NormalizedSpan | null {
+  if (span.startedAt >= from && span.endedAt <= to) return span;
+  const startedAt = span.startedAt > from ? span.startedAt : from;
+  const endedAt = span.endedAt < to ? span.endedAt : to;
+  const durationSeconds = secondsBetween(startedAt, endedAt);
+  if (endedAt <= startedAt || durationSeconds < MIN_SPAN_SECONDS) return null;
+  const share = span.durationSeconds > 0 ? durationSeconds / span.durationSeconds : 0;
+  return { ...span, startedAt, endedAt, durationSeconds, idleSeconds: Math.min(durationSeconds, Math.round(span.idleSeconds * share)) };
+}
+
+/** Keep what falls inside a window; report the rest, so the agent can be told what became of it. */
+export function clampSpans(
+  spans: readonly NormalizedSpan[],
+  from: Date,
+  to: Date,
+): { kept: NormalizedSpan[]; dropped: NormalizedSpan[] } {
+  const kept: NormalizedSpan[] = [];
+  const dropped: NormalizedSpan[] = [];
+  for (const span of spans) {
+    const trimmed = trimSpan(span, from, to);
+    if (trimmed) kept.push(trimmed);
+    else dropped.push(span);
+  }
+  return { kept, dropped };
+}
+
+/**
+ * Group spans by the work date they fall on, cutting one that runs over midnight in two.
+ *
+ * A PC left signed in overnight reports under one session for days; without this every hour of it
+ * was added to the day of the sign-in, which could then exceed twenty-four.
+ */
+export function splitSpansByWorkDate(
+  spans: readonly NormalizedSpan[],
+  timeZone: string = WINDOWS_AGENT_TIME_ZONE,
+): Map<IsoDate, NormalizedSpan[]> {
+  const byDate = new Map<IsoDate, NormalizedSpan[]>();
+  for (const span of spans) {
+    let from = span.startedAt;
+    // A span is twelve hours at most, so it crosses one midnight at most; the bound is a guard.
+    for (let part = 0; part < 3 && from < span.endedAt; part += 1) {
+      const workDate = workDateOf(from, timeZone);
+      const until = endOfWorkDate(workDate, timeZone);
+      const piece = trimSpan(span, from, until);
+      if (piece) byDate.set(workDate, [...(byDate.get(workDate) ?? []), piece]);
+      from = until;
+    }
+  }
+  return byDate;
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Classification (§11)
  * ---------------------------------------------------------------------------------------------- */
@@ -487,6 +547,59 @@ export interface IdleThresholds {
 /** Event types that mean the machine was not available to be worked on. */
 const LOCKED_EVENT_TYPES = new Set(['LOCK', 'SLEEP']);
 
+/** Seconds of input that count as somebody being there, in a span that is mostly idle. */
+const MIN_ATTENDED_SECONDS = 60;
+
+/**
+ * Whether somebody was at the computer during a span.
+ *
+ * What a session is allowed to end on, and what may open one after midnight. A window that takes
+ * the focus by itself at three in the morning is not a person arriving, and neither is a lock.
+ */
+export function isAttendedSpan(
+  span: Pick<NormalizedSpan, 'eventType' | 'durationSeconds' | 'idleSeconds'>,
+): boolean {
+  if (LOCKED_EVENT_TYPES.has(span.eventType) || span.eventType === 'IDLE_START') return false;
+  const active = span.durationSeconds - span.idleSeconds;
+  return active >= MIN_ATTENDED_SECONDS || active * 2 > span.durationSeconds;
+}
+
+/** A gap between two spans up to this long does not break an idle stretch. */
+const IDLE_RUN_GAP_MS = 60_000;
+
+/**
+ * Work out how long each span's idleness has really lasted.
+ *
+ * The agent cuts a span at ten minutes, so an hour away from the desk arrives as six spans of ten
+ * idle minutes — and judged one at a time none of them reaches the fifteen minutes that make an
+ * idle stretch an extended one. The run is added up across spans that follow on from each other,
+ * and handed back to be carried into the next batch.
+ *
+ * Only a span idle throughout extends a run: in one that was partly worked, when the pauses fell is
+ * not known, so it starts the count again rather than guessing.
+ */
+export function withIdleRuns(
+  spans: readonly NormalizedSpan[],
+  carried: { seconds: number; endedAt: IsoInstant } | null | undefined,
+): { spans: NormalizedSpan[]; run: { seconds: number; endedAt: IsoInstant } | null } {
+  let run = carried && parseInstant(carried.endedAt) ? { seconds: carried.seconds, endedAt: carried.endedAt } : null;
+  const out: NormalizedSpan[] = [];
+  for (const span of spans) {
+    const idleThroughout =
+      !LOCKED_EVENT_TYPES.has(span.eventType) && span.idleSeconds > 0 && span.idleSeconds >= span.durationSeconds * 0.9;
+    if (!idleThroughout) {
+      run = null;
+      out.push(span);
+      continue;
+    }
+    const follows = run !== null && Math.abs(span.startedAt.getTime() - Date.parse(run.endedAt)) <= IDLE_RUN_GAP_MS;
+    const seconds = (follows && run ? run.seconds : 0) + span.idleSeconds;
+    run = { seconds, endedAt: span.endedAt.toISOString() };
+    out.push({ ...span, idleRunSeconds: seconds });
+  }
+  return { spans: out, run };
+}
+
 /**
  * The one label a span gets, for the timeline's colour and nothing else.
  *
@@ -495,13 +608,13 @@ const LOCKED_EVENT_TYPES = new Set(['LOCK', 'SLEEP']);
  * what the person remembers of that stretch.
  */
 export function dominantClassification(
-  span: Pick<NormalizedSpan, 'eventType' | 'durationSeconds' | 'idleSeconds' | 'recordedOffline'>,
+  span: Pick<NormalizedSpan, 'eventType' | 'durationSeconds' | 'idleSeconds' | 'recordedOffline' | 'idleRunSeconds'>,
   thresholds: IdleThresholds,
 ): ActivityClassification {
   if (LOCKED_EVENT_TYPES.has(span.eventType)) return 'LOCKED';
   if (span.eventType === 'IDLE_START') return 'IDLE';
-  const idle = span.idleSeconds;
-  if (idle * 2 <= span.durationSeconds) return 'ACTIVE';
+  if (span.idleSeconds * 2 <= span.durationSeconds) return 'ACTIVE';
+  const idle = Math.max(span.idleSeconds, span.idleRunSeconds ?? 0);
   if (idle >= thresholds.extendedIdleThresholdSeconds) return 'EXTENDED_IDLE';
   if (idle >= thresholds.idleThresholdSeconds) return 'IDLE';
   return 'ACTIVE';
@@ -541,7 +654,7 @@ const EMPTY_CONTRIBUTION: SpanContribution = {
 export function foldSpan(
   span: Pick<
     NormalizedSpan,
-    'eventType' | 'durationSeconds' | 'idleSeconds' | 'recordedOffline'
+    'eventType' | 'durationSeconds' | 'idleSeconds' | 'recordedOffline' | 'idleRunSeconds'
   >,
   thresholds: IdleThresholds,
 ): SpanContribution {
@@ -555,7 +668,7 @@ export function foldSpan(
 
   const idle = Math.min(duration, Math.max(0, span.idleSeconds));
   const active = duration - idle;
-  const isExtended = idle >= thresholds.extendedIdleThresholdSeconds;
+  const isExtended = Math.max(idle, span.idleRunSeconds ?? 0) >= thresholds.extendedIdleThresholdSeconds;
 
   return {
     totalSeconds: duration,
@@ -1219,7 +1332,9 @@ export type AttendanceStatus =
   | 'Late'
   | 'Short Duration'
   | 'Incomplete Logout'
-  | 'Offline Session';
+  | 'Offline Session'
+  /** Today: the day is not over, so it cannot be short yet. */
+  | 'In Progress';
 
 /**
  * Classify one day's attendance row.
@@ -1235,8 +1350,9 @@ export function attendanceStatusOf(
     lateLogin: boolean;
     hasUncleanSession: boolean;
   },
-  options: { minimumFullDaySeconds?: number } = {},
+  options: { minimumFullDaySeconds?: number; inProgress?: boolean } = {},
 ): AttendanceStatus {
+  if (options.inProgress) return day.lateLogin ? 'Late' : 'In Progress';
   if (day.hasUncleanSession) return 'Incomplete Logout';
   if (day.sessionSeconds > 0 && day.offlineSeconds >= day.sessionSeconds * 0.5) {
     return 'Offline Session';

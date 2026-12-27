@@ -1,4 +1,4 @@
-import { DepartmentReport } from '@/components/windows-agent/reports';
+import { DepartmentReport } from '@/components/windows-agent/department-report';
 
 export default function Page() {
   return <DepartmentReport />;

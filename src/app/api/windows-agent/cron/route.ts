@@ -15,8 +15,8 @@ import { expireStaleNotifications } from '@/lib/windows-agent-notifications';
  *   • **`notifications`** — expire receipts for notifications whose window has closed, so a
  *     meeting reminder does not pop up two days late (§25) and the §39 delivery report accounts
  *     for every intended recipient.
- *   • **`retention`** — delete raw spans past the retention window (§51). Nightly is enough; it is
- *     capped per run and converges over successive runs.
+ *   • **`retention`** — delete raw spans past the retention window (§51). Nightly is enough: it goes on
+ *     until none is left or its time is up, and fails rather than guess the window.
  *
  * ── Cadence ────────────────────────────────────────────────────────────────────────────────────
  *

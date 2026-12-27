@@ -14,7 +14,7 @@
  * under `sm` and a table above it from one column definition.
  */
 
-import { CalendarClock, Phone, PhoneOff, Users } from 'lucide-react';
+import { CalendarClock, Phone, PhoneCall, PhoneOff, Users } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,31 +29,15 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  HrDataList,
-  HrEmptyState,
-  HrKpiCard,
-  HrLoader,
-  hrDialog,
-} from '@/components/hr/hr-ui';
+import { HrDataList, HrLoader, hrDialog } from '@/components/hr/hr-ui';
+import { Figure, FigureStrip } from '@/components/server-monitoring/figures';
+import { AgentHeader, ClockTime, EmptyRows, Notice, Value } from '@/components/windows-agent/ui';
+import { CONTACT_TYPE_LABELS } from '@/components/windows-agent/work-contact-types';
 import { cn } from '@/lib/utils';
 import { WORK_CONTACT_TYPES, type WorkContact, type WorkContactType } from '@/lib/work-calls-model';
-import { PageHeader } from '@/components/shared/page-header';
 import { FilterBar } from '@/components/shared/filter-bar';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
-
-export const TYPE_LABELS: Record<WorkContactType, string> = {
-  CLIENT: 'Client',
-  SITE_MANAGER: 'Site manager',
-  VENDOR: 'Vendor',
-  CONTRACTOR: 'Contractor',
-  EMPLOYEE: 'Employee',
-  CONSULTANT: 'Consultant',
-  BANK: 'Bank',
-  GOVERNMENT: 'Government',
-  OTHER: 'Other',
-};
 
 export type CallState = 'DIALLED' | 'COMPLETED' | 'CANCELLED' | 'NOT_CONFIRMED';
 
@@ -104,7 +88,7 @@ export function ActiveCallCard({
           {call.contactName}
           {call.contactCompany ? ` · ${call.contactCompany}` : ''}
           {' — dialled '}
-          {new Date(call.dialledAt).toLocaleTimeString()}
+          <ClockTime value={call.dialledAt} />
           {call.purpose ? ` · ${call.purpose}` : ''}
         </CardDescription>
       </CardHeader>
@@ -137,6 +121,7 @@ export function DirectoryCard({
   onTypeChange,
   contacts,
   loading,
+  failed,
   onCall,
 }: {
   query: string;
@@ -145,12 +130,15 @@ export function DirectoryCard({
   onTypeChange: (value: WorkContactType | 'ALL') => void;
   contacts: WorkContact[];
   loading: boolean;
+  /** The list could not be read, which must not look like an empty directory. */
+  failed: boolean;
   onCall: (contact: WorkContact) => void;
 }) {
   return (
     <TableCard
       title="Work directory"
       icon={Users}
+      descriptionAs="info"
       description="Clients, site managers, vendors and consultants. Search by name, company, or the number itself."
       toolbar={
         <FilterBar
@@ -183,7 +171,7 @@ export function DirectoryCard({
                     : 'border-border text-muted-foreground hover:bg-muted',
                 )}
               >
-                {value === 'ALL' ? 'All' : TYPE_LABELS[value as WorkContactType]}
+                {value === 'ALL' ? 'All' : CONTACT_TYPE_LABELS[value as WorkContactType]}
               </button>
             );
           })}
@@ -191,45 +179,24 @@ export function DirectoryCard({
         </FilterBar>
       }
     >
-        {loading ? (
-          <HrLoader label="Loading the directory" />
-        ) : contacts.length === 0 ? (
-          <div className="p-3">
-          <HrEmptyState
-            icon={Users}
-            title="No contacts match"
-            description={
-              query.trim()
-                ? 'Try a shorter search, or ask an administrator to add them to the directory.'
-                : 'The work directory is empty. An administrator can add clients, site managers and vendors.'
-            }
-          />
-          </div>
-        ) : (
-          <div className="p-3 sm:p-0">
+      {loading ? (
+        <HrLoader label="Loading the directory" />
+      ) : failed ? (
+        <EmptyRows title="The directory could not be loaded">Check the connection, then change the search to try again.</EmptyRows>
+      ) : (
+        <div className="p-3 sm:p-0">
           <HrDataList
             rows={contacts}
             dense
             frameless
             columns={[
-              {
-                header: 'Name',
-                mobile: 'title',
-                cell: (contact) => (
-                  <span>
-                    <span className="block font-medium">{contact.name}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {[contact.company, contact.designation].filter(Boolean).join(' · ') || '—'}
-                    </span>
-                  </span>
-                ),
-              },
+              { header: 'Name', mobile: 'title', cell: (contact) => <span className="font-medium">{contact.name}</span> },
+              { header: 'Company', mobile: 'detail', cell: (contact) => <Value>{contact.company}</Value> },
+              { header: 'Designation', mobile: 'detail', cell: (contact) => <Value>{contact.designation}</Value> },
               {
                 header: 'Type',
-                mobile: 'detail',
-                cell: (contact) => (
-                  <Badge variant="neutral">{TYPE_LABELS[contact.contactType]}</Badge>
-                ),
+                mobile: 'aside',
+                cell: (contact) => <Badge variant="neutral">{CONTACT_TYPE_LABELS[contact.contactType]}</Badge>,
               },
               {
                 header: '',
@@ -243,9 +210,16 @@ export function DirectoryCard({
                 ),
               },
             ]}
+            empty={
+              query.trim() || type !== 'ALL' ? (
+                <EmptyRows title="No contact matches">Try a shorter search, or ask an administrator to add them to the directory.</EmptyRows>
+              ) : (
+                <EmptyRows title="The work directory is empty">An administrator can add clients, site managers and vendors.</EmptyRows>
+              )
+            }
           />
-          </div>
-        )}
+        </div>
+      )}
     </TableCard>
   );
 }
@@ -268,29 +242,20 @@ export function TodayCard({ calls }: { calls: RecentCall[] }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="grid grid-cols-2 gap-3">
-          <HrKpiCard label="Confirmed" value={String(confirmed.length)} tone="emerald" hint={`of ${calls.length} dialled`} />
-          <HrKpiCard label="On calls" value={formatDuration(seconds)} tone="blue" hint="counted as work" />
-        </div>
+        <FigureStrip label="Calls today" columns={3}>
+          <Figure label="Dialled" value={calls.length} />
+          <Figure label="Confirmed" value={confirmed.length} tone="healthy" />
+          <Figure label="Time on calls" value={formatDuration(seconds)} />
+        </FigureStrip>
 
         <HrDataList
           rows={calls}
           dense
           empty="Nothing dialled yet today."
           columns={[
-            {
-              header: 'Contact',
-              mobile: 'title',
-              cell: (call) => (
-                <span>
-                  <span className="block font-medium">{call.contactName}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {new Date(call.dialledAt).toLocaleTimeString()}
-                    {call.purpose ? ` · ${call.purpose}` : ''}
-                  </span>
-                </span>
-              ),
-            },
+            { header: 'Contact', mobile: 'title', cell: (call) => <span className="font-medium">{call.contactName}</span> },
+            { header: 'Dialled at', mobile: 'detail', cell: (call) => <ClockTime value={call.dialledAt} /> },
+            { header: 'About', mobile: 'detail', cell: (call) => <Value>{call.purpose}</Value> },
             {
               header: 'Outcome',
               align: 'right',
@@ -379,16 +344,9 @@ export function WorkCallsFrame({
 }) {
   return (
     <div className="space-y-5">
-      <PageHeader
-        title="Work calls"
-        description="Call a contact from the company directory and the time appears on your work timeline."
-      />
+      <AgentHeader title="Work calls" icon={PhoneCall} />
 
-      {error ? (
-        <Card className="border-destructive/40">
-          <CardContent className="py-3 text-sm text-destructive">{error}</CardContent>
-        </Card>
-      ) : null}
+      {error ? <Notice tone="red">{error}</Notice> : null}
 
       {children}
     </div>

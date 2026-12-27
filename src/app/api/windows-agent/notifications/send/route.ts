@@ -1,7 +1,7 @@
 import { accessErrorResponse, authenticateAccess, requireAccess } from '@/lib/access-control-server';
 import { WINDOWS_AGENT_RESOURCES } from '@/lib/windows-agent-permissions';
-import { raiseAgentNotification } from '@/lib/windows-agent-notifications';
-import type { AgentNotificationTarget } from '@/lib/windows-agent-model';
+import { raiseAgentNotification, readTarget } from '@/lib/windows-agent-notifications';
+import { AgentRequestError } from '@/lib/windows-agent-server';
 
 export const runtime = 'nodejs';
 
@@ -34,12 +34,13 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return Response.json({ error: 'A JSON body is required.' }, { status: 400 });
 
-    const target = (body.target ?? {}) as AgentNotificationTarget;
+    const target = readTarget(body.target);
     if (target.allEmployees) {
       requireAccess(context, WINDOWS_AGENT_RESOURCES.notifications, 'Send Broadcast');
     }
 
     const result = await raiseAgentNotification({
+      // Both are checked against the known ones before anything is written.
       type: (body.type as never) ?? 'ANNOUNCEMENT',
       priority: (body.priority as never) ?? 'NORMAL',
       title: String(body.title || ''),
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
       deepLink: typeof body.deepLink === 'string' ? body.deepLink : null,
       actions: Array.isArray(body.actions) ? (body.actions as never) : [],
       target,
-      module: String(body.module || 'Windows Agent'),
+      module: String(body.module || 'Windows Agent').slice(0, 80),
       itemId: typeof body.itemId === 'string' ? body.itemId : null,
       itemRef: typeof body.itemRef === 'string' ? body.itemRef : null,
       startAt: typeof body.startAt === 'string' ? body.startAt : undefined,
@@ -58,6 +59,8 @@ export async function POST(request: Request) {
 
     return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
+    // "Nobody matches that" is the sender's to put right, not a fault of the server.
+    if (error instanceof AgentRequestError) return Response.json({ error: error.message }, { status: error.status });
     const { message, status } = accessErrorResponse(error);
     return Response.json({ error: message }, { status });
   }

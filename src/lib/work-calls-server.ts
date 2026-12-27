@@ -13,7 +13,9 @@
  */
 
 import { getFirebaseAdminFirestore } from './firebase-admin';
+import type { ActivityScope } from './windows-agent-permissions.ts';
 import { workDateOf } from './windows-agent-rules.ts';
+import type { WorkCallsReportRow } from './windows-agent-service';
 import {
   MAX_CALL_SECONDS,
   WORK_CALL_COLLECTIONS,
@@ -25,11 +27,15 @@ import {
   isDialableMobile,
   normalizeMobile,
   resolveCallDuration,
+  summarizeCalls,
 } from './work-calls-model.ts';
 
 export class WorkCallError extends Error {
-  constructor(message: string, readonly status = 400) {
+  readonly status: number;
+
+  constructor(message: string, status = 400) {
     super(message);
+    this.status = status;
     this.name = 'WorkCallError';
   }
 }
@@ -45,6 +51,21 @@ export interface ContactSearchOptions {
   limit?: number;
 }
 
+/** The most contacts one read brings back. */
+const DIRECTORY_LIMIT = 2000;
+
+/** The whole directory by name, for the screen that maintains it. */
+export async function listContacts(): Promise<WorkContact[]> {
+  const snapshot = await getFirebaseAdminFirestore()
+    .collection(WORK_CALL_COLLECTIONS.contacts)
+    .where('active', '==', true)
+    .limit(DIRECTORY_LIMIT)
+    .get();
+  return snapshot.docs
+    .map((doc) => ({ id: doc.id, ...(doc.data() as Omit<WorkContact, 'id'>) }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
 /**
  * Search the directory.
  *
@@ -54,34 +75,26 @@ export interface ContactSearchOptions {
  * for a list that fits comfortably in a single read.
  */
 export async function searchContacts(options: ContactSearchOptions = {}): Promise<WorkContact[]> {
-  const firestore = getFirebaseAdminFirestore();
-  const snapshot = await firestore
-    .collection(WORK_CALL_COLLECTIONS.contacts)
-    .where('active', '==', true)
-    .limit(2000)
-    .get();
+  const directory = await listContacts();
 
   const needle = (options.query || '').trim().toLowerCase();
   const digits = needle ? normalizeMobile(needle) : '';
 
-  const matches = snapshot.docs
-    .map((doc) => ({ id: doc.id, ...(doc.data() as Omit<WorkContact, 'id'>) }))
-    .filter((contact) => {
-      if (options.contactType && contact.contactType !== options.contactType) return false;
-      if (options.projectId && contact.projectId !== options.projectId) return false;
-      if (!needle) return true;
+  const matches = directory.filter((contact) => {
+    if (options.contactType && contact.contactType !== options.contactType) return false;
+    if (options.projectId && contact.projectId !== options.projectId) return false;
+    if (!needle) return true;
 
-      // A number typed into the same box as a name should find the contact, because that is
-      // what somebody holding a scrap of paper actually does.
-      if (digits.length >= 4 && (contact.mobileNormalized || '').includes(digits)) return true;
+    // A number typed into the same box as a name should find the contact, because that is
+    // what somebody holding a scrap of paper actually does.
+    if (digits.length >= 4 && (contact.mobileNormalized || '').includes(digits)) return true;
 
-      return (
-        contact.name.toLowerCase().includes(needle) ||
-        (contact.company || '').toLowerCase().includes(needle) ||
-        (contact.designation || '').toLowerCase().includes(needle)
-      );
-    })
-    .sort((left, right) => left.name.localeCompare(right.name));
+    return (
+      contact.name.toLowerCase().includes(needle) ||
+      (contact.company || '').toLowerCase().includes(needle) ||
+      (contact.designation || '').toLowerCase().includes(needle)
+    );
+  });
 
   return matches.slice(0, Math.min(Math.max(options.limit ?? 50, 1), 200));
 }
@@ -99,19 +112,34 @@ export interface ContactInput {
   userId?: unknown;
 }
 
+/** What a contact holds beyond its name, number and type, and how long each may be. */
+const OPTIONAL_FIELDS = {
+  company: 120,
+  designation: 120,
+  email: 160,
+  projectId: 60,
+  siteId: 60,
+  department: 80,
+  userId: 60,
+} as const;
+
 /**
  * Create or update a contact.
  *
  * Refuses a second contact with the same number unless it is the one being edited — see
  * `mobileNormalized` on the model for why three spellings of one site manager is the normal
- * failure rather than an unlikely one.
+ * failure rather than an unlikely one. A number that was taken off the list is not a second
+ * contact: adding it again brings the old record back, so the calls made to it stay with it.
+ *
+ * An edit changes only the fields it is sent. The directory screen does not show a contact's
+ * project, site or linked employee, and saving a new phone number must not wipe them.
  */
 export async function upsertContact(
   input: ContactInput,
   actor: { userId: string; userName: string },
   contactId?: string,
 ): Promise<WorkContact> {
-  const firestore = getFirebaseAdminFirestore();
+  const contacts = getFirebaseAdminFirestore().collection(WORK_CALL_COLLECTIONS.contacts);
 
   const name = text(input.name, 120);
   if (!name) throw new WorkCallError('A contact needs a name.');
@@ -120,55 +148,65 @@ export async function upsertContact(
   if (!mobile || !isDialableMobile(mobile)) {
     throw new WorkCallError('That does not look like a number the phone could dial.');
   }
-
-  const contactType = (WORK_CONTACT_TYPES as readonly string[]).includes(String(input.contactType))
-    ? (input.contactType as WorkContactType)
-    : 'OTHER';
-
   const mobileNormalized = normalizeMobile(mobile);
 
-  const duplicates = await firestore
-    .collection(WORK_CALL_COLLECTIONS.contacts)
-    .where('mobileNormalized', '==', mobileNormalized)
-    .limit(5)
-    .get();
-  const clash = duplicates.docs.find((doc) => doc.id !== contactId);
+  const edited = contactId ? await contacts.doc(contactId).get() : null;
+  if (edited && !edited.exists) throw new WorkCallError('That contact no longer exists.', 404);
+
+  const sameNumber = (await contacts.where('mobileNormalized', '==', mobileNormalized).limit(5).get()).docs
+    .filter((doc) => doc.id !== contactId);
+  const clash = sameNumber.find((doc) => doc.data()?.active !== false);
   if (clash) {
     throw new WorkCallError(
-      'That number is already in the directory as "' + String(clash.get('name')) + '".',
+      'That number is already in the directory as "' + String(clash.data()?.name) + '".',
       409,
     );
   }
+  const removed = edited ? undefined : sameNumber[0];
 
   const now = new Date().toISOString();
+  const previous = (edited ?? removed)?.data() as Omit<WorkContact, 'id'> | undefined;
+
+  const optional: Partial<Record<keyof typeof OPTIONAL_FIELDS, string | null>> = {};
+  for (const [field, max] of Object.entries(OPTIONAL_FIELDS) as [keyof typeof OPTIONAL_FIELDS, number][]) {
+    if (field in input) optional[field] = text(input[field], max);
+    // A new record holds every field; an old one keeps what it has.
+    else if (!previous) optional[field] = null;
+  }
+
+  const givenType = (WORK_CONTACT_TYPES as readonly string[]).includes(String(input.contactType))
+    ? (input.contactType as WorkContactType)
+    : null;
+
   const document = {
+    ...optional,
     name,
-    company: text(input.company, 120),
-    designation: text(input.designation, 120),
     mobile,
     mobileNormalized,
-    email: text(input.email, 160),
-    projectId: text(input.projectId, 60),
-    siteId: text(input.siteId, 60),
-    department: text(input.department, 80),
-    contactType,
-    userId: text(input.userId, 60),
+    contactType: givenType ?? previous?.contactType ?? 'OTHER',
     active: true,
     updatedAt: now,
     updatedBy: actor.userId,
   };
 
-  const ref = contactId
-    ? firestore.collection(WORK_CALL_COLLECTIONS.contacts).doc(contactId)
-    : firestore.collection(WORK_CALL_COLLECTIONS.contacts).doc();
-
-  if (contactId) {
+  const ref = edited?.ref ?? removed?.ref ?? contacts.doc();
+  if (previous) {
     await ref.set(document, { merge: true });
   } else {
     await ref.set({ ...document, createdAt: now, createdBy: actor.userId });
   }
 
-  return { id: ref.id, ...document } as WorkContact;
+  return { ...previous, id: ref.id, ...document } as WorkContact;
+}
+
+/** Take a contact off the list people dial from. Kept, because the calls made to it point here. */
+export async function deactivateContact(contactId: string, actor: { userId: string }): Promise<WorkContact> {
+  const ref = getFirebaseAdminFirestore().collection(WORK_CALL_COLLECTIONS.contacts).doc(contactId);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) throw new WorkCallError('That contact no longer exists.', 404);
+  const changes = { active: false, updatedAt: new Date().toISOString(), updatedBy: actor.userId };
+  await ref.set(changes, { merge: true });
+  return { id: snapshot.id, ...(snapshot.data() as Omit<WorkContact, 'id'>), ...changes };
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -204,7 +242,9 @@ export async function startCall(
   const contactId = text(input.contactId, 60);
   if (contactId) {
     const snapshot = await firestore.collection(WORK_CALL_COLLECTIONS.contacts).doc(contactId).get();
-    if (!snapshot.exists) throw new WorkCallError('That contact no longer exists.', 404);
+    if (!snapshot.exists || snapshot.data()?.active === false) {
+      throw new WorkCallError('That contact is no longer in the directory.', 404);
+    }
     contact = { id: snapshot.id, ...(snapshot.data() as Omit<WorkContact, 'id'>) };
   }
 
@@ -331,6 +371,111 @@ export async function callsForDay(userId: string, workDate: string): Promise<Wor
     .get();
 
   return snapshot.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Omit<WorkCall, 'id'>) }));
+}
+
+/** The most calls one report reads. Past it the oldest are left out, and the answer says so. */
+export const MAX_REPORT_CALLS = 5000;
+
+/**
+ * Calls per employee over a range of days (§AL), for the people the viewer may see.
+ *
+ * A call is stored under the person who made it and nothing else, so a department is worked out
+ * here from their own record. Reading a colleague's calls takes the same reach as reading their
+ * desktop activity: a call log says who somebody has been talking to.
+ */
+export async function reportCalls(options: {
+  scope: ActivityScope;
+  from: string;
+  to: string;
+  limit?: number;
+}): Promise<{ rows: WorkCallsReportRow[]; truncated: boolean }> {
+  const { scope } = options;
+  if (scope.kind === 'NONE') return { rows: [], truncated: false };
+
+  const firestore = getFirebaseAdminFirestore();
+  const limit = options.limit ?? MAX_REPORT_CALLS;
+  const collection = firestore.collection(WORK_CALL_COLLECTIONS.calls);
+  const inRange = (scope.kind === 'SELF'
+    // In the order of the index `callsForDay` already needs, so this asks for no other.
+    ? collection.where('userId', '==', scope.userId)
+    : collection
+  ).where('workDate', '>=', options.from).where('workDate', '<=', options.to);
+  const ordered = scope.kind === 'SELF'
+    ? inRange.orderBy('workDate').orderBy('dialledAt')
+    : inRange.orderBy('workDate', 'desc');
+
+  const snapshot = await ordered.limit(limit + 1).get();
+  const truncated = snapshot.docs.length > limit;
+
+  const callsByUser = new Map<string, WorkCall[]>();
+  for (const doc of snapshot.docs.slice(0, limit)) {
+    const call = { id: doc.id, ...(doc.data() as Omit<WorkCall, 'id'>) };
+    callsByUser.set(call.userId, [...(callsByUser.get(call.userId) ?? []), call]);
+  }
+
+  const people = await placePeople([...callsByUser.keys()]);
+  const maySee = (userId: string): boolean => {
+    if (scope.kind === 'ALL') return true;
+    if (scope.kind === 'SELF') return userId === scope.userId;
+    return userId === scope.selfUserId
+      || (people.get(userId)?.departmentIds ?? []).some((id) => scope.departmentIds.includes(id));
+  };
+
+  const rows = [...callsByUser]
+    .filter(([userId]) => maySee(userId))
+    .map(([userId, calls]): WorkCallsReportRow => {
+      const summary = summarizeCalls(calls);
+      return {
+        userId,
+        userName: people.get(userId)?.name ?? 'Unknown user',
+        departmentName: people.get(userId)?.departmentName ?? null,
+        calls: summary.dialled,
+        completed: summary.confirmed,
+        // Nobody has said yet, or the length made no sense. Neither counts as time.
+        notConfirmed: calls.filter((call) => call.state === 'DIALLED' || call.state === 'NOT_CONFIRMED').length,
+        totalSeconds: summary.totalSeconds,
+        byType: summary.byType,
+      };
+    })
+    .sort((left, right) => left.userName.localeCompare(right.userName));
+
+  return { rows, truncated };
+}
+
+interface PlacedPerson {
+  name: string;
+  departmentIds: string[];
+  departmentName: string | null;
+}
+
+/** Names and departments. An account's departments are kept with its access grant, not on the user. */
+async function placePeople(userIds: string[]): Promise<Map<string, PlacedPerson>> {
+  const firestore = getFirebaseAdminFirestore();
+  const people = new Map<string, PlacedPerson>();
+  if (!userIds.length) return people;
+
+  const departments = await firestore.collection('departments').get();
+  const departmentNames = new Map(departments.docs.map((doc) => [doc.id, String(doc.data()?.name || '')]));
+
+  for (let index = 0; index < userIds.length; index += 100) {
+    const group = userIds.slice(index, index + 100);
+    const [users, grants] = await Promise.all([
+      firestore.getAll(...group.map((id) => firestore.collection('users').doc(id))),
+      firestore.getAll(...group.map((id) => firestore.collection('accessGrants').doc(id))),
+    ]);
+    users.forEach((user, position) => {
+      const record = user.data() ?? {};
+      const granted: unknown = grants[position]?.data()?.departmentIds;
+      const departmentIds = [record.departmentId, ...(Array.isArray(granted) ? granted : [])]
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      people.set(user.id, {
+        name: String(record.name || record.email || 'Unknown user'),
+        departmentIds,
+        departmentName: departmentIds.map((id) => departmentNames.get(id)).find(Boolean) ?? null,
+      });
+    });
+  }
+  return people;
 }
 
 /** Anything the phone sends is a string of unknown length until proven otherwise. */

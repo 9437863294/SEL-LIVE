@@ -1,5 +1,6 @@
 import { MyActivityPage } from '@/components/windows-agent/my-activity';
 
-export default function Page() {
-  return <MyActivityPage />;
+export default async function Page({ searchParams }: { searchParams: Promise<{ date?: string | string[] }> }) {
+  const { date } = await searchParams;
+  return <MyActivityPage initialDate={typeof date === 'string' ? date : undefined} />;
 }

@@ -314,6 +314,24 @@ quietly folded into anything.
 Scoped like every other policy setting, so a site office on a different shift gets its own window
 by department, user or device without touching the company default.
 
+### How attendance is counted
+
+| Case | What the day shows |
+|---|---|
+| Somebody signs in more than once | The **first sign-in of the day** decides whether the day is late. Signing in again after lunch, or on another PC, does not change it. |
+| The PC loses its connection for 15 minutes or more | The sweep closes the session with an estimated end. When the PC reports again the same day, the session is opened again and the work it queued meanwhile is kept. |
+| A PC is left signed in past midnight | The day ends at midnight, India time. Work after midnight is recorded on the next day. |
+| Today | The status is **In Progress** until the day is over (or **Late**), so nobody shows as *Short Duration* at eleven in the morning. |
+| An administrator corrected the day | The corrected times are shown, marked as corrected. The recorded ones are kept. See §7g. |
+
+**The person's department.** A user record does not hold one: the department chosen when an account
+is created is kept with that person's access in Access Management. A session is filed under the
+department found there, or under the computer's own department when the person has none. A day
+recorded before this was changed keeps whatever it was filed under, which is often nothing.
+
+*View Department* and *View Team* need a department on the **viewer's** account as well. Without
+one those pages show only the viewer's own activity, and say so.
+
 ### Administrator directives, and why they expire
 
 **Force sign-out** and **Force re-authentication** on the device page are stored as instants on the
@@ -345,11 +363,16 @@ Enforced in both halves, deliberately:
 
 ## 4. Server setup, once
 
-1. **Deploy the Firestore indexes.** Twenty composite indexes were added to
-   `firestore.indexes.json`. Every report needs one.
+1. **Deploy the Firestore indexes.** The `windows*` entries in `firestore.indexes.json`. Every list
+   narrowed to one person, one department or one computer needs one; somebody with *View All* sees
+   full lists without them, which can hide that they are missing.
    ```
    firebase deploy --only firestore:indexes
    ```
+   Five of these entries used to name `workDate` twice, and four listed a single field. Firestore
+   refuses both kinds, so if the indexes were deployed before 27 December 2026, deploy them again:
+   the ones for sessions and daily activity may never have been created. An administrator has to do
+   this; publishing the application does not.
 
 2. **Adopt the security rules.** `firestore.rules` is *not* wired into `firebase.json` in this
    repository — the live rules are maintained in the Firebase console. Copy the
@@ -359,6 +382,10 @@ Enforced in both halves, deliberately:
    Until you do, the `windows*` collections are readable and writable by any signed-in user. The
    API routes are still safe — they run under the Admin SDK and check permissions themselves —
    but the admin screens read Firestore directly.
+
+   One rule changed on 27 December 2026 and has to be published by an administrator: an entry added
+   to `windowsAuditLogs` must now carry the writer's own user id. Until it is live, anybody with a
+   permission in this module could add an audit entry in somebody else's name.
 
 3. **Grant permissions.** In Access Management, the new `Windows Agent` module. Nobody holds any of
    them on day one, deliberately. A sensible starting split:
@@ -377,6 +404,9 @@ Enforced in both halves, deliberately:
    ```
    The sessions sweep is the one that matters: it closes sessions whose agent stopped reporting.
    Without it, a PC that lost power shows as online indefinitely.
+
+   Nothing in this repository creates these two jobs. They are set up by hand in the scheduler, and
+   the `CRON_SECRET` they send has to match the server's.
 
 5. **Create an enrolment code** on `/windows-agent/devices`. Leave *Approve automatically* **off**
    for the pilot, so each new machine waits for approval.
@@ -622,6 +652,27 @@ The user-side list makes "Priya may use only these two" a single edit.
 - **Every change is audited** with the before and after lists and your reason.
 - **If the restriction cannot be read, the sign-in is allowed.** A Firestore hiccup must not lock
   a building out of its computers; the device-side list still applies. The failure is logged.
+
+---
+
+## 5b. Looking after the computers
+
+**The register** (`/windows-agent/devices`) and each computer's own page:
+
+| What | Permission |
+|---|---|
+| Change a computer's name, department or location | Devices / Edit |
+| Approve a waiting computer, put one under maintenance, take it out of use or bring it back | Devices / Edit |
+| Block or unblock | Devices / Block |
+| Retire a computer that has left the company | Devices / Retire |
+| See its recent sign-ins | Devices / View, and only for people whose activity you may see |
+| See what administrators did to it | Audit Logs / View |
+
+Names, departments, locations and retirement are saved through
+`POST /api/windows-agent/device/manage`, because the security rules let a browser approve and block
+and nothing more. Every change is written to the audit log.
+
+**Enrolment codes** can carry a location and an expiry date as well as a department and a limit.
 
 ---
 
@@ -1073,10 +1124,12 @@ nothing would ever ask them about it.
 | Endpoint | Does |
 |---|---|
 | `GET /api/work-calls/contacts` | Search the directory. Any signed-in employee |
-| `POST /api/work-calls/contacts` | Add or edit a contact. `Devices / Edit` |
+| `GET /api/work-calls/contacts?all=1` | The whole directory, for the screen that maintains it. `Devices / Edit` |
+| `POST /api/work-calls/contacts` | Add, edit or remove a contact. `Devices / Edit` |
 | `POST /api/work-calls/start` | Record a dial. Server-stamped time and `workDate` |
 | `POST /api/work-calls/end` | Confirm or cancel. Applies the duration rules |
 | `GET /api/work-calls/today` | The caller's own day, and anything left unconfirmed |
+| `GET /api/work-calls/report` | Calls per employee over up to 92 days. `Reports / View`, for the people whose activity the caller may see |
 
 ### What each state is worth
 
@@ -1125,11 +1178,23 @@ call turns nineteen otherwise-idle minutes into work; the same dial left unconfi
 
 ### Administering the directory
 
+**Work directory** (`/windows-agent/work-directory`, under Administration) is where contacts are added,
+corrected and removed, and where the list is exported to Excel.
+
 | | |
 |---|---|
 | Reading it | Any signed-in employee. It is the list of site managers and clients people have to ring; hiding it behind an administrative permission is how a directory ends up back in everybody's personal contacts |
 | Adding and editing | `Windows Agent / Devices / Edit` — not a permission of its own, because a new permission node starts out granted to nobody and on day one not a single person could add the first contact |
 | Duplicates | Refused. A second contact with the same number gets a 409 naming the existing one — three spellings of one site manager is the normal failure here, not an unlikely one |
+| Removing | The contact leaves the list people search. Calls already made to it stay on the record, and adding the same number again brings the contact back |
+| Editing | Changes only the fields on the form. A contact's project, site and linked employee are not shown there and are left as they are |
+
+### On the reports
+
+**Reports → Work calls** (`/windows-agent/reports/work-calls`) lists each employee's calls for a period:
+dialled, confirmed, not connected, not confirmed, and the time of the confirmed ones, with the time
+split by who was called. Durations are the employee's word, not a measurement, and the page says so.
+One report reads at most 5,000 calls; past that the oldest are left out and the page says that too.
 
 Reading somebody else's calls needs the same permission as reading their desktop activity. A call
 log says who an employee has been talking to, which is no less revealing than what they have had
@@ -1198,9 +1263,33 @@ the service has no user session and therefore no policy to read.
 > that is a one-line change in `src/app/api/windows-agent/version/route.ts`, and it should be a
 > decision you make knowingly rather than one I make for you.
 
+**After publishing**, the build's rings, its notes and its minimum supported version can be changed on
+the same page, so a rollout is widened from Pilot to Early to Broad without publishing again. A
+version number can be published once: a changed installer needs a new number.
+
 A mandatory build — one below `minimumSupportedVersion` — is offered even to a device whose ring
 is `HELD` and even where `autoUpdateEnabled` is off, and the log says it overrode the policy.
 Switching auto-update off is a statement about routine releases, not about a security fix.
+
+---
+
+## 7g. Reports, corrections and alerts
+
+**Reports.** Attendance, application usage, departments, employees and work calls. Each takes a period
+and downloads as an Excel file with a second sheet saying what it covers, who made it and when. When a
+period holds more rows than one page reads, the page says that the oldest are missing; choose a
+shorter period to see them.
+
+**Correcting a day.** Somebody with *Attendance / Edit* can correct a day's first sign-in or last
+sign-out, with a note saying why. The recorded times are not overwritten: the correction is kept
+beside them, can be removed again, and both the change and the note go to the audit log.
+
+**Alerts.** Each desktop notification shows who it went to and how far it got with each person
+(delivered, displayed, clicked, acknowledged). The names need *Notifications / View Delivery* or
+*Send*. An alert can be cancelled: computers that have not shown it yet will not, and ones that
+already have are not changed.
+
+**Sending to a department** reaches the people whose account or HR record is in it.
 
 ---
 
@@ -1265,6 +1354,9 @@ uploads, and a few hundred span documents.
 | `windowsHeartbeats` | Heartbeat | One document per device, overwritten |
 | `windowsAuditLogs` | Admin actions | Permanent, append-only |
 
+The retention period is read from the **Company** policy only. Setting *Keep raw activity for* on a
+department, person or computer policy has no effect on what is deleted.
+
 Only the raw spans are ever purged. That is the deliberate split: "how many hours did the site
 office work last March" stays answerable indefinitely, while "which window was open at 14:32 on the
 11th" — the intrusive record with no lasting business purpose — does not.
@@ -1293,6 +1385,8 @@ office work last March" stays answerable indefinitely, while "which window was o
 | Notifications never appear on Win 10/11 | No Start Menu shortcut (hand-copied install), so toast activation cannot register. The agent falls back to its own popup; Agent status says which is in use. |
 | A report is empty and the console shows a Firestore link | A composite index is missing. Deploy `firestore.indexes.json`. |
 | A report is empty and the console says "permission denied" | The rules have not been adopted into the console ruleset. See §4.2. |
+| A manager with *View Department* sees only themselves | No department is attached to the manager's account. Add one in Settings, Access Management. |
+| People show as "No department" | The day was recorded before departments were read from Access Management, or neither the person nor the computer has one. |
 | Hours look too low | Check whether the day contains locked or idle time — the buckets always sum to the session. Idle inside an application is idle, not use. |
 | A logout time is marked "est." | The session ended without a sign-out; the time is the last heartbeat, not an observation. Usually a power cut. |
 | SEL LIVE opens in the browser, not in the agent window | The WebView2 runtime is missing or blocked. Expected on Windows 7 and 8.1; elsewhere, install it or re-run the setup. Agent status names the mode in use. |
@@ -1313,9 +1407,13 @@ Stated so nobody discovers them during a rollout.
 
 - **The access gate is not enforcement.** §7. Shell Launcher on Enterprise SKUs is the supported
   route and is not automated here.
-- **`View Department` is not enforced by the Firestore rules**, only by the queries. Rules cannot
-  look up a user's department during a list. See the note above `canReadWindowsActivity` in
-  `firestore.rules` for the workaround.
+- ~~`View Department` is not enforced by the Firestore rules~~ — **done** in `firestore.rules`
+  (`waActivityReader`): sessions and daily figures are checked by the department they were filed
+  under.
+- **A colleague's hour-by-hour timeline comes from the server for a department manager.** The raw
+  activity carries no department, so its Firestore rule looks at the colleague's own user record,
+  and accounts created today have none there. When the rule refuses, the page asks
+  `/api/windows-agent/activity/day`, which decides by the department the day itself was filed under.
 - ~~Browser domain tracking needs a managed browser extension~~ — **done**, without an extension:
   the address bar is read through the accessibility API. Host only. §3.
 - ~~Office document-level activity would need an add-in~~ — **done** from the window title, which
@@ -1335,9 +1433,17 @@ Stated so nobody discovers them during a rollout.
   that a call connected, so there is no version of this feature that measures it. A dial nobody
   confirms counts as nothing, which is the honest outcome but does mean the figure depends on
   people answering one question.
-- **There is no administrative screen for the work directory yet.** Contacts go in through
-  `POST /api/work-calls/contacts`; the employee-facing search reads them. Somebody holding
-  `Devices / Edit` still needs a form.
-- **Work calls are not yet on the administrative reports.** The records exist, carry a `workDate`,
-  and already feed the resolution engine, so an employee's own timeline counts them. The
-  department and attendance reports do not break them out.
+- ~~There is no administrative screen for the work directory~~ — **done**. §7e.
+- ~~Work calls are not on the administrative reports~~ — **done**, on a report of their own. The
+  attendance and department reports still show computer time only, and do not add calls to it.
+- **Retention has one setting for the whole company.** §10.
+- **Restart Agent and Trigger Update** can be granted in Access Management, but nothing uses them yet.
+
+### Still to be done by hand
+
+| What | Why |
+|---|---|
+| Deploy the indexes (§4.1) | Session and daily lists for one person, department or computer fail without them |
+| Publish the rules (§4.2) | Audit entries can otherwise be written in somebody else's name |
+| Schedule the two jobs (§4.4) | Without them sessions are never closed, alerts never expire and raw activity is never deleted |
+| Buy a code-signing certificate (§7f) | No update is offered to any PC without one |

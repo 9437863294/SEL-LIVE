@@ -65,6 +65,8 @@ export default function WorkCallsPage() {
   const [type, setType] = useState<WorkContactType | 'ALL'>('ALL');
   const [contacts, setContacts] = useState<WorkContact[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Apart from `error`: a search that works again must not wipe what went wrong with a call. */
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [pending, setPending] = useState<WorkContact | null>(null);
@@ -124,9 +126,9 @@ export default function WorkCallsPage() {
         if (cancelled) return;
         if (!response.ok) throw new Error(body.error || 'Could not load the directory.');
         setContacts(body.contacts || []);
-        setError(null);
+        setDirectoryError(null);
       } catch (loadError) {
-        if (!cancelled) setError(loadError instanceof Error ? loadError.message : String(loadError));
+        if (!cancelled) setDirectoryError(loadError instanceof Error ? loadError.message : String(loadError));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -245,7 +247,7 @@ export default function WorkCallsPage() {
   /* ── Render ────────────────────────────────────────────────────────────────────────── */
 
   return (
-    <WorkCallsFrame error={error}>
+    <WorkCallsFrame error={error ?? directoryError}>
       {active ? (
         <ActiveCallCard
           call={active}
@@ -263,6 +265,7 @@ export default function WorkCallsPage() {
         onTypeChange={setType}
         contacts={contacts}
         loading={loading}
+        failed={directoryError !== null}
         onCall={setPending}
       />
 
@@ -274,7 +277,11 @@ export default function WorkCallsPage() {
         busy={busy}
         onPurposeChange={setPurpose}
         onDial={() => pending && dial(pending, purpose)}
-        onClose={() => setPending(null)}
+        onClose={() => {
+          setPending(null);
+          // Or the next person rung would carry what was typed for this one.
+          setPurpose('');
+        }}
       />
     </WorkCallsFrame>
   );

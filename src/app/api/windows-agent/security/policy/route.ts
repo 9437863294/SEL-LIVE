@@ -26,6 +26,11 @@ export async function POST(request: Request) {
     const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
     if (!deviceId) throw new AccessDeniedError('A device is required.', 400);
     if (!reason) throw new AccessDeniedError('A reason is required for the audit log.', 400);
+    // Resolved over the strict defaults below, so a request with no controls in it would otherwise
+    // put every one of them back on.
+    if (!body.policy || typeof body.policy !== 'object' || Array.isArray(body.policy)) {
+      throw new AccessDeniedError('The controls to save are missing.', 400);
+    }
 
     const firestore = getFirebaseAdminFirestore();
     const reference = firestore.collection(WINDOWS_AGENT_COLLECTIONS.devices).doc(deviceId);

@@ -1,5 +1,5 @@
 import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
-import { agentErrorResponse, authenticateDevice } from '@/lib/windows-agent-server';
+import { AgentRequestError, agentErrorResponse, authenticateDevice } from '@/lib/windows-agent-server';
 
 export const runtime = 'nodejs';
 
@@ -17,6 +17,9 @@ export const runtime = 'nodejs';
  * It requires a valid device credential, so an unenrolled machine learns nothing at all. On an
  * enrolled machine — a company PC, where the internal directory is not a secret — it confirms that
  * a given employee ID belongs to someone and returns their work email.
+ *
+ * A PC still waiting for approval is not one an administrator has vouched for, so it learns nothing
+ * either; it is told that it is waiting, which is what the person in front of it needs to know.
  *
  * Two deliberate limits keep that from becoming an enumeration tool:
  *
@@ -36,7 +39,10 @@ const MAX_IDENTIFIER_LENGTH = 40;
 
 export async function POST(request: Request) {
   try {
-    await authenticateDevice(request);
+    const { device } = await authenticateDevice(request);
+    if (device.status === 'PENDING') {
+      throw new AgentRequestError('This computer is waiting for administrator approval.', 403, 'DEVICE_NOT_APPROVED');
+    }
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const identifier = String(body?.identifier || '').trim();

@@ -5,9 +5,11 @@ import {
   Activity,
   BarChart3,
   BellRing,
+  BookUser,
   CalendarClock,
   Gauge,
   HardDrive,
+  History,
   KeyRound,
   MonitorSmartphone,
   Package,
@@ -29,6 +31,7 @@ import {
 import { WINDOWS_AGENT_ROUTES } from '@/lib/windows-agent';
 import {
   WINDOWS_AGENT_RESOURCES,
+  canManageDevices,
   canManagePolicies,
   canManageVersions,
   canOpenWindowsAgent,
@@ -43,6 +46,7 @@ import {
 } from '@/lib/windows-agent-permissions';
 import { hasPermission } from '@/lib/access-control';
 import { WindowsAgentProvider, useWindowsAgent } from './hooks';
+import { LoadFailed } from './ui';
 
 /**
  * The module's chrome (§33's menu), on the shared module shell like every other module.
@@ -66,6 +70,7 @@ type Gate =
   | 'dashboard'
   | 'live'
   | 'devices'
+  | 'devicesEdit'
   | 'sessions'
   | 'attendance'
   | 'applications'
@@ -104,13 +109,14 @@ const SECTIONS: Section[] = [
   { id: 'users', href: WINDOWS_AGENT_ROUTES.users, label: 'Employee activity', icon: Users, group: 'monitor', gate: 'sessions', tone: 'indigo' },
   { id: 'devices', href: WINDOWS_AGENT_ROUTES.devices, label: 'Devices', icon: HardDrive, group: 'monitor', gate: 'devices', tone: 'teal' },
   { id: 'access', href: WINDOWS_AGENT_ROUTES.access, label: 'Computer access', icon: KeyRound, group: 'monitor', gate: 'devices', tone: 'amber' },
-  { id: 'sessions', href: WINDOWS_AGENT_ROUTES.sessions, label: 'Sessions', icon: CalendarClock, group: 'monitor', gate: 'sessions', tone: 'sky' },
+  { id: 'sessions', href: WINDOWS_AGENT_ROUTES.sessions, label: 'Sessions', icon: History, group: 'monitor', gate: 'sessions', tone: 'sky' },
 
   { id: 'attendance', href: WINDOWS_AGENT_ROUTES.attendance, label: 'Attendance', icon: CalendarClock, group: 'reports', gate: 'attendance', tone: 'orange' },
   { id: 'applications', href: WINDOWS_AGENT_ROUTES.applications, label: 'Applications', icon: MonitorSmartphone, group: 'reports', gate: 'applications', tone: 'fuchsia' },
-  { id: 'reports', href: WINDOWS_AGENT_ROUTES.reports, label: 'Reports', icon: BarChart3, group: 'reports', gate: 'reports', match: 'exact', tone: 'rose' },
+  { id: 'reports', href: WINDOWS_AGENT_ROUTES.reports, label: 'Reports', icon: BarChart3, group: 'reports', gate: 'reports', tone: 'rose' },
 
   { id: 'notifications', href: WINDOWS_AGENT_ROUTES.notifications, label: 'Notifications', icon: BellRing, group: 'config', gate: 'notifications', tone: 'yellow' },
+  { id: 'work-directory', href: WINDOWS_AGENT_ROUTES.workDirectory, label: 'Work directory', icon: BookUser, group: 'config', gate: 'devicesEdit', tone: 'green' },
   { id: 'policies', href: WINDOWS_AGENT_ROUTES.policies, label: 'Policies', icon: SlidersHorizontal, group: 'config', gate: 'policies', tone: 'slate' },
   { id: 'versions', href: WINDOWS_AGENT_ROUTES.versions, label: 'Agent versions', icon: Package, group: 'config', gate: 'versions', tone: 'lime' },
   { id: 'audit', href: WINDOWS_AGENT_ROUTES.audit, label: 'Audit log', icon: ScrollText, group: 'config', gate: 'audit', tone: 'stone' },
@@ -150,7 +156,7 @@ export default function WindowsAgentLayoutShell({ children }: { children: React.
 }
 
 function ShellBody({ children }: { children: React.ReactNode }) {
-  const { viewer, loading } = useWindowsAgent();
+  const { viewer, loading, loadError, refresh } = useWindowsAgent();
 
   const visible = useMemo(
     () => (loading ? [] : SECTIONS.filter((section) => isVisible(section.gate, viewer))),
@@ -201,6 +207,7 @@ function ShellBody({ children }: { children: React.ReactNode }) {
           'You do not have access to this module. It needs at least one Windows Agent permission — ask an administrator to grant one in Settings, Access Management.',
       }}
     >
+      {loadError ? <LoadFailed error={loadError} onRetry={refresh} what="The list of people or the module’s settings" className="mb-4" /> : null}
       {children}
     </ModuleShell>
   );
@@ -218,6 +225,8 @@ function isVisible(gate: Gate, viewer: Parameters<typeof canOpenWindowsAgent>[0]
       return canViewLiveBoard(viewer);
     case 'devices':
       return canViewDevices(viewer);
+    case 'devicesEdit':
+      return canManageDevices(viewer);
     case 'sessions':
       // The register of other people's sessions, so it follows the activity scope rather than a
       // page permission: somebody who may only see themselves has "My activity" instead.

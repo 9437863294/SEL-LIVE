@@ -1,5 +1,6 @@
 import { EmployeeActivityDirectory } from '@/components/windows-agent/activity';
 
-export default function Page() {
-  return <EmployeeActivityDirectory />;
+export default async function Page({ searchParams }: { searchParams: Promise<{ date?: string | string[] }> }) {
+  const { date } = await searchParams;
+  return <EmployeeActivityDirectory initialDate={typeof date === 'string' ? date : undefined} />;
 }

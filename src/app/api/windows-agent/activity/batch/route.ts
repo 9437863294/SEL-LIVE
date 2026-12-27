@@ -3,7 +3,6 @@ import {
   agentErrorResponse,
   authenticateDevice,
   ingestActivityBatch,
-  resolveEffectivePolicy,
   resolveAgentUser,
 } from '@/lib/windows-agent-server';
 
@@ -19,9 +18,9 @@ export const runtime = 'nodejs';
  * Two properties this route guarantees, both enforced in `ingestActivityBatch` rather than here:
  *
  *   • **A replayed batch changes nothing.** Span ids are client-generated and become the document
- *     ids, and the ingest reads which already exist before folding any counters. An agent whose
- *     network dropped after the write but before the response can — and does — send the same batch
- *     again, and the day's totals do not move.
+ *     ids, and the ingest reads which already exist before folding any counters, in the same
+ *     transaction. An agent whose network dropped after the write but before the response can — and
+ *     does — send the same batch again, and the day's totals do not move.
  *
  *   • **Nothing the agent asserts is taken at face value.** Durations, categories, idle
  *     classification and the work date are all recomputed server-side, and window titles and
@@ -40,15 +39,6 @@ export async function POST(request: Request) {
 
     const user = await resolveAgentUser(String(body.idToken || ''));
 
-    const departmentIds = [user.departmentId, authenticated.device.departmentId].filter(
-      (value): value is string => Boolean(value),
-    );
-    const policy = await resolveEffectivePolicy({
-      userId: user.userId,
-      deviceId: authenticated.device.id,
-      departmentIds,
-    });
-
     const spans = Array.isArray(body.spans) ? body.spans : [];
     if (spans.length > MAX_SPANS_PER_BATCH) {
       return Response.json(
@@ -59,10 +49,9 @@ export async function POST(request: Request) {
 
     const result = await ingestActivityBatch({
       sessionId,
-      deviceId: authenticated.device.id,
+      device: authenticated.device,
       userId: user.userId,
       rawSpans: spans,
-      policy,
     });
 
     return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });

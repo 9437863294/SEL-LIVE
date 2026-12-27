@@ -13,8 +13,8 @@ import { useWindowsAgent } from './hooks';
  * self-view would be the kind of transparency that is really a public-relations exercise, and
  * the first person to compare the two screens would notice.
  */
-export function MyActivityPage() {
+export function MyActivityPage({ initialDate }: { initialDate?: string }) {
   const { viewer, loading } = useWindowsAgent();
   if (loading) return <HrLoader label="Loading your activity" />;
-  return <EmployeeActivity userId={viewer.userId} selfView />;
+  return <EmployeeActivity userId={viewer.userId} selfView initialDate={initialDate} />;
 }

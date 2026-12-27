@@ -38,14 +38,18 @@ export async function GET(request: Request) {
     requireAccess(context, WINDOWS_AGENT_RESOURCES.devices, 'View');
 
     const firestore = getFirebaseAdminFirestore();
-    const [usersSnapshot, rolesSnapshot, grantsSnapshot, scopeSnapshot] = await Promise.all([
+    const [usersSnapshot, rolesSnapshot, grantsSnapshot, scopeSnapshot, departmentsSnapshot] = await Promise.all([
       firestore.collection('users').get(),
       firestore.collection('roles').get(),
       firestore.collection('accessGrants').get(),
       // Optional: an installation that has never opened Access Management has none, and a
       // missing collection must not fail the request.
       firestore.collection('accessScopeGrants').get().catch(() => null),
+      firestore.collection('departments').get().catch(() => null),
     ]);
+    const departmentNames = new Map(
+      departmentsSnapshot?.docs.map((doc) => [doc.id, String(doc.data().name || '')] as const) ?? [],
+    );
 
     const roles = rolesSnapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }) as RoleLike);
     const scopeGrants =
@@ -82,7 +86,17 @@ export async function GET(request: Request) {
       });
     }
 
-    const approvers = listAgentApprovers(users, accessByUserId);
+    const approvers = listAgentApprovers(
+      users.map((user) => ({
+        ...user,
+        // A user record holds no department; it is kept with the person's access.
+        departmentName:
+          user.departmentName
+          || (accessByUserId[user.id].departmentIds ?? []).map((id) => departmentNames.get(id)).filter(Boolean).join(', ')
+          || null,
+      })),
+      accessByUserId,
+    );
 
     // Which roles carry the permission, because "grant a role that has Devices / Edit" is not an
     // instruction anybody can act on without first knowing which role that is. On this

@@ -275,6 +275,20 @@ export interface WindowsDevice extends WindowsAgentAuditStamps {
   securityPolicyChangedAt?: IsoInstant | null;
   /** The current or most recent grant. Kept after expiry/revocation for the device history. */
   maintenanceAccess?: WindowsDeviceMaintenanceAccess | null;
+
+  /**
+   * Spans waiting on the PC and its clock error, as of the last heartbeat. Copied here from the
+   * heartbeat because the heartbeat itself is readable only with the Live Users permission, and the
+   * device register is where a backlog or a wrong clock has to be seen.
+   */
+  queuedSpanCount?: number;
+  clockSkewSeconds?: number;
+
+  /**
+   * The session a PC signed in on an earlier day is in today, and since when. Kept so that its
+   * beats need not look for it every time.
+   */
+  sessionDay?: { workDate: IsoDate; sessionId: string; since: IsoInstant } | null;
 }
 
 /**
@@ -374,7 +388,9 @@ export type SessionEndReason =
   | 'DEVICE_BLOCKED'
   | 'SESSION_SUPERSEDED'
   | 'HEARTBEAT_TIMEOUT'
-  | 'AGENT_STOPPED';
+  | 'AGENT_STOPPED'
+  /** Midnight came while the person was working: the day's session ends and the next day's begins. */
+  | 'DAY_ENDED';
 
 /** What the agent last reported the machine to be doing. Drives the live board's colour (§17). */
 export type PresenceState = 'ACTIVE' | 'IDLE' | 'EXTENDED_IDLE' | 'LOCKED' | 'OFFLINE';
@@ -438,6 +454,45 @@ export interface WindowsSession extends WindowsAgentAuditStamps {
   lateLogin: boolean;
   /** Minutes past the expected start. Zero when on time, so the column always sorts. */
   lateByMinutes: number;
+
+  /* ── Bookkeeping for the server; no screen reads these ── */
+
+  /** The end of the last span with somebody at the computer. */
+  lastActiveAt?: IsoInstant | null;
+  /** What has been counted since then, so a PC left on overnight can have it taken back. */
+  tail?: SessionTail | null;
+  /** An idle stretch still running at the end of the last batch. */
+  idleRun?: IdleRun | null;
+  /** When a sign-in elsewhere ended this one. Nothing after it belongs to this session. */
+  supersededAt?: IsoInstant | null;
+  /** The session of an earlier day this one carries on, on a PC nobody signed out of. */
+  continuesSessionId?: string | null;
+  /**
+   * When the person signed out for real, and how — on a session of an earlier day too, whose own end
+   * is a guess. What is still queued on the PC may be filed up to here, and nothing is opened after.
+   */
+  signedOutAt?: IsoInstant | null;
+  signedOutReason?: SessionEndReason | null;
+  /** The computer's department, whose policy counts beside the person's. */
+  deviceDepartmentId?: string | null;
+}
+
+/** Unattended seconds at the end of a session, by the bucket they were counted in. */
+export interface SessionTail {
+  /** The odd second of input a sampled idle stretch still shows. */
+  activeSeconds: number;
+  idleSeconds: number;
+  extendedIdleSeconds: number;
+  lockedSeconds: number;
+  offlineSeconds: number;
+  /** Foreground seconds per process key over the same stretch. */
+  applications: Record<string, number>;
+}
+
+/** Idleness that has not been broken yet, carried from one batch to the next. */
+export interface IdleRun {
+  seconds: number;
+  endedAt: IsoInstant;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -613,6 +668,22 @@ export interface WindowsAppCatalogEntry extends WindowsAgentAuditStamps {
  * ---------------------------------------------------------------------------------------------- */
 
 /**
+ * An administrator's correction of one day's sign-in and sign-out (§21).
+ *
+ * Beside the machine-recorded figures, never over them: a report shows the corrected time and says
+ * so, and the recorded one stays readable.
+ */
+export interface WindowsAttendanceCorrection {
+  /** Null leaves the recorded time as it is. */
+  firstLoginAt: IsoInstant | null;
+  lastLogoutAt: IsoInstant | null;
+  note: string;
+  correctedAt: IsoInstant;
+  correctedBy: string;
+  correctedByName: string;
+}
+
+/**
  * One user's whole day, precomputed.
  *
  * Every report in §18–§21 reads this and not the spans. The document id is `${userId}__${workDate}`
@@ -648,6 +719,7 @@ export interface WindowsDailyActivity {
   lateByMinutes: number;
   /** True when any of the day's sessions ended uncleanly — the report shows it rather than hides it. */
   hasUncleanSession: boolean;
+  correction?: WindowsAttendanceCorrection | null;
   updatedAt: IsoInstant;
 }
 
@@ -999,6 +1071,12 @@ export interface WindowsNotification extends WindowsAgentAuditStamps {
   createdAtIso: IsoInstant;
   /** Rolling counts, updated by receipts, so the §39 report is a read of one document. */
   deliveryCounts: NotificationDeliveryCounts;
+  /** Set when somebody stopped it reaching the computers that had not shown it yet. */
+  cancelledAt?: IsoInstant | null;
+  cancelledBy?: string | null;
+  cancelledByName?: string | null;
+  /** When the expiry job has to close its receipts; null once it has. */
+  sweepAt?: IsoInstant | null;
 }
 
 export interface AgentNotificationAction {
@@ -1113,6 +1191,11 @@ export type WindowsAuditAction =
   | 'DEVICE_UNBLOCKED'
   | 'DEVICE_RETIRED'
   | 'DEVICE_RENAMED'
+  | 'DEVICE_UPDATED'
+  | 'DEVICE_DISABLED'
+  | 'DEVICE_MAINTENANCE'
+  | 'DEVICE_RESTORED'
+  | 'DEVICE_RING_CHANGED'
   | 'DEVICE_SECRET_ROTATED'
   | 'ASSIGNMENT_ADDED'
   | 'ASSIGNMENT_REVOKED'
@@ -1134,6 +1217,13 @@ export type WindowsAuditAction =
   | 'DEVICE_SECURITY_POLICY_UPDATED'
   | 'ENROLLMENT_CODE_CREATED'
   | 'ENROLLMENT_CODE_DISABLED'
+  | 'ENROLLMENT_CODE_ENABLED'
+  | 'AGENT_VERSION_UPDATED'
+  | 'NOTIFICATION_CANCELLED'
+  | 'SETTINGS_UPDATED'
+  | 'ATTENDANCE_CORRECTED'
+  | 'CONTACT_SAVED'
+  | 'CONTACT_REMOVED'
   | 'SESSION_EDITED'
   | 'RETENTION_PURGE'
   /**

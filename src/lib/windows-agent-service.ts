@@ -16,7 +16,6 @@ import {
   setDoc,
   updateDoc,
   where,
-  writeBatch,
   type QueryConstraint,
 } from 'firebase/firestore';
 
@@ -38,6 +37,7 @@ import type {
   WindowsAgentPolicy,
   WindowsAgentVersion,
   WindowsAppCatalogEntry,
+  WindowsAttendanceCorrection,
   WindowsAuditLog,
   WindowsDailyActivity,
   WindowsDevice,
@@ -50,6 +50,8 @@ import type {
   WindowsSession,
   WindowsUserDeviceAccess,
 } from './windows-agent-model';
+
+import type { WorkContact, WorkContactType } from './work-calls-model';
 
 /**
  * The browser's read path for the Windows Agent module.
@@ -81,6 +83,24 @@ const docIn = (name: string, id: string) => doc(db, name, id);
 
 /** Firestore's `in` and `array-contains-any` cap. */
 const IN_CLAUSE_LIMIT = 30;
+
+/* ------------------------------------------------------------------------------------------------
+ * Calls to the module's own routes
+ * ---------------------------------------------------------------------------------------------- */
+
+/** An authenticated call; a refusal arrives as an Error carrying the server's own sentence. */
+async function callApi<T>(path: string, body?: unknown): Promise<T> {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('Your sign-in has expired. Reload the page and try again.');
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const answer = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!response.ok || answer === null) throw new Error(answer?.error || `The server returned ${response.status}.`);
+  return answer;
+}
 
 /* ------------------------------------------------------------------------------------------------
  * Scope → query constraints
@@ -149,10 +169,13 @@ function mergeRows<T extends { id: string; workDate: string }>(groups: T[][]): T
  * Devices (§34)
  * ---------------------------------------------------------------------------------------------- */
 
-export function listenToDevices(onChange: (devices: WindowsDevice[]) => void): () => void {
-  return onSnapshot(query(col(WINDOWS_AGENT_COLLECTIONS.devices), orderBy('deviceName')), (snapshot) => {
-    onChange(readAll<WindowsDevice>(snapshot));
-  });
+/** `onError` is not optional: a refused subscription otherwise looks like an empty office. */
+export function listenToDevices(onChange: (devices: WindowsDevice[]) => void, onError: (error: Error) => void): () => void {
+  return onSnapshot(
+    query(col(WINDOWS_AGENT_COLLECTIONS.devices), orderBy('deviceName')),
+    (snapshot) => onChange(readAll<WindowsDevice>(snapshot)),
+    onError,
+  );
 }
 
 export async function fetchDevices(): Promise<WindowsDevice[]> {
@@ -228,6 +251,40 @@ export async function renameDevice(actor: Actor, device: WindowsDevice, deviceNa
   await recordAdminAction(actor, 'DEVICE_RENAMED', { type: 'device', id: device.id, label: next },
     { oldValue: device.deviceName, newValue: next });
 }
+
+/**
+ * What an administrator does to one PC or to several: their details, and whether they are in service.
+ *
+ * Through the API, not Firestore: the rules let a browser approve and block and nothing else, so a
+ * department, a location or a retirement can only be written by the server.
+ */
+export type DeviceManageAction = 'UPDATE' | 'APPROVE' | 'RETIRE' | 'DISABLE' | 'MAINTENANCE' | 'RESTORE';
+export interface DeviceChanges {
+  deviceName?: string;
+  departmentId?: string | null;
+  assignedLocation?: string | null;
+}
+export const manageDevices = (input: {
+  deviceIds: string[];
+  action: DeviceManageAction;
+  changes?: DeviceChanges;
+  reason?: string | null;
+}): Promise<{ updated: string[]; skipped: { id: string; reason: string }[] }> => callApi('/api/windows-agent/device/manage', input);
+
+/** One sign-in on one PC, without the person's activity: that is on their own page. */
+export interface DeviceSessionRow {
+  id: string;
+  userId: string;
+  userName: string;
+  workDate: IsoDate;
+  loginAt: string;
+  logoutAt: string | null;
+  logoutEstimated: boolean;
+  status: WindowsSession['status'];
+}
+/** The PC's recent sign-ins and what administrators did to it. Null where the viewer may not see one. */
+export const fetchDeviceActivity = (deviceId: string): Promise<{ sessions: DeviceSessionRow[] | null; history: WindowsAuditLog[] | null }> =>
+  callApi(`/api/windows-agent/device/activity?deviceId=${encodeURIComponent(deviceId)}`);
 
 /**
  * Change a device's status.
@@ -364,7 +421,7 @@ export async function setDeviceUpdateRing(
     updateRing,
     updatedAt: serverTimestamp(),
   });
-  await recordAdminAction(actor, 'AGENT_UPDATE_TRIGGERED', { type: 'device', id: device.id, label: device.deviceName },
+  await recordAdminAction(actor, 'DEVICE_RING_CHANGED', { type: 'device', id: device.id, label: device.deviceName },
     { oldValue: device.updateRing, newValue: updateRing });
 }
 
@@ -443,16 +500,19 @@ export async function setUserDeviceAccess(
  * Heartbeats — the live board (§17)
  * ---------------------------------------------------------------------------------------------- */
 
-export function listenToHeartbeats(onChange: (beats: WindowsHeartbeat[]) => void): () => void {
-  return onSnapshot(col(WINDOWS_AGENT_COLLECTIONS.heartbeats), (snapshot) => {
-    onChange(readAll<WindowsHeartbeat>(snapshot));
-  });
+export function listenToHeartbeats(onChange: (beats: WindowsHeartbeat[]) => void, onError: (error: Error) => void): () => void {
+  return onSnapshot(
+    col(WINDOWS_AGENT_COLLECTIONS.heartbeats),
+    (snapshot) => onChange(readAll<WindowsHeartbeat>(snapshot)),
+    onError,
+  );
 }
 
-export function listenToOpenSessions(onChange: (sessions: WindowsSession[]) => void): () => void {
+export function listenToOpenSessions(onChange: (sessions: WindowsSession[]) => void, onError: (error: Error) => void): () => void {
   return onSnapshot(
     query(col(WINDOWS_AGENT_COLLECTIONS.sessions), where('status', '==', 'OPEN')),
     (snapshot) => onChange(readAll<WindowsSession>(snapshot)),
+    onError,
   );
 }
 
@@ -555,23 +615,32 @@ export async function fetchDailyActivity(options: {
   return [];
 }
 
-/** One session's spans, for the §10 timeline. */
-export async function fetchSessionActivity(sessionId: string, max = 2000): Promise<WindowsActivityEvent[]> {
-  const snapshot = await getDocs(
-    query(col(WINDOWS_AGENT_COLLECTIONS.activityEvents), where('sessionId', '==', sessionId),
-      orderBy('startedAt'), fsLimit(max)),
-  );
-  return readAll<WindowsActivityEvent>(snapshot);
-}
+/** Correct a day's sign-in or sign-out (§21). The recorded times are kept; `clear` removes the correction. */
+export const correctAttendance = (input: {
+  userId: string;
+  workDate: IsoDate;
+  firstLoginAt: string | null;
+  lastLogoutAt: string | null;
+  note: string;
+  clear?: boolean;
+}): Promise<{ correction: WindowsAttendanceCorrection | null }> => callApi('/api/windows-agent/attendance/correct', input);
 
 /** One person's spans for one day, across however many sessions that took. */
 export async function fetchDayActivity(userId: string, workDate: IsoDate, max = 3000): Promise<WindowsActivityEvent[]> {
-  const snapshot = await getDocs(
-    query(col(WINDOWS_AGENT_COLLECTIONS.activityEvents),
-      where('userId', '==', userId), where('workDate', '==', workDate),
-      orderBy('startedAt'), fsLimit(max)),
-  );
-  return readAll<WindowsActivityEvent>(snapshot);
+  try {
+    const snapshot = await getDocs(
+      query(col(WINDOWS_AGENT_COLLECTIONS.activityEvents),
+        where('userId', '==', userId), where('workDate', '==', workDate),
+        orderBy('startedAt'), fsLimit(max)),
+    );
+    return readAll<WindowsActivityEvent>(snapshot);
+  } catch (error) {
+    // The rules place a person by their user record, which holds no department for most accounts, so
+    // a department manager is refused here. The server decides by the day’s own department instead.
+    if ((error as { code?: string }).code !== 'permission-denied') throw error;
+    const day = new URLSearchParams({ userId, workDate });
+    return (await callApi<{ events: WindowsActivityEvent[] }>(`/api/windows-agent/activity/day?${day}`)).events;
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -657,10 +726,19 @@ export async function savePolicy(
     updatedByName: actor.userName,
   };
 
+  // One policy a scope. Of two for the same department, which one wins is decided by their random
+  // ids, so a policy saved today could silently change nothing.
+  const stored = await fetchPolicies();
+  const twin = stored.find(
+    (entry) => entry.id !== policy.id && entry.scopeKind === policy.scopeKind && (entry.scopeId ?? null) === (policy.scopeId ?? null),
+  );
+  if (twin) throw new Error(`${twin.scopeLabel} already has a policy. Open that one and change it instead.`);
+
   if (policy.id) {
     await updateDoc(docIn(WINDOWS_AGENT_COLLECTIONS.policies, policy.id), payload);
     await recordAdminAction(actor, 'POLICY_UPDATED',
-      { type: 'policy', id: policy.id, label: policy.scopeLabel }, { newValue: settings });
+      { type: 'policy', id: policy.id, label: policy.scopeLabel },
+      { oldValue: stored.find((entry) => entry.id === policy.id)?.settings ?? null, newValue: settings });
     return policy.id;
   }
 
@@ -742,7 +820,7 @@ export async function setEnrollmentCodeEnabled(
     enabled,
     updatedAt: serverTimestamp(),
   });
-  await recordAdminAction(actor, 'ENROLLMENT_CODE_DISABLED',
+  await recordAdminAction(actor, enabled ? 'ENROLLMENT_CODE_ENABLED' : 'ENROLLMENT_CODE_DISABLED',
     { type: 'enrollmentCode', id: code.id, label: code.label },
     { oldValue: code.enabled, newValue: enabled });
 }
@@ -758,13 +836,13 @@ export async function fetchNotifications(max = 100): Promise<WindowsNotification
   return readAll<WindowsNotification>(snapshot);
 }
 
-export async function fetchNotificationReceipts(notificationId: string): Promise<WindowsNotificationReceipt[]> {
-  const snapshot = await getDocs(
-    query(col(WINDOWS_AGENT_COLLECTIONS.notificationReceipts),
-      where('notificationId', '==', notificationId), fsLimit(500)),
-  );
-  return readAll<WindowsNotificationReceipt>(snapshot);
-}
+/** Who got one alert, and how far it went with each. Receipts are the server's; no browser may list them. */
+export const fetchNotificationReceipts = (notificationId: string): Promise<{ receipts: WindowsNotificationReceipt[] }> =>
+  callApi(`/api/windows-agent/notifications/receipts?id=${encodeURIComponent(notificationId)}`);
+
+/** Stop an alert reaching the computers that have not shown it yet. */
+export const cancelNotification = (notificationId: string): Promise<{ cancelled: number }> =>
+  callApi('/api/windows-agent/notifications/cancel', { notificationId });
 
 /* ------------------------------------------------------------------------------------------------
  * Versions (§43)
@@ -793,6 +871,13 @@ export async function publishAgentVersion(
   if (!input.signatureSubject.trim()) {
     throw new Error('A signature subject is required — the agent refuses an installer signed by anybody else.');
   }
+  if (!/^\d+\.\d+\.\d+$/.test(input.version)) throw new Error('A version is three numbers, such as 1.4.2.');
+  if (!input.rings.length) throw new Error('Choose at least one ring, or no computer will ever be offered this build.');
+  // The version is the document's id: publishing it twice would replace the hash under PCs already
+  // installing it, and would bring back a build that was withdrawn.
+  if ((await getDoc(docIn(WINDOWS_AGENT_COLLECTIONS.versions, input.version))).exists()) {
+    throw new Error(`Version ${input.version} is already published. Raise the number for a new build.`);
+  }
 
   await setDoc(docIn(WINDOWS_AGENT_COLLECTIONS.versions, input.version), {
     ...input,
@@ -806,6 +891,24 @@ export async function publishAgentVersion(
   await recordAdminAction(actor, 'AGENT_VERSION_PUBLISHED',
     { type: 'version', id: input.version, label: input.version },
     { newValue: { rings: input.rings, channel: input.channel } });
+}
+
+/** Widen (or narrow) a rollout, or make a build compulsory for anything older. */
+export async function updateAgentVersion(
+  actor: Actor,
+  version: WindowsAgentVersion,
+  changes: Pick<WindowsAgentVersion, 'rings' | 'releaseNotes' | 'minimumSupportedVersion'>,
+): Promise<void> {
+  if (!changes.rings.length) throw new Error('Choose at least one ring, or withdraw the build instead.');
+  if (changes.minimumSupportedVersion && !/^\d+\.\d+\.\d+$/.test(changes.minimumSupportedVersion)) throw new Error('A version is three numbers, such as 1.4.2.');
+  await updateDoc(docIn(WINDOWS_AGENT_COLLECTIONS.versions, version.id), {
+    ...changes,
+    updatedAt: serverTimestamp(),
+    updatedBy: actor.userId,
+    updatedByName: actor.userName,
+  });
+  await recordAdminAction(actor, 'AGENT_VERSION_UPDATED', { type: 'version', id: version.id, label: version.version },
+    { oldValue: { rings: version.rings ?? [], minimumSupportedVersion: version.minimumSupportedVersion ?? null }, newValue: { rings: changes.rings, minimumSupportedVersion: changes.minimumSupportedVersion } });
 }
 
 export async function withdrawAgentVersion(actor: Actor, version: WindowsAgentVersion): Promise<void> {
@@ -822,9 +925,10 @@ export async function withdrawAgentVersion(actor: Actor, version: WindowsAgentVe
  * Audit (§50)
  * ---------------------------------------------------------------------------------------------- */
 
-export async function fetchAuditLogs(max = 300): Promise<WindowsAuditLog[]> {
+/** Newest first; `before` is the `at` of the last row already shown, for the page after it. */
+export async function fetchAuditLogs(max = 300, before?: string): Promise<WindowsAuditLog[]> {
   const snapshot = await getDocs(
-    query(col(WINDOWS_AGENT_COLLECTIONS.auditLogs), orderBy('at', 'desc'), fsLimit(max)),
+    query(col(WINDOWS_AGENT_COLLECTIONS.auditLogs), ...(before ? [where('at', '<', before)] : []), orderBy('at', 'desc'), fsLimit(max)),
   );
   return readAll<WindowsAuditLog>(snapshot);
 }
@@ -845,11 +949,10 @@ export const DEFAULT_UI_SETTINGS: WindowsAgentUiSettings = {
   minimumFullDaySeconds: 8 * 60 * 60,
 };
 
+/** Throws when it cannot be read: defaults shown in its place could be saved over the real statement. */
 export async function fetchSettings(): Promise<WindowsAgentUiSettings> {
-  const snapshot = await getDoc(
-    docIn(WINDOWS_AGENT_COLLECTIONS.settings, WINDOWS_AGENT_SETTINGS_DOC_ID),
-  ).catch(() => null);
-  if (!snapshot?.exists()) return { ...DEFAULT_UI_SETTINGS };
+  const snapshot = await getDoc(docIn(WINDOWS_AGENT_COLLECTIONS.settings, WINDOWS_AGENT_SETTINGS_DOC_ID));
+  if (!snapshot.exists()) return { ...DEFAULT_UI_SETTINGS };
   const data = snapshot.data();
   return {
     employeeSelfViewEnabled: data.employeeSelfViewEnabled !== false,
@@ -858,7 +961,7 @@ export async function fetchSettings(): Promise<WindowsAgentUiSettings> {
   };
 }
 
-export async function saveSettings(actor: Actor, settings: WindowsAgentUiSettings): Promise<void> {
+export async function saveSettings(actor: Actor, settings: WindowsAgentUiSettings, before?: WindowsAgentUiSettings): Promise<void> {
   await setDoc(
     docIn(WINDOWS_AGENT_COLLECTIONS.settings, WINDOWS_AGENT_SETTINGS_DOC_ID),
     {
@@ -869,7 +972,33 @@ export async function saveSettings(actor: Actor, settings: WindowsAgentUiSetting
     },
     { merge: true },
   );
+  await recordAdminAction(actor, 'SETTINGS_UPDATED', { type: 'settings', id: WINDOWS_AGENT_SETTINGS_DOC_ID, label: 'What is recorded' },
+    { oldValue: before ?? null, newValue: settings });
 }
+
+/* ------------------------------------------------------------------------------------------------
+ * Work directory and work calls (§7e)
+ * ---------------------------------------------------------------------------------------------- */
+
+export const fetchWorkContacts = (): Promise<{ contacts: WorkContact[] }> => callApi('/api/work-calls/contacts?all=1');
+export const saveWorkContact = (contact: Partial<WorkContact> & { contactId?: string }): Promise<{ contact: WorkContact }> =>
+  callApi('/api/work-calls/contacts', contact);
+/** Off the list people dial from; the calls already made to it keep its name. */
+export const removeWorkContact = (contactId: string): Promise<{ contact: WorkContact }> =>
+  callApi('/api/work-calls/contacts', { contactId, remove: true });
+
+export interface WorkCallsReportRow {
+  userId: string;
+  userName: string;
+  departmentName: string | null;
+  calls: number;
+  completed: number;
+  notConfirmed: number;
+  totalSeconds: number;
+  byType: { contactType: WorkContactType; calls: number; seconds: number }[];
+}
+export const fetchWorkCallsReport = (from: IsoDate, to: IsoDate): Promise<{ rows: WorkCallsReportRow[]; truncated: boolean }> =>
+  callApi(`/api/work-calls/report?from=${from}&to=${to}`);
 
 /* ------------------------------------------------------------------------------------------------
  * Master data the screens join against
@@ -951,7 +1080,15 @@ export async function fetchDirectory(): Promise<DirectoryEntry[]> {
    * unchanged rather than throwing — a directory with no job titles is usable, and one that
    * fails to load is not.
    */
-  return withDesignations(entries).catch(() => entries);
+  const people = await withDesignations(entries).catch(() => entries);
+  const idByName = new Map([...departmentNames].map(([id, name]) => [name.trim().toLowerCase(), id]));
+  // Accounts are created without a department of their own — it is kept with their access grant,
+  // which this screen cannot read. HR's department, matched by name, is what places them.
+  return people.map((person) => {
+    if (person.departmentId || !person.department) return person;
+    const departmentId = idByName.get(person.department.trim().toLowerCase()) ?? null;
+    return { ...person, departmentId, departmentName: departmentId ? departmentNames.get(departmentId) ?? null : person.department };
+  });
 }
 
 export async function fetchDepartments(): Promise<{ id: string; name: string }[]> {
@@ -976,4 +1113,3 @@ export function toDate(value: unknown): Date | null {
   return null;
 }
 
-export { writeBatch };

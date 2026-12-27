@@ -13,10 +13,13 @@ import {
 
 import { useAuth } from '@/components/auth/AuthProvider';
 import { useToast } from '@/hooks/use-toast';
+import { compareVersions, evaluateAgentHealth, resolveAgentPolicy, type AgentHealthFlag, type WindowsDevice } from '@/lib/windows-agent';
 import {
   DEFAULT_UI_SETTINGS,
+  fetchAgentVersions,
   fetchDepartments,
   fetchDirectory,
+  fetchPolicies,
   fetchSettings,
   type Actor,
   type DirectoryEntry,
@@ -45,6 +48,16 @@ import {
  * implementation of the rule and two callers.
  */
 
+/** A failure in words the person reading it can use. */
+export function explainFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'permission-denied' || /permission/i.test(message)) return 'The database refused this. Your access may not cover it, or its security rules have not been published yet.';
+  if (code === 'failed-precondition' || /index/i.test(message)) return 'The database needs an index for this list that has not been created yet. Ask an administrator to deploy the indexes.';
+  if (code === 'unavailable' || /offline|network|unavailable|Failed to fetch/i.test(message)) return 'The server could not be reached. Check the connection and try again.';
+  return message;
+}
+
 interface WindowsAgentContextValue {
   viewer: WindowsAgentViewer;
   scope: ActivityScope;
@@ -54,6 +67,8 @@ interface WindowsAgentContextValue {
   departments: { id: string; name: string }[];
   settings: WindowsAgentUiSettings;
   loading: boolean;
+  /** The people or the settings could not be read, so names, counts or a full day may be wrong. */
+  loadError: Error | null;
   canOpenModule: boolean;
   refresh: () => void;
   /** Report a failure to the user once, rather than every render. */
@@ -69,6 +84,7 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
   const [settings, setSettings] = useState<WindowsAgentUiSettings>(DEFAULT_UI_SETTINGS);
+  const [loadError, setLoadError] = useState<Error | null>(null);
   /** The request the master data above answers. */
   const [loadedRequest, setLoadedRequest] = useState<object | null>(null);
   const [refreshCount, setRefreshCount] = useState(0);
@@ -88,10 +104,9 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
       console.error('[windows-agent] ' + context, error);
       toast({
         variant: 'destructive',
-        title: context,
-        description: message.includes('permission')
-          ? 'Firestore refused the read. The Windows Agent rules may not be deployed yet — see docs/windows-agent.md.'
-          : message,
+        // "Loading sessions" is what was being tried; this is what became of it.
+        title: context.replace(/^Loading /, 'Could not load '),
+        description: explainFailure(error),
       });
     },
     [toast],
@@ -102,32 +117,37 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
     () => (authLoading || !user ? null : { user, refreshCount }),
     [authLoading, user, refreshCount],
   );
-  const loading = !request || loadedRequest !== request;
+  // Only until the first answer: a refresh keeps the page on screen instead of replacing it.
+  const loading = !request || loadedRequest === null;
 
   useEffect(() => {
     if (!request) return;
     let cancelled = false;
     const load = async () => {
-      // Each read answers its own failure, so this never rejects.
+      // Each read answers its own failure, so this never rejects. What failed keeps its last answer.
+      let failure: Error | null = null;
+      const failed = (error: unknown) => {
+        failure ??= error instanceof Error ? error : new Error(String(error));
+        console.error('[windows-agent] Shared data could not be loaded', error);
+        return null;
+      };
       const [people, depts, config] = await Promise.all([
-        fetchDirectory().catch((error) => {
-          reportError('Could not load the user directory', error);
-          return [] as DirectoryEntry[];
-        }),
-        fetchDepartments().catch(() => []),
-        fetchSettings().catch(() => DEFAULT_UI_SETTINGS),
+        fetchDirectory().catch(failed),
+        fetchDepartments().catch(() => null),
+        fetchSettings().catch(failed),
       ]);
       if (cancelled) return;
-      setDirectory(people);
-      setDepartments(depts);
-      setSettings(config);
+      if (people) setDirectory(people);
+      if (depts) setDepartments(depts);
+      if (config) setSettings(config);
+      setLoadError(failure);
       setLoadedRequest(request);
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, [request, reportError]);
+  }, [request]);
 
   const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
 
@@ -163,11 +183,12 @@ export function WindowsAgentProvider({ children }: { children: ReactNode }) {
       departments,
       settings,
       loading,
+      loadError,
       canOpenModule: canOpenWindowsAgent(viewer),
       refresh,
       reportError,
     }),
-    [viewer, directory, departments, settings, loading, refresh, reportError],
+    [viewer, directory, departments, settings, loading, loadError, refresh, reportError],
   );
 
   return <WindowsAgentContext.Provider value={value}>{children}</WindowsAgentContext.Provider>;
@@ -200,9 +221,17 @@ export function useWindowsAgentQuery<T>(
   fetcher: () => Promise<T>,
   deps: unknown[],
   options: { enabled?: boolean; initial?: T } = {},
-): { data: T | undefined; loading: boolean; error: Error | null; refresh: () => void } {
+): {
+  /** The answer to the inputs as they are now — never the previous date's rows under a new date. */
+  data: T | undefined;
+  /** Nothing to show yet. False during a refresh, which keeps what is on screen. */
+  loading: boolean;
+  refreshing: boolean;
+  error: Error | null;
+  refresh: () => void;
+} {
   const { reportError } = useWindowsAgent();
-  const [data, setData] = useState<T | undefined>(options.initial);
+  const [answer, setAnswer] = useState<{ inputs: unknown[]; value: T } | null>(null);
   const [nonce, setNonce] = useState(0);
 
   const enabled = options.enabled !== false;
@@ -214,8 +243,12 @@ export function useWindowsAgentQuery<T>(
   if (!sameInputs(request.inputs, inputs)) setRequest({ inputs });
   const [settled, setSettled] = useState<{ request: object; error: Error | null } | null>(null);
   const isSettled = settled?.request === request;
-  const loading = enabled && !isSettled;
   const error = isSettled ? settled.error : null;
+  // The same question asked again (a refresh) keeps its last answer; a different question has none.
+  const answers = answer !== null && sameInputs([answer.inputs[0], ...answer.inputs.slice(2)], [inputs[0], ...inputs.slice(2)]);
+  const data = answers ? answer.value : options.initial;
+  const loading = enabled && !isSettled && !answers;
+  const refreshing = enabled && !isSettled && answers;
 
   // The fetcher is a new closure every render; depending on it directly would loop for ever.
   // Declared before the effect that reads it, so that one always finds the latest.
@@ -233,7 +266,7 @@ export function useWindowsAgentQuery<T>(
       .current()
       .then((result) => {
         if (cancelled) return;
-        setData(result);
+        setAnswer({ inputs: request.inputs, value: result });
         setSettled({ request, error: null });
       })
       .catch((caught: unknown) => {
@@ -248,7 +281,7 @@ export function useWindowsAgentQuery<T>(
     };
   }, [enabled, request, key, reportError]);
 
-  return { data, loading, error, refresh: useCallback(() => setNonce((value) => value + 1), []) };
+  return { data, loading, refreshing, error, refresh: useCallback(() => setNonce((value) => value + 1), []) };
 }
 
 /**
@@ -268,24 +301,25 @@ export function useTickingNow(intervalMs = 15_000): Date {
 
 /** An async action with a pending flag and error toasting, for the admin buttons. */
 export function useWindowsAgentAction(): {
-  run: (label: string, action: () => Promise<void>) => Promise<boolean>;
+  /** `label` is what was done ("Policy saved"); `detail` a line under it. Resolves to whether it worked. */
+  run: (label: string, action: () => Promise<unknown>, detail?: string) => Promise<boolean>;
   pending: boolean;
 } {
   const { toast } = useToast();
   const [pending, setPending] = useState(false);
 
   const run = useCallback(
-    async (label: string, action: () => Promise<void>) => {
+    async (label: string, action: () => Promise<unknown>, detail?: string) => {
       setPending(true);
       try {
         await action();
-        toast({ title: label, description: 'Done.' });
+        toast({ title: label, ...(detail ? { description: detail } : {}) });
         return true;
       } catch (error) {
         toast({
           variant: 'destructive',
-          title: label + ' failed',
-          description: error instanceof Error ? error.message : String(error),
+          title: 'That did not work',
+          description: explainFailure(error),
         });
         return false;
       } finally {
@@ -297,3 +331,64 @@ export function useWindowsAgentAction(): {
 
   return { run, pending };
 }
+
+/**
+ * What a device's health is judged against: its own heartbeat interval — a policy may set fifteen
+ * minutes, and against a fixed 90 seconds every PC under it would read as offline — and the newest
+ * build released to its ring.
+ *
+ * Security is left out of the flags and answered apart (`securityOf`). No build is code-signed yet,
+ * so every PC fails that baseline, and counting it here made "Agent problems" the size of the fleet.
+ */
+export function useFleetHealth(enabled: boolean): {
+  intervalFor: (subject: { deviceId: string | null; departmentId?: string | null; userId?: string | null }) => number;
+  latestFor: (device: Pick<WindowsDevice, 'updateRing'>) => string | null;
+  healthOf: (device: WindowsDevice, now: Date) => AgentHealthFlag[];
+  /** Set while health is judged by the built-in interval and no newer build can be known of. */
+  error: Error | null;
+  retry: () => void;
+} {
+  const context = useWindowsAgentQuery(
+    'Loading agent policies',
+    async () => {
+      const [policies, versions] = await Promise.all([fetchPolicies(), fetchAgentVersions()]);
+      return { policies, versions };
+    },
+    [],
+    { enabled },
+  );
+  const { error, refresh: retry } = context;
+  return useMemo(() => {
+    const policies = context.data?.policies ?? [];
+    const released = (context.data?.versions ?? []).filter((version) => version.channel === 'STABLE' && !version.withdrawnAt);
+    const intervalFor = (subject: { deviceId: string | null; departmentId?: string | null; userId?: string | null }) =>
+      resolveAgentPolicy(policies, { userId: subject.userId ?? null, deviceId: subject.deviceId, departmentIds: subject.departmentId ? [subject.departmentId] : [] }).settings.heartbeatIntervalSeconds;
+    const latestFor = (device: Pick<WindowsDevice, 'updateRing'>) =>
+      released.filter((version) => (version.rings ?? []).includes(device.updateRing)).reduce<string | null>((best, version) => (best === null || compareVersions(version.version, best) > 0 ? version.version : best), null);
+    return {
+      error,
+      retry,
+      intervalFor,
+      latestFor,
+      healthOf: (device, now) =>
+        // A PC waiting for approval or taken out of service is not expected to report.
+        device.status === 'PENDING' || device.status === 'RETIRED'
+          ? []
+          : evaluateAgentHealth({
+              status: device.status,
+              lastHeartbeatAt: device.lastHeartbeatAt ? new Date(device.lastHeartbeatAt) : null,
+              agentVersion: device.agentVersion,
+              latestVersion: latestFor(device),
+              queuedSpanCount: device.queuedSpanCount ?? 0,
+              clockSkewSeconds: device.clockSkewSeconds ?? 0,
+              heartbeatIntervalSeconds: intervalFor({ deviceId: device.id, departmentId: device.departmentId, userId: device.lastSeenUserId }),
+              securityCompliant: true,
+              now,
+            }),
+    };
+  }, [context.data, error, retry]);
+}
+
+export type SecurityStanding = 'ok' | 'failing' | 'unreported';
+export const securityOf = (device: Pick<WindowsDevice, 'securityPosture'>): SecurityStanding =>
+  !device.securityPosture ? 'unreported' : device.securityPosture.compliant ? 'ok' : 'failing';

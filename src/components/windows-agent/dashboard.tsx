@@ -1,345 +1,306 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { Activity, AlertTriangle, Clock, HardDrive, MonitorSmartphone, Users } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { Gauge, MonitorSmartphone, RefreshCw } from 'lucide-react';
 
+import { HrEmptyState, HrLoader } from '@/components/hr/hr-ui';
+import { DprFindingsList, type DprFinding } from '@/components/project-management/dpr/reports-parts';
+import { ShareChart } from '@/components/server-monitoring/charts';
+import { Figure, FigureStrip } from '@/components/server-monitoring/figures';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  HrAccessDenied,
-  HrBarList,
-  HrEmptyState,
-  HrKpiCard,
-  HrLoader,
-} from '@/components/hr/hr-ui';
+import { Skeleton } from '@/components/ui/skeleton';
 import { hasPermission } from '@/lib/access-control';
-import {
-  WINDOWS_AGENT_RESOURCES,
-  WINDOWS_AGENT_ROUTES,
-  buildApplicationBreakdown,
-  formatSeconds,
-  todayWorkDate,
-  type AppCategory,
-} from '@/lib/windows-agent';
-import { fetchDailyActivity, fetchDevices } from '@/lib/windows-agent-service';
-import { useWindowsAgent, useWindowsAgentQuery } from './hooks';
-import { CategoryBadge, Duration, MeasurementNotice, categoryLabel } from './ui';
-import { PageHeader } from '@/components/shared/page-header';
+import { cn } from '@/lib/utils';
+import { WINDOWS_AGENT_RESOURCES, WINDOWS_AGENT_ROUTES, formatSeconds, todayWorkDate, type WindowsSession } from '@/lib/windows-agent';
+import { departmentHours, figuresByDay, programsOf, showsOnLiveBoard, totalsOf } from '@/lib/windows-agent-figures';
+import { canViewLiveBoard, canViewOwnActivity } from '@/lib/windows-agent-permissions';
+import { fetchAppCatalog, fetchDailyActivity, fetchDevices, listenToOpenSessions } from '@/lib/windows-agent-service';
+import { DailyHoursChart, DailyPeopleChart } from './charts';
+import { PeriodFilter, daysBetween, usePeriod } from './filters';
+import { securityOf, useFleetHealth, useTickingNow, useWindowsAgent, useWindowsAgentQuery } from './hooks';
+import { AgentHeader, HEALTH_LABELS, LimitNotice, LoadFailed, MeasurementNotice, Notice, ScopeNotice, categoryLabel } from './ui';
 
 /**
- * §48's dashboard: today across the fleet, in one read.
+ * The module's first page: figures and charts over a period (§48), read from the daily rollups —
+ * one small document per person per day, never the raw record of windows (§32).
  *
- * Built entirely from `windowsDailyActivity` and `windowsDevices` — two collections, both small,
- * neither of which needs the raw spans. §32 is explicit that a report must not recompute history
- * on every page load, and this is what that buys: a company-wide view of today costs one document
- * per person who has signed in, rather than one per foreground change.
+ * No leaderboard and no ranking of people or departments. §19 asks for measurements rather than
+ * judgements, and a list of people sorted by hours is a ranking whether or not it is called one.
+ * Programs are ranked, because that is a fact about software; departments are alphabetical.
  *
- * ── What is deliberately not here ──────────────────────────────────────────────────────────────
- *
- * No leaderboard, no "most productive department", no ranking of any kind. §19 asks for
- * measurements rather than performance judgements, and a dashboard is exactly where that rule
- * gets broken first — a sorted list of people by active hours is a ranking whether or not it is
- * labelled one. The application breakdown ranks *software*, which is a fact about the estate; the
- * people are counted, never ordered.
+ * Each part of the page answers for its own read: when one fails, that part says so and the rest
+ * stands. A failed read must never look like an office where nobody worked.
  */
 export default function WindowsAgentDashboard() {
-  const { viewer, scope, loading } = useWindowsAgent();
-  const today = todayWorkDate();
+  const { viewer, loading } = useWindowsAgent();
+  const router = useRouter();
 
   const allowed = hasPermission(viewer.permissions, WINDOWS_AGENT_RESOURCES.dashboard, 'View');
+  // The module's tile opens this address for everybody. An employee without the grant still has
+  // pages of their own here, so they are taken to them instead of being told they are refused.
+  const elsewhere = canViewOwnActivity(viewer) ? WINDOWS_AGENT_ROUTES.myActivity : WINDOWS_AGENT_ROUTES.monitoringPolicy;
+  const leaving = !loading && !allowed;
+  useEffect(() => {
+    if (leaving) router.replace(elsewhere);
+  }, [leaving, elsewhere, router]);
+
+  if (loading || leaving) return <HrLoader label="Opening Windows Agent" />;
+  return <Dashboard />;
+}
+
+/** One document per person per day: a month of a hundred people fits. */
+const MAX_DAYS = 4000;
+/** A PC that is merely switched off for the night or the weekend is not worth a line. */
+const SILENT_DAYS = 3;
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString('en-IN')} ${count === 1 ? one : many}`;
+const duration = (value: number | null) => formatSeconds(value);
+
+function Dashboard() {
+  const { viewer, scope, directoryById } = useWindowsAgent();
+  const period = usePeriod('7d');
+  const today = todayWorkDate();
+
   const canSeeDevices = hasPermission(viewer.permissions, WINDOWS_AGENT_RESOURCES.devices, 'View');
+  const canSeePrograms = hasPermission(viewer.permissions, WINDOWS_AGENT_RESOURCES.applications, 'View');
 
-  const days = useWindowsAgentQuery(
-    'Loading today’s activity',
-    () => fetchDailyActivity({ scope, fromDate: today, toDate: today, max: 1000 }),
-    [scope.kind, today],
-    { enabled: allowed && !loading },
+  const activity = useWindowsAgentQuery(
+    'Loading activity',
+    () => fetchDailyActivity({ scope, fromDate: period.from, toDate: period.to, max: MAX_DAYS }),
+    [scope.kind, period.from, period.to],
   );
+  const catalogue = useWindowsAgentQuery('Loading program names', fetchAppCatalog, []);
+  const devices = useWindowsAgentQuery('Loading devices', fetchDevices, [], { enabled: canSeeDevices });
 
-  const devices = useWindowsAgentQuery('Loading devices', fetchDevices, [], {
-    enabled: allowed && canSeeDevices && !loading,
-  });
-
-  const summary = useMemo(() => {
-    const rows = days.data ?? [];
-    const totals = rows.reduce(
-      (acc, row) => ({
-        session: acc.session + (row.sessionSeconds || 0),
-        active: acc.active + (row.activeSeconds || 0),
-        idle: acc.idle + (row.idleSeconds || 0) + (row.extendedIdleSeconds || 0),
-        locked: acc.locked + (row.lockedSeconds || 0),
-      }),
-      { session: 0, active: 0, idle: 0, locked: 0 },
-    );
-
-    const applications = new Map<string, number>();
-    const categories = new Map<AppCategory, number>();
-    for (const row of rows) {
-      for (const [processKey, seconds] of Object.entries(row.applicationSummary ?? {})) {
-        applications.set(processKey, (applications.get(processKey) ?? 0) + Number(seconds || 0));
-      }
-      for (const [category, seconds] of Object.entries(row.categorySummary ?? {})) {
-        categories.set(category as AppCategory, (categories.get(category as AppCategory) ?? 0) + Number(seconds || 0));
-      }
-    }
-
-    const breakdown = buildApplicationBreakdown(
-      [...applications.entries()].map(([processKey, seconds]) => ({
-        processKey,
-        applicationName: processKey,
-        category: 'UNCLASSIFIED' as AppCategory,
-        totalSeconds: seconds,
-        activeSeconds: seconds,
-      })),
-      { topN: 6 },
-    );
-
-    return {
-      people: rows.length,
-      late: rows.filter((row) => row.lateLogin).length,
-      unclean: rows.filter((row) => row.hasUncleanSession).length,
-      totals,
-      // Average over people who actually signed in, not over the whole company: dividing by
-      // headcount would make a day with three people on leave look like a collapse in hours.
-      averageActive: rows.length ? Math.round(totals.active / rows.length) : 0,
-      breakdown,
-      categories: [...categories.entries()].sort((left, right) => right[1] - left[1]),
-    };
-  }, [days.data]);
-
-  const deviceHealth = useMemo(() => {
-    const all = devices.data ?? [];
-    return {
-      total: all.length,
-      pending: all.filter((device) => device.status === 'PENDING').length,
-      blocked: all.filter((device) => device.status === 'BLOCKED').length,
-      neverReported: all.filter((device) => !device.lastHeartbeatAt).length,
-      securityAttention: all.filter((device) => device.securityPosture?.compliant !== true).length,
-    };
-  }, [devices.data]);
-
-  if (loading) return <HrLoader label="Loading the Windows Agent dashboard" />;
-  if (!allowed) return <HrAccessDenied what="the Windows Agent dashboard" />;
-
-  const empty = !days.loading && summary.people === 0;
+  const refresh = () => {
+    activity.refresh();
+    catalogue.refresh();
+    if (canSeeDevices) devices.refresh();
+  };
+  const busy = activity.loading || activity.refreshing || devices.refreshing;
 
   return (
-    <div className="space-y-5">
-      <PageHeader
+    <div className="space-y-4">
+      <AgentHeader
+        landing
         title="Windows Agent"
-        description={`Activity recorded today, ${new Date().toLocaleDateString('en-GB', { dateStyle: 'full' })}.`}
+        icon={Gauge}
         actions={
-          <>
-            <Button asChild variant="outline" size="sm">
-              <Link href={WINDOWS_AGENT_ROUTES.live}>Live users</Link>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full [&>button[role=combobox]]:h-9 [&>button[role=combobox]]:w-auto [&>button[role=combobox]]:min-w-[10rem] max-sm:[&>button[role=combobox]]:flex-1">
+            <PeriodFilter period={period} />
+            <Button type="button" variant="outline" size="icon" className="h-9 w-9 shrink-0" aria-label="Refresh" title="Refresh" onClick={refresh} disabled={busy}>
+              <RefreshCw className={cn('h-4 w-4', busy && 'animate-spin')} aria-hidden />
             </Button>
-            <Button asChild variant="outline" size="sm">
-              <Link href={WINDOWS_AGENT_ROUTES.attendance}>Attendance</Link>
-            </Button>
-          </>
+          </div>
         }
       />
 
-      {empty ? (
+      <ScopeNotice scope={scope} />
+      {scope.kind === 'SELF' || scope.kind === 'NONE' ? (
+        <Notice tone="blue" title={scope.kind === 'SELF' ? 'Only your own activity is counted here' : 'No activity is counted here'}>
+          Whose activity you may see is granted separately, under Windows Agent, Activity, in Settings, Access Management.
+        </Notice>
+      ) : null}
+
+      {activity.error ? (
+        <LoadFailed error={activity.error} onRetry={activity.refresh} />
+      ) : activity.loading || !activity.data ? (
+        <Waiting />
+      ) : activity.data.length === 0 ? (
         <HrEmptyState
           icon={MonitorSmartphone}
-          title="No activity recorded today"
+          title={period.from === period.to && period.from === today ? 'No activity recorded yet today' : 'No activity recorded in this period'}
           description={
-            deviceHealth.total === 0
-              ? 'No computer has enrolled yet. Create an enrolment code on the Devices page, then run the installer on a pilot PC.'
-              : 'Agents are enrolled but none has reported today. Check the Devices page for agent health.'
-          }
-          action={
-            canSeeDevices ? (
-              <Button asChild size="sm">
-                <Link href={WINDOWS_AGENT_ROUTES.devices}>Open devices</Link>
-              </Button>
-            ) : null
+            devices.data?.length === 0
+              ? 'No computer has enrolled yet. Create an enrolment code under Devices, then run the installer on a first computer.'
+              : 'Nobody signed in to the agent, or the computers have not reached the server.'
           }
         />
       ) : (
-        <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <HrKpiCard
-              label="Signed in today"
-              value={summary.people}
-              icon={Users}
-              tone="blue"
-              href={WINDOWS_AGENT_ROUTES.attendance}
-            />
-            <HrKpiCard
-              label="Total active"
-              value={formatSeconds(summary.totals.active)}
-              icon={Activity}
-              tone="emerald"
-              hint={`${formatSeconds(summary.totals.session)} logged in`}
-            />
-            <HrKpiCard
-              label="Average active"
-              value={formatSeconds(summary.averageActive)}
-              icon={Clock}
-              tone="indigo"
-              hint="per person who signed in"
-            />
-            <HrKpiCard
-              label="Late starts"
-              value={summary.late}
-              icon={AlertTriangle}
-              tone={summary.late ? 'amber' : 'slate'}
-              hint="against the configured workday start"
-            />
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Where the time went</CardTitle>
-                <CardDescription>
-                  Foreground time today, across everybody you can see. Idle time inside an
-                  application is counted as idle, not as use.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {summary.breakdown.rows.length ? (
-                  <HrBarList
-                    rows={summary.breakdown.rows.map((row) => ({
-                      label: row.applicationName,
-                      value: row.activeSeconds,
-                    }))}
-                    valueLabel={(value) => formatSeconds(value)}
-                    tone="indigo"
-                  />
-                ) : (
-                  <p className="py-6 text-center text-sm text-muted-foreground">
-                    No application time recorded yet today.
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">How the day divided</CardTitle>
-                <CardDescription>
-                  The four buckets add up to the time people were signed in.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <SplitRow label="Active" seconds={summary.totals.active} total={summary.totals.session} tone="bg-emerald-500" />
-                <SplitRow label="Idle" seconds={summary.totals.idle} total={summary.totals.session} tone="bg-amber-400" />
-                <SplitRow label="Locked" seconds={summary.totals.locked} total={summary.totals.session} tone="bg-slate-300" />
-
-                {summary.categories.length ? (
-                  <div className="pt-2">
-                    <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      By category
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {summary.categories.slice(0, 6).map(([category, seconds]) => (
-                        <span key={category} className="flex items-center gap-1.5">
-                          <CategoryBadge category={category} />
-                          <span className="text-xs text-muted-foreground">{formatSeconds(seconds)}</span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </CardContent>
-            </Card>
-          </div>
-        </>
+        <Activity
+          rows={activity.data}
+          from={period.from}
+          to={period.to}
+          today={today}
+          catalogue={catalogue.data ?? []}
+          departmentOf={(row) => row.departmentName ?? directoryById.get(row.userId)?.departmentName}
+        />
       )}
+      {/* Programs still have their built-in names without it, so this is said rather than hiding the charts. */}
+      {catalogue.error ? <LoadFailed error={catalogue.error} onRetry={catalogue.refresh} /> : null}
 
-      {canSeeDevices && deviceHealth.total > 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <HardDrive className="h-4 w-4" aria-hidden />
-              Fleet
-            </CardTitle>
-            <CardDescription>
-              {deviceHealth.total} enrolled {deviceHealth.total === 1 ? 'computer' : 'computers'}.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <HrKpiCard
-              label="Awaiting approval"
-              value={deviceHealth.pending}
-              tone={deviceHealth.pending ? 'amber' : 'slate'}
-              href={WINDOWS_AGENT_ROUTES.devices}
-            />
-            <HrKpiCard
-              label="Blocked"
-              value={deviceHealth.blocked}
-              tone={deviceHealth.blocked ? 'rose' : 'slate'}
-              href={WINDOWS_AGENT_ROUTES.devices}
-            />
-            <HrKpiCard
-              label="Never reported"
-              value={deviceHealth.neverReported}
-              tone={deviceHealth.neverReported ? 'amber' : 'slate'}
-              hint="installed but never sent a heartbeat"
-              href={WINDOWS_AGENT_ROUTES.devices}
-            />
-            <HrKpiCard
-              label="Security attention"
-              value={deviceHealth.securityAttention}
-              tone={deviceHealth.securityAttention ? 'rose' : 'emerald'}
-              hint="Secure Boot, signatures and tamper controls"
-              href={WINDOWS_AGENT_ROUTES.devices}
-            />
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {summary.unclean > 0 ? (
-        <Card className="border-amber-200 bg-amber-50/50">
-          <CardContent className="flex items-start gap-3 py-4">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
-            <div className="text-sm">
-              <p className="font-medium text-amber-900">
-                {summary.unclean} {summary.unclean === 1 ? 'session' : 'sessions'} ended without a
-                sign-out today.
-              </p>
-              <p className="mt-0.5 text-amber-800">
-                Their end times are estimated from the last heartbeat, not observed. Usually a
-                power cut or a forced restart — the attendance report marks them so the hours are
-                not read as exact.
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-      ) : null}
+      {canSeeDevices && devices.error ? <LoadFailed error={devices.error} onRetry={devices.refresh} /> : null}
+      <WorthChecking
+        devices={canSeeDevices ? devices.data : []}
+        unreviewed={canSeePrograms ? (catalogue.data ?? []).filter((entry) => entry.autoDiscovered).length : 0}
+        unclean={(activity.data ?? []).filter((row) => row.hasUncleanSession).length}
+        linkSessions={scope.kind !== 'SELF' && scope.kind !== 'NONE'}
+        waiting={activity.loading || catalogue.loading || devices.loading}
+        failed={Boolean(activity.error || catalogue.error || devices.error)}
+      />
 
       <MeasurementNotice />
     </div>
   );
 }
 
-function SplitRow({
-  label,
-  seconds,
-  total,
-  tone,
-}: {
-  label: string;
-  seconds: number;
-  total: number;
-  tone: string;
-}) {
-  const percent = total > 0 ? Math.round((seconds / total) * 100) : 0;
+function Waiting() {
   return (
-    <div>
-      <div className="flex items-baseline justify-between text-sm">
-        <span>{label}</span>
-        <span className="text-muted-foreground">
-          <Duration seconds={seconds} /> · {percent}%
-        </span>
-      </div>
-      <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted">
-        <div className={tone} style={{ width: `${percent}%`, height: '100%' }} />
+    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading">
+      <Skeleton className="h-16 rounded-xl" />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <Skeleton className="h-64 rounded-xl" />
+        <Skeleton className="h-64 rounded-xl" />
       </div>
     </div>
   );
+}
+
+/* ── activity ────────────────────────────────────────────────────────────────────────────────── */
+
+type ActivityRow = Awaited<ReturnType<typeof fetchDailyActivity>>[number];
+
+function Activity({ rows, from, to, today, catalogue, departmentOf }: { rows: ActivityRow[]; from: string; to: string; today: string; catalogue: Awaited<ReturnType<typeof fetchAppCatalog>>; departmentOf: (row: ActivityRow) => string | null | undefined }) {
+  const totals = useMemo(() => totalsOf(rows), [rows]);
+  const days = useMemo(() => figuresByDay(rows, daysBetween(from, to)), [rows, from, to]);
+  const programs = useMemo(() => programsOf(rows, catalogue), [rows, catalogue]);
+  const departments = departmentHours(rows, departmentOf);
+  const signedInNow = useSignedInNow();
+
+  const oneDay = from === to;
+  const inToday = rows.filter((row) => row.workDate === today).length;
+
+  return (
+    <>
+      <LimitNotice shown={rows.length} limit={MAX_DAYS} what="days of activity" />
+
+      <FigureStrip label="Activity in this period" columns={signedInNow === undefined ? 5 : 6}>
+        <Figure label="People signed in" value={totals.people.toLocaleString('en-IN')} detail={!oneDay && to >= today ? `${inToday.toLocaleString('en-IN')} today` : 'in this period'} />
+        <Figure label="Active" value={formatSeconds(totals.activeSeconds)} detail={`of ${formatSeconds(totals.sessionSeconds)} signed in`} info="Time with the keyboard or mouse in use. The rest of the time signed in is idle or locked." />
+        <Figure label="Average active" value={formatSeconds(totals.averageActiveSeconds)} detail="per person, per day" info="Taken over the days people signed in, so a person on leave does not lower it." />
+        <Figure label="Late starts" value={totals.late.toLocaleString('en-IN')} detail={`of ${plural(totals.personDays, 'day')} worked`} info="First sign-ins after the workday start and its grace, both set in Policies." />
+        <Figure label="No sign-out" value={totals.unclean.toLocaleString('en-IN')} detail="end time estimated" info="Days with a session that ended without a sign-out, usually a power cut or a forced restart. Its end is taken from the computer’s last report." />
+        {signedInNow === undefined ? null : <Figure label="Signed in now" value={signedInNow === null ? 'No data' : signedInNow.toLocaleString('en-IN')} detail="with an open session" />}
+      </FigureStrip>
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        {oneDay ? (
+          <ShareChart
+            title="How the day divided"
+            info="Active, idle and locked time add up to the time people were signed in."
+            parts={[
+              { label: 'Active', value: totals.activeSeconds, colour: 's3' },
+              { label: 'Idle', value: totals.idleSeconds, colour: 's4' },
+              { label: 'Locked', value: totals.lockedSeconds, colour: 'grey' },
+            ]}
+            format={duration}
+          />
+        ) : (
+          <>
+            <DailyHoursChart title="Hours by day" info="Everybody’s hours together. Active, idle and locked time add up to the time people were signed in." days={days} />
+            <DailyPeopleChart title="People by day" info="How many people signed in each day, and how many of them after the workday start and its grace." days={days} />
+          </>
+        )}
+
+        <ShareChart
+          title="Programs"
+          info="Time in front, idle time included. A program open behind another window is not counted. Programs are ranked; people never are."
+          parts={[
+            ...programs.programs.map((program) => ({ label: program.name, value: program.seconds })),
+            ...(programs.others.count ? [{ label: plural(programs.others.count, 'other program'), value: programs.others.seconds, colour: 'grey' as const }] : []),
+          ]}
+          of={programs.totalSeconds}
+          format={duration}
+          empty="No program time recorded"
+        />
+        <ShareChart
+          title="Kinds of program"
+          info="The same time by category, as the Applications page classifies each program now. A category describes the software, not the person using it."
+          parts={programs.categories.map((entry) => ({ label: categoryLabel(entry.category), value: entry.seconds, colour: entry.category === 'UNCLASSIFIED' ? ('grey' as const) : ('s1' as const) }))}
+          of={programs.totalSeconds}
+          format={duration}
+          empty="No program time recorded"
+        />
+        {departments.length > 1 ? (
+          // The fifth chart of a longer period takes the row, rather than leave a hole beside it.
+          <div className={cn('min-w-0', !oneDay && 'xl:col-span-2')}>
+            <ShareChart
+              title="Active hours by department"
+              info="Alphabetical on purpose. Site teams and estimators spend their days very differently, so these hours do not compare one department with another."
+              parts={departments.map((department) => ({ label: department.name, value: department.activeSeconds, colour: 's3' as const }))}
+              of={null}
+              format={duration}
+            />
+          </div>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+/** People with an open session: undefined without the Live Users grant, null until known. */
+function useSignedInNow(): number | null | undefined {
+  const { viewer, directoryById } = useWindowsAgent();
+  const allowed = canViewLiveBoard(viewer);
+  const [open, setOpen] = useState<WindowsSession[] | null>(null);
+
+  useEffect(() => {
+    if (!allowed) return;
+    // A refusal leaves the figure at "No data"; the live board is where it is explained.
+    return listenToOpenSessions(setOpen, () => setOpen(null));
+  }, [allowed]);
+
+  if (!allowed) return undefined;
+  if (open === null) return null;
+  const visible = open.filter((session) => showsOnLiveBoard(viewer, { userId: session.userId, departmentId: session.departmentId ?? directoryById.get(session.userId)?.departmentId ?? null }));
+  return new Set(visible.map((session) => session.userId)).size;
+}
+
+/* ── worth checking ──────────────────────────────────────────────────────────────────────────── */
+
+const openLink = (href: string, label: string): ReactNode => (
+  <Button asChild variant="outline" size="sm" className="ml-auto h-7 shrink-0 px-2.5 text-xs">
+    <Link href={href} aria-label={label}>
+      Open
+    </Link>
+  </Button>
+);
+
+/** What an administrator may have to act on, one line each, with a way to the list behind it. */
+function WorthChecking({ devices, unreviewed, unclean, linkSessions, waiting, failed }: { devices: Awaited<ReturnType<typeof fetchDevices>> | undefined; unreviewed: number; unclean: number; linkSessions: boolean; waiting: boolean; failed: boolean }) {
+  const { healthOf, error: healthError, retry: retryHealth } = useFleetHealth(Boolean(devices?.length));
+  const now = useTickingNow(60_000);
+
+  if (waiting) return <Skeleton className="h-20 rounded-2xl" />;
+  // Without these, no old version could be found and slow-reporting computers would look faulty.
+  if (healthError) return <LoadFailed error={healthError} onRetry={retryHealth} what="Agent policies and versions, which computers are judged against," />;
+  // The failure is said above; what the other reads found is still worth its line.
+  devices ??= [];
+
+  const show = (which: string) => `${WINDOWS_AGENT_ROUTES.devices}?show=${which}`;
+  const pending = devices.filter((device) => device.status === 'PENDING').length;
+  const blocked = devices.filter((device) => device.status === 'BLOCKED').length;
+  const inService = devices.filter((device) => device.status === 'ACTIVE' || device.status === 'MAINTENANCE');
+  const silentSince = now.getTime() - SILENT_DAYS * 86_400_000;
+  const silent = inService.filter((device) => !device.lastHeartbeatAt || Date.parse(device.lastHeartbeatAt) < silentSince).length;
+  const faults = inService.map((device) => healthOf(device, now).filter((flag) => flag !== 'NO_HEARTBEAT' && flag !== 'NEVER_REPORTED')).filter((flags) => flags.length > 0);
+  const faultKinds = [...new Set(faults.flat())].map((flag) => `${faults.filter((flags) => flags.includes(flag)).length} ${HEALTH_LABELS[flag].label.toLowerCase()}`);
+  const failingSecurity = inService.filter((device) => securityOf(device) === 'failing').length;
+
+  const findings: DprFinding[] = [
+    ...(pending ? [{ key: 'pending', tone: 'warning' as const, title: `${plural(pending, 'computer')} waiting for approval`, detail: 'Nobody can sign in to the agent on them until they are approved.', action: openLink(show('pending'), 'Open the computers waiting for approval') }] : []),
+    ...(silent ? [{ key: 'silent', tone: 'warning' as const, title: `${plural(silent, 'computer')} silent for ${SILENT_DAYS} days or more`, detail: 'Switched off, away from the network, or the agent has stopped. The list also holds computers that are only off right now.', action: openLink(show('problems'), 'Open the computers with agent problems') }] : []),
+    ...(faults.length ? [{ key: 'faults', tone: 'warning' as const, title: `${plural(faults.length, 'computer')} with an agent fault`, detail: `${faultKinds.join(', ')}.`, action: openLink(show('problems'), 'Open the computers with agent problems') }] : []),
+    ...(blocked ? [{ key: 'blocked', tone: 'info' as const, title: `${plural(blocked, 'computer')} blocked`, detail: 'An administrator stopped the agent there. Nothing is recorded until it is unblocked.', action: openLink(show('blocked'), 'Open the blocked computers') }] : []),
+    ...(unreviewed ? [{ key: 'programs', tone: 'info' as const, title: `${plural(unreviewed, 'program')} not reviewed yet`, detail: 'Found on people’s computers. Give each one a category so its time is not left as unclassified.', action: openLink(`${WINDOWS_AGENT_ROUTES.applications}?show=review`, 'Open the programs to review') }] : []),
+    ...(unclean ? [{ key: 'unclean', tone: 'info' as const, title: `${plural(unclean, 'day')} without a sign-out`, detail: 'The end time is estimated from the computer’s last report. Usually a power cut or a forced restart.', action: linkSessions ? openLink(WINDOWS_AGENT_ROUTES.sessions, 'Open the session register') : undefined }] : []),
+    // Never a warning: no agent build is signed yet, so every computer in the office reports this.
+    ...(failingSecurity ? [{ key: 'security', tone: 'info' as const, title: `${failingSecurity} of ${plural(inService.length, 'computer')} report a security check to look at`, detail: 'Agent builds are not signed yet, so every computer reports at least that one. Nobody is stopped from signing in unless that is switched on for the computer.', action: openLink(show('security'), 'Open the computers with security checks to look at') }] : []),
+  ];
+
+  // "Nothing stands out" may only be said when everything it speaks for was read.
+  if (!findings.length && failed) return null;
+  return <DprFindingsList findings={findings} empty="No computer, program or session needs attention." info="Computers and programs as they are now; days without a sign-out are those of the period above." />;
 }

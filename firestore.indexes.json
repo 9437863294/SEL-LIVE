@@ -2723,16 +2723,6 @@
       ]
     },
     {
-      "collectionGroup": "windowsActivityEvents",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "workDate",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "windowsAgentVersions",
       "queryScope": "COLLECTION",
       "fields": [
@@ -2779,16 +2769,6 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "at",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "windowsAuditLogs",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
           "fieldPath": "targetId",
           "order": "ASCENDING"
         },
@@ -2808,10 +2788,6 @@
         },
         {
           "fieldPath": "workDate",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "workDate",
           "order": "DESCENDING"
         }
       ]
@@ -2822,10 +2798,6 @@
       "fields": [
         {
           "fieldPath": "userId",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "workDate",
           "order": "ASCENDING"
         },
         {
@@ -2877,26 +2849,6 @@
       ]
     },
     {
-      "collectionGroup": "windowsNotifications",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "createdAtIso",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "windowsNotifications",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "expiresAt",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "windowsSessions",
       "queryScope": "COLLECTION",
       "fields": [
@@ -2906,10 +2858,6 @@
         },
         {
           "fieldPath": "workDate",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "workDate",
           "order": "DESCENDING"
         }
       ]
@@ -2920,10 +2868,6 @@
       "fields": [
         {
           "fieldPath": "deviceId",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "workDate",
           "order": "ASCENDING"
         },
         {
@@ -2970,10 +2914,6 @@
       "fields": [
         {
           "fieldPath": "userId",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "workDate",
           "order": "ASCENDING"
         },
         {

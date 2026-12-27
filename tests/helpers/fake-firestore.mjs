@@ -4,7 +4,9 @@
  * `FieldValue.arrayUnion`. Enough to run the real server code end to end without touching a database.
  *
  * Transactions buffer their writes and apply them on success, so a rule that throws half-way leaves
- * nothing behind — the property the services rely on. There are no retries or contention.
+ * nothing behind — the property the services rely on. There are no retries or contention, unless
+ * the database is made with `{ serialTransactions: true }`: then transactions started together run
+ * one after another, which is what the real one's isolation amounts to.
  */
 
 const clone = (value) => (value === undefined ? undefined : structuredClone(value));
@@ -14,6 +16,7 @@ const autoId = () => `auto${String(++counter).padStart(4, '0')}`;
 export const FieldValue = {
   arrayUnion: (...values) => ({ __op: 'arrayUnion', values }),
   serverTimestamp: () => ({ __op: 'serverTimestamp' }),
+  increment: (by) => ({ __op: 'increment', by }),
   delete: () => ({ __op: 'delete' }),
 };
 
@@ -48,13 +51,18 @@ function resolveSentinel(current, value) {
     return list;
   }
   if (value && value.__op === 'serverTimestamp') return new Date().toISOString();
-  return clone(value);
+  if (value && value.__op === 'increment') return (typeof current === 'number' ? current : 0) + value.by;
+  // A new map may carry sentinels of its own. A Date or a Timestamp is a value, not a map.
+  return isPlainObject(value) && Object.getPrototypeOf(value) === Object.prototype ? deepMerge(undefined, value) : clone(value);
 }
 
 function deepMerge(target, source) {
   const out = { ...(target ?? {}) };
   for (const [key, value] of Object.entries(source)) {
-    out[key] = isPlainObject(value) && isPlainObject(out[key]) ? deepMerge(out[key], value) : resolveSentinel(out[key], value);
+    // An empty map is not "nothing to merge": the real SDK puts it in the field mask, and it
+    // replaces whatever map was there.
+    const merges = isPlainObject(value) && isPlainObject(out[key]) && Object.keys(value).length > 0;
+    out[key] = merges ? deepMerge(out[key], value) : resolveSentinel(out[key], value);
   }
   return out;
 }
@@ -68,6 +76,10 @@ class Snapshot {
   }
   data() {
     return clone(this._data);
+  }
+  /** One field; a dotted one is a path into nested maps. */
+  get(field) {
+    return this._data === undefined ? undefined : clone(valueAt(this._data, field));
   }
 }
 
@@ -84,9 +96,9 @@ class DocRef {
     this._db._apply({ type: 'set', ref: this, data, options });
     return Promise.resolve();
   }
-  update(data) {
+  /** Async, so that a missing document is a rejection a caller can catch, as in the real SDK. */
+  async update(data) {
     this._db._apply({ type: 'update', ref: this, data });
-    return Promise.resolve();
   }
   /** Only if absent, as the real one: code 6 is ALREADY_EXISTS. */
   async create(data) {
@@ -206,8 +218,10 @@ class Transaction {
 }
 
 export class FakeFirestore {
-  constructor() {
+  constructor({ serialTransactions = false } = {}) {
     this._store = new Map();
+    this._serial = serialTransactions;
+    this._queue = Promise.resolve();
   }
   collection(name) {
     return new CollectionRef(this, name);
@@ -215,7 +229,13 @@ export class FakeFirestore {
   getAll(...refs) {
     return Promise.all(refs.map((ref) => ref.get()));
   }
-  async runTransaction(fn) {
+  runTransaction(fn) {
+    if (!this._serial) return this._transact(fn);
+    const run = this._queue.then(() => this._transact(fn));
+    this._queue = run.catch(() => {});
+    return run;
+  }
+  async _transact(fn) {
     const transaction = new Transaction(this);
     const result = await fn(transaction);
     for (const write of transaction._writes) this._apply(write);

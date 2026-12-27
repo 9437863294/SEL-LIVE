@@ -1,43 +1,25 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Globe, Laptop, ShieldCheck } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
 
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
-import { SearchInput } from '@/components/shared/filter-bar';
+import { HrAccessDenied, HrDataList, HrLoader, type HrListColumn } from '@/components/hr/hr-ui';
+import { Figure, FigureStrip } from '@/components/server-monitoring/figures';
+import { FilterBar, SearchInput } from '@/components/shared/filter-bar';
+import { FormDialog } from '@/components/shared/form-dialog';
+import { InfoTip } from '@/components/shared/info-tip';
+import { StatusBadge } from '@/components/shared/status-badge';
 import { TableCard } from '@/components/shared/table-card';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import {
-  HrAccessDenied,
-  HrDataList,
-  HrEmptyState,
-  HrKpiCard,
-  HrLoader,
-  hrDialog,
-  type HrListColumn,
-} from '@/components/hr/hr-ui';
-import {
-  WINDOWS_AGENT_ROUTES,
-  devicesAvailableToUser,
-  type WindowsDevice,
-  type WindowsUserDeviceAccess,
-} from '@/lib/windows-agent';
-import { canAssignDeviceUsers, canViewDevices } from '@/lib/windows-agent-permissions';
+import { canAssignDeviceUsers, canViewDevices, devicesAvailableToUser, type WindowsDevice } from '@/lib/windows-agent';
 import { fetchDevices, fetchUserDeviceAccess, setUserDeviceAccess } from '@/lib/windows-agent-service';
+import { cn } from '@/lib/utils';
 import { useWindowsAgent, useWindowsAgentAction, useWindowsAgentQuery } from './hooks';
-import { PageHeader } from '@/components/shared/page-header';
+import { AgentHeader, EmptyRows, LoadFailed, Notice, Value } from './ui';
 
 /**
  * Computer access, seen from the person's side.
@@ -54,11 +36,28 @@ import { PageHeader } from '@/components/shared/page-header';
  * unrelated machine personal — which is exactly when a stored count would silently go stale and
  * somebody would trust it.
  */
+
+const inService = (device: WindowsDevice) => device.status === 'ACTIVE' || device.status === 'MAINTENANCE';
+const NO_DEPARTMENT = 'none';
+
+interface PersonAccess {
+  id: string;
+  code: string | null;
+  name: string;
+  designation: string | null;
+  department: string | null;
+  restricted: boolean;
+  allowedDeviceIds: string[];
+  reason: string | null;
+  available: string[];
+}
+
 export function ComputerAccessPage() {
   const { viewer, directory, loading } = useWindowsAgent();
   const [search, setSearch] = useState('');
-  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
-  const [restrictedOnly, setRestrictedOnly] = useState(false);
+  const [department, setDepartment] = useState('all');
+  const [access, setAccess] = useState('all');
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const allowed = canViewDevices(viewer);
   const canEdit = canAssignDeviceUsers(viewer);
@@ -66,194 +65,189 @@ export function ComputerAccessPage() {
   const data = useWindowsAgentQuery(
     'Loading computer access',
     async () => {
-      const [devices, access] = await Promise.all([fetchDevices(), fetchUserDeviceAccess()]);
-      return { devices, access };
+      const [devices, restrictions] = await Promise.all([fetchDevices(), fetchUserDeviceAccess()]);
+      return { devices, restrictions };
     },
     [],
     { enabled: allowed && !loading },
   );
 
+  const fleet = useMemo(() => (data.data?.devices ?? []).filter(inService), [data.data]);
+
+  /** Everybody, before any filter: the open editor reads its person from here. */
+  const people = useMemo<PersonAccess[]>(() => {
+    const restrictions = new Map((data.data?.restrictions ?? []).map((entry) => [entry.id, entry]));
+    return directory.map((person) => {
+      const restriction = restrictions.get(person.id) ?? null;
+      const allowedDeviceIds = restriction?.allowedDeviceIds ?? [];
+      return {
+        id: person.id,
+        code: person.employeeNo ?? null,
+        name: person.name,
+        designation: person.designation ?? null,
+        department: person.departmentName ?? person.department ?? null,
+        restricted: allowedDeviceIds.length > 0,
+        allowedDeviceIds,
+        reason: restriction?.reason ?? null,
+        available: devicesAvailableToUser(fleet, restriction, person.id).map((device) => device.deviceName),
+      };
+    });
+  }, [data.data, directory, fleet]);
+
+  const departments = useMemo(() => [...new Set(people.map((person) => person.department).filter((name): name is string => Boolean(name)))].sort((left, right) => left.localeCompare(right)), [people]);
+
   const rows = useMemo(() => {
-    const devices = (data.data?.devices ?? []).filter(
-      (device) => device.status === 'ACTIVE' || device.status === 'MAINTENANCE',
-    );
-    const accessById = new Map((data.data?.access ?? []).map((entry) => [entry.id, entry]));
     const needle = search.trim().toLowerCase();
-
-    return directory
-      .map((person) => {
-        const restriction = accessById.get(person.id) ?? null;
-        const available = devicesAvailableToUser(devices, restriction, person.id);
-        return {
-          id: person.id,
-          name: person.name,
-          departmentName: person.departmentName,
-          restricted: Boolean(restriction?.allowedDeviceIds?.length),
-          allowedDeviceIds: restriction?.allowedDeviceIds ?? [],
-          reason: restriction?.reason ?? null,
-          availableCount: available.length,
-          availableNames: available.map((device) => device.deviceName),
-          fleetSize: devices.length,
-        };
-      })
-      .filter((row) => (restrictedOnly ? row.restricted : true))
-      .filter((row) =>
-        !needle
-          ? true
-          : row.name.toLowerCase().includes(needle) ||
-            (row.departmentName ?? '').toLowerCase().includes(needle),
-      );
-  }, [data.data, directory, search, restrictedOnly]);
-
-  const counts = useMemo(
-    () => ({
-      people: directory.length,
-      restricted: (data.data?.access ?? []).filter((entry) => (entry.allowedDeviceIds ?? []).length > 0).length,
-      fleet: (data.data?.devices ?? []).filter(
-        (device) => device.status === 'ACTIVE' || device.status === 'MAINTENANCE',
-      ).length,
-      personalMachines: (data.data?.devices ?? []).filter((device) => (device.assignedUserIds ?? []).length > 0)
-        .length,
-    }),
-    [data.data, directory],
-  );
+    return people.filter(
+      (person) =>
+        (access === 'all' || person.restricted === (access === 'restricted')) &&
+        (department === 'all' || (person.department ?? NO_DEPARTMENT) === department) &&
+        (!needle || [person.code, person.name, person.designation, person.department, person.reason].some((text) => (text ?? '').toLowerCase().includes(needle))),
+    );
+  }, [people, search, department, access]);
 
   if (loading) return <HrLoader label="Loading computer access" />;
   if (!allowed) return <HrAccessDenied what="computer access" />;
 
-  type Row = (typeof rows)[number];
+  const restricted = people.filter((person) => person.restricted);
+  const lockedOut = restricted.filter((person) => person.available.length === 0);
+  const personal = fleet.filter((device) => (device.assignedUserIds ?? []).length > 0).length;
+  const editing = editingId ? people.find((person) => person.id === editingId) ?? null : null;
 
-  const columns: HrListColumn<Row>[] = [
-    {
-      header: 'Employee',
-      mobile: 'title',
-      cell: (row) => (
-        <span>
-          <span className="block font-medium">{row.name}</span>
-          {row.departmentName ? (
-            <span className="block text-xs text-muted-foreground">{row.departmentName}</span>
-          ) : null}
-        </span>
-      ),
-    },
+  const columns: HrListColumn<PersonAccess>[] = [
+    { header: 'Code', className: 'w-24', mobile: 'detail', cell: (row) => <Value className="font-mono text-xs">{row.code}</Value> },
+    { header: 'Name', mobile: 'title', cell: (row) => <span className="font-medium">{row.name}</span> },
+    { header: 'Designation', className: 'hidden md:table-cell', mobile: 'detail', cell: (row) => <Value>{row.designation}</Value> },
+    { header: 'Department', className: 'hidden lg:table-cell', mobile: 'detail', cell: (row) => <Value>{row.department}</Value> },
     {
       header: 'Access',
       mobile: 'aside',
-      cell: (row) =>
-        row.restricted ? (
-          <Badge variant="warning">
-            <Laptop className="mr-1 h-3 w-3" aria-hidden />
-            Restricted
-          </Badge>
-        ) : (
-          <Badge variant="success">
-            <Globe className="mr-1 h-3 w-3" aria-hidden />
-            Any computer
-          </Badge>
-        ),
+      cell: (row) => (
+        <StatusBadge status={row.restricted ? 'Restricted' : 'Any computer'} tone={row.restricted ? 'warning' : 'success'}>
+          {row.restricted ? 'Restricted' : 'Any computer'}
+        </StatusBadge>
+      ),
     },
     {
       header: 'Computers',
       align: 'right',
       mobile: 'detail',
       cell: (row) => (
-        <span
-          className="tabular-nums"
-          title={row.availableNames.slice(0, 20).join('\n') || 'None'}
-        >
-          {row.availableCount}
-          <span className="ml-1 text-xs text-muted-foreground">of {row.fleetSize}</span>
+        <span className={cn('whitespace-nowrap tabular-nums', row.available.length === 0 && fleet.length > 0 && 'font-semibold text-red-700')} title={row.available.slice(0, 20).join('\n') || 'None'}>
+          {row.available.length} of {fleet.length}
         </span>
       ),
     },
     {
       header: 'Reason',
-      className: 'hidden lg:table-cell',
+      className: 'hidden xl:table-cell max-w-[20rem]',
       mobile: 'detail',
-      cell: (row) =>
-        row.reason ? (
-          <span className="text-xs text-muted-foreground">{row.reason}</span>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        ),
+      cell: (row) => (
+        <span className="block truncate text-muted-foreground" title={row.reason ?? undefined}>
+          {row.reason || '—'}
+        </span>
+      ),
     },
-    {
-      header: '',
-      align: 'right',
-      mobile: 'footer',
-      cell: (row) =>
-        canEdit ? (
-          <Button size="sm" variant="outline" onClick={() => setEditing({ id: row.id, name: row.name })}>
-            {row.restricted ? 'Change' : 'Restrict'}
-          </Button>
-        ) : null,
-    },
+    ...(canEdit
+      ? [
+          {
+            header: 'Actions',
+            align: 'right' as const,
+            mobile: 'footer' as const,
+            cell: (row: PersonAccess) => (
+              <Button size="sm" variant="outline" className="h-8" onClick={() => setEditingId(row.id)}>
+                {row.restricted ? 'Change' : 'Restrict'}
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ];
-
-  const editingRow = editing ? rows.find((row) => row.id === editing.id) : null;
 
   return (
     <div className="space-y-5">
-      <PageHeader
+      <AgentHeader
         title="Computer access"
-        description="Which computers each person may sign in on. Everybody can use any computer until you say otherwise."
-        actions={
-          <Button
-            variant={restrictedOnly ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => setRestrictedOnly((value) => !value)}
-          >
-            {restrictedOnly ? 'Showing restricted only' : 'Show restricted only'}
-          </Button>
+        icon={KeyRound}
+        badge={
+          <InfoTip label="How access is decided">
+            <p>Two lists decide a sign-in, and both have to allow it.</p>
+            <p className="mt-2">
+              <strong>This page</strong> says which computers a person may use. Nothing ticked means any.
+            </p>
+            <p className="mt-2">
+              <strong>The computer’s own page</strong> says who may use it. Nobody named means it is shared.
+            </p>
+            <p className="mt-2">Until something is set, everybody can sign in on every computer.</p>
+          </InfoTip>
         }
       />
 
-      <Card className="border-blue-200 bg-blue-50/40">
-        <CardContent className="flex items-start gap-3 py-4 text-sm">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden />
-          <div className="text-blue-900">
-            <p className="font-medium">Access is decided by two lists, and both have to allow it.</p>
-            <ul className="mt-1.5 space-y-0.5 text-xs">
-              <li>
-                <strong>This page</strong> — which computers a person may use. Empty means any.
-              </li>
-              <li>
-                <strong>The device page</strong> — who may use a given computer. Empty means it is
-                shared.
-              </li>
-            </ul>
-            <p className="mt-1.5 text-xs">
-              Leaving both empty is the default and means anybody can sign in anywhere. Use this
-              page for contractors, site-specific staff, or anyone who should be tied to particular
-              machines.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
+      {data.error ? <LoadFailed error={data.error} onRetry={data.refresh} /> : null}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <HrKpiCard label="People" value={counts.people} tone="blue" />
-        <HrKpiCard
-          label="Restricted to certain PCs"
-          value={counts.restricted}
-          tone={counts.restricted ? 'amber' : 'slate'}
-        />
-        <HrKpiCard label="Computers in service" value={counts.fleet} tone="indigo" href={WINDOWS_AGENT_ROUTES.devices} />
-        <HrKpiCard
-          label="Personal machines"
-          value={counts.personalMachines}
-          tone="slate"
-          hint="PCs with a named user list"
-          href={WINDOWS_AGENT_ROUTES.devices}
-        />
-      </div>
+      {data.data ? (
+        <>
+          <FigureStrip label="Computer access" columns={4}>
+            <Figure label="People" value={people.length} detail="With an active account" />
+            <Figure label="Restricted" value={restricted.length} detail="Named computers only" />
+            <Figure label="Computers in service" value={fleet.length} detail="Active or in maintenance" />
+            <Figure label="Personal computers" value={personal} detail="Only the people named on them" />
+          </FigureStrip>
 
-      <TableCard
-        title="People"
-        count={rows.length}
-        total={directory.length}
-        toolbar={<SearchInput value={search} onChange={setSearch} placeholder="Filter by name or department" className="sm:max-w-xs" />}
-      >
+          {lockedOut.length > 0 ? (
+            <Notice title={`${lockedOut.length} ${lockedOut.length === 1 ? 'person cannot' : 'people cannot'} sign in anywhere`}>
+              {lockedOut
+                .slice(0, 5)
+                .map((person) => person.name)
+                .join(', ')}
+              {lockedOut.length > 5 ? ` and ${lockedOut.length - 5} more` : ''}. Each is limited to computers that are out of service or kept for somebody else.
+            </Notice>
+          ) : null}
+        </>
+      ) : null}
+
+      {data.error && !data.data ? null : (
+        <TableCard
+          title="People"
+          count={data.data ? rows.length : undefined}
+          total={data.data ? people.length : undefined}
+          toolbar={
+            <FilterBar
+              search={{ value: search, onChange: setSearch, placeholder: 'Search code, name or designation' }}
+              activeCount={(department === 'all' ? 0 : 1) + (access === 'all' ? 0 : 1)}
+              onClear={() => {
+                setSearch('');
+                setDepartment('all');
+                setAccess('all');
+              }}
+            >
+              <Select value={access} onValueChange={setAccess}>
+                <SelectTrigger aria-label="Access" className="text-left">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Restricted or not</SelectItem>
+                  <SelectItem value="restricted">Restricted only</SelectItem>
+                  <SelectItem value="any">Any computer</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={department} onValueChange={setDepartment}>
+                <SelectTrigger aria-label="Department" className="text-left [&>span]:truncate">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All departments</SelectItem>
+                  {departments.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value={NO_DEPARTMENT}>No department</SelectItem>
+                </SelectContent>
+              </Select>
+            </FilterBar>
+          }
+        >
           {data.loading ? (
             <HrLoader />
           ) : (
@@ -263,28 +257,25 @@ export function ComputerAccessPage() {
               dense
               frameless
               empty={
-                <HrEmptyState
-                  title={restrictedOnly ? 'Nobody is restricted' : 'No people found'}
-                  description={
-                    restrictedOnly
-                      ? 'Everybody can sign in on any computer, which is the default.'
-                      : 'The user directory is empty or still loading.'
-                  }
-                />
+                access === 'restricted' && restricted.length === 0 ? (
+                  <EmptyRows title="Nobody is restricted">Everybody can sign in on any computer that is not kept for somebody else.</EmptyRows>
+                ) : (
+                  <EmptyRows title={people.length === 0 ? 'No people found' : 'Nobody matches these filters'} />
+                )
               }
             />
           )}
-      </TableCard>
+        </TableCard>
+      )}
 
-      {editing && editingRow ? (
+      {editing ? (
         <AccessEditor
+          key={editing.id}
           person={editing}
-          current={editingRow.allowedDeviceIds}
-          currentReason={editingRow.reason}
           devices={data.data?.devices ?? []}
-          onClose={() => setEditing(null)}
+          onClose={() => setEditingId(null)}
           onSaved={() => {
-            setEditing(null);
+            setEditingId(null);
             data.refresh();
           }}
         />
@@ -293,165 +284,111 @@ export function ComputerAccessPage() {
   );
 }
 
-function AccessEditor({
-  person,
-  current,
-  currentReason,
-  devices,
-  onClose,
-  onSaved,
-}: {
-  person: { id: string; name: string };
-  current: string[];
-  currentReason: string | null;
-  devices: WindowsDevice[];
-  onClose: () => void;
-  onSaved: () => void;
-}) {
+const OUT_OF_SERVICE: Partial<Record<WindowsDevice['status'], string>> = {
+  PENDING: 'waiting for approval',
+  BLOCKED: 'blocked',
+  DISABLED: 'switched off in the register',
+  RETIRED: 'retired',
+};
+
+function AccessEditor({ person, devices, onClose, onSaved }: { person: PersonAccess; devices: WindowsDevice[]; onClose: () => void; onSaved: () => void }) {
   const { actor } = useWindowsAgent();
   const { run, pending } = useWindowsAgentAction();
-
-  const [selected, setSelected] = useState<string[]>(current);
-  const [reason, setReason] = useState(currentReason ?? '');
+  const [selected, setSelected] = useState<string[]>(person.allowedDeviceIds);
+  const [reason, setReason] = useState(person.reason ?? '');
   const [filter, setFilter] = useState('');
 
-  const inService = useMemo(
-    () =>
-      devices
-        .filter((device) => device.status === 'ACTIVE' || device.status === 'MAINTENANCE')
-        .filter((device) => {
-          const needle = filter.trim().toLowerCase();
-          return !needle
-            ? true
-            : device.deviceName.toLowerCase().includes(needle) ||
-                (device.departmentName ?? '').toLowerCase().includes(needle) ||
-                (device.assignedLocation ?? '').toLowerCase().includes(needle);
-        })
-        .sort((left, right) => left.deviceName.localeCompare(right.deviceName)),
-    [devices, filter],
-  );
+  const byId = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices]);
 
-  const unrestricted = selected.length === 0;
+  /** What is ticked comes first and stays while a search runs, in service or not. */
+  const listed = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    const byName = (left: { name: string }, right: { name: string }) => left.name.localeCompare(right.name);
+    const chosen = selected.map((id) => ({ id, name: byId.get(id)?.deviceName ?? 'A computer no longer in the register', device: byId.get(id) ?? null })).sort(byName);
+    const rest = devices
+      .filter((device) => inService(device) && !selected.includes(device.id))
+      .filter((device) => !needle || [device.deviceName, device.departmentName, device.assignedLocation, device.facts?.hostname].some((text) => (text ?? '').toLowerCase().includes(needle)))
+      .map((device) => ({ id: device.id, name: device.deviceName, device: device as WindowsDevice | null }))
+      .sort(byName);
+    return [...chosen, ...rest];
+  }, [devices, byId, selected, filter]);
+
+  const restricting = selected.length > 0;
+  const usable = selected.filter((id) => {
+    const device = byId.get(id);
+    return device && inService(device) && ((device.assignedUserIds ?? []).length === 0 || device.assignedUserIds.includes(person.id));
+  }).length;
+  const changed = selected.length !== person.allowedDeviceIds.length || selected.some((id) => !person.allowedDeviceIds.includes(id)) || reason.trim() !== (person.reason ?? '');
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className={hrDialog.contentTall}>
-        <DialogHeader className={hrDialog.header}>
-          <DialogTitle>Computer access — {person.name}</DialogTitle>
-          <DialogDescription>
-            Tick the computers this person may sign in on. Leave everything unticked to let them
-            use any computer, which is the default.
-          </DialogDescription>
-        </DialogHeader>
+    <FormDialog
+      open
+      size="xl"
+      onOpenChange={(open) => !open && onClose()}
+      title={`Computer access of ${person.name}`}
+      description="Tick the computers this person may sign in on. With none ticked, they may use any."
+      submitLabel={restricting ? `Allow only ${selected.length === 1 ? 'this one' : `these ${selected.length}`}` : 'Allow any computer'}
+      submitting={pending}
+      submitDisabled={!changed || (restricting && !reason.trim())}
+      onSubmit={async () => {
+        const ok = await run(restricting ? `${person.name} is limited to ${selected.length} ${selected.length === 1 ? 'computer' : 'computers'}` : `${person.name} can use any computer`, () =>
+          setUserDeviceAccess(actor, person, selected, reason.trim() || null),
+        );
+        if (ok) onSaved();
+      }}
+    >
+      {restricting && usable === 0 ? (
+        <Notice tone="red" title={`${person.name} could not sign in anywhere`}>
+          Every computer ticked is out of service or kept for other people.
+        </Notice>
+      ) : null}
 
-        <div className={hrDialog.bodyScroll}>
-          <div
-            className={
-              unrestricted
-                ? 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900'
-                : 'rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900'
-            }
-          >
-            {unrestricted ? (
-              <>
-                <strong>No restriction.</strong> {person.name} can sign in on any computer that is
-                not itself reserved for other people.
-              </>
-            ) : (
-              <>
-                <strong>
-                  Restricted to {selected.length} {selected.length === 1 ? 'computer' : 'computers'}.
-                </strong>{' '}
-                Signing in anywhere else will be refused, including on shared machines.
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <SearchInput value={filter} onChange={setFilter} placeholder="Search computers" className="max-w-sm flex-1" />
-            {selected.length > 0 ? (
-              <Button variant="ghost" size="sm" onClick={() => setSelected([])}>
-                Clear — allow any computer
-              </Button>
-            ) : null}
-          </div>
-
-          <div className="max-h-80 space-y-1 overflow-y-auto rounded-md border p-2">
-            {inService.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">No computers in service.</p>
-            ) : (
-              inService.map((device) => {
-                const reservedForOthers =
-                  (device.assignedUserIds ?? []).length > 0 &&
-                  !(device.assignedUserIds ?? []).includes(person.id);
-                return (
-                  <label
-                    key={device.id}
-                    className="flex items-start gap-2 rounded px-2 py-1.5 hover:bg-muted"
-                  >
-                    <Checkbox
-                      className="mt-0.5"
-                      checked={selected.includes(device.id)}
-                      onCheckedChange={(value) =>
-                        setSelected((currentIds) =>
-                          value === true
-                            ? [...currentIds, device.id]
-                            : currentIds.filter((id) => id !== device.id),
-                        )
-                      }
-                    />
-                    <span className="min-w-0 text-sm">
-                      <span className="block font-medium">{device.deviceName}</span>
-                      <span className="block text-xs text-muted-foreground">
-                        {[device.departmentName, device.assignedLocation, device.facts?.hostname]
-                          .filter(Boolean)
-                          .join(' · ') || 'No department'}
-                      </span>
-                      {reservedForOthers ? (
-                        // Worth saying rather than silently producing a selection that cannot
-                        // work: both lists must allow a sign-in, so ticking this achieves nothing
-                        // until the device page adds them too.
-                        <span className="mt-0.5 block text-xs text-amber-700">
-                          Reserved for other people — ticking this alone will not grant access.
-                          Add {person.name} on the device page too.
-                        </span>
-                      ) : null}
-                    </span>
-                  </label>
-                );
-              })
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="wa-access-reason">Reason (recorded in the audit log)</Label>
-            <Textarea
-              id="wa-access-reason"
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              rows={2}
-              placeholder="Contractor — site office only"
-            />
-          </div>
-        </div>
-
-        <DialogFooter className={hrDialog.footer}>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchInput value={filter} onChange={setFilter} placeholder="Search computers" className="min-w-[12rem] flex-1 sm:max-w-sm" />
+        <span className="text-xs text-muted-foreground">{restricting ? `${selected.length} ticked` : 'None ticked: any computer'}</span>
+        {restricting ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => setSelected([])}>
+            Untick all
           </Button>
-          <Button
-            disabled={pending}
-            onClick={async () => {
-              const ok = await run('Computer access saved', () =>
-                setUserDeviceAccess(actor, person, selected, reason.trim() || null),
-              );
-              if (ok) onSaved();
-            }}
-          >
-            {unrestricted ? 'Allow any computer' : `Restrict to ${selected.length}`}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        ) : null}
+      </div>
+
+      <div className="max-h-[22rem] divide-y overflow-y-auto overscroll-contain rounded-md border">
+        {listed.length === 0 ? (
+          <EmptyRows title={filter ? 'No computer matches that' : 'No computers in service'} />
+        ) : (
+          listed.map(({ id, name, device }) => {
+            const keptForOthers = device !== null && (device.assignedUserIds ?? []).length > 0 && !device.assignedUserIds.includes(person.id);
+            const out = device === null ? 'It was removed from the register.' : inService(device) ? null : `It is ${OUT_OF_SERVICE[device.status] ?? 'out of service'}, so nobody can sign in on it now.`;
+            return (
+              <label key={id} className={cn('flex cursor-pointer items-start gap-2.5 px-3 py-2 hover:bg-muted/60', selected.includes(id) && 'bg-primary/5')}>
+                <Checkbox
+                  className="mt-0.5"
+                  checked={selected.includes(id)}
+                  onCheckedChange={(value) => setSelected((current) => (value === true ? [...current, id] : current.filter((entry) => entry !== id)))}
+                />
+                <span className="min-w-0 flex-1 text-sm">
+                  <span className="block break-words font-medium">{name}</span>
+                  {device ? (
+                    <span className="block break-words text-xs text-muted-foreground">{[device.departmentName, device.assignedLocation, device.facts?.hostname].filter(Boolean).join(' · ') || 'No department'}</span>
+                  ) : null}
+                  {out ? <span className="mt-0.5 block text-xs text-amber-800">{out}</span> : null}
+                  {keptForOthers ? (
+                    // Both lists must allow a sign-in, so a tick here alone would change nothing.
+                    <span className="mt-0.5 block text-xs text-amber-800">It is kept for other people. Add {person.name} on that computer’s page too.</span>
+                  ) : null}
+                </span>
+              </label>
+            );
+          })
+        )}
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="wa-access-reason">{restricting ? 'Reason (required)' : 'Reason'}</Label>
+        <Textarea id="wa-access-reason" value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Contractor, site office only" />
+        <p className="text-xs text-muted-foreground">Kept in the audit log.</p>
+      </div>
+    </FormDialog>
   );
 }

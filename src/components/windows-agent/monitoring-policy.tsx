@@ -1,19 +1,23 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Check, Eye, EyeOff, Settings2 } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Check, Eye, EyeOff, Settings2, ShieldCheck } from 'lucide-react';
 
+import { HrLoader } from '@/components/hr/hr-ui';
+import { InfoTip } from '@/components/shared/info-tip';
+import { SectionHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { HrLoader } from '@/components/hr/hr-ui';
 import { hasPermission } from '@/lib/access-control';
 import { DEFAULT_MONITORING_DISCLOSURE, WINDOWS_AGENT_RESOURCES } from '@/lib/windows-agent';
-import { fetchSettings, saveSettings } from '@/lib/windows-agent-service';
+import { fetchSettings, saveSettings, type WindowsAgentUiSettings } from '@/lib/windows-agent-service';
+import { cn } from '@/lib/utils';
 import { useWindowsAgent, useWindowsAgentAction, useWindowsAgentQuery } from './hooks';
-import { PageHeader } from '@/components/shared/page-header';
+import { AgentHeader, LoadFailed } from './ui';
 
 /**
  * §52's monitoring policy — the page an employee can always open.
@@ -38,182 +42,184 @@ import { PageHeader } from '@/components/shared/page-header';
  * collecting.
  */
 export function MonitoringPolicyPage() {
-  const { viewer, actor, loading } = useWindowsAgent();
-  const { run, pending } = useWindowsAgentAction();
-
+  const { viewer, loading } = useWindowsAgent();
   const canEdit = hasPermission(viewer.permissions, WINDOWS_AGENT_RESOURCES.monitoringPolicy, 'Edit');
-  const settings = useWindowsAgentQuery('Loading the monitoring policy', fetchSettings, [], {
-    enabled: !loading,
-  });
+  const settings = useWindowsAgentQuery('Loading the monitoring policy', fetchSettings, [], { enabled: !loading });
 
-  const [statement, setStatement] = useState('');
-  const [selfView, setSelfView] = useState(true);
-
-  useEffect(() => {
-    if (!settings.data) return;
-    setStatement(settings.data.monitoringPolicyText ?? '');
-    setSelfView(settings.data.employeeSelfViewEnabled);
-  }, [settings.data]);
-
-  if (loading || settings.loading) return <HrLoader label="Loading the monitoring policy" />;
+  if (loading) return <HrLoader label="Loading the monitoring policy" />;
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        title="What this computer records"
-        description="The SEL LIVE agent runs on company computers. This is everything it collects, and everything it does not."
-      />
+      <AgentHeader title="What is recorded" icon={ShieldCheck} />
 
-      {statement ? (
+      {/* What was saved, never what is being typed in the editor below. */}
+      {settings.data?.monitoringPolicyText ? (
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Company statement</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="whitespace-pre-wrap text-sm text-muted-foreground">{statement}</p>
+          <CardContent className="p-4 sm:p-5">
+            <SectionHeader title="Company statement" className="mb-2" />
+            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{settings.data.monitoringPolicyText}</p>
           </CardContent>
         </Card>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Eye className="h-4 w-4 text-slate-600" aria-hidden />
-              Recorded
-            </CardTitle>
-            <CardDescription>While you are signed in on a company computer.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ul className="space-y-2">
-              {DEFAULT_MONITORING_DISCLOSURE.collected.map((line) => (
-                <li key={line} className="flex items-start gap-2 text-sm">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-
-        <Card className="border-emerald-200">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base text-emerald-800">
-              <EyeOff className="h-4 w-4" aria-hidden />
-              Never recorded
-            </CardTitle>
-            <CardDescription>
-              Not a promise about configuration — the agent contains no code to do any of these.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ul className="space-y-2">
-              {DEFAULT_MONITORING_DISCLOSURE.neverCollected.map((line) => (
-                <li key={line} className="flex items-start gap-2 text-sm">
-                  <span className="mt-1.5 h-1 w-3 shrink-0 rounded-full bg-emerald-500" aria-hidden />
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Disclosure title="Recorded" note="While you are signed in on a company computer." icon={Eye} lines={DEFAULT_MONITORING_DISCLOSURE.collected} mark={<Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />} />
+        <Disclosure title="Never recorded" note="This is not a setting: the agent contains no code to do any of these." icon={EyeOff} lines={DEFAULT_MONITORING_DISCLOSURE.neverCollected} mark={<Dash className="bg-emerald-500" />} />
       </div>
 
+      <Disclosure
+        title="Only if your organisation turns it on"
+        note={
+          <>
+            To see which of these are on for your computer, hold Shift, right-click the SEL LIVE icon beside the clock, and open <strong>Agent status</strong>.
+          </>
+        }
+        icon={Settings2}
+        lines={DEFAULT_MONITORING_DISCLOSURE.optional}
+        mark={<Dash className="bg-amber-400" />}
+      />
+
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Settings2 className="h-4 w-4 text-amber-600" aria-hidden />
-            Optional, and off unless your organisation turns them on
-          </CardTitle>
-          <CardDescription>
-            Open <strong>Agent status</strong> from the SEL LIVE icon in your system tray to see
-            whether either of these is switched on for your computer specifically.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ul className="space-y-2">
-            {DEFAULT_MONITORING_DISCLOSURE.optional.map((line) => (
-              <li key={line} className="flex items-start gap-2 text-sm">
-                <span className="mt-1.5 h-1 w-3 shrink-0 rounded-full bg-amber-400" aria-hidden />
-                <span>{line}</span>
-              </li>
-            ))}
+        <CardContent className="p-4 sm:p-5">
+          <SectionHeader title="How long it is kept" className="mb-2" />
+          <ul className="space-y-2 text-sm">
+            <li>
+              <strong>The detailed timeline</strong> — which program, at which minute — is deleted after the period your organisation has set, 90 days unless it was changed.
+            </li>
+            <li>
+              <strong>Daily totals and attendance</strong> are kept, because the attendance record is built from them.
+            </li>
+            <li>
+              <strong>What administrators did</strong> in this module is kept for good.
+            </li>
           </ul>
         </CardContent>
       </Card>
 
-      <Card className="bg-muted/30">
-        <CardHeader>
-          <CardTitle className="text-base">How long it is kept</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1.5 text-sm text-muted-foreground">
-          <p>
-            The detailed timeline — which program, at which minute — is deleted automatically after
-            the retention period your organisation has set, which defaults to 90 days.
-          </p>
-          <p>
-            Daily totals and attendance are kept longer, because they are what the attendance
-            record is built from.
-          </p>
-          <p>
-            The administrative audit trail is permanent, and records what administrators did — not
-            what employees did.
-          </p>
-        </CardContent>
-      </Card>
-
       {canEdit ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Administration</CardTitle>
-            <CardDescription>
-              You can add a covering statement and decide whether employees may open their own
-              activity page. The two lists above are not editable — they describe what the
-              software does, and a policy page that could disagree with the software would be
-              worse than none.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="wa-statement">Company statement</Label>
-              <Textarea
-                id="wa-statement"
-                value={statement}
-                onChange={(event) => setStatement(event.target.value)}
-                rows={5}
-                placeholder="Why this agent is installed, who to contact with questions, and which company policy governs it."
-              />
-            </div>
-
-            <label className="flex items-start justify-between gap-4 rounded-md border p-3">
-              <span className="text-sm">
-                <span className="block font-medium">Let employees see their own activity</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  On by default. With this off, an employee can read this page but cannot see what
-                  was actually recorded about them — which is a decision worth taking deliberately.
-                </span>
-              </span>
-              <Switch checked={selfView} onCheckedChange={setSelfView} />
-            </label>
-
-            <Button
-              disabled={pending}
-              onClick={async () => {
-                await run('Monitoring policy saved', () =>
-                  saveSettings(actor, {
-                    employeeSelfViewEnabled: selfView,
-                    monitoringPolicyText: statement.trim() || null,
-                    minimumFullDaySeconds: settings.data?.minimumFullDaySeconds ?? 8 * 3600,
-                  }),
-                );
-                settings.refresh();
-              }}
-            >
-              Save
-            </Button>
-          </CardContent>
-        </Card>
+        settings.error ? (
+          <LoadFailed error={settings.error} onRetry={settings.refresh} />
+        ) : settings.data ? (
+          // A new form for each saved version, so it always starts from what is stored.
+          <SettingsEditor key={JSON.stringify(settings.data)} saved={settings.data} onSaved={settings.refresh} />
+        ) : (
+          <HrLoader />
+        )
       ) : null}
     </div>
+  );
+}
+
+function Dash({ className }: { className: string }) {
+  return <span className={cn('mt-2 h-1 w-3 shrink-0 rounded-full', className)} aria-hidden />;
+}
+
+function Disclosure({ title, note, icon, lines, mark }: { title: string; note: ReactNode; icon: typeof Eye; lines: readonly string[]; mark: ReactNode }) {
+  return (
+    <Card>
+      <CardContent className="p-4 sm:p-5">
+        <SectionHeader title={title} description={note} icon={icon} />
+        <ul className="space-y-2">
+          {lines.map((line) => (
+            <li key={line} className="flex items-start gap-2 text-sm">
+              {mark}
+              <span className="min-w-0">{line}</span>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Mounted only once the stored settings have been read, so saving can never replace a statement nobody saw. */
+function SettingsEditor({ saved, onSaved }: { saved: WindowsAgentUiSettings; onSaved: () => void }) {
+  const { actor, refresh } = useWindowsAgent();
+  const { run, pending } = useWindowsAgentAction();
+  const [statement, setStatement] = useState(saved.monitoringPolicyText ?? '');
+  const [selfView, setSelfView] = useState(saved.employeeSelfViewEnabled);
+  const [hours, setHours] = useState(String(saved.minimumFullDaySeconds / 3600));
+
+  const fullDay = Number(hours);
+  const hoursProblem = !hours.trim() || !Number.isFinite(fullDay) || fullDay < 0.5 || fullDay > 24 ? 'Enter 0.5 to 24 hours.' : fullDay * 4 !== Math.round(fullDay * 4) ? 'Use quarter hours, such as 7.75.' : null;
+  const next: WindowsAgentUiSettings = {
+    employeeSelfViewEnabled: selfView,
+    monitoringPolicyText: statement.trim() || null,
+    minimumFullDaySeconds: hoursProblem ? saved.minimumFullDaySeconds : Math.round(fullDay * 3600),
+  };
+  const dirty =
+    hoursProblem !== null ||
+    next.employeeSelfViewEnabled !== saved.employeeSelfViewEnabled ||
+    next.monitoringPolicyText !== (saved.monitoringPolicyText?.trim() || null) ||
+    next.minimumFullDaySeconds !== saved.minimumFullDaySeconds;
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-4 sm:p-5">
+        <SectionHeader
+          title="Settings"
+          icon={Settings2}
+          description="You can add a statement above the lists and decide what employees see. The lists themselves cannot be edited: they describe what the software does."
+          descriptionAs="info"
+          className="mb-0"
+        />
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <Label htmlFor="wa-statement">Company statement</Label>
+            <InfoTip label="About the company statement">Shown to everybody at the top of this page. Say why the agent is installed, whom to ask, and which company policy governs it.</InfoTip>
+          </div>
+          <Textarea id="wa-statement" value={statement} onChange={(event) => setStatement(event.target.value)} rows={5} placeholder="No statement yet" />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <Label htmlFor="wa-full-day">Hours that count as a full day</Label>
+            <InfoTip label="About a full day">Attendance shows “Short Duration” for a finished day signed in for less than this.</InfoTip>
+          </div>
+          <Input id="wa-full-day" type="number" inputMode="decimal" min={0.5} max={24} step={0.25} className="w-28" value={hours} onChange={(event) => setHours(event.target.value)} aria-invalid={hoursProblem !== null} aria-describedby={hoursProblem ? 'wa-full-day-problem' : undefined} />
+          {hoursProblem ? (
+            <p id="wa-full-day-problem" className="text-xs text-destructive">
+              {hoursProblem}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Label htmlFor="wa-self-view">Employees can open their own activity</Label>
+            <InfoTip label="About employees’ own activity">On unless you switch it off. When it is off, an employee can read this page but not see what was recorded about them.</InfoTip>
+          </div>
+          <Switch id="wa-self-view" checked={selfView} onCheckedChange={setSelfView} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            disabled={pending || !dirty || hoursProblem !== null}
+            onClick={async () => {
+              const ok = await run('Settings saved', () => saveSettings(actor, next, saved));
+              if (!ok) return;
+              onSaved();
+              // The rest of the module reads these from the shared context.
+              refresh();
+            }}
+          >
+            Save
+          </Button>
+          <Button
+            variant="outline"
+            disabled={pending || !dirty}
+            onClick={() => {
+              setStatement(saved.monitoringPolicyText ?? '');
+              setSelfView(saved.employeeSelfViewEnabled);
+              setHours(String(saved.minimumFullDaySeconds / 3600));
+            }}
+          >
+            Discard
+          </Button>
+          {dirty ? <span className="text-xs text-muted-foreground">Not saved yet</span> : null}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

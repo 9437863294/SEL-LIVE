@@ -148,6 +148,11 @@ export function canBlockDevice(viewer: WindowsAgentViewer): boolean {
   return can(viewer, WINDOWS_AGENT_RESOURCES.devices, 'Block');
 }
 
+/** Taking a PC out of the register for good, which is not the same act as blocking it for an hour. */
+export function canRetireDevice(viewer: WindowsAgentViewer): boolean {
+  return can(viewer, WINDOWS_AGENT_RESOURCES.devices, 'Retire');
+}
+
 export function canAssignDeviceUsers(viewer: WindowsAgentViewer): boolean {
   return can(viewer, WINDOWS_AGENT_RESOURCES.devices, 'Assign Users');
 }
@@ -290,6 +295,11 @@ export function canBroadcastNotifications(viewer: WindowsAgentViewer): boolean {
   return can(viewer, WINDOWS_AGENT_RESOURCES.notifications, 'Send Broadcast');
 }
 
+/** Who received an alert, by name. The totals need only `View`. */
+export function canViewDelivery(viewer: WindowsAgentViewer): boolean {
+  return can(viewer, WINDOWS_AGENT_RESOURCES.notifications, 'View Delivery') || canSendNotifications(viewer);
+}
+
 export function canManageVersions(viewer: WindowsAgentViewer): boolean {
   return can(viewer, WINDOWS_AGENT_RESOURCES.versions, 'Publish');
 }
@@ -313,6 +323,11 @@ export function canViewAttendance(viewer: WindowsAgentViewer): boolean {
  */
 export function canEditAttendance(viewer: WindowsAgentViewer): boolean {
   return can(viewer, WINDOWS_AGENT_RESOURCES.attendance, 'Edit');
+}
+
+/** Each register has an Export of its own; the reports' Export covers them all. */
+export function canExport(viewer: WindowsAgentViewer, resource: string): boolean {
+  return can(viewer, resource, 'Export') || can(viewer, WINDOWS_AGENT_RESOURCES.reports, 'Export');
 }
 
 export function canCategoriseApplications(viewer: WindowsAgentViewer): boolean {

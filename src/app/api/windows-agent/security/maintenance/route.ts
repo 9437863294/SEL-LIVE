@@ -18,6 +18,8 @@ import { clientIpOf, writeAudit } from '@/lib/windows-agent-server';
 export const runtime = 'nodejs';
 
 const MINUTES_MIN = 5;
+/** A window asked for without a length: long enough to do something in. */
+const MINUTES_DEFAULT = 30;
 const MINUTES_MAX = 8 * 60;
 
 /** Issue or revoke a time-bounded exception to the fleet device-security baseline. */
@@ -45,8 +47,10 @@ export async function POST(request: Request) {
     let maintenance: WindowsDeviceMaintenanceAccess;
 
     if (action === 'GRANT') {
-      const requestedMinutes = Math.round(Number(body.durationMinutes) || 0);
-      const durationMinutes = Math.min(MINUTES_MAX, Math.max(MINUTES_MIN, requestedMinutes));
+      const requestedMinutes = Math.round(Number(body.durationMinutes));
+      const durationMinutes = requestedMinutes > 0
+        ? Math.min(MINUTES_MAX, Math.max(MINUTES_MIN, requestedMinutes))
+        : MINUTES_DEFAULT;
       const requestedAccount = typeof body.windowsAccount === 'string'
         ? body.windowsAccount.trim().slice(0, 128)
         : '';

@@ -275,10 +275,15 @@ service cloud.firestore {
       allow create, update: if holds('Windows Agent.Agent Versions', 'Publish');
     }
 
-    /** Append-only for everybody: an audit trail an administrator can edit is not one. */
+    /**
+     * Append-only for everybody: an audit trail an administrator can edit is not one. A row names
+     * whoever wrote it (`actorId`, their `users` id), or anybody in the module could record an
+     * action as somebody else's.
+     */
     match /windowsAuditLogs/{entryId} {
       allow read: if holds('Windows Agent.Audit Logs', 'View');
-      allow create: if windowsAgentUser();
+      allow create: if windowsAgentUser() && waMe() != ''
+        && request.resource.data.get('actorId', '') == waMe();
     }
 
     /* ── E-Approval (src/lib/permissions.ts, "E-Approval"; src/lib/e-approval-service.ts) ───────────

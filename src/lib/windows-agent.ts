@@ -96,7 +96,8 @@ export const WINDOWS_AGENT_ROUTES = {
   access: '/windows-agent/access',
   device: (deviceId: string) => `/windows-agent/devices/${deviceId}`,
   users: '/windows-agent/users',
-  user: (userId: string) => `/windows-agent/users/${userId}`,
+  /** One person's day; `date` opens that day instead of today. */
+  user: (userId: string, date?: string) => `/windows-agent/users/${userId}${date ? `?date=${date}` : ''}`,
   sessions: '/windows-agent/sessions',
   attendance: '/windows-agent/attendance',
   applications: '/windows-agent/applications',
@@ -108,6 +109,10 @@ export const WINDOWS_AGENT_ROUTES = {
   departmentReport: '/windows-agent/reports/departments',
   applicationReport: '/windows-agent/reports/applications',
   attendanceReport: '/windows-agent/reports/attendance',
+  /** Calls made from the work directory, per employee. */
+  workCallsReport: '/windows-agent/reports/work-calls',
+  /** The shared list of clients and site managers the work-calls screen dials from. */
+  workDirectory: '/windows-agent/work-directory',
   /** §37's employee self-view. Not gated by a grant — see `windows-agent-permissions.ts`. */
   myActivity: '/windows-agent/my-activity',
   /** §52's transparency page. */
@@ -170,6 +175,7 @@ export const DEFAULT_MONITORING_DISCLOSURE: MonitoringDisclosure = {
   optional: [
     'Window titles, sanitised — off unless an administrator enables them for your department.',
     'Website domains, without paths or search terms — off unless an administrator enables them for your department.',
+    'The names of the documents you have open in programs such as Excel, Word or AutoCAD, never their contents — off unless an administrator enables them for your department.',
     // Not collection, but employees experience it, and a site that silently fails to load is
     // both a support ticket and the kind of unexplained interference this disclosure exists to
     // prevent. The second sentence matters as much as the first: blocking here is a list of

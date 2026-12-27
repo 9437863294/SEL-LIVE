@@ -1,11 +1,10 @@
-import { getFirebaseAdminFirestore } from '@/lib/firebase-admin';
 import {
+  AgentRequestError,
   agentErrorResponse,
   authenticateDevice,
-  closeSessionDocument,
+  endSession,
   ingestActivityBatch,
   resolveAgentUser,
-  resolveEffectivePolicy,
 } from '@/lib/windows-agent-server';
 import type { SessionEndReason } from '@/lib/windows-agent-model';
 
@@ -32,6 +31,10 @@ const END_REASONS = new Set<SessionEndReason>([
  * set the session's end instant, and every one of those last spans would then be clamped to a
  * window that had already shut — silently discarding exactly the data this route exists to save.
  *
+ * If those spans cannot be stored — an expired token, a database that did not answer — the session
+ * still closes, and the answer says 503. The agent deletes its copy of the spans when it is told
+ * "ok" and keeps them for the next sign-in when it is not, so "ok" has to mean they are stored.
+ *
  * `logoutEstimated` stays false here. This is an observed sign-out, and §28 is explicit that an
  * inferred end must be distinguishable from a witnessed one; the reaper is what sets the flag.
  */
@@ -46,39 +49,41 @@ export async function POST(request: Request) {
 
     const rawReason = String(body.endReason || 'USER_SIGNOUT') as SessionEndReason;
     const endReason = END_REASONS.has(rawReason) ? rawReason : 'USER_SIGNOUT';
-    const endedAt = typeof body.endedAt === 'string' ? body.endedAt : new Date().toISOString();
-
     const finalSpans = Array.isArray(body.finalSpans) ? body.finalSpans : [];
+    let stored = true;
     if (finalSpans.length) {
-      const user = await resolveAgentUser(String(body.idToken || '')).catch(() => null);
-      if (user) {
-        const departmentIds = [user.departmentId, authenticated.device.departmentId].filter(
-          (value): value is string => Boolean(value),
-        );
-        const policy = await resolveEffectivePolicy({
-          userId: user.userId,
-          deviceId: authenticated.device.id,
-          departmentIds,
-        });
+      try {
+        const user = await resolveAgentUser(String(body.idToken || ''));
         await ingestActivityBatch({
           sessionId,
-          deviceId: authenticated.device.id,
+          device: authenticated.device,
           userId: user.userId,
           rawSpans: finalSpans,
-          policy,
-        }).catch((error) => {
-          // A malformed final batch must not prevent the session from closing cleanly — an open
-          // session is worse than a lost minute, because the reaper will later mark it unclean.
-          console.error('[windows-agent] Final batch ingest failed:', error);
         });
+      } catch (error) {
+        // Must not prevent the session from closing cleanly — an open session is worse than a late
+        // minute, because the reaper will later mark it unclean. A session that is not there, or is
+        // another computer's, will never take these spans, so there is nothing to keep them for.
+        stored =
+          error instanceof AgentRequestError &&
+          (error.status === 404 || error.status === 403) &&
+          error.code === 'BAD_REQUEST';
+        console.error('[windows-agent] Final batch ingest failed:', error);
       }
     }
 
-    await closeSessionDocument(getFirebaseAdminFirestore(), sessionId, {
+    const { endedAt } = await endSession({
+      sessionId,
+      deviceId: authenticated.device.id,
       endReason,
-      endedAt,
-      estimated: false,
+      endedAt: body.endedAt,
     });
+    if (!stored) {
+      return Response.json(
+        { error: 'The session is closed. Its last activity could not be stored; send it again.', sessionClosed: true },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
 
     return Response.json({ ok: true, endReason, endedAt }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

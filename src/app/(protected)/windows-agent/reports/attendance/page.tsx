@@ -1,5 +1,5 @@
-import { AttendanceReport } from '@/components/windows-agent/reports';
+import { AttendanceReport } from '@/components/windows-agent/attendance-report';
 
 export default function Page() {
-  return <AttendanceReport />;
+  return <AttendanceReport inReports />;
 }
